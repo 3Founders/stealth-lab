@@ -1155,15 +1155,29 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       setRoomList((l) => (l.rooms.includes(name) ? { ...l, current: name } : { rooms: [...l.rooms, name], current: name }));
     }
   }, [wantedRoomId, info]);
-  // A room shows "no messages yet" only once its history could have arrived: saved on this device, or from the account (a few seconds at
-  // most). Before, every room said "No messages in General yet" for about 3 s and then filled in (2026-11-05).
+  // A room shows "no messages" only once its history could have arrived: saved on this device, or from the account.
+  // Before, every room said "No messages in General yet" for about 3 s and then filled in (2026-11-05).
+  //
+  // This is "can history still arrive", NOT "has it arrived" (owner, 2026-11-29: a room that has loaded sat behind
+  // "Loading messages…"). Three things settle it, and any one is enough:
+  //   * the room was made in this session: it is empty because it is new, and there is nothing to fetch;
+  //   * this device's history has been read for the room (`hydrated`): whatever was on disk is on screen;
+  //   * a sync pass has finished for this account (idle, or live on the open room): every room's messages are in, and
+  //     nothing is on its way.
+  // The old sixth-second timer said "arrived" for a room the account never answered, which is how a room that had
+  // already loaded sat behind a loading line. It is kept only as the floor for the case where the very first pass
+  // fails, so a room cannot claim "no messages" from a state it never disproved.
   const [waited, setWaited] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (waited[room]) return;
     const t = window.setTimeout(() => setWaited((p) => ({ ...p, [room]: true })), 6000);
     return () => window.clearTimeout(t);
   }, [room, waited]);
-  const roomReady = tempRef.current.has(room) || waited[room] === true || (hydrated[room] === true && sync.lastSyncAt !== null);
+  const syncSettled = sync.status === "idle" || sync.live === true
+  const roomReady = tempRef.current.has(room)
+    || hydrated[room] === true
+    || syncSettled
+    || waited[room] === true;
   useEffect(() => {
     const sid = engineRef.current?.roomId(room);
     if (!sid) { setMembers([]); return; }

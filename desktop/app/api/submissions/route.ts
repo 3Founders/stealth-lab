@@ -30,6 +30,10 @@ export async function POST(req: Request) {
       }
       case "submit": return NextResponse.json({ result: await api.submit(body.payload) })
       case "list": return NextResponse.json({ result: await api.list() })
+      // The right sidebar's Ways, each with what it is for. `list` returns a row with no description by design (it is
+      // the submit panel's own row type), so each Way is read in full here, on the server that holds the sign-in.
+      // Bounded and in parallel; a Way that cannot be read is left out rather than failing the whole list.
+      case "ways": return NextResponse.json({ result: await api.ways() })
       case "get": return NextResponse.json({ result: await api.get(String(body.id)) })
       case "fix": return NextResponse.json({ result: await api.fix(String(body.id), Number(body.order), body.step) })
       case "removeStep": return NextResponse.json({ result: await api.removeStep(String(body.id), Number(body.order)) })

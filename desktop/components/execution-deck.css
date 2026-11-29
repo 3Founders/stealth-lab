@@ -94,7 +94,7 @@
 /* The steps, along the bottom. Numbered tabs that scroll sideways, the current one raised on the site's yellow: the
    strip is what tells you how far through a Way you are, so it never scrolls out of view with the slide. */
 .dg-way-strip { display: flex; align-items: center; gap: 10px; padding: 12px 0 2px;
-  border-top: 1px solid var(--rule); }
+  border-top: 1px solid var(--rule); min-width: 0; }
 .dg-way-strip-list { list-style: none; margin: 0; padding: 2px 2px 6px; display: flex; gap: 8px;
   overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; flex: 1; min-width: 0; scroll-behavior: smooth; }
 .dg-way-strip-list li { flex: none; }
