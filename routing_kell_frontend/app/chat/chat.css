@@ -6,22 +6,23 @@
 
 /* The room's right rail (components/chat/RoomRail.tsx): other Ways for this goal, and a labelled ad slot. It is a
    third column of dg-shell, hidden below 1100px where the middle pane needs the width. */
-/* The run's pane fills the middle column, and its scrollbar sits at that column's right edge -- immediately left of the
-   room's rail, which is its own grid track (`.dg-rail`). It used to be neither: `max-width: 820px` with the padding on
-   the scroller itself, so the bar floated inside a 22px gutter, short of the edge (owner, 2026-11-29: "the scrollbar
-   should be as right as possible ... to the left of right sidebar"). So the scroller is full width and flush, and the
-   reading column moves inside it (`.dg-way-main > *`).
-   The pane is the scroller, and it must stay one: the header, "What it needs from you" and the pause form all sit
-   above or below the deck, and hiding the overflow made every one of them unreachable (owner, 2026-11-30: "I'm unable
-   to scroll vertically"). `align-content: start` keeps each block its natural height and lets the pane scroll them;
-   only the deck is given a height of its own, below. */
-.dg-way-main { display: grid; gap: 22px; align-content: start; justify-items: center; text-align: center;
-  padding: 26px 0 44px; width: 100%; min-width: 0; margin: 0; flex: 1 1 auto; min-height: 0;
+/* The run's pane spans the middle column, left edge to the room's rail, and its scrollbar sits at that column's right
+   edge -- immediately left of the rail, which is its own grid track (`.dg-rail`). Two earlier attempts got this wrong in
+   opposite ways: the first put `max-width: 820px` AND the padding on the scroller, so the bar floated inside a 22px
+   gutter short of the edge; the second made the scroller full-width but kept the CONTENT in a 724px centred column, so
+   the pane read as a narrow strip with a big empty gutter either side and the scrollbar still looked detached (owner,
+   2026-12-01: "there is a problem with width, that is not from left sidebar to the right ... just move the scrollbar to
+   the right sidebar end").
+   So: the scroller is the column, the content is the column, and the only vertical chrome is the scrollbar itself,
+   which the browser draws on the scroller's right edge. The pane must also stay a scroller -- the header and the
+   pause form sit above the deck, and hiding the overflow once made them unreachable. */
+.dg-way-main { display: grid; gap: 22px; align-content: start; justify-items: stretch; text-align: center;
+  padding: 26px 0 44px; width: 100%; max-width: none; min-width: 0; margin: 0; flex: 1 1 auto; min-height: 0;
   overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: auto; }
-/* Text blocks stay readable while the block itself is centred; the step and file lists are left-aligned INSIDE a
-   centred column, because centred prose of more than a line is hard to read. The side padding the scroller gave up is
-   restored here, so nothing touches the bar or the window edge. */
-.dg-way-main > * { width: 100%; max-width: 724px; padding-inline: 22px; box-sizing: border-box; }
+/* The one block that stays at a reading width is prose -- centred so a line does not run the whole window, and padded
+   so nothing touches the scrollbar. The deck and the files take the column: they are what the width is for. */
+.dg-way-main > * { width: 100%; padding-inline: 22px; box-sizing: border-box; }
+.dg-way-main > :is(.dg-way-head, .dg-way-block, .dg-way-pause) { max-width: 760px; margin-inline: auto; }
 .dg-way-head { display: grid; gap: 8px; justify-items: center; }
 .dg-way-sub { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.5; }
 .dg-way-block { display: grid; gap: 10px; }
