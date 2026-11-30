@@ -453,23 +453,16 @@ export default function WayRunPanel({
 
   return (
     <section className="dg-way-main" aria-label={title ? `${title}: steps and run` : "Way run"}>
-      {/* No headline: the room's own header already names it (owner, 2026-11-23). The progress line stays, because
-          it is the one thing the header does not say. */}
-      <header className="dg-way-head">
-        <p className="dg-way-sub">
-          {total > 0 ? `${done} of ${total} steps done` : "Reading this Way…"}
-          {running ? " · running" : paused ? " · waiting on you" : finished ? (view?.state === "done" ? " · finished" : " · stopped") : ""}
-        </p>
-        {/* A Way room replaces the conversation, so there has to be an obvious way back to chatting in it. */}
-        <button type="button" className="dg-way-swap" onClick={() => onShowChat?.()}>
-          Open the chat in this room
-        </button>
-        {total > 0 && (
-          <div className="dg-way-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-            <span style={{ transform: `scaleX(${pct / 100})` }} />
-          </div>
-        )}
-      </header>
+      {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
+          and open the chat in this room, remove those"). The room's own header names it and the step strip already
+          shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
+          from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
+          waiting on you. */}
+      {(paused || running) && (
+        <header className="dg-way-head">
+          <p className="dg-way-sub">{paused ? "Waiting on you" : "Running"}</p>
+        </header>
+      )}
 
       {(view?.state === "needs_inputs" || (showAgain && view?.inputs?.length)) && (
         <section className="dg-way-block">

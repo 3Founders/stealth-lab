@@ -137,6 +137,10 @@ def _room_json(row: Any, extra: Optional[dict[str, Any]] = None) -> dict[str, An
            # set; an ordinary room does not. This is derived from the row, not a new stored flag: the Way IS the
            # difference, and a second column could disagree with it.
            "kind": "execution" if ("way_submission_id" in row.keys() and row["way_submission_id"]) else "chat",
+           # The Way itself, so the room's rail can show other Ways for the same goal without the URL carrying it
+           # (owner, 2026-11-30: no related Way was shown when the room was opened from the sidebar, where there is no
+           # `?way=`). Same column the `kind` above is derived from, so the two can never disagree.
+           "way_id": str(row["way_submission_id"]) if ("way_submission_id" in row.keys() and row["way_submission_id"]) else None,
            "created_at": _iso(row["created_at"]), "last_seq": row["next_seq"]}
     out.update(extra or {})
     return out

@@ -30,7 +30,7 @@ export interface RoomsChange {
   removed: string[];
   /** Per room label: what the list says about it right now. `display_name` is the human title a Way's room carries
    *  (`title` is a slug by DB constraint, so it cannot hold spaces); `kind` says whether the room runs a Way. */
-  info: Record<string, { id: string; unread: number; members: number; last: ServerRoom["last"] | null; role: "owner" | "admin" | "member"; display_name?: string | null; kind?: "chat" | "execution" }>;
+  info: Record<string, { id: string; unread: number; members: number; last: ServerRoom["last"] | null; role: "owner" | "admin" | "member"; display_name?: string | null; kind?: "chat" | "execution"; way_id?: string | null }>;
 }
 
 export interface SyncHooks {

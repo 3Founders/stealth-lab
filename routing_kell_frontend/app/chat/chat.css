@@ -42,11 +42,11 @@
    in the bottom there must be steps"). The frame is a fixed window: nothing pans or zooms inside it, and the track
    slides by exactly one frame per step, so moving is a single transform. Only transform animates (docs/ios_animation.md
    §6 rule 1); the curve is the repo's smooth spring, with the Apple ease as the literal fallback. */
-/* The deck is sized to the window, not to a leftover. With the pane back to `align-content: start` there is none to
-   claim, so the frame takes a bounded share of the viewport (`dvh`, so a phone's toolbar is accounted for) and its page
-   scrolls inside it. The header, the input blocks and the strip then scroll with the pane, which is what makes them
-   reachable at all. `52vh` alone was too tight on a tall window and too generous on a short one; `clamp` keeps a
-   readable floor. */
+/* The deck fits the pane, and the pane scrolls as one thing. `52dvh` capped the frame at a share of the WINDOW, so on a
+   tall window the deck plus its strip plus anything below ran past the bottom, and on a short one the frame crowded
+   out what came after it (owner, 2026-11-30: "the vertical scroll is limited"). The frame is sized from the pane
+   instead: tall enough to read, never so tall that the pane cannot scroll to the rest. The pane keeps
+   `overflow-y: auto`, so a deck bigger than it is scrolled to rather than clipped. */
 .dg-way-deck { display: grid; gap: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
 /* What a step used, above what it made: the question it asked, the person's inputs, the files it read. A quiet block
    with the same rule and tokens as the rest of the slide; it rises in once with the Apple ease (transform + opacity
@@ -64,7 +64,7 @@
 .dg-way-reads { margin: 0; font-size: 13px; color: var(--grey); }
 .dg-way-answered { margin: 0; }
 @keyframes dg-way-used-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: none; } }
-.dg-way-track-frame { position: relative; overflow: hidden; height: clamp(320px, 52dvh, 720px); }
+.dg-way-track-frame { position: relative; overflow: hidden; height: clamp(320px, 62dvh, 100%); }
 .dg-way-track {
   display: flex; height: 100%;
   transition: transform var(--dg-smooth-d, .5s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1));
