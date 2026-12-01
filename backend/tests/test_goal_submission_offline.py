@@ -42,8 +42,28 @@ def test_goal_and_steps_are_required():
         intake.parse({"steps": ["a"]})
     with pytest.raises(intake.SubmissionError, match="at least one step"):
         intake.parse({"goal": "g", "steps": []})
-    with pytest.raises(intake.SubmissionError, match="at most"):
-        intake.parse({"goal": "g", "steps": ["a"] * (intake.MAX_STEPS + 1)})
+
+
+def test_a_long_way_is_accepted():
+    """No step count and no character caps (owner, 2026-12-01: "we don't want to have max 20 texts thing, and
+    character caps"). A 55-step Way with long prose used to be refused at the door with "at most 20 steps", which the
+    person could do nothing with; truncating at intake only denied a real Way a home. What is still checked is shape."""
+    long_prompt = "Write the speaker's opening paragraph. " * 400          # ~15k chars, ~4x the old cap
+    steps = [{"kind": "automated", "prompt": long_prompt, "title": "Step " + str(i)} for i in range(1, 56)]
+    sub = intake.parse({"goal": "G" * 500, "description": "D" * 9000, "steps": steps})
+    assert len(sub.steps) == 55
+    assert sub.steps[0].prompt == long_prompt.strip()
+    assert sub.steps[-1].title == "Step 55"
+    assert len(sub.goal) == 500 and len(sub.description) == 9000
+
+
+def test_shape_is_still_checked():
+    """Removing the size limits must not remove the shape checks: a human step needs a description and an automated one
+    needs a prompt or a locator, or the run has nothing to do."""
+    with pytest.raises(intake.SubmissionError, match="describe what they do"):
+        intake.parse({"goal": "g", "steps": [{"kind": "human"}]})
+    with pytest.raises(intake.SubmissionError, match="give kell a prompt"):
+        intake.parse({"goal": "g", "steps": [{"kind": "automated"}]})
 
 
 @pytest.mark.parametrize("raw, kind", [

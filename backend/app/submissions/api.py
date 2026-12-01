@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from app.submissions import intake, public_catalog, review, runs, store
 
@@ -108,7 +108,9 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
     if not isinstance(steps, list) or not steps:
         raise intake.SubmissionError("send the steps to change: [{order, kind, title, description | prompt, locator}]")
     parsed = []
-    for raw in steps[: intake.MAX_STEPS]:
+    # Every step sent, not a prefix: `MAX_STEPS` is None now (intake.py), so slicing on it would either fail or, when it
+    # was a number, drop fixes silently -- a person editing a long Way would see some steps unchanged with no reason.
+    for raw in steps:
         if not isinstance(raw, dict):
             raise intake.SubmissionError("each step is an object with its order")
         try:
@@ -284,10 +286,21 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
 
 
 async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "", mode: str = "headless",
-                    finder: Any = None) -> dict:
+                    finder: Any = None, inputs: Any = None) -> dict:
     """Run a submission's approved Way on the Way executor (app/execution/way_runs.py). "headless" (the website: no
-    session to hand steps to) has kell do every automated step; the MCP tool runs it in "session" mode."""
+    session to hand steps to) has kell do every automated step; the MCP tool runs it in "session" mode.
+
+    `inputs` is what the person supplies for the steps that declared any (a step's `inputs`, db/226), keyed
+    `"{step}.{key}"` -- the same shape `way_runs.step_inputs` stores. The executor reads that column, never a live prompt,
+    so a run cannot change its inputs after it starts.
+
+    Before this took inputs, only a room could pass them: `way_runs.start()` accepted `step_inputs` but this call did not
+    forward anything, so a Way started from `run_way` or the website ran with `{}` and every declared input reached its
+    step blank. The required-check lives here rather than in the room path so all three callers refuse for the same
+    reason (owner, 2026-12-01: "we want to take inputs, is that happening now?").
+    """
     from app.execution import way_runs
+    from app.services import room_runs
 
     row = await pool.fetchrow("SELECT status, parent_procedure_id::text AS parent FROM goal_submissions "
                               "WHERE id::text = $1", submission_id)
@@ -295,7 +308,15 @@ async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "
         raise runs.RunError("no submission with that id")
     if row["status"] not in ("ai_approved", "approved") or not row["parent"]:
         raise runs.RunError(f"this Way is {row['status'].replace('_', ' ')}; only an approved Way runs")
-    return await way_runs.start(pool, row["parent"], owner_id=owner_id, input=input, mode=mode, finder=finder)
+    supplied = dict(inputs or {}) if isinstance(inputs, Mapping) else {}
+    needed = await room_runs.inputs_needed(pool, submission_id=str(submission_id))
+    missing = room_runs.missing_required(needed, supplied)
+    if missing:
+        # Named as the person sees them, not as `2.topic`: the label is what the form showed them.
+        by_ref = {f"{i['step']}.{i['key']}": i["label"] for i in needed}
+        raise runs.RunError("this Way needs: " + ", ".join(by_ref.get(m, m) for m in missing))
+    return await way_runs.start(pool, row["parent"], owner_id=owner_id, input=input, mode=mode, finder=finder,
+                                step_inputs=supplied or None)
 
 
 MAX_REPORT_BYTES = 30 * 1024 * 1024        # one report: the step's text plus its files, base64'd
