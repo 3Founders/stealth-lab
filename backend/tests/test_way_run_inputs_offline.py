@@ -109,7 +109,26 @@ async def test_an_author_can_declare_a_step_s_inputs():
     `inputs` both failed. Pinned here so the editor and the run can rely on it."""
     out = await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 2,
                                     [{"key": "topic", "label": "Which talk?"}])
-    assert out == {"order": 2, "inputs": [{"key": "topic", "label": "Which talk?", "required": True, "help": ""}]}
+    assert out == {"order": 2, "inputs": [{"key": "topic", "label": "Which talk?", "kind": "text",
+                                           "required": True, "help": ""}]}
+
+
+@pytest.mark.asyncio
+async def test_an_author_can_ask_for_a_file_not_just_an_answer():
+    """Owner, 2026-12-01: "inputs like files and answers to questions that might be important to the procedure". A file
+    input is stored with `kind: "file"`, which is what tells the run to write uploaded BYTES into the workspace."""
+    out = await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 1,
+                                    [{"key": "brief", "label": "Your source document", "kind": "file",
+                                      "accept": ".pdf,.md"}])
+    assert out["inputs"][0]["kind"] == "file"
+    assert out["inputs"][0]["accept"] == ".pdf,.md"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_input_kind_is_refused_rather_than_guessed():
+    with pytest.raises(api.intake.SubmissionError, match="kind 'text'"):
+        await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 1,
+                                  [{"key": "brief", "label": "x", "kind": "video"}])
 
 
 @pytest.mark.asyncio

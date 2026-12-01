@@ -483,8 +483,20 @@ async def set_step_inputs(pool: Any, owner_id: str, submission_id: str, order: i
         key = str(item.get("key") or "").strip()
         if not key or not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", key):
             raise intake.SubmissionError("each input needs a key of letters, digits, dot, dash or underscore")
-        clean.append({"key": key, "label": str(item.get("label") or key)[:120],
-                      "required": bool(item.get("required", True)), "help": str(item.get("help") or "")[:300]})
+        # `kind` says what the person supplies (owner, 2026-12-01: "inputs like files and answers to questions that
+        # might be important to the procedure"). A file input is answered with an UPLOADED file, not text: the run writes
+        # its real bytes into the workspace under the declared name, so a script can open it. `accept` only narrows the
+        # picker; the server checks the type it actually receives.
+        kind = str(item.get("kind") or "text").strip().lower()
+        if kind not in ("text", "file"):
+            raise intake.SubmissionError("each input is kind 'text' (an answer) or 'file' (an upload)")
+        one = {"key": key, "label": str(item.get("label") or key)[:120], "kind": kind,
+               "required": bool(item.get("required", True)), "help": str(item.get("help") or "")[:300]}
+        if kind == "file":
+            accept = str(item.get("accept") or "").strip()[:200]
+            if accept:
+                one["accept"] = accept
+        clean.append(one)
     owned = await pool.fetchval(
         "SELECT 1 FROM goal_submissions WHERE id::text = $1 AND owner_id = $2", str(submission_id), str(owner_id))
     if not owned:

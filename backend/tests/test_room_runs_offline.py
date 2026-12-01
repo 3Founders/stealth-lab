@@ -307,6 +307,21 @@ def test_restarts_are_counted_so_a_charge_cannot_be_dodged_in_a_loop():
     assert any("restarts = restarts + 1" in sql for sql, _ in pool.writes)
 
 
+def test_a_restart_keeps_the_earlier_outputs_and_does_not_regenerate_them():
+    """Owner, 2026-12-01: "outputs after one run should be stored, and not needed to be regenerated". A restart from
+    step 3 keeps steps 1-2's output verbatim and starts the executor at step 3, so the work already paid for is not
+    done twice. This pins both halves: what is written back, and where the run resumes."""
+    pool = FakePool(run=_finished_run())
+    asyncio.run(rr.restart(pool, room_id="room-1", from_step=3, edits={"3.notes": "tighter"}))
+
+    written = next(args for sql, args in pool.writes if "outputs = $3::jsonb" in sql)
+    kept = json.loads(written[2])
+    assert [o["order"] for o in kept] == [1, 2]                     # 1 and 2 survive...
+    assert kept[0]["output"] == "scope"                             # ...byte for byte, not summarised or re-made
+    assert kept[1]["output"] == "lit"
+    assert written[1] == 3                                          # next_step: the executor resumes AT 3, not 1
+
+
 def test_a_restart_never_edits_the_step_prompt():
     """Prompts are frozen: a restart may change inputs, never the instruction the step follows."""
     pool = FakePool(run=_finished_run())
@@ -458,9 +473,10 @@ def test_a_blank_answer_is_not_passed_to_the_step():
 
 
 def test_a_declared_file_input_is_written_for_a_script_step():
-    """A script that expects to open `report.pdf` must find it in /out."""
+    """A script that expects to open `paper.pdf` must find it in the workspace -- and find BYTES there, not a string.
+    A text answer is encoded; an uploaded file's real bytes pass through untouched."""
     step = {"order": 1, "inputs": [{"key": "paper", "label": "Paper", "file": "paper.pdf"}]}
-    assert rr.input_files(step, {"paper": "PDFBYTES"}) == {"paper.pdf": "PDFBYTES"}
+    assert rr.input_files(step, {"paper": "PDFBYTES"}) == {"paper.pdf": b"PDFBYTES"}
 
 
 def test_an_input_with_no_file_name_is_not_written_to_disk():
@@ -471,3 +487,94 @@ def test_an_input_with_no_file_name_is_not_written_to_disk():
 def test_an_input_file_name_cannot_escape_out():
     step = {"order": 1, "inputs": [{"key": "x", "label": "X", "file": "../../etc/passwd"}]}
     assert rr.input_files(step, {"x": "evil"}) == {}
+
+
+# --- files, not just answers (owner, 2026-12-01: "inputs like files and answers to questions that might be important to
+# the procedure"). Before this, a file input was a TEXT FIELD with a filename on it: whatever the person typed was written
+# into a file called `report.pdf`. These pin that real uploaded bytes now reach the workspace.
+
+def test_an_uploaded_file_is_written_as_its_real_bytes():
+    import base64
+
+    data = b"%PDF-1.4\n\x00\x01\x02 binary, not text"
+    step = {"order": 1, "inputs": [{"key": "brief", "label": "The brief", "kind": "file"}]}
+    answers = {"brief": {"name": "brief.pdf", "b64": base64.b64encode(data).decode("ascii"), "size": len(data)}}
+    assert rr.input_files(step, answers) == {"brief.pdf": data}
+    assert isinstance(rr.input_files(step, answers)["brief.pdf"], bytes)
+
+
+def test_an_uploaded_file_keeps_its_own_name_not_the_declared_one():
+    """The person uploaded `notes.review.md`; the author's input is just 'the brief'. The file lands under the name the
+    person gave it, because that is what they will recognise and what a script told 'the brief' can be shown."""
+    import base64
+
+    step = {"order": 1, "inputs": [{"key": "brief", "label": "The brief", "kind": "file", "file": "brief.md"}]}
+    answers = {"brief": {"name": "notes.review.md", "b64": base64.b64encode(b"hi").decode("ascii"), "size": 2}}
+    assert rr.input_files(step, answers) == {"notes.review.md": b"hi"}
+
+
+def test_an_uploaded_file_name_cannot_escape_out():
+    import base64
+
+    step = {"order": 1, "inputs": [{"key": "brief", "label": "The brief", "kind": "file"}]}
+    answers = {"brief": {"name": "../../etc/passwd", "b64": base64.b64encode(b"x").decode("ascii"), "size": 1}}
+    assert rr.input_files(step, answers) == {}
+
+
+def test_a_text_answer_whose_value_names_a_file_is_still_written():
+    """The old behaviour survives for TEXT inputs: a script that expects to open `report.md` finds the person's text."""
+    step = {"order": 1, "inputs": [{"key": "draft", "label": "Draft", "file": "report.md"}]}
+    assert rr.input_files(step, {"draft": "the draft"}) == {"report.md": b"the draft"}
+
+
+def test_a_file_never_reaches_a_prompt_as_base64():
+    """A resolved upload is {name, b64}. Pasting it into the prompt would spend the model's whole context on something it
+    cannot read, so the step is told the file is in the working directory, by name."""
+    step = {"order": 1, "prompt": "Read the brief and write an outline"}
+    got = rr.with_inputs(step, {"brief": {"name": "brief.pdf", "b64": "JVBERi0xLjQK", "size": 9}})
+    assert "brief.pdf" in got["prompt"]
+    assert "JVBERi0xLjQK" not in got["prompt"]                     # the bytes are NOT in the prompt
+    assert "9 bytes" in got["prompt"]
+
+
+class UploadPool:
+    """`room_files.fetch`'s queries: the membership check, then the file row. Ids are real UUIDs, because
+    `rooms._uuid` validates them before any row is read."""
+
+    ROOM = "11111111-1111-1111-1111-111111111111"
+    FILE = "22222222-2222-2222-2222-222222222222"
+
+    def __init__(self, data: bytes, name: str = "brief.pdf"):
+        import hashlib
+        from datetime import datetime, timedelta, timezone
+        self.row = {"id": self.FILE, "room_id": self.ROOM, "name": name, "data": data,
+                    "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "mime": "application/pdf",
+                    "uploader": "u1", "state": "clean", "scanned": False, "storage": "db",
+                    "created_at": datetime.now(timezone.utc),
+                    "expires_at": datetime.now(timezone.utc) + timedelta(days=30)}
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+
+@pytest.mark.asyncio
+async def test_a_file_input_resolves_to_bytes_at_start():
+    """Resolved at START, and frozen: the executor writes them without a pool, and a restart cannot see a different file
+    from the one the person began with."""
+    pool = UploadPool(b"%PDF real bytes")
+    out = await rr.resolve_supplied(pool, room_id=UploadPool.ROOM, owner_id="u1",
+                                    supplied={f"1.brief": {"file_id": UploadPool.FILE, "name": "brief.pdf"},
+                                              "1.topic": "solar"})
+    assert out["1.topic"] == "solar"                               # a text answer is untouched
+    assert out["1.brief"]["name"] == "brief.pdf"
+    assert out["1.brief"]["size"] == len(b"%PDF real bytes")
+    import base64
+    assert base64.b64decode(out["1.brief"]["b64"]) == b"%PDF real bytes"
+
+
+@pytest.mark.asyncio
+async def test_a_file_input_outside_a_room_says_so_plainly():
+    """No room means no upload to read. The old code would have written the string "{'file_id': ...}" into a file."""
+    with pytest.raises(rr.RoomRunError, match="only be supplied in a room"):
+        await rr.resolve_supplied(UploadPool(b"x"), room_id=None, owner_id="u1",
+                                  supplied={"1.brief": {"file_id": "f1"}})

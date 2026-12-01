@@ -626,8 +626,11 @@ async def _write_supplied(pool: Any, run: dict, step: dict, imports: Optional[di
     try:
         iid = await run_sandbox.ensure(pool, run, a37)
         for name, body in files.items():
+            # `body` is already bytes -- an uploaded file's real bytes, or a text answer encoded by `input_files`.
+            # Encoding it again here was the bug that made an uploaded PDF unusable: the old path held only strings, so
+            # nothing could ever carry binary content into the workspace.
             await run_sandbox.write_file(a37, iid, f"{run_sandbox.WORK}/{run_sandbox.safe_relpath(name)}",
-                                         str(body).encode("utf-8"))
+                                         body if isinstance(body, bytes) else str(body).encode("utf-8"))
     finally:
         await a37.aclose()
 

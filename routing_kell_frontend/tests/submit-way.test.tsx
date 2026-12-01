@@ -284,6 +284,26 @@ describe("Submit a Way", () => {
     expect(api.calls.saveInputs).toEqual([["sub1", 2, [{ key: "which_talk_is_this_for", label: "Which talk is this for?" }]]]);
   });
 
+  it("a value can be a file to upload instead of an answer to type", async () => {
+    // Owner, 2026-12-01: "inputs like files and answers to questions". The toggle marks the input as a file; the key is
+    // still derived from the label, and `kind: "file"` is what makes the run write the uploaded BYTES into the workspace.
+    const api = fakeApi();
+    root = createRoot(host);
+    act(() => root!.render(<SubmitWay api={api} />));
+    type(host.querySelector('input[placeholder^="e.g. Summarise"]') as HTMLInputElement, "Lintern");
+    type(host.querySelector('textarea[aria-label="What the person does in step 1"]') as HTMLTextAreaElement, "Pick the talk");
+    await flush();
+    act(() => (host.querySelector(".sw-input-add") as HTMLButtonElement).click());
+    act(() => (host.querySelector(".sw-input-kind") as HTMLButtonElement).click());  // Answer -> File
+    expect((host.querySelector(".sw-input-kind") as HTMLButtonElement).textContent).toBe("File");
+    expect((host.querySelector(".sw-input-kind") as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+    type(host.querySelector(".sw-input-row input") as HTMLInputElement, "Your source document");
+    await flush();
+    await act(async () => { (host.querySelector("form") as HTMLFormElement).requestSubmit(); });
+    await flush();
+    expect((api.calls.saveInputs ?? [])[0]).toEqual(["sub1", 1, [{ key: "your_source_document", label: "Your source document", kind: "file" }]]);
+  });
+
   it("a Way that asks for nothing sends no inputs and saves none", async () => {
     const api = fakeApi();
     root = createRoot(host);

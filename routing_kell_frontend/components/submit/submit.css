@@ -45,6 +45,14 @@
 .sw-inputs { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; }
 .sw-input-row { display: flex; gap: 6px; align-items: center; }
 .sw-input-row input { flex: 1; min-width: 0; }
+/* The kind toggle on an input row: an answer they type, or a file they upload. Two words, so the state is readable
+   without hovering -- an author should see at a glance what they are asking the person for. */
+.sw-input-kind { font: inherit; font-size: 11.5px; padding: 0 9px; height: 30px; flex: none; min-width: 62px;
+  border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro),
+    color var(--sw-micro-d) var(--sw-micro); }
+.sw-input-kind:hover { border-color: var(--rule-strong); color: var(--ink); }
+.sw-input-kind[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .sw-input-drop { font: inherit; font-size: 16px; line-height: 1; width: 30px; height: 30px; display: inline-grid;
   place-items: center; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: transparent;
   color: var(--text-2); cursor: pointer; flex: none;

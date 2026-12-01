@@ -410,9 +410,16 @@ function InputsEditor({ n, inputs, onChange }: { n: number; inputs: StepInput[];
     <div className="sw-inputs">
       {inputs.map((x, k) => (
         <div className="sw-input-row" key={k}>
+          {/* An answer or a file (owner, 2026-12-01: "inputs like files and answers"). A file is answered with an upload,
+              and the run writes those bytes into the workspace under the name the person gave it. */}
+          <button type="button" className="sw-input-kind" aria-pressed={x.kind === "file"}
+            title={x.kind === "file" ? "They upload a file" : "They type an answer"}
+            onClick={() => put(k, { kind: x.kind === "file" ? "text" : "file" })}>
+            {x.kind === "file" ? "File" : "Answer"}
+          </button>
           <input aria-label={`Value step ${n} asks for, ${k + 1}`} value={x.label || ""}
             onChange={(e) => put(k, { label: e.target.value })}
-            placeholder="What you need from the person, e.g. Which talk is this for?" />
+            placeholder={x.kind === "file" ? "Which file do you need, e.g. Your source document" : "What you need from the person, e.g. Which talk is this for?"} />
           <button type="button" className="sw-input-drop" onClick={() => drop(k)}
             aria-label={`Remove value ${k + 1} from step ${n}`} title="Remove this value">×</button>
         </div>

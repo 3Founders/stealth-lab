@@ -13,7 +13,7 @@ export type LocatorType = "url" | "file" | "script" | "tool";
  * The step's own words stay frozen; these are what the run fills in. `key` is what a run is keyed by ("2.topic"), so it
  * is letters, digits, dot, dash or underscore only — the same rule the server enforces.
  */
-export interface StepInput { key: string; label?: string; required?: boolean; help?: string }
+export interface StepInput { key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }
 export interface StepIn {
   kind: StepKind; title?: string; description?: string; prompt?: string;
   locator?: string | { type: LocatorType; value: string };
@@ -94,6 +94,13 @@ export function cleanInputs(list: StepInput[] | undefined): StepInput[] | undefi
     seen.add(id);
     const one: StepInput = { key: id };
     if (label) one.label = label;
+    // Files as well as answers (owner, 2026-12-01): a file input is answered with an upload, and its bytes reach the
+    // workspace under the name the person uploaded it as.
+    if (raw.kind === "file") {
+      one.kind = "file";
+      const accept = (raw.accept || "").trim();
+      if (accept) one.accept = accept;
+    }
     if (raw.required === false) one.required = false;
     const help = (raw.help || "").trim();
     if (help) one.help = help;
