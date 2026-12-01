@@ -93,3 +93,38 @@ async def test_an_unapproved_way_still_refuses_before_anything_else(captured):
     with pytest.raises(api.runs.RunError, match="only an approved Way runs"):
         await api.start_run(pool, "u1", "sub-1", inputs={"2.topic": "x"})
     assert "got" not in captured
+
+
+class DeclaringPool:
+    """`set_step_inputs`'s two checks: the Way is the caller's, and the step exists."""
+
+    async def fetchval(self, sql, *args):
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_an_author_can_declare_a_step_s_inputs():
+    """`set_step_inputs` is the ONE writer of `goal_submission_steps.inputs`, and it raised NameError on every call --
+    `re` was never imported -- so no Way could declare an input at all, and the website's editor and `submit_goal`'s
+    `inputs` both failed. Pinned here so the editor and the run can rely on it."""
+    out = await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 2,
+                                    [{"key": "topic", "label": "Which talk?"}])
+    assert out == {"order": 2, "inputs": [{"key": "topic", "label": "Which talk?", "required": True, "help": ""}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [
+    [{"key": "has space", "label": "x"}],              # the key reaches a run's lookup: no spaces
+    [{"key": "", "label": "no key"}],                  # the client derives one; a bare empty key is refused
+    [{"key": "k" * 65, "label": "too long"}],
+])
+async def test_a_bad_input_key_is_refused_by_name(bad):
+    with pytest.raises(api.intake.SubmissionError, match="letters, digits"):
+        await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 2, bad)
+
+
+@pytest.mark.asyncio
+async def test_inputs_can_be_cleared():
+    """`null` means "this step asks for nothing", which is how an author removes a value they no longer want."""
+    out = await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 2, None)
+    assert out == {"order": 2, "inputs": []}
