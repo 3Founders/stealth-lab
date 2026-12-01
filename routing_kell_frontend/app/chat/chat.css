@@ -146,14 +146,39 @@
 .dg-way-tab-n { flex: none; width: 18px; height: 18px; display: inline-grid; place-items: center;
   font-size: 10.5px; line-height: 1; border: 1px solid var(--rule-strong); border-radius: 999px; }
 .dg-way-tab-t { overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
-.dg-way-arrow { font: inherit; font-size: 16px; line-height: 1; width: 34px; height: 34px; display: inline-grid;
-  place-items: center; padding: 0; border: 1px solid var(--rule-strong); border-radius: 999px; background: none;
-  color: var(--ink); cursor: pointer; flex: none; }
-.dg-way-arrow:hover:not(:disabled) { background: var(--yellow); border-color: var(--yellow); color: #171717; }
-.dg-way-arrow:disabled { color: var(--rule-strong); cursor: default; }
+/* The step arrows, at either end of the strip. They are the one control in the deck that is a surface rather than a
+   label, so they are the only thing here lifted off the paper: a low shadow underneath (a contact shadow tight and
+   crisp, and a wide one that carries the lift) so they read as buttons you press, not circles drawn on the page. It
+   sits on the paper tone at low alpha -- a neutral grey shadow over warm paper rings slightly blue, and a black one on
+   the dark theme is invisible. On hover they go yellow and the lift doubles; pressed, they drop back onto the page.
+   `color: var(--ink)` is what the chevron inherits, so a disabled arrow greys by colour alone. */
+.dg-way-arrow { font: inherit; font-size: 16px; line-height: 1; width: 36px; height: 36px; display: inline-grid;
+  place-items: center; padding: 0; border: 1px solid var(--rule-strong); border-radius: 999px;
+  background: var(--surface); color: var(--ink); cursor: pointer; flex: none;
+  box-shadow: 0 1px 2px rgba(23, 23, 23, .08), 0 3px 10px -2px rgba(23, 23, 23, .14);
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    border-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    box-shadow var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dg-way-arrow:hover:not(:disabled) { background: var(--yellow); border-color: var(--yellow); color: #171717;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(23, 23, 23, .10), 0 8px 18px -4px rgba(23, 23, 23, .22); }
+.dg-way-arrow:active:not(:disabled) { transform: scale(.96);
+  box-shadow: 0 1px 2px rgba(23, 23, 23, .10); }
+/* Disabled keeps the shadow's edge but not its lift: an arrow at the end of the run looks set into the strip. */
+.dg-way-arrow:disabled { color: var(--rule-strong); background: var(--paper); cursor: default;
+  box-shadow: inset 0 1px 2px rgba(23, 23, 23, .06); }
+/* Dark: paper shadows vanish on a near-black page, so the lift is a black shadow twice as strong plus a 1px lighter
+   top edge, which is what reads as depth on a dark surface. Disabled drops both. */
+:root[data-theme="dark"] .dg-way-arrow { box-shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 4px 14px -2px rgba(0, 0, 0, .55),
+  inset 0 1px 0 rgba(255, 255, 255, .07); }
+:root[data-theme="dark"] .dg-way-arrow:hover:not(:disabled) { box-shadow: 0 2px 5px rgba(0, 0, 0, .45),
+  0 10px 22px -4px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .12); }
+:root[data-theme="dark"] .dg-way-arrow:disabled { box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5); background: var(--surface); }
 @media (prefers-reduced-motion: reduce) {
-  .dg-way-track, .dg-way-tab, .dg-way-xtab, .dg-way-strip-list, .dg-way-used { transition: none; animation: none; }
-  .dg-way-tab:hover, .dg-way-xtab:hover { transform: none; }
+  .dg-way-track, .dg-way-tab, .dg-way-xtab, .dg-way-strip-list, .dg-way-used, .dg-way-arrow { transition: none; animation: none; }
+  .dg-way-tab:hover, .dg-way-xtab:hover, .dg-way-arrow:hover:not(:disabled) { transform: none; }
 }
 @media (max-width: 760px) {
   .dg-way-track { max-height: none; }
@@ -219,6 +244,14 @@
 .dg-way-stepof { font-size: 12px; font-weight: 400; color: var(--grey); }
 .dg-way-inputs input { width: 100%; margin-top: 6px; font: inherit; font-size: 15px; padding: 10px 12px;
   border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
+/* A file input: the browser's own picker, given the same frame as a text box so the two read as one form rather than
+   a form with a stray button in it. The chosen name sits under it, because a picker shows the name only until it loses
+   focus, and a person about to spend an output should be able to see which file they attached. */
+.dg-way-file { display: grid; gap: 4px; margin-top: 6px; }
+.dg-way-inputs .dg-way-file input { width: 100%; margin-top: 0; font-size: 13.5px; padding: 8px 10px; cursor: pointer;
+  border-style: dashed; }
+.dg-way-inputs .dg-way-file input:hover { border-color: var(--ink); }
+.dg-way-file .dg-way-note { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Files: the same row shape as the Way page's lists. Each has View (read it here) and Download (take it). */
 .dg-way-files, .dg-way-refused { list-style: none; margin: 0; padding: 0; display: grid; }

@@ -147,3 +147,39 @@ async def test_inputs_can_be_cleared():
     """`null` means "this step asks for nothing", which is how an author removes a value they no longer want."""
     out = await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 2, None)
     assert out == {"order": 2, "inputs": []}
+
+
+@pytest.mark.asyncio
+async def test_a_file_input_can_come_inline_outside_a_room(captured):
+    """A file input has no room to read from when a run is started from `run_way` or the API, so the caller sends the
+    bytes as {name, b64}. They are normalised into the same {name, b64, sha256, size} shape a room upload produces, so
+    the executor has one thing to handle either way."""
+    import base64
+    import hashlib
+
+    pool = FakePool(declared=[(1, [{"key": "brief", "label": "Your source document", "kind": "file"}])])
+    raw = b"%PDF real bytes"
+    await api.start_run(pool, "u1", "sub-1", inputs={"1.brief": {"name": "brief.pdf",
+                                                                  "b64": base64.b64encode(raw).decode()}})
+    got = captured["got"]["step_inputs"]["1.brief"]
+    assert got["name"] == "brief.pdf"
+    assert got["size"] == len(raw)
+    assert got["sha256"] == hashlib.sha256(raw).hexdigest()          # the digest of the BYTES, computed server-side
+    assert base64.b64decode(got["b64"]) == raw
+
+
+@pytest.mark.asyncio
+async def test_a_room_file_id_outside_a_room_is_refused_by_name(captured):
+    """Guessing at a room file from outside the room would write the wrong file. Say so instead."""
+    pool = FakePool(declared=[(1, [{"key": "brief", "label": "x", "kind": "file"}])])
+    with pytest.raises(api.runs.RunError, match="room upload"):
+        await api.start_run(pool, "u1", "sub-1", inputs={"1.brief": {"file_id": "f1"}})
+    assert "got" not in captured
+
+
+@pytest.mark.asyncio
+async def test_bad_base64_is_refused_rather_than_stored(captured):
+    pool = FakePool(declared=[(1, [{"key": "brief", "label": "x", "kind": "file"}])])
+    with pytest.raises(api.runs.RunError, match="not valid base64"):
+        await api.start_run(pool, "u1", "sub-1", inputs={"1.brief": {"name": "b.pdf", "b64": "!!!not base64!!!"}})
+    assert "got" not in captured

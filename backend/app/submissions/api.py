@@ -311,6 +311,27 @@ async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "
         raise runs.RunError(f"this Way is {row['status'].replace('_', ' ')}; only an approved Way runs")
     supplied = dict(inputs or {}) if isinstance(inputs, Mapping) else {}
     needed = await room_runs.inputs_needed(pool, submission_id=str(submission_id))
+    # A file input outside a room. There is no room to read an upload from, so the caller supplies the bytes inline as
+    # {name, b64} (the `run_way` tool documents this). It is normalised into the same {name, b64, sha256, size} shape
+    # `resolve_supplied` produces for a room, so the executor has one thing to handle either way. A `{file_id}` is
+    # refused by name: it belongs to a room, and guessing at one would write the wrong file.
+    for ref, value in list(supplied.items()):
+        if not isinstance(value, Mapping):
+            continue
+        if value.get("file_id") and not value.get("b64"):
+            raise runs.RunError(f"{ref} is a room upload; outside a room, send its bytes as {{name, b64}}")
+        if value.get("b64") and value.get("name"):
+            import base64
+            import hashlib
+
+            from app.submissions import artifacts as art
+
+            try:
+                raw = base64.b64decode(str(value["b64"]), validate=True)
+            except Exception as exc:  # noqa: BLE001 -- a bad payload is the caller's error, said plainly
+                raise runs.RunError(f"{ref}: that is not valid base64") from exc
+            supplied[ref] = {"name": art.safe_name(str(value["name"])), "b64": str(value["b64"]),
+                             "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
     missing = room_runs.missing_required(needed, supplied)
     if missing:
         # Named as the person sees them, not as `2.topic`: the label is what the form showed them.

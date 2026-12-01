@@ -578,3 +578,22 @@ async def test_a_file_input_outside_a_room_says_so_plainly():
     with pytest.raises(rr.RoomRunError, match="only be supplied in a room"):
         await rr.resolve_supplied(UploadPool(b"x"), room_id=None, owner_id="u1",
                                   supplied={"1.brief": {"file_id": "f1"}})
+
+
+def test_inputs_needed_carries_the_kind_so_the_pane_can_draw_the_right_control():
+    """The pane cannot guess: a file input needs a picker and an upload, a text one a box. `inputs_needed` used to drop
+    `kind`, so every declared input arrived as a text box -- a file input would have asked the person to TYPE a PDF."""
+    class Pool:
+        async def fetch(self, sql, *args):
+            return [{"step_order": 1, "title": "Pick the talk", "inputs": [
+                {"key": "topic", "label": "Which talk?", "kind": "text"},
+                {"key": "brief", "label": "Your source document", "kind": "file", "accept": ".pdf"},
+                {"key": "old", "label": "Declared before kinds existed"},          # no kind: text, not a crash
+            ]}]
+
+    out = asyncio.run(rr.inputs_needed(Pool(), submission_id="sub-1"))
+    by_key = {i["key"]: i for i in out}
+    assert by_key["topic"]["kind"] == "text"
+    assert by_key["brief"]["kind"] == "file"
+    assert by_key["brief"]["accept"] == ".pdf"
+    assert by_key["old"]["kind"] == "text"

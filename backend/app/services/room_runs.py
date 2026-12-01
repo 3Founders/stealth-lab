@@ -138,6 +138,10 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
                 "step_title": r["title"],
                 "key": str(item["key"]),
                 "label": str(item.get("label") or item["key"]),
+                # What the person gives: an answer they type, or a file they upload (owner, 2026-12-01). The pane draws
+                # a text box or a drop zone from this, and `resolve_supplied` reads the upload instead of the text.
+                "kind": "file" if str(item.get("kind") or "text") == "file" else "text",
+                "accept": str(item.get("accept") or ""),
                 "required": bool(item.get("required", True)),
                 "help": str(item.get("help") or ""),
             })

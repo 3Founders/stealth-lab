@@ -17,8 +17,14 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import { ChevronIcon } from "@/components/chat/icons"
 
-type InputDef = { step: number; step_title: string; key: string; label: string; required: boolean; help: string }
+type InputDef = {
+  step: number; step_title: string; key: string; label: string; required: boolean; help: string
+  /** What the person gives: an answer they type, or a file they upload (owner, 2026-12-01). A file's bytes go into the
+   *  step's workspace under the name they uploaded it as. */
+  kind?: "text" | "file"; accept?: string
+}
 type StepDef = { order: number; title: string; price_low_paise: number; price_high_paise: number; is_human?: boolean }
 type RunState = {
   state:
@@ -224,6 +230,10 @@ export default function WayRunPanel({
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
+  /** The file chosen for each file input, by `"{step}.{key}"`. Held as the File itself until Start, so the bytes are
+   *  uploaded once, at the moment the run is asked for -- not on every pick. (Named `pickedFiles`: `files` is already
+   *  the run's OUTPUT files in this component.) */
+  const [pickedFiles, setPickedFiles] = useState<Record<string, { file: File; name: string }>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState("")
@@ -304,13 +314,41 @@ export default function WayRunPanel({
   /** Whether a Start would be accepted. Defaults to true so an older server, or a free Way, keeps working. */
   const canRun = view?.can_run !== false
 
+  /**
+   * Upload one file input to the room, returning the `{file_id, name}` the run is started with.
+   *
+   * The server takes the raw bytes as the request body with `?name=`, and sniffs the type from the bytes rather than
+   * trusting a header (app/mcp_server/room_file_routes.py) -- so this is a plain fetch, not `call`, which JSON-encodes.
+   * The room's own size cap applies and its refusal is surfaced as-is.
+   */
+  async function uploadInput(id: string, chosen: { file: File; name: string }): Promise<{ file_id: string; name: string }> {
+    const token = await getAccessToken()
+    const headers: Record<string, string> = { Accept: "application/json" }
+    if (token) headers.Authorization = `Bearer ${token}`
+    const res = await fetch(`${MCP_ORIGIN}/v1/rooms/${encodeURIComponent(id)}/files?name=${encodeURIComponent(chosen.name)}`, {
+      method: "POST", headers, body: chosen.file,
+      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    })
+    const json = (await res.json().catch(() => null)) as { file_id?: string; id?: string; name?: string; error?: string } | null
+    if (!res.ok || !json) throw new Error(json?.error || `The upload was refused (${res.status}).`)
+    const fileId = json.file_id || json.id
+    if (!fileId) throw new Error("The upload was stored but no file id came back.")
+    return { file_id: fileId, name: json.name || chosen.name }
+  }
+
   async function start() {
     if (!roomId) return
     if (!wayForRun) { setError("this room does not name the Way it should run — open it from the Way's page"); return }
     setBusy(true); setError(null)
     try {
+      // File inputs go up first, each to the room, and the run is started with their ids. Uploading before starting
+      // means a refused file refuses the START rather than failing a run that has already spent the person's output.
+      const withFiles: Record<string, unknown> = { ...values }
+      for (const [ref, chosen] of Object.entries(pickedFiles)) {
+        withFiles[ref] = await uploadInput(roomId, chosen)
+      }
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/start`, {
-        method: "POST", body: { submission_id: wayForRun, values },
+        method: "POST", body: { submission_id: wayForRun, values: withFiles },
       })
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
@@ -473,12 +511,37 @@ export default function WayRunPanel({
                 <label htmlFor={`wi-${i.step}-${i.key}`}>
                   {i.label}<span className="dg-way-stepof">step {i.step}</span>
                 </label>
-                <input
-                  id={`wi-${i.step}-${i.key}`}
-                  value={values[`${i.step}.${i.key}`] || ""}
-                  onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
-                  required={i.required}
-                />
+                {i.kind === "file" ? (
+                  // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
+                  // label as a text one so a Way reads the same either way; only the control differs.
+                  <div className="dg-way-file">
+                    <input
+                      id={`wi-${i.step}-${i.key}`}
+                      type="file"
+                      accept={i.accept || undefined}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        const ref = `${i.step}.${i.key}`
+                        setPickedFiles((all) => {
+                          const next = { ...all }
+                          if (f) next[ref] = { file: f, name: f.name }
+                          else delete next[ref]
+                          return next
+                        })
+                      }}
+                    />
+                    <span className="dg-way-note">
+                      {pickedFiles[`${i.step}.${i.key}`]?.name || (i.accept ? `Choose a file: ${i.accept}` : "Choose a file")}
+                    </span>
+                  </div>
+                ) : (
+                  <input
+                    id={`wi-${i.step}-${i.key}`}
+                    value={values[`${i.step}.${i.key}`] || ""}
+                    onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
+                    required={i.required}
+                  />
+                )}
                 {i.help && <span className="dg-way-note">{i.help}</span>}
               </li>
             ))}
@@ -669,7 +732,7 @@ export default function WayRunPanel({
           {/* The steps, along the bottom: numbered, named, and one click from any step. This is where the Way's shape
               lives -- the slide is always one step, so the strip is what tells you how far through you are. */}
           <nav className="dg-way-strip" aria-label="Steps">
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step">←</button>
+            <button type="button" className="dg-way-arrow" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step"><ChevronIcon dir="left" /></button>
             <ol className="dg-way-strip-list" ref={stripRef}>
               {hasInputs && (
                 <li key="inputs">
@@ -703,7 +766,7 @@ export default function WayRunPanel({
                 </li>
               )}
             </ol>
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step">→</button>
+            <button type="button" className="dg-way-arrow" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step"><ChevronIcon dir="right" /></button>
           </nav>
         </section>
       )}
