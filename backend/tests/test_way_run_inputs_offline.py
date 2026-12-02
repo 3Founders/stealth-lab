@@ -183,3 +183,50 @@ async def test_bad_base64_is_refused_rather_than_stored(captured):
     with pytest.raises(api.runs.RunError, match="not valid base64"):
         await api.start_run(pool, "u1", "sub-1", inputs={"1.brief": {"name": "b.pdf", "b64": "!!!not base64!!!"}})
     assert "got" not in captured
+
+
+@pytest.mark.asyncio
+async def test_editing_a_step_s_inputs_is_not_silently_dropped(monkeypatch):
+    """`fix_steps` used to parse each step through `intake.parse`, which has no `inputs` field: an author sending inputs
+    with a fix was told it saved while the step kept its OLD inputs. They are now taken out before parsing and written
+    through the one writer, after the step is replaced."""
+    calls: list[tuple[str, object]] = []
+
+    async def fake_get(pool, sid, owner_id=None):
+        return {"id": sid}
+
+    async def fake_replace(pool, sid, owner_id, order, step):
+        calls.append(("replace", order))
+
+    async def fake_inputs(pool, owner_id, sid, order, inputs):
+        calls.append(("inputs", (order, inputs)))
+        return {"order": order, "inputs": inputs}
+
+    async def fake_limit(pool, owner_id):
+        return None
+
+    async def fake_reviewed(pool, sid, owner_id, wait):
+        return {"id": sid}
+
+    monkeypatch.setattr(api.store, "get", fake_get)
+    monkeypatch.setattr(api.store, "replace_step", fake_replace)
+    monkeypatch.setattr(api, "set_step_inputs", fake_inputs)
+    monkeypatch.setattr(api, "_limit", fake_limit)
+    monkeypatch.setattr(api, "_reviewed", fake_reviewed)
+
+    await api.fix_steps(None, "u1", "sub-1", [
+        {"order": 1, "kind": "human", "description": "Pick", "inputs": [{"key": "topic", "label": "Which talk?"}]},
+        {"order": 2, "kind": "automated", "prompt": "Write"},                    # no inputs: nothing to write
+    ])
+    assert calls == [("replace", 1), ("replace", 2), ("inputs", (1, [{"key": "topic", "label": "Which talk?"}]))]
+
+
+def test_an_author_can_read_back_the_inputs_they_declared():
+    """`store.get` never selected `inputs`, so GET /v1/goals/submissions/{id} showed none and there was no way to check
+    a save landed."""
+    import inspect
+
+    from app.submissions import store
+
+    src = inspect.getsource(store.get)
+    assert "inputs" in src.split("FROM goal_submission_steps")[0], "the SELECT must include inputs"

@@ -160,16 +160,28 @@ def missing_required(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) 
     return out
 
 
-def inputs_for_step(supplied: Mapping[str, Any], step: int) -> dict[str, str]:
+def inputs_for_step(supplied: Mapping[str, Any], step: int) -> dict[str, Any]:
     """This step's own answers, without the `"{step}."` prefix, so a step sees `topic`, not `2.topic`.
 
     A blank or whitespace-only answer is dropped: it is not an answer, and passing it on would tell a step that the
     person supplied something they left empty.
+
+    A FILE answer stays a mapping (`{name, b64, sha256, size}`, what `resolve_supplied` froze at start). It used to be
+    run through `str()` like everything else, which turned it into a Python repr string -- and every consumer below
+    checks `isinstance(v, Mapping)` to decide "this is a file". So a file input pasted its own base64 into the prompt
+    and wrote nothing to the workspace, while each unit test, handed a dict directly, stayed green. Only text is
+    stringified now (owner, 2026-12-02).
     """
     prefix = f"{int(step)}."
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     for k, v in (supplied or {}).items():
-        if not isinstance(k, str) or not k.startswith(prefix) or v in (None, ""):
+        if not isinstance(k, str) or not k.startswith(prefix) or v is None or v == "":
+            continue
+        if isinstance(v, Mapping):
+            # A resolved upload. Kept whole: its bytes are what reach the workspace, and its name is what the prompt
+            # points at instead of the bytes themselves.
+            if v.get("b64") or v.get("file_id"):
+                out[k[len(prefix):]] = dict(v)
             continue
         text = str(v)
         if not text.strip():
@@ -195,9 +207,21 @@ def with_inputs(step: Mapping[str, Any], answers: Mapping[str, str]) -> dict[str
     # prompt: dumping base64 at a model burns the context for nothing it can read. The person is told the file is there,
     # by name, which is what a step that opens it needs to know.
     lines = []
+    # Whether this step can actually OPEN a file. A script or a prompt step runs in the sandbox with a working
+    # directory, so a file input is written there and pointed at. A TOOL step runs through the MCP gateway on kell's
+    # server, which never sees that directory -- telling it "the file is in the working directory" made a tool read a
+    # file that was not there, so it is told what the person supplied instead of where to find it.
+    can_open_files = not (isinstance(step.get("kind"), str) and step["kind"] == "tool")
     for k, v in answers.items():
-        if isinstance(v, Mapping) and v.get("b64"):
-            lines.append(f"- {k}: the file {v.get('name')} ({v.get('size', 0)} bytes), in the working directory")
+        if isinstance(v, Mapping):
+            # A resolved upload ({name, b64, size}). Its BYTES are written into the working directory; the prompt gets a
+            # pointer, because base64 is unreadable to a model and would spend its whole context. A mapping that is not
+            # an upload has no bytes to point at, so it is described by its own name rather than dumped.
+            name = v.get("name") or k
+            if v.get("b64") and can_open_files:
+                lines.append(f"- {k}: the file {name} ({v.get('size', 0)} bytes), in the working directory")
+            else:
+                lines.append(f"- {k}: {name}")
         else:
             lines.append(f"- {k}: {v}")
     given = "\n".join(lines)

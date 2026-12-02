@@ -783,6 +783,11 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             run["status"] = "waiting_human"
             run["waiting"] = {"kind": "step", "order": step["order"], "title": step["title"],
                               "description": step["description"],
+                              # What they were asked for, so a person doing a manual step sees the answers and files the
+                              # run was started with -- before this the person was told about the step but not about the
+                              # values it depends on, so a Way that asks "which talk?" never showed the answer back.
+                              **({"given": {k: (v.get("name") if isinstance(v, dict) else v)
+                                            for k, v in answers.items()}} if answers else {}),
                               "then": f"run_way(run_id=\"{run['id']}\", done=true, note=<what they did or found>)"}
             await _emit(on_progress, {"event": "step", "status": "waiting_human", "order": step["order"], "of": len(plan),
                                       "title": step["title"], "kind": step["kind"]})

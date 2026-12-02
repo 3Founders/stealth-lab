@@ -97,9 +97,15 @@ async def submit(pool: Any, owner_id: str, payload: Any, *, wait: float = REVIEW
 
 async def fix_step(pool: Any, owner_id: str, submission_id: str, order: int, step: Any, *,
                    wait: float = REVIEW_WAIT) -> dict:
-    parsed = intake.parse({"goal": "-", "steps": [step]}).steps[0]
+    # `inputs` is not part of the reviewed step (see fix_steps): take it out before parsing and write it afterwards, so
+    # editing a step's inputs is not silently discarded.
+    raw = dict(step) if isinstance(step, dict) else {}
+    declared = raw.pop("inputs", None) if "inputs" in raw else None
+    parsed = intake.parse({"goal": "-", "steps": [raw]}).steps[0]
     await _limit(pool, owner_id)
     await store.replace_step(pool, submission_id, owner_id, int(order), parsed)
+    if declared is not None:
+        await set_step_inputs(pool, owner_id, submission_id, int(order), declared)
     return await _reviewed(pool, submission_id, owner_id, wait)
 
 
@@ -109,6 +115,7 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
     if not isinstance(steps, list) or not steps:
         raise intake.SubmissionError("send the steps to change: [{order, kind, title, description | prompt, locator}]")
     parsed = []
+    declared: dict[int, Any] = {}
     # Every step sent, not a prefix: `MAX_STEPS` is None now (intake.py), so slicing on it would either fail or, when it
     # was a number, drop fixes silently -- a person editing a long Way would see some steps unchanged with no reason.
     for raw in steps:
@@ -119,6 +126,11 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
         except (TypeError, ValueError) as exc:
             raise intake.SubmissionError("each step needs its order (1, 2, ...)") from exc
         step = {k: v for k, v in raw.items() if k != "order"}
+        # `inputs` is not part of the reviewed step, so `intake.parse` has nowhere to put it and used to drop it. Take it
+        # out here and write it through the one writer below, or an author editing a step's inputs would be told it saved
+        # and leave the OLD inputs in place (owner, 2026-12-02).
+        if "inputs" in step:
+            declared[order] = step.pop("inputs")
         try:
             parsed.append((order, intake.parse({"goal": "-", "steps": [step]}).steps[0]))
         except intake.SubmissionError as exc:
@@ -128,6 +140,9 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
     await _limit(pool, owner_id)
     for order, step in parsed:
         await store.replace_step(pool, submission_id, owner_id, order, step)
+    # After the replace, so a refused fix never leaves inputs edited for a step that was not changed.
+    for order, inputs in declared.items():
+        await set_step_inputs(pool, owner_id, submission_id, order, inputs)
     return await _reviewed(pool, submission_id, owner_id, wait)
 
 
