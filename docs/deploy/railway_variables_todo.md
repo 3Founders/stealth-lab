@@ -22,6 +22,7 @@ Railway -> project -> service **kell-mcp** -> Variables. A change redeploys the 
 | --- | --- | --- |
 | `RUN_JUDGE` | `enforce` | Once real runs show the judge rarely fails good work. Unset means `revise`: a failed step reruns once with the reasons and the run never fails on the verdict. `shadow` only records; `off` disables. |
 | `STEP_CHECKS` | leave unset (`on`) | Set `off` only to disable the per-step checks in an emergency. |
+| `KELL_INR_PER_USD` | today's rate, e.g. `85` | Optional; default 90. Converts model spend (dollars) to rupees for wallet top-ups and, from cc9230b5, for Way prices and per-run caps. Set it only if the default drifts far from the real rate. |
 | `DESIGN_CHECK_CHROMIUM` | path to a Chromium binary | Only if Chromium is added to the image at a non-standard path. Without a browser the design review is skipped and never fails a run. |
 
 ## Done
