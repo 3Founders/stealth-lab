@@ -44,6 +44,12 @@ Do not fail it for style, brevity the person asked for, or honestly stated uncer
 Answer with JSON only: {"verdict": "pass" | "fail", "problems": ["<short reason>", ...]}"""
 
 
+if "--production-prompt" in sys.argv:          # score the prompt runs actually use (app/execution/run_judge.py)
+    sys.argv.remove("--production-prompt")
+    from app.execution.run_judge import prompt as _production_prompt  # noqa: E402
+    JUDGE_PROMPT = _production_prompt()
+
+
 def load(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 

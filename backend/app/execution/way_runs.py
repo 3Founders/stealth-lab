@@ -896,15 +896,19 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                 _ask_or_fail(run, step, question)
             # The step's "done when" checks (app/execution/step_checks.py): one retry told what failed, then the step
             # fails. The person never sees a failed check unless the retry fails too.
-            verdict = step_checks.evaluate(step, output)
-            if not verdict["passed"]:
+            # Then the judge (app/execution/run_judge.py), whose reasons join the same single retry.
+            verdict = await _quality(step, output, run)
+            if _fix_reasons(verdict):
                 await _emit(on_progress, {"event": "step", "status": "retrying", "order": step["order"], "of": len(plan),
-                                          "title": step["title"], "kind": step["kind"], "why": verdict["failed"]})
-                step = step_checks.retry_prompt(step, verdict["failed"])
+                                          "title": step["title"], "kind": step["kind"], "why": _fix_reasons(verdict)})
+                step = step_checks.retry_prompt(step, _fix_reasons(verdict))
                 output = await _run_by_kell(step, run, pool)
-                verdict = {**step_checks.evaluate(step, output), "retried": True}
+                verdict = {**await _quality(step, output, run), "retried": True}
                 if not verdict["passed"]:
                     raise RunError("did not pass its checks after a retry: " + "; ".join(verdict["failed"])[:400])
+                if _judge_blocks(verdict):
+                    raise RunError("the quality judge failed it after a retry: "
+                                   + "; ".join(verdict["judge"]["problems"])[:400])
         except _AskPerson as ask:
             run["status"] = "waiting_human"
             run["waiting"] = {"kind": "question", "order": step["order"], "title": step["title"],
@@ -1050,11 +1054,43 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     return result
 
 
+async def _quality(step: dict, output: str, run: dict, files: Optional[list] = None) -> dict:
+    """The step's checks, then (only if they pass, and only for a model-written step) the judge. -> the checks'
+    verdict, with "judge" added when the judge ran."""
+    from app.execution import run_judge
+
+    verdict = step_checks.evaluate(step, output, files)
+    if verdict["passed"] and run_judge.mode() != "off" and run_judge.judged(step):
+        try:
+            verdict["judge"] = await run_judge.judge(step, output, run)
+        except Exception:  # noqa: BLE001 -- a judge that breaks never fails a step
+            log.warning("run %s step %s: the judge failed to run", run.get("id"), step.get("order"), exc_info=True)
+            verdict["judge"] = {"verdict": "unjudged", "problems": [], "by": {}}
+    return verdict
+
+
+def _fix_reasons(verdict: dict) -> list[str]:
+    """What a retry is told: failed checks, and the judge's problems when the judge mode acts on them."""
+    from app.execution import run_judge
+
+    reasons = list(verdict.get("failed") or [])
+    j = verdict.get("judge") or {}
+    if j.get("verdict") == "fail" and run_judge.mode() in ("revise", "enforce"):
+        reasons += [f"a reviewer found: {p}" for p in j.get("problems") or ["the output is not acceptable"]]
+    return reasons
+
+
+def _judge_blocks(verdict: dict) -> bool:
+    from app.execution import run_judge
+
+    return (verdict.get("judge") or {}).get("verdict") == "fail" and run_judge.mode() == "enforce"
+
+
 def _check_record(step: dict, verdict: Optional[dict]) -> dict:
     """What a step's entry keeps of its checks: enough for the page and for step_checks.record to learn from."""
     if not verdict:
         return {}
-    keep = {k: verdict[k] for k in ("passed", "failed", "shadow", "held", "retried") if verdict.get(k)}
+    keep = {k: verdict[k] for k in ("passed", "failed", "shadow", "held", "retried", "judge") if verdict.get(k)}
     return {"checks": {"passed": bool(verdict.get("passed")), **keep}, **({"way": step["way"]} if step.get("way") else {})}
 
 
@@ -1182,19 +1218,23 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
                 run["waiting"] = {"kind": "question", "order": step["order"], "title": step["title"],
                                   "description": q, "question_text": q,
                                   "then": f"run_way(run_id=\"{run['id']}\", done=true, note=<their answer>)"}
-        elif not (verdict := step_checks.evaluate(
-                step, str(output), [{"name": str(f[0] if isinstance(f, (tuple, list)) else
-                                                 (f.get("name") or f.get("path") or ""))} for f in files
-                                    if isinstance(f, (tuple, list, dict))] if files else None)
-                  )["passed"] and not (run.get("waiting") or {}).get("check_retry"):
-            # The session's answer failed the step's checks: give the step back once, told what failed.
+        elif _fix_reasons(verdict := await _quality(
+                step, str(output), run, [{"name": str(f[0] if isinstance(f, (tuple, list)) else
+                                                       (f.get("name") or f.get("path") or ""))} for f in files
+                                          if isinstance(f, (tuple, list, dict))] if files else None)
+                ) and not (run.get("waiting") or {}).get("check_retry"):
+            # The session's answer failed the step's checks or the judge: give the step back once, told what failed.
             run["status"] = "waiting_session"
-            run["waiting"] = {**await your_turn(step_checks.retry_prompt(step, verdict["failed"]), run),
-                              "check_retry": True, "why": verdict["failed"]}
+            run["waiting"] = {**await your_turn(step_checks.retry_prompt(step, _fix_reasons(verdict)), run),
+                              "check_retry": True, "why": _fix_reasons(verdict)}
         elif not verdict["passed"]:
             run["status"], run["waiting"] = "failed", None
             run["error"] = (f"step {step['order']}: did not pass its checks after a retry: "
                             + "; ".join(verdict["failed"]))[:600]
+        elif _judge_blocks(verdict):
+            run["status"], run["waiting"] = "failed", None
+            run["error"] = (f"step {step['order']}: the quality judge failed it after a retry: "
+                            + "; ".join(verdict["judge"]["problems"]))[:600]
         else:
             entry = {"order": step["order"], "title": step["title"], "actor": "session", "output": str(output),
                      **_check_record(step, {**verdict, **({"retried": True} if (run.get("waiting") or {}).get(

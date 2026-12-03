@@ -58,6 +58,7 @@ os.environ.setdefault("STEALTH_ROUTING_CATALOG", "off")
 # tests of app/services/way_thumbnails.py call generate() directly with a fake image function.
 os.environ.setdefault("WAY_THUMBNAILS", "off")
 os.environ.setdefault("STEP_CHECKS", "off")
+os.environ.setdefault("RUN_JUDGE", "off")
 
 if "DATABASE_URL" not in os.environ and os.environ.get("TEST_DATABASE_URL"):
     os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]

@@ -124,6 +124,33 @@ SOM and mentions top-down / bottom-up; a LaTeX paper → its five sections and �
 
 Not built yet: the creator editing their rules on the website, and checks that run code (a file compiles, tests pass).
 
+### 5.1a The correctness judge (text): built
+
+✅ `app/execution/run_judge.py`. **GLM-5.3-Flash + Gemini-3.1-flash-lite, the step fails if either fails**, chosen on the
+text bench (`docs/blinkit/judge_bench_text_v1.md`): 30 labelled step outputs, six cheap judges compared.
+
+| | correct | bad caught | good wrongly failed | cost / step |
+|---|---|---|---|---|
+| the pair, bench prompt | 97% | 23/24 | 0/6 | ~$0.0007, ~2 s |
+| the pair, production prompt (with today's date) | 93% | 24/24 | 2/6 | same |
+| best single model (GLM-5.3-Flash) | 90–93% | 21–22/24 | 0–1/6 | ~$0.0003 |
+
+- Judges every model-written step after its "done when" checks pass; scripts and tools are not judged.
+- Sees the step's task, the person's input and everything they added (answers, notes, file names); the output is
+  wrapped as untrusted data. **Today's date is in the prompt**: without it Gemini called every 2025–26 report fabricated.
+- `RUN_JUDGE`: `off` · `shadow` (record only) · **`revise` (default)**: a failed step reruns once with the judge's
+  reasons, the run never fails on a verdict · `enforce`: a step that still fails fails the run (purchase not used up).
+  A judge that does not answer never fails a step ("unjudged").
+- Recommendation: stay on `revise` until real runs show the false-fail rate; `enforce` makes "used up only on pass"
+  (§1.1) real.
+
+**What the bench found in real runs:** four of the market-research Way's real outputs are wrong: two with 10x arithmetic
+errors in market sizing (checked by hand), one calling a Rs 2,000 budget "$2,000", and two whose research steps never
+ran (the search tool had no credit). The judge catches all of them.
+
+Weak spot: one quietly changed figure (the pair catches it, single judges mostly do not). A code check that recomputes
+stated arithmetic would be the robust fix.
+
 ### 5.2 The judge registry, by output kind
 
 Every kind has the same four parts: **render** what a person sees or hears → **code checks** (cheap, can fail a run) →
