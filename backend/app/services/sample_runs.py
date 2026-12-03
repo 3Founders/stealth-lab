@@ -303,7 +303,10 @@ def main() -> None:
     async def go() -> None:
         from app.db.session import create_pool       # the server's pool: JSON codec, pooler-safe statements
 
-        pool = await create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
+        # Run from a laptop, a pooled connection left idle through a long model call is dropped silently by the
+        # network, and the next query on it hangs for the 5-minute command timeout (2026-12-04). Close idle ones fast.
+        pool = await create_pool(os.environ["DATABASE_URL"], min_size=0, max_size=4,
+                                 max_inactive_connection_lifetime=20)
         try:
             out = await run(pool, args.way, per_size=args.per_size, budget_rupees=args.budget)
             print(json.dumps(out, indent=2, default=str), flush=True)
