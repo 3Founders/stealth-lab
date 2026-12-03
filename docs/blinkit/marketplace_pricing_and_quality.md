@@ -23,11 +23,13 @@ Razorpay's fee is about **2% + 18% GST on the fee ≈ 2.36%**, not the Stripe US
 
 ### 1.1 Gaps in the pay-per-run path as built
 
-| Gap | Today | Fix |
-|---|---|---|
-| Free retries never end | `release_run` frees the purchase on every failure, so a Way that keeps failing is retried forever at kell's cost | after 2 failed attempts: automatic refund, recorded against the Way |
-| Cancel after output | a person can run to near the end, take the files, cancel, and get the purchase back | a run cancelled after it has produced output counts as used (or its files are withheld) |
-| Used up before quality | `consume_run` fires when the run reaches `done` | used up only when the quality checks pass (§4 step 8) |
+| Gap | Was | Fix | Status |
+|---|---|---|---|
+| Free retries never end | `release_run` freed the purchase on every failure, so a Way that kept failing was retried forever at kell's cost | each failure is counted (`procedure_purchases.failed_attempts`); the 2nd stops retrying and the payment is owed back (`refund_state = 'due'`). With `WAY_AUTO_REFUND=on` kell asks Razorpay to refund it (one request, guarded); otherwise, or if Razorpay refuses, the team is emailed. The webhook still marks it `refunded`. The buyer sees "being refunded" and can buy again | ✅ `db/232`, `procedure_billing.fail_run` / `request_refund`, `way_runs._settle_purchase` |
+| Cancel after output | a person could run to near the end, take the files, cancel, and get the purchase back | a cancel after the run made any file or finished half its steps uses the purchase (`consumed_reason = 'cancelled_after_output'`); a cancel before that gives it back | ✅ `procedure_billing.cancel_run`, `way_runs.produced_output` |
+| Used up before quality | `consume_run` fires when the run reaches `done` | used up only when the quality checks pass (§4 step 8) | ❌ waits for the judge |
+
+Tests: `backend/tests/test_purchase_gaps_db.py` runs the real migrations on a scratch Postgres (`PURCHASE_GAPS_DSN`).
 
 ---
 

@@ -1033,6 +1033,16 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     return result
 
 
+def produced_output(run: dict) -> bool:
+    """Has this run handed the person something worth keeping? Any file it made, or at least half of its steps done.
+    A cancel after that spends the purchase; a cancel before it gives the purchase back."""
+    if _stored_artifacts(run.get("outputs")):
+        return True
+    plan = run.get("plan") or []
+    finished = sum(1 for o in (run.get("outputs") or []) if isinstance(o, dict) and not o.get("failed"))
+    return bool(plan) and finished * 2 >= len(plan)
+
+
 async def _settle_purchase(pool: Any, run: dict) -> None:
     """A produced output spends the purchase; a failed/cancelled run gives it back."""
     from app.services import procedure_billing
@@ -1041,8 +1051,18 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
         # A successful run is the measurement (docs/blinkit/measurement.md). A failed one still cost money, but it
         # must not set the price of a Way that has never *succeeded* — one flaky run would otherwise price it.
         await measure_run(pool, run)
-    elif run.get("status") in ("failed", "cancelled"):
-        await procedure_billing.release_run(pool, run["id"])
+    elif run.get("status") == "failed":
+        # Each failure is counted on the purchase; the second stops retrying and the payment is owed back
+        # (db/232, docs/blinkit/marketplace_pricing_and_quality.md §1.1).
+        counted = await procedure_billing.fail_run(pool, run["id"], reason=run.get("error") or "")
+        if counted and counted["refund"]:
+            state = await procedure_billing.request_refund(pool, counted["purchase_id"])
+            note = (f"This Way failed {counted['attempts']} times on your purchase, so your payment is being refunded"
+                    + (" automatically." if state == "requested" else "; the kell team has been told and will refund it."))
+            run["error"] = f"{run.get('error') or 'the run failed'}. {note}"
+            await _save(pool, run)
+    elif run.get("status") == "cancelled":
+        await procedure_billing.cancel_run(pool, run["id"], produced_output=produced_output(run))
 
 
 async def measure_run(pool: Any, run: dict) -> Optional[dict]:

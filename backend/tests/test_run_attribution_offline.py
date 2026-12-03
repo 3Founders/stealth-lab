@@ -143,18 +143,19 @@ def test_a_failed_run_does_not_price_a_way():
     from app.services import procedure_billing
     released: list[str] = []
 
-    async def fake_release(pool_, run_id):
+    async def fake_release(pool_, run_id, *, reason=""):     # a failure is counted on the purchase (db/232)
         released.append(run_id)
+        return {"purchase_id": "p", "attempts": 1, "refund": False}
 
     async def fake_consume(pool_, run_id):
         raise AssertionError("a failed run must not consume the purchase")
 
-    saved = (procedure_billing.release_run, procedure_billing.consume_run)
-    procedure_billing.release_run, procedure_billing.consume_run = fake_release, fake_consume
+    saved = (procedure_billing.fail_run, procedure_billing.consume_run)
+    procedure_billing.fail_run, procedure_billing.consume_run = fake_release, fake_consume
     try:
         asyncio.run(way_runs._settle_purchase(pool, run))
     finally:
-        procedure_billing.release_run, procedure_billing.consume_run = saved
+        procedure_billing.fail_run, procedure_billing.consume_run = saved
         Recording.fetch = original_fetch
     assert released == ["run-2"]
     assert pool.updates == [], "a failed run writes no measured cost"

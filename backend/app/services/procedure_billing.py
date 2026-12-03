@@ -139,7 +139,7 @@ async def procedure_row(pool: Any, ref: str) -> Optional[dict[str, Any]]:
 
 
 async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str]) -> str:
-    """'none' | 'paid' | 'used' | 'refunded' for this buyer and this exact version.
+    """'none' | 'paid' | 'used' | 'refund_pending' | 'refunded' for this buyer and this exact version.
 
     'paid' means at least one output is bought and not yet produced. 'used' means every paid
     output was already produced; producing another one needs another purchase. A buyer may hold
@@ -151,15 +151,18 @@ async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Op
     if buyer is None or row_id is None:
         return "none"
     rows = await pool.fetch(
-        "SELECT status, consumed_at, expires_at FROM procedure_purchases "
+        "SELECT status, consumed_at, expires_at, refund_state FROM procedure_purchases "
         "WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid ORDER BY created_at DESC",
         row_id, buyer)
     now = datetime.now(timezone.utc)
     paid_unconsumed = False
     paid_consumed = False
     refunded = False
+    refund_pending = False
     for r in rows:
-        if r["status"] == "paid":
+        if r["status"] == "paid" and r.get("refund_state") is not None:
+            refund_pending = True               # failed twice (db/232): owed back, can never run again
+        elif r["status"] == "paid":
             if r["consumed_at"] is not None:
                 paid_consumed = True
             elif r["expires_at"] is None or r["expires_at"] > now:
@@ -170,6 +173,8 @@ async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Op
         return "paid"
     if paid_consumed:
         return "used"
+    if refund_pending:
+        return "refund_pending"
     if refunded:
         return "refunded"
     return "none"
@@ -208,7 +213,7 @@ async def check_entitlement(pool: Any, *, procedure_row_id: Any,
     purchase = await pool.fetchrow(
         "SELECT id::text AS id, status, consumed_at, used_by_run_id FROM procedure_purchases "
         "WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid AND status = 'paid' "
-        "AND consumed_at IS NULL AND (expires_at IS NULL OR expires_at > now()) "
+        "AND consumed_at IS NULL AND refund_state IS NULL AND (expires_at IS NULL OR expires_at > now()) "
         "ORDER BY (used_by_run_id IS NULL) DESC, created_at DESC LIMIT 1", row_id, buyer)
     if purchase is None:
         used = await pool.fetchval(
@@ -241,10 +246,142 @@ async def consume_run(pool: Any, run_id: str) -> None:
 
 
 async def release_run(pool: Any, run_id: str) -> None:
-    """The run failed or was cancelled: release the purchase so the person can try again."""
+    """Give the purchase back without counting anything (a cancel before any output)."""
     await pool.execute(
         "UPDATE procedure_purchases SET used_by_run_id = NULL "
         "WHERE used_by_run_id = $1::uuid AND consumed_at IS NULL", str(run_id))
+
+
+# ------------------------------------------------------------------ failures, cancels, refunds (db/232)
+
+# How many failed runs one purchase pays for before kell stops retrying and owes the money back
+# (docs/blinkit/marketplace_pricing_and_quality.md §1.1, §10.5).
+MAX_FAILED_ATTEMPTS = 2
+
+
+async def fail_run(pool: Any, run_id: str, *, reason: str = "") -> Optional[dict[str, Any]]:
+    """The run failed. Count it on its purchase: below the cap, give the purchase back for a retry; at the cap, keep it
+    bound (it can never run again) and mark the payment owed back. -> {"attempts", "refund"} or None (no purchase,
+    i.e. a free Way). The refund itself is `request_refund`, called by the caller after this returns."""
+    row = await pool.fetchrow(
+        "UPDATE procedure_purchases SET failed_attempts = failed_attempts + 1, "
+        "  used_by_run_id = CASE WHEN failed_attempts + 1 >= $2 THEN used_by_run_id ELSE NULL END, "
+        "  refund_state = CASE WHEN failed_attempts + 1 >= $2 THEN 'due' ELSE refund_state END, "
+        "  refund_reason = CASE WHEN failed_attempts + 1 >= $2 THEN $3 ELSE refund_reason END "
+        "WHERE used_by_run_id = $1::uuid AND consumed_at IS NULL AND status = 'paid' AND refund_state IS NULL "
+        "RETURNING id::text AS id, failed_attempts, refund_state",
+        str(run_id), MAX_FAILED_ATTEMPTS,
+        f"failed {MAX_FAILED_ATTEMPTS} times; last: {(reason or 'no reason given')[:300]}")
+    if row is None:
+        return None
+    return {"purchase_id": row["id"], "attempts": row["failed_attempts"], "refund": row["refund_state"] == "due"}
+
+
+async def cancel_run(pool: Any, run_id: str, *, produced_output: bool) -> str:
+    """The person cancelled. Before any output the purchase comes back; after output it is used, or a person could run
+    to near the end, keep the files, cancel and run again for free. -> 'released' | 'used'."""
+    if produced_output:
+        await pool.execute(
+            "UPDATE procedure_purchases SET consumed_at = now(), consumed_reason = 'cancelled_after_output' "
+            "WHERE used_by_run_id = $1::uuid AND consumed_at IS NULL AND refund_state IS NULL", str(run_id))
+        return "used"
+    await release_run(pool, run_id)
+    return "released"
+
+
+def auto_refund_on() -> bool:
+    """Refunds move money, so the automatic path is opt-in: off, an owed refund is emailed to the team instead."""
+    return (os.environ.get("WAY_AUTO_REFUND") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+async def request_refund(pool: Any, purchase_id: str, *, client: Any = None) -> str:
+    """Ask Razorpay to refund an owed purchase in full. -> the purchase's refund_state afterwards.
+
+    Exactly one caller can move a purchase from 'due' to 'requested' (the UPDATE is the lock), so a retried call never
+    refunds twice. The purchase only becomes status='refunded' when Razorpay's verified refund webhook arrives
+    (refund_by_payment), as for any refund. With WAY_AUTO_REFUND off, or no payment id, it stays 'due' and the team
+    is emailed."""
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, payment_ref, amount_paise, refund_state, refund_reason, buyer_user_id::text AS buyer, "
+        "procedure_row_id::text AS way FROM procedure_purchases WHERE id = $1::uuid", str(purchase_id))
+    if row is None or row["refund_state"] != "due":
+        return row["refund_state"] if row else "missing"
+    if not auto_refund_on() or not row["payment_ref"]:
+        await notify_refund_owed(dict(row))
+        return "due"
+    claimed = await pool.fetchval(
+        "UPDATE procedure_purchases SET refund_state = 'requested' WHERE id = $1::uuid AND refund_state = 'due' "
+        "RETURNING 1", str(purchase_id))
+    if not claimed:
+        return await pool.fetchval("SELECT refund_state FROM procedure_purchases WHERE id = $1::uuid", str(purchase_id))
+    try:
+        refund = await _razorpay_refund(row["payment_ref"], int(row["amount_paise"]),
+                                        notes={"purchase_id": row["id"], "reason": (row["refund_reason"] or "")[:200]},
+                                        client=client)
+    except Exception as exc:  # noqa: BLE001 -- a refused refund is a person's job, never a lost one
+        await pool.execute(
+            "UPDATE procedure_purchases SET refund_state = 'failed', refund_error = $2 WHERE id = $1::uuid",
+            str(purchase_id), str(exc)[:500])
+        await notify_refund_owed({**dict(row), "refund_state": "failed", "error": str(exc)[:300]})
+        return "failed"
+    await pool.execute("UPDATE procedure_purchases SET refund_ref = $2 WHERE id = $1::uuid",
+                       str(purchase_id), str(refund.get("id") or ""))
+    return "requested"
+
+
+async def _razorpay_refund(payment_id: str, amount_paise: int, *, notes: dict[str, str],
+                           client: Any = None) -> dict[str, Any]:
+    """POST /v1/payments/{id}/refund for the full amount. Raises on any refusal."""
+    from app.providers.adapters import http_client
+
+    key, secret = _auth()
+    body = {"amount": int(amount_paise), "speed": "normal", "notes": {str(k): str(v) for k, v in notes.items()}}
+    url = f"https://api.razorpay.com/v1/payments/{payment_id}/refund"
+    if client is not None:
+        r = await client.post(url, auth=(key, secret), json=body)
+    else:
+        async with http_client(timeout=20.0) as c:
+            r = await c.post(url, auth=(key, secret), json=body)
+    if r.status_code >= 300:
+        raise PurchaseError(f"razorpay refused the refund: {r.status_code} {r.text[:200]}", 502)
+    return r.json()
+
+
+async def notify_refund_owed(info: dict[str, Any]) -> bool:
+    """One email to the team: a buyer is owed their money back and the code did not (or could not) refund it."""
+    import httpx
+
+    from app.config import settings
+    from app.services.way_objections import _site, _team_address
+    from app.submissions.notify import RESEND_URL
+
+    key, sender, to = settings.resend_api_key, (os.environ.get("SUBMISSION_NOTIFY_FROM")
+                                                or settings.contact_notify_from), _team_address()
+    if not (key and sender and to):
+        log.warning("purchase %s: refund owed but the team email is not configured", info.get("id"))
+        return False
+    state = info.get("refund_state") or "due"
+    lines = [
+        "A buyer is owed a refund." if state == "due" else "An automatic refund FAILED; refund this by hand.",
+        "",
+        f"Purchase: {info.get('id')}",
+        f"Payment (Razorpay): {info.get('payment_ref') or '(none recorded)'}",
+        f"Amount: Rs {int(info.get('amount_paise') or 0) / 100:.2f}",
+        f"Way version: {info.get('way')}",
+        f"Why: {info.get('refund_reason') or ''}",
+    ]
+    if info.get("error"):
+        lines += [f"Razorpay said: {info['error']}"]
+    lines += ["", "Refund it in the Razorpay dashboard; the refund webhook marks the purchase refunded.",
+              f"(Automatic refunds: set WAY_AUTO_REFUND=on.)  {_site()}"]
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.post(RESEND_URL, headers={"Authorization": f"Bearer {key}"}, json={
+                "from": sender, "to": [to], "subject": f"Refund owed: purchase {str(info.get('id'))[:8]}",
+                "text": "\n".join(lines)})
+        return 200 <= r.status_code < 300
+    except httpx.HTTPError:
+        return False
 
 
 async def may_download(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str],
@@ -346,7 +483,7 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
     active = await pool.fetchrow(
         "SELECT id::text AS id, status, payment_link_id, checkout_url, amount_paise, procedure_version "
         "FROM procedure_purchases WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid "
-        "AND status IN ('pending', 'paid') AND consumed_at IS NULL "
+        "AND status IN ('pending', 'paid') AND consumed_at IS NULL AND refund_state IS NULL "
         "ORDER BY created_at DESC LIMIT 1", row["id"], buyer)
     purchase_id: Optional[str] = None
     if active is not None:
@@ -399,7 +536,7 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
             active = await pool.fetchrow(
                 "SELECT id::text AS id, status, payment_link_id, checkout_url, amount_paise, procedure_version "
                 "FROM procedure_purchases WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid "
-                "AND status IN ('pending', 'paid') AND consumed_at IS NULL "
+                "AND status IN ('pending', 'paid') AND consumed_at IS NULL AND refund_state IS NULL "
                 "ORDER BY created_at DESC LIMIT 1", row["id"], buyer)
             if active is not None and active["status"] == "paid":
                 return {"checkout_url": callback, "already": True, "purchase_status": "paid",
@@ -480,7 +617,8 @@ async def close_link(pool: Any, *, payment_link_id: str, status: str) -> None:
 async def refund_by_payment(pool: Any, *, payment_id: str) -> Optional[str]:
     """A verified refund: the licence becomes refunded and the gate refuses future runs."""
     return await pool.fetchval(
-        "UPDATE procedure_purchases SET status = 'refunded', refunded_at = now() "
+        "UPDATE procedure_purchases SET status = 'refunded', refunded_at = now(), "
+        "refund_state = CASE WHEN refund_state IS NULL THEN NULL ELSE 'done' END "
         "WHERE payment_ref = $1 AND status = 'paid' RETURNING id::text", str(payment_id))
 
 

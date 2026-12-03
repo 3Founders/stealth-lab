@@ -64,7 +64,7 @@ export type Submission = {
   price_paise?: number | null;
   price_currency?: string | null;
   /** One-run purchase state for THIS person and THIS version: paid = an output is bought and not produced. */
-  purchase_status?: "none" | "paid" | "used" | "refunded" | null;
+  purchase_status?: "none" | "paid" | "used" | "refund_pending" | "refunded" | null;
   /** The old field, kept for clients that have not moved: paid reads as purchased, used reads as none. */
   licence_status?: "none" | "purchased" | "refunded" | null;
   /** The typical cost of ONE run, in paise - the models and tools the steps call, not the price. Absent when the
@@ -175,6 +175,8 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run }: {
   const purchased = way.purchase_status === "paid" || way.licence_status === "purchased";
   const used = way.purchase_status === "used";
   const refunded = way.purchase_status === "refunded" || way.licence_status === "refunded";
+  // Failed twice on a purchase (backend db/232): it can never run again and the money is on its way back.
+  const refundPending = way.purchase_status === "refund_pending";
 
   return (
     <section className="kwm-card kwm-price" aria-labelledby={purchased ? "kwm-run-h" : "kwm-price-h"}>
@@ -194,6 +196,11 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run }: {
               You already received this Way&apos;s output. Buy another output to produce it again.
             </p>
           )}
+          {refundPending && (
+            <p className="kwm-small kwm-muted">
+              This Way failed twice on your purchase, so your payment is being refunded. You can buy it again meanwhile.
+            </p>
+          )}
           {refunded && (
             <p className="kwm-small kwm-muted">
               A previous purchase of this version was refunded, so it needs buying again.
@@ -210,7 +217,7 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run }: {
               disabled={busy}
               aria-busy={busy || undefined}
             >
-              {busy ? "Opening payment…" : used || refunded ? `Buy another output for ${price}` : `Buy one output for ${price}`}
+              {busy ? "Opening payment…" : used || refunded || refundPending ? `Buy another output for ${price}` : `Buy one output for ${price}`}
             </button>
           </p>
           {error && (
