@@ -174,3 +174,18 @@ async def test_a_run_past_its_cap_stops(pool):
     await pool.execute("INSERT INTO llm_spend (estimated_cost, run_id) VALUES ($1, $2::uuid)",
                        3.0 / way_tiers.inr_per_usd(), run_id)
     assert "kell stopped it" in await way_runs._over_cap(pool, run, cap)
+
+
+@pytest.mark.asyncio
+async def test_a_size_picked_before_inputs_sets_price_and_limit(pool, monkeypatch):
+    async def fake_link(**kw):
+        return {"id": "plink_t", "short_url": "https://rzp/t", "order_id": None}
+    monkeypatch.setattr(pb, "create_payment_link", fake_link)
+    way = await _way(pool)
+    await _samples(pool, way, [(s, 4.0) for s in range(1, 21)] + [(s, 40.0) for s in range(80, 100)])
+    tiers = (await way_tiers.recompute(pool, way))["tiers"]
+    got = await pb.create_purchase(pool, procedure_row_id=way, buyer_user_id=str(uuid.uuid4()), tier=1)
+    assert got["tier"] == 1 and got["price_paise"] == tiers[1]["price_paise"]
+    with pytest.raises(pb.PurchaseError) as e:
+        await pb.create_purchase(pool, procedure_row_id=way, buyer_user_id=str(uuid.uuid4()), tier=7)
+    assert e.value.status_code == 400

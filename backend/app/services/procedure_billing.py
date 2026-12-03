@@ -452,10 +452,13 @@ async def fetch_payment_link(payment_link_id: str) -> Optional[dict[str, Any]]:
 
 # ------------------------------------------------------------------ purchase
 
-async def tier_price(pool: Any, row_id: str, *, inputs: Optional[dict] = None) -> Optional[dict[str, Any]]:
+async def tier_price(pool: Any, row_id: str, *, inputs: Optional[dict] = None,
+                     tier: Optional[int] = None) -> Optional[dict[str, Any]]:
     """What one purchase of a tiered Way covers (app/services/way_tiers.py): with the buyer's inputs, the tier they fit
     (preflight); without them, the smallest tier, whose limit is then checked when the run starts. None when the Way
-    has no tiers yet (it keeps its single price). Raises PurchaseError when the inputs fit no tier."""
+    has no tiers yet (it keeps its single price). `tier` (no inputs) is a size the buyer picked on the Way page: that
+    tier's price and limit, checked when the run starts. Raises PurchaseError when the inputs fit no tier or the tier
+    does not exist."""
     from app.execution.run_additions import split_start
     from app.services import way_tiers
 
@@ -472,8 +475,13 @@ async def tier_price(pool: Any, row_id: str, *, inputs: Optional[dict] = None) -
         return {"tier": q["tier"], "price_paise": q["price_paise"], "measure": q["measure"], "size_limit": q["limit"],
                 "input_size": q["size"], "input_hash": q["hash"], "cap_rupees": q["cap_rupees"],
                 "limit_text": q["limit_text"]}
-    t = priced["tiers"][0]
-    return {"tier": 0, "price_paise": int(t["price_paise"]), "measure": priced["measure"], "size_limit": t.get("size_max"),
+    idx = 0
+    if tier is not None:
+        if not 0 <= int(tier) < len(priced["tiers"]):
+            raise PurchaseError("that size is not offered for this Way; reload the page", 400)
+        idx = int(tier)
+    t = priced["tiers"][idx]
+    return {"tier": idx, "price_paise": int(t["price_paise"]), "measure": priced["measure"], "size_limit": t.get("size_max"),
             "input_size": None, "input_hash": None, "cap_rupees": float(t["cap_rupees"]),
             "limit_text": way_tiers.describe_limit(priced["measure"], t.get("size_max"))}
 
@@ -492,7 +500,8 @@ async def _cancel_link(payment_link_id: str) -> bool:
 
 
 async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: str,
-                          callback_url: Optional[str] = None, inputs: Optional[dict] = None) -> dict[str, Any]:
+                          callback_url: Optional[str] = None, inputs: Optional[dict] = None,
+                          tier: Optional[int] = None) -> dict[str, Any]:
     """Open (or reuse) a hosted checkout for ONE output of one version.
 
     A tiered Way (way_price_tiers) is priced by the tier the buyer's `inputs` fit (the same `0.task` / `0.fileN` /
@@ -522,7 +531,7 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
     else:
         callback = DEFAULT_CALLBACK
     currency = row["price_currency"] or "INR"
-    tier = await tier_price(pool, row["id"], inputs=inputs)
+    tier = await tier_price(pool, row["id"], inputs=inputs, tier=tier)
     if tier is not None:
         price = tier["price_paise"]             # measured, never typed (docs/blinkit/marketplace_pricing_and_quality.md §3)
 

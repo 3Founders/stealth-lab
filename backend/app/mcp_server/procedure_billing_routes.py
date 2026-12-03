@@ -69,9 +69,11 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             # No callback from the request: create_purchase sends the buyer to the Way's own paid page
             # (derived from the submission), never to whatever page the browser came from.
             inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else None
+            # A size picked on the Way page before any input exists (ignored when inputs are given).
+            tier = body.get("tier") if isinstance(body.get("tier"), int) and not isinstance(body.get("tier"), bool) else None
             result = await procedure_billing.create_purchase(
                 pool_getter(), procedure_row_id=ref.strip(),
-                buyer_user_id=str(who.actor_id), inputs=inputs)
+                buyer_user_id=str(who.actor_id), inputs=inputs, tier=None if inputs else tier)
         except procedure_billing.ProcedureBillingError as exc:
             return _err(request, exc.status_code, str(exc))
         return _json(request, result)

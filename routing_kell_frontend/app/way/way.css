@@ -42,6 +42,12 @@
 .kwm-price .kwm-price-figure { display: flex; align-items: baseline; gap: 8px; }
 .kwm-price .kwm-price-figure b { font-size: clamp(28px, 3vw, 36px); font-weight: 500; letter-spacing: -0.01em; }
 .kwm-price .kwm-cta { cursor: pointer; }
+.kwm-price .kwm-tiers { border: 0; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.kwm-price .kwm-tiers legend { padding: 0; margin-bottom: 6px; }
+.kwm-price .kwm-tier { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--rule-strong); border-radius: 6px; cursor: pointer; }
+.kwm-price .kwm-tier[data-on] { border-color: currentColor; }
+.kwm-price .kwm-tier b { font-size: 18px; font-weight: 500; }
 .kwm-price .kwm-cta:disabled { opacity: .6; cursor: progress; }
 
 /* 2. Output — the artefact the Way produces, above the description. Thumbnail plus metadata, side by side.

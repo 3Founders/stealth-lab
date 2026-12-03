@@ -161,9 +161,17 @@ function Rate({ successes, total }: { successes: number | null; total: number | 
  *  - It does not claim the purchase is complete until the gateway confirms. While the request is in flight the
  *    button says so; a failure states that nothing was charged, because that is true.
  */
-function PriceBlock({ way, price, onBuy, onWarm, busy, error, run }: {
+/** One size a tiered Way is sold in (backend POST /v1/procedures/{id}/quote, db/234). */
+export type PriceTier = { covers: string; price_paise: number; desktop_price_paise?: number };
+
+function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, onTier, currency }: {
   way: Submission;
   price: string;
+  /** The sizes this Way is sold in, smallest first; absent or one entry = a single size. */
+  tiers?: PriceTier[] | null;
+  tier?: number;
+  onTier?: (i: number) => void;
+  currency?: string;
   onBuy: () => void;
   /** Start creating the hosted checkout before the click; a Razorpay link takes seconds to make. */
   onWarm: () => void;
@@ -187,10 +195,32 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run }: {
         run ?? null
       ) : (
         <>
-          <p className="kwm-price-figure">
-            <b>{price}</b>
-            <span className="kwm-muted"> for one output</span>
-          </p>
+          {tiers && tiers.length > 1 ? (
+            <fieldset className="kwm-tiers">
+              <legend className="kwm-small kwm-muted">Priced by the size of what you give it</legend>
+              {tiers.map((t, i) => (
+                <label key={i} className="kwm-tier" data-on={i === tier || undefined}>
+                  <input type="radio" name="kwm-tier" checked={i === tier} onChange={() => onTier?.(i)} disabled={busy} />
+                  <span>{t.covers}</span>
+                  <b>{priceLabel(t.price_paise, currency ?? "INR")}</b>
+                </label>
+              ))}
+            </fieldset>
+          ) : (
+            <p className="kwm-price-figure">
+              <b>{price}</b>
+              <span className="kwm-muted"> for one output</span>
+            </p>
+          )}
+          {tiers && tiers.length === 1 && tiers[0].covers && (
+            <p className="kwm-small kwm-muted">Covers {tiers[0].covers}.</p>
+          )}
+          {tiers && tiers.length > 1 && (
+            <p className="kwm-small kwm-muted">
+              You give the inputs after paying. If they are larger than the size you bought, kell asks you to buy the
+              larger size before it runs.
+            </p>
+          )}
           {used && (
             <p className="kwm-small kwm-muted">
               You already received this Way&apos;s output. Buy another output to produce it again.
@@ -374,8 +404,40 @@ export function WayCard({ way }: { way: Submission }) {
   const [thumb, setThumb] = useState({ url: way.thumb_url ?? null, state: way.thumbnail ?? null });
   // "Raise an objection": one dialog, opened about the Way or about its thumbnail.
   const [objecting, setObjecting] = useState<ObjectionTarget | null>(null);
-  const price = priceLabel(way.price_paise, way.price_currency ?? "INR");
+  // Sizes and their prices come from the backend's quote (measured costs, db/234); until it answers, or for a Way
+  // without tiers, the Way's own single price stands.
+  const [tiers, setTiers] = useState<PriceTier[] | null>(null);
+  const [tier, setTier] = useState(0);
+  const basePrice = priceLabel(way.price_paise, way.price_currency ?? "INR");
+  const price = basePrice && tiers && tiers[tier]
+    ? priceLabel(tiers[tier].price_paise, way.price_currency ?? "INR") ?? basePrice
+    : basePrice;
   const output = way.output ?? null;
+
+  useEffect(() => {
+    if (!basePrice) return;                     // free Ways have nothing to quote
+    let live = true;
+    fetch(`${MCP_ORIGIN}/v1/procedures/${encodeURIComponent(way.parent_procedure_id ?? way.id)}/quote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ procedure_row_id: way.id }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((q) => {
+        if (live && q && Array.isArray(q.tiers) && q.tiers.length) setTiers(q.tiers as PriceTier[]);
+      })
+      .catch(() => {});                          // the single price still shows; buying still works
+    return () => { live = false; };
+  }, [way.id, way.parent_procedure_id, basePrice]);
+
+  function pickTier(i: number) {
+    if (i === tier) return;
+    setTier(i);
+    // A prepared checkout is for the old size's amount: drop it so the next one is made for this size.
+    checkout.current = null;
+    setReadyUrl(null);
+    setBuyError(null);
+  }
 
   // The hosted checkout is created ahead of the click: a Razorpay link takes about five seconds to
   // make, so hover/focus starts the request and the click only redirects. One in-flight promise is
@@ -392,7 +454,7 @@ export function WayCard({ way }: { way: Submission }) {
       const res = await fetch(`${MCP_ORIGIN}/v1/procedures/${encodeURIComponent(way.parent_procedure_id ?? way.id)}/purchase`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ procedure_row_id: way.id }),
+        body: JSON.stringify(tiers && tiers.length > 1 ? { procedure_row_id: way.id, tier } : { procedure_row_id: way.id }),
         signal: stop.signal,
       });
       if (res.status === 404 || res.status === 501) {
@@ -577,6 +639,10 @@ export function WayCard({ way }: { way: Submission }) {
               onWarm={prewarm}
               busy={buying}
               error={buyError}
+              tiers={tiers}
+              tier={tier}
+              onTier={pickTier}
+              currency={way.price_currency ?? "INR"}
               run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} /> : null}
             />
           )}
