@@ -7,7 +7,7 @@
 //
 // The difference is underneath: the AI steps are done by this app's engine in the execution's own folder, and a step
 // waiting on the person is answered here.
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 
 import Markdown from "@/components/chat/Markdown"
 import "./execution-deck.css"
@@ -172,11 +172,76 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     else if (left + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + tab.offsetWidth - strip.clientWidth + 8
   }, [])
   useEffect(() => { keepTabInView() }, [idx, full, keepTabInView])
+  // The deck takes the height the column leaves it (owner, 2026-11-29: "the size isn't adopting height and width
+  // available to it"). Until now only full screen ever gave it a height, so in the middle column the deck sat at
+  // whatever its content needed: a short step left a large blank space under it, and a long one scrolled inside a fixed
+  // 52vh window instead of using the room that was there.
+  //
+  // How it fills depends on what is available, so the deck is told which way with one attribute (`data-fill`; the rules
+  // are in execution-deck.css). Beside sidebars the deck is a ROW: the page on the left, the step strip in a fixed
+  // column on the right. A strip under the page spends a fixed 66px of every window on a row of tabs and leaves the
+  // page the rest of the height -- in a 640px window that is 139px, which is a page that cannot be read; beside the page
+  // the strip costs it only width. In full screen and on a phone the strip stays under the page, which is the
+  // website's arrangement and the one there is room for either way.
+  //
+  // The measurement is what decides between them, and whether there is a height to fill at all: the deck's head
+  // reflows with the column's width, so only the browser knows how much room is left under it.
+  const mainRef = useRef<HTMLElement | null>(null)
+  const [fillMode, setFillMode] = useState<"none" | "row" | "column">("none")
+  useLayoutEffect(() => {
+    const main = mainRef.current
+    const head = main?.querySelector<HTMLElement>(":scope > .dg-way-head")
+    if (!main || !head) return
+    let seen = ""
+    const measure = () => {
+      const s = getComputedStyle(main)
+      const pad = parseFloat(s.paddingTop) + parseFloat(s.paddingBottom)
+      const gap = s.rowGap === "normal" ? 0 : parseFloat(s.rowGap)
+      const rows = main.querySelectorAll(":scope > *").length
+      // Everything above the deck: the head, the deck's own padding, and the one gap between the two rows.
+      const above = head.offsetHeight + pad + (rows > 1 ? gap : 0)
+      // A parent that really has a height (the window's column, or the display in full screen) is a frame, and its
+      // inner height is the room the deck may use. On a page that scrolls, its `clientHeight` is the whole content,
+      // so the deck keeps its natural height by `fill=none`.
+      const frame = main.parentElement
+      const parentH = frame ? frame.clientHeight : 0
+      const framed = parentH > 80 && main.clientHeight > 80
+      // The frame's width (the deck's max-width is 920px, so its own width would settle for `column` on windows with
+      // room to spare). A page narrower than this is a column of broken lines, so the strip goes back under it first.
+      const strip = main.querySelector<HTMLElement>(".dg-way-strip")
+      const stripW = strip ? strip.offsetWidth : 0
+      const width = (frame ? frame.clientWidth : main.clientWidth)
+        - (frame ? parseFloat(getComputedStyle(frame).paddingLeft) + parseFloat(getComputedStyle(frame).paddingRight) : 0)
+        - (frame ? parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) : 0)
+      const beside = width - stripW >= 420
+      // Set only on a change: this runs from a ResizeObserver, which reports the very resize its own setState causes,
+      // so an unconditional set would re-render (and re-measure) forever while a width sits on the threshold.
+      const next = (!framed ? "none" : beside ? "row" : "column") as typeof fillMode
+      if (next !== seen) { seen = next; setFillMode(next) }
+      // The one value CSS cannot work out: how tall the deck may be. A length, not a percentage, because the deck is
+      // sized by its content in one direction and by this cap in the other. It is a cap on a row, so it never shrinks
+      // the page; it only stops the deck from running past the bottom of the column.
+      main.style.setProperty("--deck-h", `${Math.max(120, Math.round(parentH - above))}px`)
+    }
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(measure)
+    ro.observe(head) // its height changes with the column's width
+    ro.observe(main) // and its own size with the window, the sidebars and the strip
+    if (main.parentElement) ro.observe(main.parentElement) // the frame's height, which is what the deck is given
+    return () => { ro.disconnect(); main.style.removeProperty("--deck-h") }
+  }, [pages.length > 0])
+  const deckFill = fillMode !== "none" && pages.length > 0
   // The strip changes width with the window, full screen and the sidebars; the current tab stays in view through all of it.
   const hasStrip = pages.length > 0
+  // `pages` is not a dependency by value: it is a new array every render, so listing it would re-subscribe the
+  // observer on every keystroke. It is read through here, where it is current, rather than closed over (which once
+  // left the observer measuring a strip from before the run's steps had loaded).
+  const pagesRef = useRef(pages)
+  pagesRef.current = pages
   useEffect(() => {
     const strip = stripRef.current
-    if (!strip || typeof ResizeObserver === "undefined") return
+    if (!strip || typeof ResizeObserver === "undefined" || !pagesRef.current.length) return
     const ro = new ResizeObserver(() => keepTabInView())
     ro.observe(strip)
     return () => ro.disconnect()
@@ -220,7 +285,8 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     : ex.status === "done" ? "finished" : ex.status === "cancelled" ? "cancelled" : "stopped"
 
   return (
-    <section className="dg-way-main dk-exec" data-full={full ? "on" : undefined}
+    <section ref={mainRef} className="dg-way-main dk-exec" data-full={full ? "on" : undefined}
+      data-fill={deckFill ? fillMode : undefined}
       aria-label={ex ? `${ex.title}: execution` : "Execution"}>
       <header className="dg-way-head">
         {full && ex && <h2 className="dk-exec-fulltitle">{ex.title}</h2>}
@@ -252,6 +318,19 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
                   : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
               </svg>
             </button>
+          )}
+          {hasStrip && (
+            // The strip beside the page is far from the head, so the way through the steps is here too (owner,
+            // 2026-11-29). Same go(), same disabled ends; the arrows keep the strip's directions (down and up are
+            // forward and back) so the two never say different things about where "next" is.
+            <span className="dk-exec-nav">
+              <button type="button" className="dk-exec-ic" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step" title="Previous step">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+              </button>
+              <button type="button" className="dk-exec-ic" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step" title="Next step">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+              </button>
+            </span>
           )}
           {live && <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void act("cancel")}>Stop</button>}
         </span>

@@ -17,9 +17,19 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-MAX_STEPS = 20
-MAX_TEXT = 4000
-MAX_NAME = 200
+# No step count and no character caps at intake (owner, 2026-12-01: "we don't want to have max 20 texts thing, and
+# character caps"). The previous limits -- 20 steps, 4000 characters of prose, 200 of name -- refused a real Way at the
+# door for no reason the person could act on. A crisp Way is still the advice, and the surfaces that READ a Way clamp
+# for their own budget, which is the right place for a budget: `retrieval_document` takes 40 steps / 4000 characters
+# into the embedding, and `sentence_ranker` feeds a model 8. Those are lossy on purpose, so a long Way still ranks and
+# runs; truncating at intake only denied it a home.
+#
+# What is still checked is the SHAPE (kind, a human step has a description, an automated one has a prompt or locator),
+# not the size. Filenames are still capped by `artifacts.safe_name`, because a name reaches a Content-Disposition header
+# and a download path; that is not a readability budget.
+MAX_STEPS = None
+MAX_TEXT = None
+MAX_NAME = None
 LOCATOR_TYPES = ("url", "file", "script", "tool")
 SCRIPT_EXT = (".py", ".sh", ".bash", ".ps1", ".js", ".mjs", ".ts", ".rb", ".pl", ".bat", ".cmd", ".ipynb")
 MODE_LABEL = {"fully_human": "Fully Human", "human_ai": "Human+AI", "fully_ai": "Fully AI"}
@@ -64,13 +74,13 @@ def mode_of(kinds: list[str]) -> str:
     return "human_ai"
 
 
-def _text(value: Any, where: str, limit: int = MAX_TEXT) -> str:
+def _text(value: Any, where: str, limit: Optional[int] = MAX_TEXT) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
         raise SubmissionError(f"{where} must be text")
     text = value.strip()
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         raise SubmissionError(f"{where} is longer than {limit} characters")
     return text
 
@@ -155,8 +165,6 @@ def parse(payload: Any) -> Submission:
     raw_steps = payload.get("steps")
     if not isinstance(raw_steps, list) or not raw_steps:
         raise SubmissionError("add at least one step")
-    if len(raw_steps) > MAX_STEPS:
-        raise SubmissionError(f"at most {MAX_STEPS} steps; split the goal into smaller goals")
     steps: list[Step] = []
     for i, raw in enumerate(raw_steps, 1):
         where = f"step {i}"

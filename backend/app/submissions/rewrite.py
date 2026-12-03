@@ -18,6 +18,13 @@ from app.submissions import intake
 
 MAX_INSTRUCTION = 2000
 
+
+def _clip(value: Any, limit: Optional[int]) -> str:
+    """The text, cut to `limit` characters when there is one. `limit` is None at intake now (no character caps), so a
+    rewrite passes through whole; the cap is applied here only if a budget is ever restored."""
+    text = str(value)
+    return text if limit is None else text[:limit]
+
 PROMPT = """You rewrite the steps of a "Way": a goal and the ordered steps that achieve it. Each step is done either by a
 person (kind "human": a description of what the person does) or by kell, an AI agent (kind "automated": a prompt saying
 what kell does, and optionally a locator: a public https link to a website, a file or a script, or a tool's name).
@@ -102,12 +109,14 @@ def parse_proposal(text: str, current: list[dict]) -> dict:
         if not isinstance(new, dict):
             steps.append({"order": order, **before}); kept.append(order); continue
         kind = "human" if str(new.get("kind") or cur["kind"]) == "human" else "automated"
-        cand = {"kind": kind, "title": str(new.get("title") or cur["title"] or "")[: intake.MAX_NAME]}
+        # No truncation (owner, 2026-12-01: "character caps"): a rewrite returns the step whole, and `_clip` keeps a
+        # runaway model from writing an essay into one step.
+        cand = {"kind": kind, "title": _clip(new.get("title") or cur["title"] or "", intake.MAX_NAME)}
         if kind == "human":
-            cand["description"] = str(new.get("description") or new.get("prompt") or "")[: intake.MAX_TEXT]
+            cand["description"] = _clip(new.get("description") or new.get("prompt") or "", intake.MAX_TEXT)
         else:
             if new.get("prompt"):
-                cand["prompt"] = str(new["prompt"])[: intake.MAX_TEXT]
+                cand["prompt"] = _clip(new["prompt"], intake.MAX_TEXT)
             if new.get("locator"):
                 cand["locator"] = _locator_text(new["locator"])[:2000]
         try:

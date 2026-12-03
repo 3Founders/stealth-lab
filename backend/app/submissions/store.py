@@ -257,7 +257,9 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
     if sub is None:
         return None
     steps = await pool.fetch(
-        """SELECT step_order AS "order", kind, title, description, prompt, locator, produces,
+        # `inputs` is selected so an author can READ BACK what they declared. It was written but never returned, so
+        # GET /v1/goals/submissions/{id} showed no inputs at all and there was no way to check a save had landed.
+        """SELECT step_order AS "order", kind, title, description, prompt, locator, produces, inputs,
                   goal_id::text AS goal_id,
                   procedure_row_id::text AS procedure_row_id, goal_match, status, reason, reviewer, revision, reviewed_at
            FROM goal_submission_steps WHERE submission_id = $1::uuid ORDER BY step_order""", submission_id)

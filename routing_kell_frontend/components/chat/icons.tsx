@@ -1,6 +1,16 @@
 /** Small line icons for the chat (currentColor, 1.6 stroke, round caps), used where a plain "x" said too little. */
 const base = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, focusable: false } as const;
 
+/** A chevron, for the Way deck's previous/next arrows (WayRunPanel imported it before it was ever committed). */
+export function ChevronIcon({ dir = "right", size = 16 }: { dir?: "left" | "right" | "up" | "down"; size?: number }) {
+  const d = { right: "M7.5 4.5 13 10l-5.5 5.5", left: "M12.5 4.5 7 10l5.5 5.5", up: "M4.5 12.5 10 7l5.5 5.5", down: "M4.5 7.5 10 13l5.5-5.5" }[dir];
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" {...base}>
+      <path d={d} />
+    </svg>
+  );
+}
+
 /** Closes the room list: a panel with its left column marked and an arrow pointing it away. */
 export function PanelCloseIcon({ size = 18 }: { size?: number }) {
   return (

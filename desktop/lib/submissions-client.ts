@@ -4,11 +4,11 @@
 // work on the server. Why: the real API goes through lib/mcp.ts, and that reads the sign-in from disk -- importing it
 // into a client component makes `next build` fail with "Reading from node:fs is not handled by plugins". This file is
 // the seam between the panel (browser) and the API (server), and it is the only thing the panel imports.
-import type { Run, RunRow, StepIn, Submission, SubmissionIn, SubmissionRow, SubmissionsApi, Suggestion } from "./submissions-api"
+import type { Run, RunRow, StepIn, Submission, SubmissionIn, SubmissionRow, SubmissionsApi, Suggestion, WayRow } from "./submissions-api"
 import type { RefineMode } from "./submissions-shared"
 
 // Types only from the server module: `import type` is erased at build time, so nothing from it reaches the bundle.
-export type { Run, RunRow, StepIn, Submission, SubmissionIn, SubmissionRow, SubmissionsApi, Suggestion }
+export type { Run, RunRow, StepIn, Submission, SubmissionIn, SubmissionRow, SubmissionsApi, Suggestion, WayRow }
 
 async function call<T>(action: string, extra: Record<string, unknown> = {}): Promise<T> {
   const r = await fetch("/api/submissions", {
@@ -26,6 +26,7 @@ export const submissionsApi: SubmissionsApi = {
     call("refine", { payload: s, mode, instruction: instruction || "" }),
   submit: (s: SubmissionIn) => call("submit", { payload: s }),
   list: () => call("list"),
+  ways: () => call<WayRow[]>("ways"),
   get: (id: string) => call("get", { id }),
   fix: (id: string, order: number, step: StepIn) => call("fix", { id, order, step }),
   removeStep: (id: string, order: number) => call("removeStep", { id, order }),

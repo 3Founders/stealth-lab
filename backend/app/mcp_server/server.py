@@ -5629,6 +5629,17 @@ async def route_goal(ctx: Context, query: str, limit: int = 5) -> str:
     return json.dumps(payload, default=str)
 
 
+def _step_inputs_call(submission_id: str, order: int, declared: Any) -> Any:
+    """A callback for `_submission_call` that writes one step's declared inputs. A factory, not a closure in the loop:
+    `order` and `declared` must bind per iteration, or every step would be written with the last step's values."""
+    from app.submissions import api as _sub_api
+
+    def call(pool: Any, owner_id: str) -> Any:
+        return _sub_api.set_step_inputs(pool, owner_id, submission_id, order, declared)
+
+    return call
+
+
 @server.tool()
 @_activity.traced
 async def submit_goal(ctx: Context, goal: str = "", steps: list[dict] | None = None, description: str = "",
@@ -5649,6 +5660,10 @@ async def submit_goal(ctx: Context, goal: str = "", steps: list[dict] | None = N
     submission_id + rewrite=<what to change, e.g. "fix what was rejected">: kell's rewrite of the steps from that sentence and the reviewer's
     reasons, as a proposal ({steps, changed, note}); nothing is stored. submission_id + fix_steps=[{order, ...}]: send
     several changed steps at once, reviewed together (what a rewrite proposes, once the person agrees).
+
+    A step may also carry `inputs`, the values the person running it must supply, as
+    [{"key": "topic", "label": "What the talk is about", "required": true, "help": "one line"}]. The prompt itself stays
+    frozen; these are what the run fills in. A run refuses to start until every required one has a value.
     """
     from app.submissions import api as _sub_api
 
@@ -5669,14 +5684,29 @@ async def submit_goal(ctx: Context, goal: str = "", steps: list[dict] | None = N
             return json.dumps(_sub_api.preview(payload))
         except _sub_api.ERRORS as exc:
             return f"REFUSED: {exc}"
-    return await _submission_call(ctx, lambda p, o: _sub_api.submit(p, o, payload))
+    result = await _submission_call(ctx, lambda p, o: _sub_api.submit(p, o, payload))
+    # A step's declared `inputs` are not part of the reviewed shape (the reviewer judges what the step does, not what it
+    # is handed), so they are written after the submission exists, through the same path an author edit uses. A failure
+    # here is reported, not raised: the Way is already submitted and reviewed, and the inputs can be set again.
+    declared = [(i + 1, s.get("inputs")) for i, s in enumerate(steps or []) if isinstance(s, dict) and s.get("inputs")]
+    sid = str(result.get("submission_id") or "") if isinstance(result, dict) else ""
+    if declared and sid:
+        notes = []
+        for order, decl in declared:
+            try:
+                await _submission_call(ctx, _step_inputs_call(sid, order, decl))
+            except Exception as exc:  # noqa: BLE001 -- say so, do not lose the submission
+                notes.append(f"step {order} inputs not saved: {exc}")
+        if notes:
+            return (result if isinstance(result, str) else json.dumps(result, default=str)) + "\n" + "; ".join(notes)
+    return result
 
 
 @server.tool()
 @_activity.traced
 async def run_way(ctx: Context, way_id: str = "", input: str = "", run_id: str = "", output: Any = None,
                   failed: str = "", done: bool = False, note: str = "", cancel: bool = False,
-                  submission_id: str = "", lookup: str = "") -> str:
+                  submission_id: str = "", lookup: str = "", inputs: dict | None = None) -> str:
     """
     Run a Way find_ways returned (or one from submit_goal), one step at a time, each step's output fed to the next.
 
@@ -5689,6 +5719,10 @@ async def run_way(ctx: Context, way_id: str = "", input: str = "", run_id: str =
       status "done": `result` is the last step's output. "failed": `error` says why; ask before trying another Way.
     kell runs scripts and plain fetches itself. run_way(run_id) alone: the run's state; cancel=true stops it.
     run_way() with no arguments: the person's open runs (wherever they were started), to continue or cancel.
+
+    `inputs` is for a Way started by `submission_id` whose steps ask the person for something: a dict keyed
+    `"<step>.<key>"` (e.g. {"2.topic": "the speaker script"}, step numbers as submit_goal numbered them). Ask the person
+    for each one first; a missing required input refuses the run by its label.
     Stuck on a step for want of a method: run_way(run_id, lookup=<what you need to know>), once per step -- kell
     looks it up and either replaces the step with a Way that does it or adds what it found to your_turn. Do not call
     find_ways or start another run for a step. A failed step is looked up once the same way before the run fails.
@@ -5714,7 +5748,8 @@ async def run_way(ctx: Context, way_id: str = "", input: str = "", run_id: str =
         return await _submission_call(ctx, on_run)
     if submission_id and not way_id:
         return await _submission_call(ctx, lambda p, o: _sub_api.start_run(p, o, submission_id, input,
-                                                                            mode="session", finder=finder))
+                                                                            mode="session", finder=finder,
+                                                                            inputs=inputs))
     if not way_id:                                    # no arguments: the person's open runs, to continue or cancel
         return await _submission_call(ctx, lambda p, o: _sub_api.my_runs(p, o))
     return await _submission_call(ctx, lambda p, o: _way_runs.start(p, way_id, owner_id=o, input=input,

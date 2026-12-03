@@ -39,6 +39,30 @@
 .sw-step-tools button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 7%, transparent); border-color: var(--rule-strong); transform: translateY(-1px); }
 .sw-step-tools button:active:not(:disabled) { transform: scale(.94); }
 .sw-step-tools button:disabled { opacity: .4; cursor: default; }
+/* The values a step asks the person running it for (SubmitWay.tsx InputsEditor). A quiet block under the step's own
+   words: one row per value, a label field and a remove button, and one line to add another. Deliberately not a table --
+   most Ways declare none, and the block has to read as optional rather than as a required form section. */
+.sw-inputs { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; }
+.sw-input-row { display: flex; gap: 6px; align-items: center; }
+.sw-input-row input { flex: 1; min-width: 0; }
+/* The kind toggle on an input row: an answer they type, or a file they upload. Two words, so the state is readable
+   without hovering -- an author should see at a glance what they are asking the person for. */
+.sw-input-kind { font: inherit; font-size: 11.5px; padding: 0 9px; height: 30px; flex: none; min-width: 62px;
+  border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro),
+    color var(--sw-micro-d) var(--sw-micro); }
+.sw-input-kind:hover { border-color: var(--rule-strong); color: var(--ink); }
+.sw-input-kind[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.sw-input-drop { font: inherit; font-size: 16px; line-height: 1; width: 30px; height: 30px; display: inline-grid;
+  place-items: center; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: transparent;
+  color: var(--text-2); cursor: pointer; flex: none;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro),
+    color var(--sw-micro-d) var(--sw-micro); }
+.sw-input-drop:hover { border-color: #b3261e; color: #b3261e; }
+.sw-input-add { align-self: flex-start; font: inherit; font-size: 12px; padding: 3px 9px; border: 1px dashed var(--rule-strong);
+  border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro); }
+.sw-input-add:hover { background: color-mix(in srgb, currentColor 7%, transparent); color: var(--ink); }
 .sw-seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px; overflow: hidden; }
 .sw-seg button { font: inherit; font-size: 12.5px; padding: 4px 11px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro); }
 .sw-seg button[aria-checked="true"] { background: var(--ink); color: var(--paper); }

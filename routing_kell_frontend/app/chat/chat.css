@@ -6,15 +6,23 @@
 
 /* The room's right rail (components/chat/RoomRail.tsx): other Ways for this goal, and a labelled ad slot. It is a
    third column of dg-shell, hidden below 1100px where the middle pane needs the width. */
-/* The run as the room's MAIN pane, centred horizontally from the top of the pane: the same measured column as the
-   site's pages, but centred and top-aligned (owner, 2026-11-23: "align everything in center from top"). The site
-   font and tokens are used throughout -- an earlier version set its own sizes and read as a different product. */
-.dg-way-main { display: grid; gap: 22px; align-content: start; justify-items: center; text-align: center;
-  padding: 26px 22px 44px; max-width: 820px; width: 100%; min-width: 0; margin: 0 auto;
-  overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
-/* Text blocks stay readable while the block itself is centred; the step and file lists are left-aligned INSIDE a
-   centred column, because centred prose of more than a line is hard to read. */
-.dg-way-main > * { width: 100%; max-width: 680px; }
+/* The run's pane spans the middle column, left edge to the room's rail, and its scrollbar sits at that column's right
+   edge -- immediately left of the rail, which is its own grid track (`.dg-rail`). Two earlier attempts got this wrong in
+   opposite ways: the first put `max-width: 820px` AND the padding on the scroller, so the bar floated inside a 22px
+   gutter short of the edge; the second made the scroller full-width but kept the CONTENT in a 724px centred column, so
+   the pane read as a narrow strip with a big empty gutter either side and the scrollbar still looked detached (owner,
+   2026-12-01: "there is a problem with width, that is not from left sidebar to the right ... just move the scrollbar to
+   the right sidebar end").
+   So: the scroller is the column, the content is the column, and the only vertical chrome is the scrollbar itself,
+   which the browser draws on the scroller's right edge. The pane must also stay a scroller -- the header and the
+   pause form sit above the deck, and hiding the overflow once made them unreachable. */
+.dg-way-main { display: grid; gap: 22px; align-content: start; justify-items: stretch; text-align: center;
+  padding: 26px 0 44px; width: 100%; max-width: none; min-width: 0; margin: 0; flex: 1 1 auto; min-height: 0;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: auto; }
+/* The one block that stays at a reading width is prose -- centred so a line does not run the whole window, and padded
+   so nothing touches the scrollbar. The deck and the files take the column: they are what the width is for. */
+.dg-way-main > * { width: 100%; padding-inline: 22px; box-sizing: border-box; }
+.dg-way-main > :is(.dg-way-head, .dg-way-block, .dg-way-pause) { max-width: 760px; margin-inline: auto; }
 .dg-way-head { display: grid; gap: 8px; justify-items: center; }
 .dg-way-sub { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.5; }
 .dg-way-block { display: grid; gap: 10px; }
@@ -35,7 +43,12 @@
    in the bottom there must be steps"). The frame is a fixed window: nothing pans or zooms inside it, and the track
    slides by exactly one frame per step, so moving is a single transform. Only transform animates (docs/ios_animation.md
    §6 rule 1); the curve is the repo's smooth spring, with the Apple ease as the literal fallback. */
-.dg-way-deck { display: grid; gap: 0; min-height: 0; }
+/* The deck fits the pane, and the pane scrolls as one thing. `52dvh` capped the frame at a share of the WINDOW, so on a
+   tall window the deck plus its strip plus anything below ran past the bottom, and on a short one the frame crowded
+   out what came after it (owner, 2026-11-30: "the vertical scroll is limited"). The frame is sized from the pane
+   instead: tall enough to read, never so tall that the pane cannot scroll to the rest. The pane keeps
+   `overflow-y: auto`, so a deck bigger than it is scrolled to rather than clipped. */
+.dg-way-deck { display: grid; gap: 0; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
 /* What a step used, above what it made: the question it asked, the person's inputs, the files it read. A quiet block
    with the same rule and tokens as the rest of the slide; it rises in once with the Apple ease (transform + opacity
    only, docs/ios_animation.md §6). The Inputs tab and the Results tab are styled as step tabs (.dg-way-xtab). */
@@ -52,9 +65,9 @@
 .dg-way-reads { margin: 0; font-size: 13px; color: var(--grey); }
 .dg-way-answered { margin: 0; }
 @keyframes dg-way-used-in { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: none; } }
-.dg-way-track-frame { position: relative; overflow: hidden; min-height: 320px; }
+.dg-way-track-frame { position: relative; overflow: hidden; height: clamp(320px, 62dvh, 100%); }
 .dg-way-track {
-  display: flex; height: 100%; max-height: 52vh;
+  display: flex; height: 100%;
   transition: transform var(--dg-smooth-d, .5s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1));
   will-change: transform;
 }
@@ -68,12 +81,21 @@
 .dg-way-slide[data-current], .dg-way-page[data-current] { visibility: visible; }
 /* A step stopped on a person carries the site's accent, the same signal the strip uses for `review`. */
 .dg-way-slide[data-state="review"] .dg-way-slide-title { color: var(--ink); }
+/* The slide's text blocks share the prose's measure and its centring, so the title, the counter row and the output line
+   up under each other instead of sitting at the left edge of a wide slide. Files, tables and viewers are deliberately
+   NOT in this list: they take the whole slide, which is what the width is for. */
+.dg-way-slide > :is(.dg-way-slide-top, .dg-way-slide-title, .dg-way-slide-out, .dg-way-used, .dg-way-note),
+.dg-way-page > :is(.dg-way-slide-top, .dg-way-slide-title, .dg-way-slide-out, .dg-way-used, .dg-way-note) {
+  width: 100%; max-width: 62ch; margin-inline: auto; }
 .dg-way-slide-top { display: flex; align-items: center; gap: 10px; }
 .dg-way-slide-count { margin-left: auto; font-size: 12.5px; color: var(--grey); font-variant-numeric: tabular-nums; }
 .dg-way-slide-title { margin: 0; font: inherit; font-size: 19px; font-weight: 500; line-height: 1.35; color: var(--ink); }
-/* The step's own text: real prose, so it is left-aligned and allowed to wrap at a readable measure. It is rendered
-   with the room's markdown (fences, JSON, headings all stay legible), so the rules apply to what is inside. */
-.dg-way-slide-out { margin: 0; font-size: 14.5px; line-height: 1.65; color: var(--grey);
+/* The step's own text: real prose, so it is centred in the slide's width but keeps a readable measure. The slide is now
+   as wide as the column (it was a narrow strip), so a left-aligned 62ch block sat against the left edge with the whole
+   right half empty -- which is what "centre align it" is about (owner, 2026-12-01). `margin-inline: auto` centres the
+   measure, and `text-align: left` keeps the lines themselves left-aligned, because centred prose of more than one line
+   is hard to read. It is rendered with the room's markdown, so the rules apply to what is inside. */
+.dg-way-slide-out { margin: 0 auto; font-size: 14.5px; line-height: 1.65; color: var(--grey);
   overflow-wrap: anywhere; max-width: 62ch; }
 .dg-way-slide-out > :first-child { margin-top: 0; }
 .dg-way-slide-out pre { max-height: 40vh; overflow: auto; }
@@ -83,14 +105,17 @@
 .dg-way-slide-files .dg-way-filerow { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
 /* The viewer: a fixed frame, never panned or zoomed. Every kind of file sits inside it, so the deck's geometry does
    not change with the file (owner, 2026-11-26: "unmovable and unpannable ... a viewer for each step's outputs"). */
-.dg-way-viewimg { display: block; max-width: 100%; max-height: 42vh; object-fit: contain;
+/* A file fills the slide it is in rather than a share of the window. `42vh` was another guess: on a short window a PDF
+   was squeezed, and on a tall one it left the slide half empty. The slide is the frame's height, so `height: 100%`
+   is the room actually available. */
+.dg-way-viewimg { display: block; max-width: 100%; max-height: 100%; object-fit: contain;
   border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); }
-.dg-way-viewpdf, .dg-way-viewframe { display: block; width: 100%; height: 42vh; border: 1px solid var(--rule);
+.dg-way-viewpdf, .dg-way-viewframe { display: block; width: 100%; height: 100%; min-height: 220px; border: 1px solid var(--rule);
   border-radius: 8px; background: var(--surface); }
-.dg-way-viewsrc { margin: 0; max-height: 42vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--rule);
+.dg-way-viewsrc { margin: 0; max-height: 100%; overflow: auto; padding: 12px 14px; border: 1px solid var(--rule);
   border-radius: 8px; background: var(--surface); font-size: 12.5px; line-height: 1.55;
   white-space: pre; tab-size: 2; }
-.dg-way-viewtable { max-height: 42vh; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; }
+.dg-way-viewtable { max-height: 100%; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; }
 .dg-way-viewtable table { border-collapse: collapse; font-size: 12.5px; width: 100%; }
 .dg-way-viewtable th, .dg-way-viewtable td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--rule);
   white-space: nowrap; }
@@ -121,14 +146,39 @@
 .dg-way-tab-n { flex: none; width: 18px; height: 18px; display: inline-grid; place-items: center;
   font-size: 10.5px; line-height: 1; border: 1px solid var(--rule-strong); border-radius: 999px; }
 .dg-way-tab-t { overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
-.dg-way-arrow { font: inherit; font-size: 16px; line-height: 1; width: 34px; height: 34px; display: inline-grid;
-  place-items: center; padding: 0; border: 1px solid var(--rule-strong); border-radius: 999px; background: none;
-  color: var(--ink); cursor: pointer; flex: none; }
-.dg-way-arrow:hover:not(:disabled) { background: var(--yellow); border-color: var(--yellow); color: #171717; }
-.dg-way-arrow:disabled { color: var(--rule-strong); cursor: default; }
+/* The step arrows, at either end of the strip. They are the one control in the deck that is a surface rather than a
+   label, so they are the only thing here lifted off the paper: a low shadow underneath (a contact shadow tight and
+   crisp, and a wide one that carries the lift) so they read as buttons you press, not circles drawn on the page. It
+   sits on the paper tone at low alpha -- a neutral grey shadow over warm paper rings slightly blue, and a black one on
+   the dark theme is invisible. On hover they go yellow and the lift doubles; pressed, they drop back onto the page.
+   `color: var(--ink)` is what the chevron inherits, so a disabled arrow greys by colour alone. */
+.dg-way-arrow { font: inherit; font-size: 16px; line-height: 1; width: 36px; height: 36px; display: inline-grid;
+  place-items: center; padding: 0; border: 1px solid var(--rule-strong); border-radius: 999px;
+  background: var(--surface); color: var(--ink); cursor: pointer; flex: none;
+  box-shadow: 0 1px 2px rgba(23, 23, 23, .08), 0 3px 10px -2px rgba(23, 23, 23, .14);
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    border-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    box-shadow var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dg-way-arrow:hover:not(:disabled) { background: var(--yellow); border-color: var(--yellow); color: #171717;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(23, 23, 23, .10), 0 8px 18px -4px rgba(23, 23, 23, .22); }
+.dg-way-arrow:active:not(:disabled) { transform: scale(.96);
+  box-shadow: 0 1px 2px rgba(23, 23, 23, .10); }
+/* Disabled keeps the shadow's edge but not its lift: an arrow at the end of the run looks set into the strip. */
+.dg-way-arrow:disabled { color: var(--rule-strong); background: var(--paper); cursor: default;
+  box-shadow: inset 0 1px 2px rgba(23, 23, 23, .06); }
+/* Dark: paper shadows vanish on a near-black page, so the lift is a black shadow twice as strong plus a 1px lighter
+   top edge, which is what reads as depth on a dark surface. Disabled drops both. */
+:root[data-theme="dark"] .dg-way-arrow { box-shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 4px 14px -2px rgba(0, 0, 0, .55),
+  inset 0 1px 0 rgba(255, 255, 255, .07); }
+:root[data-theme="dark"] .dg-way-arrow:hover:not(:disabled) { box-shadow: 0 2px 5px rgba(0, 0, 0, .45),
+  0 10px 22px -4px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .12); }
+:root[data-theme="dark"] .dg-way-arrow:disabled { box-shadow: inset 0 1px 2px rgba(0, 0, 0, .5); background: var(--surface); }
 @media (prefers-reduced-motion: reduce) {
-  .dg-way-track, .dg-way-tab, .dg-way-xtab, .dg-way-strip-list, .dg-way-used { transition: none; animation: none; }
-  .dg-way-tab:hover, .dg-way-xtab:hover { transform: none; }
+  .dg-way-track, .dg-way-tab, .dg-way-xtab, .dg-way-strip-list, .dg-way-used, .dg-way-arrow { transition: none; animation: none; }
+  .dg-way-tab:hover, .dg-way-xtab:hover, .dg-way-arrow:hover:not(:disabled) { transform: none; }
 }
 @media (max-width: 760px) {
   .dg-way-track { max-height: none; }
@@ -194,6 +244,14 @@
 .dg-way-stepof { font-size: 12px; font-weight: 400; color: var(--grey); }
 .dg-way-inputs input { width: 100%; margin-top: 6px; font: inherit; font-size: 15px; padding: 10px 12px;
   border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
+/* A file input: the browser's own picker, given the same frame as a text box so the two read as one form rather than
+   a form with a stray button in it. The chosen name sits under it, because a picker shows the name only until it loses
+   focus, and a person about to spend an output should be able to see which file they attached. */
+.dg-way-file { display: grid; gap: 4px; margin-top: 6px; }
+.dg-way-inputs .dg-way-file input { width: 100%; margin-top: 0; font-size: 13.5px; padding: 8px 10px; cursor: pointer;
+  border-style: dashed; }
+.dg-way-inputs .dg-way-file input:hover { border-color: var(--ink); }
+.dg-way-file .dg-way-note { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Files: the same row shape as the Way page's lists. Each has View (read it here) and Download (take it). */
 .dg-way-files, .dg-way-refused { list-style: none; margin: 0; padding: 0; display: grid; }

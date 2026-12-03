@@ -64,6 +64,7 @@ function fakeApi(): SubmissionsApi & { calls: Record<string, unknown[][]> } {
     getRun: rec("getRun", () => ({})),
     done: rec("done", () => ({ id: "run1", status: "done", next_step: 3, error: null, waiting_on: null,
       outputs: [{ order: 1, title: "Copy the links", actor: "human", output: "5 links" }, { order: 2, title: "Summarise", actor: "ai", output: "two-line summaries" }] })),
+    saveInputs: rec("saveInputs", (id: unknown, order: unknown, inputs: unknown) => ({ id, order, inputs })),
   } as unknown as SubmissionsApi & { calls: Record<string, unknown[][]> };
 }
 
@@ -251,5 +252,68 @@ describe("Submit a Way", () => {
     const sent = api.calls.submit[0][0] as { goal: string; steps: { title: string }[] };
     expect(sent.goal).toContain("PyTorch");
     expect(sent.steps.map((s) => s.title)).toEqual(["Find papers", "Summarise"]);
+  });
+
+  it("a step can ask the person running it for a value, and it is saved against that step", async () => {
+    // Owner, 2026-12-01: "we should be able to accept inputs". The editor writes what the run will ask for; the key is
+    // generated from the label, because a run looks a value up by key and nobody should have to name it twice.
+    const api = fakeApi();
+    root = createRoot(host);
+    act(() => root!.render(<SubmitWay api={api} />));
+    type(host.querySelector('input[placeholder^="e.g. Summarise"]') as HTMLInputElement, "Lintern");
+    type(host.querySelector('textarea[aria-label="What the person does in step 1"]') as HTMLTextAreaElement, "Pick the talk");
+    type(host.querySelector('textarea[aria-label="Prompt for step 2"]') as HTMLTextAreaElement, "Write the script");
+    await flush();
+
+    // Step 2 (the automated one) asks for a value the person has to supply.
+    const add = [...host.querySelectorAll(".sw-input-add")][1] as HTMLButtonElement;
+    act(() => add.click());
+    const field = host.querySelector('.sw-step:nth-of-type(2) .sw-input-row input, .sw-input-row input') as HTMLInputElement;
+    type(field, "Which talk is this for?");
+    await flush();
+
+    await act(async () => { (host.querySelector("form") as HTMLFormElement).requestSubmit(); });
+    await flush();
+
+    // The step as the API sends it: `cleanStep` derives the key from the label, and a required value is stored as
+    // required by omission (the server's own default is true).
+    const raw = (api.calls.submit[0][0] as { steps: { kind: "automated"; prompt?: string; inputs?: Parameters<typeof cleanStep>[0]["inputs"] }[] }).steps[1];
+    expect(raw.inputs).toEqual([{ key: "", label: "Which talk is this for?", required: true }]);
+    expect(cleanStep(raw).inputs).toEqual([{ key: "which_talk_is_this_for", label: "Which talk is this for?" }]);
+    // And saved against the step's own order once the Way exists, because inputs are not part of the reviewed step.
+    expect(api.calls.saveInputs).toEqual([["sub1", 2, [{ key: "which_talk_is_this_for", label: "Which talk is this for?" }]]]);
+  });
+
+  it("a value can be a file to upload instead of an answer to type", async () => {
+    // Owner, 2026-12-01: "inputs like files and answers to questions". The toggle marks the input as a file; the key is
+    // still derived from the label, and `kind: "file"` is what makes the run write the uploaded BYTES into the workspace.
+    const api = fakeApi();
+    root = createRoot(host);
+    act(() => root!.render(<SubmitWay api={api} />));
+    type(host.querySelector('input[placeholder^="e.g. Summarise"]') as HTMLInputElement, "Lintern");
+    type(host.querySelector('textarea[aria-label="What the person does in step 1"]') as HTMLTextAreaElement, "Pick the talk");
+    await flush();
+    act(() => (host.querySelector(".sw-input-add") as HTMLButtonElement).click());
+    act(() => (host.querySelector(".sw-input-kind") as HTMLButtonElement).click());  // Answer -> File
+    expect((host.querySelector(".sw-input-kind") as HTMLButtonElement).textContent).toBe("File");
+    expect((host.querySelector(".sw-input-kind") as HTMLButtonElement).getAttribute("aria-pressed")).toBe("true");
+    type(host.querySelector(".sw-input-row input") as HTMLInputElement, "Your source document");
+    await flush();
+    await act(async () => { (host.querySelector("form") as HTMLFormElement).requestSubmit(); });
+    await flush();
+    expect((api.calls.saveInputs ?? [])[0]).toEqual(["sub1", 1, [{ key: "your_source_document", label: "Your source document", kind: "file" }]]);
+  });
+
+  it("a Way that asks for nothing sends no inputs and saves none", async () => {
+    const api = fakeApi();
+    root = createRoot(host);
+    act(() => root!.render(<SubmitWay api={api} />));
+    type(host.querySelector('input[placeholder^="e.g. Summarise"]') as HTMLInputElement, "ML research");
+    type(host.querySelector('textarea[aria-label="What the person does in step 1"]') as HTMLTextAreaElement, "Search arxiv and copy 5 links");
+    await flush();
+    await act(async () => { (host.querySelector("form") as HTMLFormElement).requestSubmit(); });
+    await flush();
+    expect(api.calls.saveInputs).toBeUndefined();                     // no wasted call for the normal case
+    expect((api.calls.submit[0][0] as { steps: { inputs?: unknown }[] }).steps[0].inputs).toBeUndefined();
   });
 });

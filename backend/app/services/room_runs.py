@@ -138,6 +138,10 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
                 "step_title": r["title"],
                 "key": str(item["key"]),
                 "label": str(item.get("label") or item["key"]),
+                # What the person gives: an answer they type, or a file they upload (owner, 2026-12-01). The pane draws
+                # a text box or a drop zone from this, and `resolve_supplied` reads the upload instead of the text.
+                "kind": "file" if str(item.get("kind") or "text") == "file" else "text",
+                "accept": str(item.get("accept") or ""),
                 "required": bool(item.get("required", True)),
                 "help": str(item.get("help") or ""),
             })
@@ -156,16 +160,28 @@ def missing_required(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) 
     return out
 
 
-def inputs_for_step(supplied: Mapping[str, Any], step: int) -> dict[str, str]:
+def inputs_for_step(supplied: Mapping[str, Any], step: int) -> dict[str, Any]:
     """This step's own answers, without the `"{step}."` prefix, so a step sees `topic`, not `2.topic`.
 
     A blank or whitespace-only answer is dropped: it is not an answer, and passing it on would tell a step that the
     person supplied something they left empty.
+
+    A FILE answer stays a mapping (`{name, b64, sha256, size}`, what `resolve_supplied` froze at start). It used to be
+    run through `str()` like everything else, which turned it into a Python repr string -- and every consumer below
+    checks `isinstance(v, Mapping)` to decide "this is a file". So a file input pasted its own base64 into the prompt
+    and wrote nothing to the workspace, while each unit test, handed a dict directly, stayed green. Only text is
+    stringified now (owner, 2026-12-02).
     """
     prefix = f"{int(step)}."
-    out: dict[str, str] = {}
+    out: dict[str, Any] = {}
     for k, v in (supplied or {}).items():
-        if not isinstance(k, str) or not k.startswith(prefix) or v in (None, ""):
+        if not isinstance(k, str) or not k.startswith(prefix) or v is None or v == "":
+            continue
+        if isinstance(v, Mapping):
+            # A resolved upload. Kept whole: its bytes are what reach the workspace, and its name is what the prompt
+            # points at instead of the bytes themselves.
+            if v.get("b64") or v.get("file_id"):
+                out[k[len(prefix):]] = dict(v)
             continue
         text = str(v)
         if not text.strip():
@@ -187,32 +203,105 @@ def with_inputs(step: Mapping[str, Any], answers: Mapping[str, str]) -> dict[str
     out = dict(step)
     if not answers:
         return out
-    given = "\n".join(f"- {k}: {v}" for k, v in answers.items())
+    # A file input's value is the resolved upload ({name, b64, size}). Its BYTES go into the workspace, not into the
+    # prompt: dumping base64 at a model burns the context for nothing it can read. The person is told the file is there,
+    # by name, which is what a step that opens it needs to know.
+    lines = []
+    # Whether this step can actually OPEN a file. A script or a prompt step runs in the sandbox with a working
+    # directory, so a file input is written there and pointed at. A TOOL step runs through the MCP gateway on kell's
+    # server, which never sees that directory -- telling it "the file is in the working directory" made a tool read a
+    # file that was not there, so it is told what the person supplied instead of where to find it.
+    can_open_files = not (isinstance(step.get("kind"), str) and step["kind"] == "tool")
+    for k, v in answers.items():
+        if isinstance(v, Mapping):
+            # A resolved upload ({name, b64, size}). Its BYTES are written into the working directory; the prompt gets a
+            # pointer, because base64 is unreadable to a model and would spend its whole context. A mapping that is not
+            # an upload has no bytes to point at, so it is described by its own name rather than dumped.
+            name = v.get("name") or k
+            if v.get("b64") and can_open_files:
+                lines.append(f"- {k}: the file {name} ({v.get('size', 0)} bytes), in the working directory")
+            else:
+                lines.append(f"- {k}: {name}")
+        else:
+            lines.append(f"- {k}: {v}")
+    given = "\n".join(lines)
     base = str(out.get("prompt") or "")
     out["prompt"] = (base + "\n\nThe person running this step supplied:\n" + given).strip()
     return out
 
 
-def input_files(step: Mapping[str, Any], answers: Mapping[str, str]) -> dict[str, str]:
-    """Inputs a script step should find on disk in /out, named as the author declared them.
+async def resolve_supplied(pool: Any, *, room_id: Optional[str], owner_id: str,
+                           supplied: Mapping[str, Any]) -> dict[str, Any]:
+    """Turn a file input's upload into the bytes the run will write, and leave text answers alone.
 
-    A value that names a filename (`report.pdf`) is written under that name with whatever the person supplied, so a
-    script that expects to open `report.pdf` finds it. Values with no usable name are skipped rather than guessed at.
+    Owner, 2026-12-01: "inputs like files and answers to questions that might be important to the procedure". A file
+    answer arrives as `{"file_id": ..., "name": ...}` -- the room's upload, already stored and deduped by sha256. It is
+    resolved HERE, at start, and frozen into `way_runs.step_inputs` as `{"name", "b64", "sha256"}` so:
+      * the executor writes the real bytes into the workspace without needing a pool, a room, or a membership check
+        (it runs inside the sandbox path, where none of those are in scope), and
+      * a restart cannot see a different file from the one the person started with.
+    The cost is that the bytes are copied into the run row. They are bounded by the room's own upload cap (25 MB by
+    default) and there is one copy per run, which is the same trade the run's outputs already make for their text.
     """
+    import base64
+    import hashlib
+
+    from app.services import room_files
+
+    out: dict[str, Any] = {}
+    for key, value in (supplied or {}).items():
+        if not isinstance(value, Mapping) or not value.get("file_id"):
+            out[key] = value
+            continue
+        if not room_id:
+            # A run started outside a room (the API, `run_way`) has no upload to read. Say so plainly rather than
+            # writing the string "{'file_id': ...}" into a file, which is what the old code would have done.
+            raise RoomRunError("a file input can only be supplied in a room, where the file was uploaded", 400)
+        meta, data = await room_files.fetch(pool, str(owner_id), str(room_id), str(value["file_id"]))
+        out[key] = {"name": str(meta["name"]), "b64": base64.b64encode(data).decode("ascii"),
+                    "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    return out
+
+
+def input_files(step: Mapping[str, Any], answers: Mapping[str, Any]) -> dict[str, bytes]:
+    """The files this step should find on disk in the workspace, named as the author declared them.
+
+    Three cases, in the order they used to be conflated:
+      * a FILE input the person uploaded (`{"name", "b64"}` after `resolve_supplied`) -> those real bytes, under the
+        uploaded name;
+      * a TEXT input whose value names a filename (`report.pdf`) -> the person's text written under that name, so a
+        script that expects to open it finds it. This is the old behaviour and it stays for text-only inputs, but it is
+        no longer how a *file* input is answered;
+      * anything with no usable name -> skipped rather than guessed at.
+    """
+    import base64
+
     declared = step.get("inputs")
     if isinstance(declared, str):
         try:
             declared = json.loads(declared)
         except ValueError:
             declared = None
-    files: dict[str, str] = {}
+    files: dict[str, bytes] = {}
     for item in declared or []:
         if not isinstance(item, Mapping):
             continue
         key = str(item.get("key") or "")
+        value = answers.get(key)
+        if value is None:
+            continue
+        # An uploaded file carries its own name and its own bytes.
+        if isinstance(value, Mapping) and value.get("b64"):
+            name = str(value.get("name") or item.get("file") or "")
+            if name and re.match(r"^[A-Za-z0-9._-]{1,120}$", name):
+                try:
+                    files[name] = base64.b64decode(str(value["b64"]))
+                except (ValueError, TypeError):
+                    continue
+            continue
         name = str(item.get("file") or item.get("name") or "")
-        if key in answers and name and re.match(r"^[A-Za-z0-9._-]{1,120}$", name):
-            files[name] = answers[key]
+        if name and re.match(r"^[A-Za-z0-9._-]{1,120}$", name):
+            files[name] = str(value).encode("utf-8")
     return files
 
 
@@ -243,6 +332,9 @@ async def start(
         raise RoomRunError("this Way is already running in this room", 409)
 
     needed = await inputs_needed(pool, submission_id=str(submission_id))
+    # A file input is answered with the room's own upload (`{file_id, name}`); resolve it to bytes now, before anything
+    # is charged, so a file that cannot be read refuses the start instead of failing halfway through the run.
+    supplied = await resolve_supplied(pool, room_id=str(room_id), owner_id=str(owner_id or ""), supplied=supplied)
     missing = missing_required(needed, supplied)
     if missing:
         raise RoomRunError(f"these inputs are needed first: {', '.join(missing)}", 400)

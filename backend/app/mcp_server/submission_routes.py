@@ -505,7 +505,8 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         # person's computer); anything else is the website's headless run.
         mode = "session" if body.get("mode") == "session" else "headless"
         return await _answer(request, api.start_run(pool, subject, request.path_params["submission_id"],
-                                                    str(body.get("input") or ""), mode=mode))
+                                                    str(body.get("input") or ""), mode=mode,
+                                                    inputs=body.get("inputs")))
 
     @server.custom_route("/v1/goals/runs", methods=["GET", "OPTIONS"], include_in_schema=False)
     async def runs_mine(request: Request) -> Response:

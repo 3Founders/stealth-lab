@@ -1061,7 +1061,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
    * receives room *names*, not that projection, and inventing a fetch here would be a second source of truth. Absent
    * is honest — the rail then shows its advertising slot and says there is nothing to relate yet.
    */
-  const roomWayId = useMemo(() => {
+  const wayIdFromUrl = useMemo(() => {
     if (typeof window === "undefined") return "";
     try {
       return new URLSearchParams(window.location.search).get("way") || "";
@@ -1069,6 +1069,14 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       return "";
     }
   }, []);
+  /**
+   * The Way this room runs. The URL is only one of the sources: a room opened from the sidebar carries no `?way=`, and
+   * reading the URL alone left the rail showing "Open a Way to see related ones" for a room that plainly is one
+   * (owner, 2026-11-30: "there's no way I'm seeing that is related to another"). The room row knows its
+   * `way_submission_id` -- the same column its `kind` is derived from -- so that is the first source and the URL is the
+   * fallback, for the moment between arriving and the first sync filling `info` in.
+   */
+  const roomWayId = info[room]?.way_id || wayIdFromUrl;
 
   /**
    * The room the URL asked for (`/chat?room=<server room id>&way=<submission id>`), or "" for none.
@@ -1099,6 +1107,14 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
 
   /** What the SERVER says this room is. Sync fills `info` a few seconds after a cold load. */
   const roomKindIsExecution = info[room]?.kind === "execution"
+  /**
+   * Nothing has said what this room is yet: `info` has no row for it, and no `?way=` arrived. Until then the room must
+   * not be drawn as a chat -- that is what put the composer and "No messages yet" in front of an execution room for the
+   * length of a cold sync, before the steps replaced them (owner, 2026-11-30: "before that loads, even in execution
+   * rooms, chat loaders like options to chat appear"). The room shows a quiet placeholder instead; whichever pane it
+   * turns out to be replaces it without a flash of the other.
+   */
+  const roomKindUnknown = info[room] === undefined && !roomWayId
 
   /**
    * The server said this room has no Way. Stored per room so a later room is unaffected, and so it can never
@@ -1155,15 +1171,29 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       setRoomList((l) => (l.rooms.includes(name) ? { ...l, current: name } : { rooms: [...l.rooms, name], current: name }));
     }
   }, [wantedRoomId, info]);
-  // A room shows "no messages yet" only once its history could have arrived: saved on this device, or from the account (a few seconds at
-  // most). Before, every room said "No messages in General yet" for about 3 s and then filled in (2026-11-05).
+  // A room shows "no messages" only once its history could have arrived: saved on this device, or from the account.
+  // Before, every room said "No messages in General yet" for about 3 s and then filled in (2026-11-05).
+  //
+  // This is "can history still arrive", NOT "has it arrived" (owner, 2026-11-29: a room that has loaded sat behind
+  // "Loading messages…"). Three things settle it, and any one is enough:
+  //   * the room was made in this session: it is empty because it is new, and there is nothing to fetch;
+  //   * this device's history has been read for the room (`hydrated`): whatever was on disk is on screen;
+  //   * a sync pass has finished for this account (idle, or live on the open room): every room's messages are in, and
+  //     nothing is on its way.
+  // The old sixth-second timer said "arrived" for a room the account never answered, which is how a room that had
+  // already loaded sat behind a loading line. It is kept only as the floor for the case where the very first pass
+  // fails, so a room cannot claim "no messages" from a state it never disproved.
   const [waited, setWaited] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (waited[room]) return;
     const t = window.setTimeout(() => setWaited((p) => ({ ...p, [room]: true })), 6000);
     return () => window.clearTimeout(t);
   }, [room, waited]);
-  const roomReady = tempRef.current.has(room) || waited[room] === true || (hydrated[room] === true && sync.lastSyncAt !== null);
+  const syncSettled = sync.status === "idle" || sync.live === true
+  const roomReady = tempRef.current.has(room)
+    || hydrated[room] === true
+    || syncSettled
+    || waited[room] === true;
   useEffect(() => {
     const sid = engineRef.current?.roomId(room);
     if (!sid) { setMembers([]); return; }
@@ -1926,7 +1956,12 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
           />
         )}
 
-        {!showWayPanel && (<>
+        {/* An unknown room draws neither pane (see `roomKindUnknown`); this placeholder stands where one of them will. */}
+        {roomKindUnknown && (
+          <p className="dg-empty dg-loading" role="status">Opening {shownName(room)}…</p>
+        )}
+
+        {!showWayPanel && !roomKindUnknown && (<>
         {/* Chatting in a Way's room: one control back to the run, in the same place the run offers the chat. */}
         {roomIsWay && (
           <div className="dg-way-return">

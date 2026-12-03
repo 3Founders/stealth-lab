@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional
+import re
+from typing import Any, Mapping, Optional
 
 from app.submissions import intake, public_catalog, review, runs, store
 
@@ -96,9 +97,15 @@ async def submit(pool: Any, owner_id: str, payload: Any, *, wait: float = REVIEW
 
 async def fix_step(pool: Any, owner_id: str, submission_id: str, order: int, step: Any, *,
                    wait: float = REVIEW_WAIT) -> dict:
-    parsed = intake.parse({"goal": "-", "steps": [step]}).steps[0]
+    # `inputs` is not part of the reviewed step (see fix_steps): take it out before parsing and write it afterwards, so
+    # editing a step's inputs is not silently discarded.
+    raw = dict(step) if isinstance(step, dict) else {}
+    declared = raw.pop("inputs", None) if "inputs" in raw else None
+    parsed = intake.parse({"goal": "-", "steps": [raw]}).steps[0]
     await _limit(pool, owner_id)
     await store.replace_step(pool, submission_id, owner_id, int(order), parsed)
+    if declared is not None:
+        await set_step_inputs(pool, owner_id, submission_id, int(order), declared)
     return await _reviewed(pool, submission_id, owner_id, wait)
 
 
@@ -108,7 +115,10 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
     if not isinstance(steps, list) or not steps:
         raise intake.SubmissionError("send the steps to change: [{order, kind, title, description | prompt, locator}]")
     parsed = []
-    for raw in steps[: intake.MAX_STEPS]:
+    declared: dict[int, Any] = {}
+    # Every step sent, not a prefix: `MAX_STEPS` is None now (intake.py), so slicing on it would either fail or, when it
+    # was a number, drop fixes silently -- a person editing a long Way would see some steps unchanged with no reason.
+    for raw in steps:
         if not isinstance(raw, dict):
             raise intake.SubmissionError("each step is an object with its order")
         try:
@@ -116,6 +126,11 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
         except (TypeError, ValueError) as exc:
             raise intake.SubmissionError("each step needs its order (1, 2, ...)") from exc
         step = {k: v for k, v in raw.items() if k != "order"}
+        # `inputs` is not part of the reviewed step, so `intake.parse` has nowhere to put it and used to drop it. Take it
+        # out here and write it through the one writer below, or an author editing a step's inputs would be told it saved
+        # and leave the OLD inputs in place (owner, 2026-12-02).
+        if "inputs" in step:
+            declared[order] = step.pop("inputs")
         try:
             parsed.append((order, intake.parse({"goal": "-", "steps": [step]}).steps[0]))
         except intake.SubmissionError as exc:
@@ -125,6 +140,9 @@ async def fix_steps(pool: Any, owner_id: str, submission_id: str, steps: Any, *,
     await _limit(pool, owner_id)
     for order, step in parsed:
         await store.replace_step(pool, submission_id, owner_id, order, step)
+    # After the replace, so a refused fix never leaves inputs edited for a step that was not changed.
+    for order, inputs in declared.items():
+        await set_step_inputs(pool, owner_id, submission_id, order, inputs)
     return await _reviewed(pool, submission_id, owner_id, wait)
 
 
@@ -279,9 +297,10 @@ async def _hidden(pool: Any, submission_id: str) -> dict:
                                   str(submission_id))
     except Exception:  # noqa: BLE001 -- not migrated yet: nothing is hidden
         return {"hidden": False}
-    if not row or not row["hidden_at"]:
+    row = dict(row) if row else {}
+    if not row.get("hidden_at"):
         return {"hidden": False}
-    return {"hidden": True, "hidden_reason": row["hidden_reason"] or "Hidden while our team reviews an objection."}
+    return {"hidden": True, "hidden_reason": row.get("hidden_reason") or "Hidden while our team reviews an objection."}
 
 
 async def _thumb_view(pool: Any, row: dict, *, owner: bool) -> dict:
@@ -315,10 +334,21 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
 
 
 async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "", mode: str = "headless",
-                    finder: Any = None) -> dict:
+                    finder: Any = None, inputs: Any = None) -> dict:
     """Run a submission's approved Way on the Way executor (app/execution/way_runs.py). "headless" (the website: no
-    session to hand steps to) has kell do every automated step; the MCP tool runs it in "session" mode."""
+    session to hand steps to) has kell do every automated step; the MCP tool runs it in "session" mode.
+
+    `inputs` is what the person supplies for the steps that declared any (a step's `inputs`, db/226), keyed
+    `"{step}.{key}"` -- the same shape `way_runs.step_inputs` stores. The executor reads that column, never a live prompt,
+    so a run cannot change its inputs after it starts.
+
+    Before this took inputs, only a room could pass them: `way_runs.start()` accepted `step_inputs` but this call did not
+    forward anything, so a Way started from `run_way` or the website ran with `{}` and every declared input reached its
+    step blank. The required-check lives here rather than in the room path so all three callers refuse for the same
+    reason (owner, 2026-12-01: "we want to take inputs, is that happening now?").
+    """
     from app.execution import way_runs
+    from app.services import room_runs
 
     row = await pool.fetchrow("SELECT status, parent_procedure_id::text AS parent FROM goal_submissions "
                               "WHERE id::text = $1", submission_id)
@@ -328,7 +358,36 @@ async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "
         raise runs.RunError(f"this Way is {row['status'].replace('_', ' ')}; only an approved Way runs")
     if (await _hidden(pool, submission_id)).get("hidden"):
         raise runs.RunError("this Way is hidden while our team reviews an objection; it cannot run until then")
-    return await way_runs.start(pool, row["parent"], owner_id=owner_id, input=input, mode=mode, finder=finder)
+    supplied = dict(inputs or {}) if isinstance(inputs, Mapping) else {}
+    needed = await room_runs.inputs_needed(pool, submission_id=str(submission_id))
+    # A file input outside a room. There is no room to read an upload from, so the caller supplies the bytes inline as
+    # {name, b64} (the `run_way` tool documents this). It is normalised into the same {name, b64, sha256, size} shape
+    # `resolve_supplied` produces for a room, so the executor has one thing to handle either way. A `{file_id}` is
+    # refused by name: it belongs to a room, and guessing at one would write the wrong file.
+    for ref, value in list(supplied.items()):
+        if not isinstance(value, Mapping):
+            continue
+        if value.get("file_id") and not value.get("b64"):
+            raise runs.RunError(f"{ref} is a room upload; outside a room, send its bytes as {{name, b64}}")
+        if value.get("b64") and value.get("name"):
+            import base64
+            import hashlib
+
+            from app.submissions import artifacts as art
+
+            try:
+                raw = base64.b64decode(str(value["b64"]), validate=True)
+            except Exception as exc:  # noqa: BLE001 -- a bad payload is the caller's error, said plainly
+                raise runs.RunError(f"{ref}: that is not valid base64") from exc
+            supplied[ref] = {"name": art.safe_name(str(value["name"])), "b64": str(value["b64"]),
+                             "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+    missing = room_runs.missing_required(needed, supplied)
+    if missing:
+        # Named as the person sees them, not as `2.topic`: the label is what the form showed them.
+        by_ref = {f"{i['step']}.{i['key']}": i["label"] for i in needed}
+        raise runs.RunError("this Way needs: " + ", ".join(by_ref.get(m, m) for m in missing))
+    return await way_runs.start(pool, row["parent"], owner_id=owner_id, input=input, mode=mode, finder=finder,
+                                step_inputs=supplied or None)
 
 
 MAX_REPORT_BYTES = 30 * 1024 * 1024        # one report: the step's text plus its files, base64'd
@@ -509,8 +568,20 @@ async def set_step_inputs(pool: Any, owner_id: str, submission_id: str, order: i
         key = str(item.get("key") or "").strip()
         if not key or not re.match(r"^[a-zA-Z0-9_.-]{1,64}$", key):
             raise intake.SubmissionError("each input needs a key of letters, digits, dot, dash or underscore")
-        clean.append({"key": key, "label": str(item.get("label") or key)[:120],
-                      "required": bool(item.get("required", True)), "help": str(item.get("help") or "")[:300]})
+        # `kind` says what the person supplies (owner, 2026-12-01: "inputs like files and answers to questions that
+        # might be important to the procedure"). A file input is answered with an UPLOADED file, not text: the run writes
+        # its real bytes into the workspace under the declared name, so a script can open it. `accept` only narrows the
+        # picker; the server checks the type it actually receives.
+        kind = str(item.get("kind") or "text").strip().lower()
+        if kind not in ("text", "file"):
+            raise intake.SubmissionError("each input is kind 'text' (an answer) or 'file' (an upload)")
+        one = {"key": key, "label": str(item.get("label") or key)[:120], "kind": kind,
+               "required": bool(item.get("required", True)), "help": str(item.get("help") or "")[:300]}
+        if kind == "file":
+            accept = str(item.get("accept") or "").strip()[:200]
+            if accept:
+                one["accept"] = accept
+        clean.append(one)
     owned = await pool.fetchval(
         "SELECT 1 FROM goal_submissions WHERE id::text = $1 AND owner_id = $2", str(submission_id), str(owner_id))
     if not owned:

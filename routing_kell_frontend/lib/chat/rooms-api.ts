@@ -14,6 +14,9 @@ export interface ServerRoom {
   display_name?: string | null;
   /** What kind of room it is: "execution" runs a Way (it opens on the step-by-step page), "chat" is conversation. */
   kind?: "chat" | "execution";
+  /** The Way this room runs, when it runs one -- the same `way_submission_id` `kind` is derived from, so the rail can
+   *  list related Ways without the URL carrying `?way=`. */
+  way_id?: string | null;
   last_read_seq?: number; unread?: number; members?: number;
   last?: { handle: string; kind: "person" | "agent"; preview: string; at: string } | null;
 }

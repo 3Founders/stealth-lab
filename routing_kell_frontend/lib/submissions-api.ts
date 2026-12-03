@@ -8,7 +8,17 @@ import { MCP_ORIGIN } from "@/lib/connector";
 
 export type StepKind = "human" | "automated";
 export type LocatorType = "url" | "file" | "script" | "tool";
-export interface StepIn { kind: StepKind; title?: string; description?: string; prompt?: string; locator?: string | { type: LocatorType; value: string } }
+/**
+ * A value the person running this step must supply before the run can start (db/226, `goal_submission_steps.inputs`).
+ * The step's own words stay frozen; these are what the run fills in. `key` is what a run is keyed by ("2.topic"), so it
+ * is letters, digits, dot, dash or underscore only — the same rule the server enforces.
+ */
+export interface StepInput { key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }
+export interface StepIn {
+  kind: StepKind; title?: string; description?: string; prompt?: string;
+  locator?: string | { type: LocatorType; value: string };
+  inputs?: StepInput[];
+}
 export interface SubmissionIn { goal: string; description?: string; steps: StepIn[] }
 
 export interface Preview { goal: string; mode: string; mode_label: string; message: string; steps: StepIn[] }
@@ -64,6 +74,41 @@ export class SubmissionsApiError extends Error {
 export interface SubmissionsDeps { token(): Promise<string | null>; origin?: string; fetchImpl?: typeof fetch }
 
 /** A step as the form holds it, cleaned for the server: empty fields are left out, a locator is sent as typed (the server classifies it). */
+const INPUT_KEY = /^[a-zA-Z0-9_.-]{1,64}$/;
+/** A key from a label: the server's own rule for a key is letters, digits, dot, dash, underscore. */
+function slug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
+}
+
+export function cleanInputs(list: StepInput[] | undefined): StepInput[] | undefined {
+  const out: StepInput[] = [];
+  const seen = new Set<string>();
+  for (const raw of list || []) {
+    const key = (raw.key || "").trim();
+    const label = (raw.label || "").trim();
+    if (!key && !label) continue;                                  // a row the person added and left blank
+    // The key is what a run is looked up by, so it is generated from the label when the author leaves it out: asking
+    // someone to name the same thing twice is friction, and an empty key would be refused by the server anyway.
+    const id = key || slug(label);
+    if (!id || !INPUT_KEY.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const one: StepInput = { key: id };
+    if (label) one.label = label;
+    // Files as well as answers (owner, 2026-12-01): a file input is answered with an upload, and its bytes reach the
+    // workspace under the name the person uploaded it as.
+    if (raw.kind === "file") {
+      one.kind = "file";
+      const accept = (raw.accept || "").trim();
+      if (accept) one.accept = accept;
+    }
+    if (raw.required === false) one.required = false;
+    const help = (raw.help || "").trim();
+    if (help) one.help = help;
+    out.push(one);
+  }
+  return out.length ? out : undefined;
+}
+
 export function cleanStep(s: StepIn): StepIn {
   const out: StepIn = { kind: s.kind };
   for (const k of ["title", "description", "prompt"] as const) { const v = (s[k] || "").trim(); if (v) out[k] = v; }
@@ -73,6 +118,11 @@ export function cleanStep(s: StepIn): StepIn {
   } else {
     delete out.prompt;
   }
+  // Inputs are declared for either kind: a person can be asked for a value the same way a step is. They are NOT part of
+  // the reviewed step (the reviewer judges what the step does), so the server stores them separately, after the
+  // submission exists -- see saveInputs below.
+  const inputs = cleanInputs(s.inputs);
+  if (inputs) out.inputs = inputs;
   return out;
 }
 
@@ -114,6 +164,11 @@ export function submissionsApi(deps: SubmissionsDeps) {
     fixSteps: (id: string, steps: (StepIn & { order: number })[]) =>
       call<Submission>("POST", `/submissions/${encodeURIComponent(id)}/steps`, { steps: steps.map((s) => ({ order: s.order, ...cleanStep(s) })) }),
     removeStep: (id: string, order: number) => call<Submission>("DELETE", `/submissions/${encodeURIComponent(id)}/steps/${order}`),
+    // The inputs a step asks the person running it for (db/226). Kept out of the reviewed step shape, so they are
+    // written after the submission exists -- never through submit/fix, which would re-review the step for a change the
+    // reviewer does not judge. `null` clears them.
+    saveInputs: (id: string, order: number, inputs: StepInput[] | null) =>
+      call<{ order: number; inputs: StepInput[] }>("PUT", `/submissions/${encodeURIComponent(id)}/steps/${order}/inputs`, { inputs }),
     // Searched when asked, never stored: a remembered suggestion goes stale when a Way is renamed or deleted.
     suggestions: (id: string) =>
       call<{ suggestions: Record<string, Suggestion[]> }>("GET", `/submissions/${encodeURIComponent(id)}/suggestions`).then((r) => r.suggestions),

@@ -1742,7 +1742,20 @@ button.dk-sess-group { cursor: pointer; }
 .dk-exec-dot[data-state="done"] { background: var(--cobalt); border-color: var(--cobalt); }
 .dk-exec-dot[data-state="failed"], .dk-exec-dot[data-state="cancelled"] { background: var(--ink); border-color: var(--ink); }
 /* The execution fills the middle column the way a chat does; its deck is centred at the website's measure. */
-.dk-exec-scroll { overflow-y: auto; padding: 18px 24px 24px; }
+/* The middle column as a container. `size` (not `inline-size`): the deck sizes itself from the room it is given in
+   BOTH directions — how wide the column is, so it fits beside sidebars of any width, and how tall this window is, so
+   a page fills what is left instead of sitting in a window-height guess (the old 52vh/42vh figures). */
+/* The pane owns the padding, not the deck: a scrollbar sits inside the padding box, so padding on the scroller left a
+   24px gutter between the thumb and the column's right edge — the bar read as floating in the middle of the gap. The
+   pane is now flush (only a top gap), so the bar is against the column's right edge, immediately left of the right
+   sidebar, and the deck carries its own margins below it. */
+.dk-exec-scroll { overflow-y: auto; padding: 18px 0 0 24px; }
+/* The deck's width follows the pane (a pinch of margin so text never touches the bar), and its height is its natural
+   height or the cap the component measures — whichever is less. No `container-type`: a size container cannot scroll,
+   and a scroller whose height comes from its content then never scrolls (measured: a deck 170px taller than its pane,
+   with nothing letting it scroll). The container queries below read the pane's width, so they are plain media queries
+   against the window's width minus the two sidebars, which is the same fact. */
+.dk-exec { padding: 0 0 24px; }
 @media (prefers-reduced-motion: reduce) {
   .dk-kind, .dk-execs li, .dk-kind-live, .dk-exec-dot { transition: none; animation: none; }
 }
@@ -1755,6 +1768,27 @@ button.dk-sess-group { cursor: pointer; }
 .dk-exec { overflow-x: hidden; }
 .dk-exec .dg-way-track-frame { overflow: hidden; }
 
+/* The Ways in the right panel: a capped list, so the agents and changes below it stay reachable however many Ways
+   there are. Each row is name, then its description in the author's words -- the part a person reads before choosing --
+   then a quiet one-line fact. Descriptions clamp to two lines: the list is a way in, not the sales page. */
+.dk-ways { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--rule); padding-bottom: 8px; margin-bottom: 2px; }
+/* However many Ways there are, the list takes at most a third of the panel's height, so the agents, changes and files
+   below it stay reachable. `min-height: 0` on the panel's children is what lets a capped list actually cap. */
+.dk-page .dk-panel > .dk-ways { flex: 0 1 auto; }
+.dk-way-list { list-style: none; margin: 2px 0 0; padding: 0 2px; display: flex; flex-direction: column; gap: 2px;
+  max-height: min(34vh, 300px); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
+  scrollbar-gutter: stable; }
+.dk-way-row { all: unset; box-sizing: border-box; width: 100%; display: grid; gap: 2px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease); min-width: 0; }
+.dk-way-row:hover { background: var(--soft); }
+.dk-way-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.dk-way-row .nm { font-size: 13px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
+/* The description is a short lead, two lines at most: the full text is on the Way's own page, which the row opens. */
+.dk-way-row .why { font-size: 12.5px; line-height: 1.45; color: var(--grey); overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-way-row small { font-size: 11.5px; color: var(--grey); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .dk-way-row { transition: none; } }
+
 /* The deck's own actions: a row that wraps instead of overflowing a narrow column. */
 .dk-exec-actions { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; }
 /* Round icon buttons, the same footprint as the app's own head icons; Stop stays a word, since it ends the run. */
@@ -1766,6 +1800,10 @@ button.dk-sess-group { cursor: pointer; }
 .dk-exec-ic:active { transform: scale(.94); }
 .dk-exec-ic:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .dk-exec-ic[aria-pressed="true"] { color: var(--ink); }
+/* The head's step arrows: an icon pair with a hairline between them, and dimmed (not hidden) at the ends. */
+.dk-exec-nav { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px; border-left: 1px solid var(--rule); margin-left: 2px; }
+.dk-exec-nav .dk-exec-ic:disabled { color: var(--rule-strong); cursor: default; }
+.dk-exec-nav .dk-exec-ic:disabled:hover { background: none; color: var(--rule-strong); }
 @media (prefers-reduced-motion: reduce) { .dk-exec-ic { transition: none; } .dk-exec-ic:active { transform: none; } }
 .dk-exec-fulltitle { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.3; color: var(--ink); text-align: center; }
 /* Download is a link, View a button: one look and one footprint for both, so the pair sits on one baseline. */
@@ -1774,6 +1812,61 @@ button.dk-sess-group { cursor: pointer; }
   box-sizing: border-box; text-align: center; border: 1px solid var(--rule-strong); border-radius: 999px;
   background: none; color: var(--ink); cursor: pointer; text-decoration: none; }
 .dk-exec .dg-way-facts :is(button, a):hover { background: var(--soft); }
+
+/* The deck fills the middle column (owner, 2026-11-29: "the size isn't adopting height and width available to it").
+   Before this, only full screen ever gave the deck a height: in the column it was as tall as its content, so a short
+   step left blank space under a 52vh window and a long one was cut off by it.
+   The deck is a row of two: the page, and the step strip in its own column (the component picks the arrangement and
+   says so in `data-fill`; see ExecutionDeck.tsx for why the strip stays under the page on a phone and in full screen).
+   Its rows are `auto` (the head) and `1fr` (the deck), and the deck may not grow past `--deck-h`, the room under the
+   head, which the component measures because the head reflows with the column's width. Height is a layout property:
+   nothing animates it (docs/ios_animation.md §6 rule 1). */
+.dk-page:has(.dk-exec) .dk-main,
+.dk-page:has(.dk-exec) .dg-scroll.dk-exec-scroll { overflow: hidden; }
+.dg-scroll.dk-exec-scroll { flex-direction: column; }
+.dk-exec { flex: 1 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
+.dk-exec > * { min-width: 0; }
+
+/* fill=none: a page that scrolls has no height to fill, so the deck is as tall as it needs, with a floor on the frame
+   so a page does not jump when the run's steps arrive. */
+.dk-exec:not([data-fill]) .dg-way-track-frame { min-height: min(320px, 40dvh); }
+
+/* fill=row: the page beside the strip, both as tall as the column allows. */
+.dk-exec[data-fill] > .dg-way-deck { display: grid; gap: 0; min-height: 0; max-height: var(--deck-h, none);
+  grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); }
+.dk-exec[data-fill] .dg-way-track-frame { height: 100%; min-height: 0; }
+.dk-exec[data-fill] .dg-way-track { max-height: none; height: 100%; }
+.dk-exec[data-fill] .dg-way-strip { flex-direction: column; align-items: stretch; gap: 8px; padding: 0 0 0 12px;
+  border-top: 0; border-left: 1px solid var(--rule); min-height: 0; }
+.dk-exec[data-fill] .dg-way-strip-list { flex-direction: column; flex: 1 1 auto; min-height: 0;
+  overflow-x: hidden; overflow-y: auto; padding: 2px 8px 6px 2px; }
+.dk-exec[data-fill] .dg-way-strip-list li { flex: none; }
+/* The step tabs stack, so each takes the column's width and its title is cut rather than pushed out of the column. */
+.dk-exec[data-fill="row"] .dg-way-tab, .dk-exec[data-fill="row"] .dg-way-xtab { max-width: 100%; width: 100%; box-sizing: border-box; }
+.dk-exec[data-fill] .dg-way-tab-t { min-width: 0; }
+/* Down/up are forward and back here, and the head's own arrows already say so; the strip's column is narrow and the
+   tabs themselves go to a step, so its two arrows would only repeat it. */
+.dk-exec[data-fill="row"] .dg-way-strip > .dg-way-arrow { display: none; }
+
+/* fill=column: the strip under the page, a phone's and full screen's arrangement. */
+.dk-exec[data-fill="column"] > .dg-way-deck { min-height: 0; max-height: var(--deck-h, none);
+  grid-template-rows: minmax(0, 1fr) auto; }
+.dk-exec[data-fill="column"] .dg-way-track-frame { height: 100%; min-height: 0; }
+
+/* A file fills the frame it is in, whatever its type, rather than being capped at a share of the window: a PDF, an
+   image, a source listing and a table all take the whole slide. `scroll` also gives a zoomed-out PDF the full frame. */
+.dk-exec .dg-way-viewpdf, .dk-exec .dg-way-viewframe { width: 100%; min-height: 240px; }
+/* Where the page owns scrolling the slide has a height, so the viewer takes all of it. Only there: on a phone the slide
+   is as tall as its content, and a `100%` of that is no height at all. */
+@media (min-width: 761px) {
+  .dk-exec .dg-way-viewpdf, .dk-exec .dg-way-viewframe { height: 100%; }
+}
+.dk-exec .dg-way-viewimg { max-width: 100%; max-height: 100%; }
+.dk-exec[data-fill] .dg-way-viewsrc, .dk-exec[data-fill] .dg-way-viewtable { max-height: 100%; }
+/* Scrolling now happens inside the page, not under it, so the deck never scrolls as a whole while the page fits; the
+   browser's end-of-scroll chaining is off, or a page that scrolls to its end hands the scroll to a deck that cannot
+   take it and looks stuck. */
+.dk-exec :is(.dg-way-slide, .dg-way-page) { overscroll-behavior: contain; }
 
 /* Full screen (owner, 2026-11-28): both side columns leave and the chat bar folds away; the deck takes the display.
    The side panels are absolute sheets, so they are simply not drawn; the middle column spans the whole grid. */
@@ -1795,21 +1888,23 @@ button.dk-sess-group { cursor: pointer; }
 .dk-exec[data-full] > .dg-way-deck { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; }
 .dk-exec[data-full] .dg-way-track-frame { min-height: 0; height: 100%; }
 .dk-exec[data-full] .dg-way-track { max-height: none; height: 100%; }
-.dk-exec[data-full] :is(.dg-way-viewpdf, .dg-way-viewframe) { height: calc(100dvh - 330px); }
-.dk-exec[data-full] :is(.dg-way-viewimg, .dg-way-viewsrc, .dg-way-viewtable, .dg-way-fileview) { max-height: calc(100dvh - 330px); }
+/* A file's size is no longer a guess at the display height: it fills the slide it sits in (`fill` above), which is
+   exactly the room between the head and the strip at any window and in full screen alike. */
 /* Transform and opacity only (docs/ios_animation.md §6 rule 1): a short settle, never a resize animated frame by frame. */
 @keyframes dk-exec-full-in { from { opacity: .6; transform: scale(.985); } to { opacity: 1; transform: none; } }
 
-/* Responsive to the COLUMN, not the window: the deck sits beside sidebars of any width, so a container query on its
-   scroll pane is what says how much room it really has. */
-.dk-exec-scroll { container-type: inline-size; container-name: dk-exec; }
+/* Responsive to the COLUMN, not the window: the deck sits beside sidebars of any width and inside a window of any
+   height, so a container query on its scroll pane is what says how much room it really has. The container itself is
+   declared once, with the deck's own rules above. */
 @container dk-exec (max-width: 720px) {
   .dk-exec { gap: 16px; padding: 16px 4px 28px; }
   .dk-exec .dg-way-slide, .dk-exec .dg-way-page { padding: 4px 6px 14px; }
   .dk-exec .dg-way-slide-title { font-size: 17px; }
-  .dk-exec .dg-way-track { max-height: none; }
-  .dk-exec .dg-way-track-frame { min-height: 260px; }
+  /* A narrow column keeps the full tab titles: the strip scrolls, which is what it is for. */
   .dk-exec .dg-way-tab, .dk-exec .dg-way-xtab { max-width: 150px; }
+  /* With the strip in its own column, a tab's titles are what the strip's width is for: cutting one to 150px leaves
+     the column mostly empty and loses the step's name. It is cut by the column instead (ellipsis, no wrap). */
+  .dk-exec[data-fill="row"] .dg-way-tab, .dk-exec[data-fill="row"] .dg-way-xtab { max-width: 100%; }
   .dk-exec .dg-way-facts :is(button, a) { min-width: 78px; }
 }
 @media (max-width: 560px) { .dk-exec-scroll { padding-left: 12px; padding-right: 12px; } }

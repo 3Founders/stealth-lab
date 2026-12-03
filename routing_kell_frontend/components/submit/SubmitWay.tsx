@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type RunRow, type StepIn, type Submission,
-  type SubmissionRow, type SubmissionsApi, type Suggestion,
+  cleanInputs, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type RunRow, type StepIn, type StepInput,
+  type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
 } from "@/lib/submissions-api";
 import LocatorField from "./LocatorField";
 import "./submit.css";
@@ -219,7 +219,14 @@ function NewWay({ api, onDone }: { api: SubmissionsApi; onDone: (id: string) => 
     setSending(true);
     try {
       const out = await api.submit({ goal, description, steps: usable });
+      const failed = await saveDeclaredInputs(api, out.id, usable);
       try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+      if (failed.length) {
+        // The Way IS submitted, so the form is no longer the right place to fix this: the inputs live on the Way's own
+        // page from here. Say so and stay put, rather than navigating away and letting the loss go unmentioned.
+        setError(`Submitted, but these inputs were not saved -- add them on the Way's page: ${failed.join("; ")}`);
+        return;
+      }
       onDone(out.id);
     } catch (err) { setError((err as Error).message); }
     finally { setSending(false); }
@@ -354,6 +361,72 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
           <LocatorField n={n} value={locator} onChange={(v) => onChange({ ...step, locator: v })} />
         </>
       )}
+      <InputsEditor n={n} inputs={step.inputs || []} onChange={(inputs) => onChange({ ...step, inputs })} />
+    </div>
+  );
+}
+
+/**
+ * The values this step asks the person running it for (owner, 2026-12-01: "we should be able to accept inputs").
+ *
+ * The step's own words are frozen once approved; these are the part a run fills in, so a Way that says "write the
+ * speaker script" can ask which talk, rather than guessing. They are optional to declare -- a Way that asks nothing is
+ * still the normal case -- and a required one refuses the run by its label until it is answered.
+ *
+ * The key is generated from the label and not shown: nobody should have to name the same thing twice, and the only
+ * consumer of the key is the run. Renaming the label therefore keeps the run working.
+ */
+/**
+ * Write the inputs each step declared, once the submission exists.
+ *
+ * They cannot ride along with `submit`: `goal_submission_steps.inputs` is not part of the reviewed step (the reviewer
+ * judges what the step does, not what it is handed), so the server takes them through their own call after the row is
+ * there -- the same path `submit_goal` uses. A failure here is reported, not thrown: the Way is already submitted and
+ * under review, and losing that behind an input error would be worse than a step with no inputs.
+ */
+async function saveDeclaredInputs(api: SubmissionsApi, id: string, steps: StepIn[]): Promise<string[]> {
+  const failed: string[] = [];
+  // The order is the one the SERVER stores: `steps` here is what was sent, and the server numbers those 1..n in the same
+  // order, so the position in this array is the step order. (Counted over the sent list, not the draft, because the draft
+  // can hold half-written steps the submit drops.)
+  for (let i = 0; i < steps.length; i += 1) {
+    // Cleaned the same way the submit cleans its steps: the draft holds an empty key until cleanStep derives one from
+    // the label, and the server refuses an empty key.
+    const inputs = cleanInputs(steps[i].inputs);
+    if (!inputs?.length) continue;
+    try {
+      await api.saveInputs(id, i + 1, inputs);
+    } catch (err) {
+      failed.push(`step ${i + 1} (${(err as Error).message})`);
+    }
+  }
+  return failed;
+}
+
+function InputsEditor({ n, inputs, onChange }: { n: number; inputs: StepInput[]; onChange: (i: StepInput[]) => void }) {
+  const put = (k: number, patch: Partial<StepInput>) => onChange(inputs.map((x, j) => (j === k ? { ...x, ...patch } : x)));
+  const drop = (k: number) => onChange(inputs.filter((_, j) => j !== k));
+  return (
+    <div className="sw-inputs">
+      {inputs.map((x, k) => (
+        <div className="sw-input-row" key={k}>
+          {/* An answer or a file (owner, 2026-12-01: "inputs like files and answers"). A file is answered with an upload,
+              and the run writes those bytes into the workspace under the name the person gave it. */}
+          <button type="button" className="sw-input-kind" aria-pressed={x.kind === "file"}
+            title={x.kind === "file" ? "They upload a file" : "They type an answer"}
+            onClick={() => put(k, { kind: x.kind === "file" ? "text" : "file" })}>
+            {x.kind === "file" ? "File" : "Answer"}
+          </button>
+          <input aria-label={`Value step ${n} asks for, ${k + 1}`} value={x.label || ""}
+            onChange={(e) => put(k, { label: e.target.value })}
+            placeholder={x.kind === "file" ? "Which file do you need, e.g. Your source document" : "What you need from the person, e.g. Which talk is this for?"} />
+          <button type="button" className="sw-input-drop" onClick={() => drop(k)}
+            aria-label={`Remove value ${k + 1} from step ${n}`} title="Remove this value">×</button>
+        </div>
+      ))}
+      <button type="button" className="sw-input-add" onClick={() => onChange([...inputs, { key: "", label: "", required: true }])}>
+        {inputs.length ? "Ask for something else" : "Ask the person for a value"}
+      </button>
     </div>
   );
 }

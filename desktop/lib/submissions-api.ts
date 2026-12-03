@@ -28,6 +28,8 @@ export interface Submission {
   steps: Step[]; created_at?: string; message?: string;
 }
 export interface SubmissionRow { id: string; goal_name: string; mode: string; status: Submission["status"]; created_at: string; steps: number; rejected: number }
+/** One Way in the right sidebar's list: its name and what it is for, in the author's words (not the goal repeated). */
+export interface WayRow { id: string; goal_name: string; description: string; mode_label: string; status: Submission["status"]; steps: number }
 /** A Way kell found for a rejected step. Searched when the panel asks, never stored (review.suggest_for_submission). */
 export interface Suggestion { name: string; goal: string; way_id?: string; why?: string; steps?: string[] }
 export interface Run {
@@ -75,6 +77,22 @@ export const submissionsApi = {
     callWebRoute("/v1/goals/submissions/refine", { ...body(s), mode, instruction: (instruction || "").trim() }, 120_000) as Promise<RefineResult>,
   submit: (s: SubmissionIn) => callWebRoute("/v1/goals/submissions", body(s), 120_000) as Promise<Submission>,
   list: () => callWebRoute("/v1/goals/submissions", undefined, 20_000, "GET").then((r: any) => (r?.submissions || []) as SubmissionRow[]),
+  // The Ways with their descriptions for the right sidebar. The list row carries no description, so each Way is read
+  // in full; a Way that cannot be read is left out rather than failing the list. The page reaches this through
+  // app/api/submissions's "ways" action (lib/submissions-client), never through this module: it reads the sign-in
+  // from disk and cannot be bundled into the browser.
+  ways: async (): Promise<WayRow[]> => {
+    const rows = ((await callWebRoute("/v1/goals/submissions", undefined, 20_000, "GET") as any)?.submissions || []) as SubmissionRow[]
+    const full = await Promise.all(rows.slice(0, 30).map(async (row) => {
+      try {
+        const w = await callWebRoute(`/v1/goals/submissions/${encodeURIComponent(row.id)}`, undefined, 20_000, "GET") as Submission
+        return { id: row.id, goal_name: w.goal_name || row.goal_name, description: w.description || "",
+          mode_label: w.mode_label || w.mode || "", status: w.status || row.status,
+          steps: Array.isArray(w.steps) ? w.steps.length : row.steps }
+      } catch { return null }
+    }))
+    return full.filter(Boolean) as WayRow[]
+  },
   get: (id: string) => callWebRoute(`/v1/goals/submissions/${encodeURIComponent(id)}`, undefined, 20_000, "GET") as Promise<Submission>,
   fix: (id: string, order: number, step: StepIn) => callWebRoute(`/v1/goals/submissions/${encodeURIComponent(id)}/steps/${order}`, cleanStep(step), 120_000) as Promise<Submission>,
   removeStep: (id: string, order: number) => callWebRoute(`/v1/goals/submissions/${encodeURIComponent(id)}/steps/${order}`, undefined, 120_000, "DELETE") as Promise<Submission>,
