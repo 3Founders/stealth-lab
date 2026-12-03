@@ -497,6 +497,9 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         # Its catalogue picture, drawn in the background from its title and description (app/services/way_thumbnails.py).
         from app.services import way_thumbnails
         way_thumbnails.ensure_soon(pool, [submission_id])
+        # Its steps' "done when" rules, drafted in the background (app/execution/step_checks.py).
+        from app.execution import step_checks
+        step_checks.draft_soon(pool, submission_id)
     emailed = False
     if status == "needs_changes" and notify:
         full = await store.get(pool, submission_id)

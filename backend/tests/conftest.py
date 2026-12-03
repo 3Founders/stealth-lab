@@ -57,6 +57,7 @@ os.environ.setdefault("STEALTH_ROUTING_CATALOG", "off")
 # Listing or publishing a Way never draws a thumbnail in the background during a test (it would call the image model);
 # tests of app/services/way_thumbnails.py call generate() directly with a fake image function.
 os.environ.setdefault("WAY_THUMBNAILS", "off")
+os.environ.setdefault("STEP_CHECKS", "off")
 
 if "DATABASE_URL" not in os.environ and os.environ.get("TEST_DATABASE_URL"):
     os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]

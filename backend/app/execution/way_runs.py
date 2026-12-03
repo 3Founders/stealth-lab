@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from app.execution import way_lookups as _lk
+from app.execution import step_checks
 from app.submissions import runs as _steps
 
 log = logging.getLogger(__name__)
@@ -872,6 +873,7 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             await _emit(on_progress, {"event": "step", "status": "waiting_human", "order": step["order"], "of": len(plan),
                                       "title": step["title"], "kind": step["kind"]})
             break
+        verdict: Optional[dict] = None
         try:
             if run["mode"] == "session" and _who(step, "session") == "your session":
                 run["status"], run["waiting"] = "waiting_session", await your_turn(step, run)
@@ -892,6 +894,17 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             question = run_additions.asked(output)
             if question:
                 _ask_or_fail(run, step, question)
+            # The step's "done when" checks (app/execution/step_checks.py): one retry told what failed, then the step
+            # fails. The person never sees a failed check unless the retry fails too.
+            verdict = step_checks.evaluate(step, output)
+            if not verdict["passed"]:
+                await _emit(on_progress, {"event": "step", "status": "retrying", "order": step["order"], "of": len(plan),
+                                          "title": step["title"], "kind": step["kind"], "why": verdict["failed"]})
+                step = step_checks.retry_prompt(step, verdict["failed"])
+                output = await _run_by_kell(step, run, pool)
+                verdict = {**step_checks.evaluate(step, output), "retried": True}
+                if not verdict["passed"]:
+                    raise RunError("did not pass its checks after a retry: " + "; ".join(verdict["failed"])[:400])
         except _AskPerson as ask:
             run["status"] = "waiting_human"
             run["waiting"] = {"kind": "question", "order": step["order"], "title": step["title"],
@@ -915,7 +928,8 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             await _emit(on_progress, {"event": "step", "status": "failed", "order": step["order"], "of": len(plan),
                                       "title": step["title"], "kind": step["kind"], "error": run["error"]})
             break
-        entry = {"order": step["order"], "title": step["title"], "actor": "ai", "output": output}
+        entry = {"order": step["order"], "title": step["title"], "actor": "ai", "output": output,
+                 **_check_record(step, verdict)}
         run["outputs"].append(entry)
         # A step that declared `produces` also hands back a file. This is the only place a step's output is
         # accepted, so both a model step and a script step become downloadable here (app/submissions/artifacts.py).
@@ -973,6 +987,9 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     purchase = await procedure_billing.check_entitlement(
         pool, procedure_row_id=way["id"], buyer_user_id=owner_id)
     plan = await expand(pool, way, owner_id)
+    from app.execution import step_checks
+
+    await step_checks.attach(pool, plan)        # each step's drafted "done when" rules (db/233)
     if not plan:
         raise RunError("this Way has no steps")
     if overrides:
@@ -1033,6 +1050,14 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     return result
 
 
+def _check_record(step: dict, verdict: Optional[dict]) -> dict:
+    """What a step's entry keeps of its checks: enough for the page and for step_checks.record to learn from."""
+    if not verdict:
+        return {}
+    keep = {k: verdict[k] for k in ("passed", "failed", "shadow", "held", "retried") if verdict.get(k)}
+    return {"checks": {"passed": bool(verdict.get("passed")), **keep}, **({"way": step["way"]} if step.get("way") else {})}
+
+
 def produced_output(run: dict) -> bool:
     """Has this run handed the person something worth keeping? Any file it made, or at least half of its steps done.
     A cancel after that spends the purchase; a cancel before it gives the purchase back."""
@@ -1048,6 +1073,9 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
     from app.services import procedure_billing
     if run.get("status") == "done":
         await procedure_billing.consume_run(pool, run["id"])
+        from app.execution import step_checks
+
+        await step_checks.record(pool, run)     # drafted rules learn from a good run (shadow -> active / retired)
         # A successful run is the measurement (docs/blinkit/measurement.md). A failed one still cost money, but it
         # must not set the price of a Way that has never *succeeded* — one flaky run would otherwise price it.
         await measure_run(pool, run)
@@ -1154,8 +1182,23 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
                 run["waiting"] = {"kind": "question", "order": step["order"], "title": step["title"],
                                   "description": q, "question_text": q,
                                   "then": f"run_way(run_id=\"{run['id']}\", done=true, note=<their answer>)"}
+        elif not (verdict := step_checks.evaluate(
+                step, str(output), [{"name": str(f[0] if isinstance(f, (tuple, list)) else
+                                                 (f.get("name") or f.get("path") or ""))} for f in files
+                                    if isinstance(f, (tuple, list, dict))] if files else None)
+                  )["passed"] and not (run.get("waiting") or {}).get("check_retry"):
+            # The session's answer failed the step's checks: give the step back once, told what failed.
+            run["status"] = "waiting_session"
+            run["waiting"] = {**await your_turn(step_checks.retry_prompt(step, verdict["failed"]), run),
+                              "check_retry": True, "why": verdict["failed"]}
+        elif not verdict["passed"]:
+            run["status"], run["waiting"] = "failed", None
+            run["error"] = (f"step {step['order']}: did not pass its checks after a retry: "
+                            + "; ".join(verdict["failed"]))[:600]
         else:
-            entry = {"order": step["order"], "title": step["title"], "actor": "session", "output": str(output)}
+            entry = {"order": step["order"], "title": step["title"], "actor": "session", "output": str(output),
+                     **_check_record(step, {**verdict, **({"retried": True} if (run.get("waiting") or {}).get(
+                         "check_retry") else {})})}
             run["outputs"].append(entry)
             # The files the session wrote (the desktop's engine, on the person's computer) are kept with the step, and
             # a declared file it did not send is kept from its text, as a headless step's is.

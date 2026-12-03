@@ -105,10 +105,24 @@ passed its checks.
 
 ### 5.1 Per-step "done when" rules
 
-Each step gets 1–3 checkable conditions, **drafted by the AI reviewer at submission** (`app/submissions/review.py`) and
-edited by the creator: a file exists and compiles, required sections present, ≥ N sources each with a URL, a script exits 0
-and its tests pass. They run right after the step; a failure reruns the step once with the reason. Builds on
-`goal_submission_steps.produces` (`db/222_step_produces.sql`). Status ❌.
+✅ Built (`app/execution/step_checks.py`, `db/233_way_step_checks.sql`). How it works:
+
+- **Built-in, on every model-written step of every Way:** not empty, not a refusal ("I can't…" at the start), no
+  placeholders (TODO, lorem ipsum, `[insert …]`), and every declared file made (when the step's files are known).
+- **Drafted per step** by a model when a Way is published (`review.settle` → `draft_soon`), and for existing Ways by
+  `python -m app.execution.step_checks --backfill`. A closed set of rule types with bounded values: `min_words`,
+  `max_words`, `has_sections` (Markdown, LaTeX and HTML headings), `min_links`, `min_items`, `format`
+  (json / csv / markdown table), `mentions`. Stored per step's own Way in `way_step_checks`, not inside the frozen steps.
+- **Shadow first:** a drafted rule is recorded but never enforced until it has held on 5 successful runs; it is retired
+  if it breaks on 2 runs that otherwise succeeded. So a wrong rule cannot fail a good run.
+- **On a failure:** the step reruns once, told what failed (server-run steps in `advance`; desktop/session steps get the
+  turn back once in `report`). A second failure fails the run, and the purchase rules (§1.1) apply.
+- Each step's entry keeps its result (`checks`: passed, failed, shadow, held, retried).
+
+Sample drafts from the real model: a source-map step → at least 8 items and 8 links; market sizing → sections TAM, SAM,
+SOM and mentions top-down / bottom-up; a LaTeX paper → its five sections and ≥ 500 words; a translation → no rules.
+
+Not built yet: the creator editing their rules on the website, and checks that run code (a file compiles, tests pass).
 
 ### 5.2 The judge registry, by output kind
 
