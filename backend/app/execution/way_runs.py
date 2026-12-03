@@ -908,7 +908,7 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                     raise RunError("did not pass its checks after a retry: " + "; ".join(verdict["failed"])[:400])
                 if _judge_blocks(verdict):
                     raise RunError("the quality judge failed it after a retry: "
-                                   + "; ".join(verdict["judge"]["problems"])[:400])
+                                   + "; ".join((verdict.get("judge") or {}).get("problems") or (verdict.get("design") or {}).get("problems") or [])[:400])
         except _AskPerson as ask:
             run["status"] = "waiting_human"
             run["waiting"] = {"kind": "question", "order": step["order"], "title": step["title"],
@@ -1066,6 +1066,17 @@ async def _quality(step: dict, output: str, run: dict, files: Optional[list] = N
         except Exception:  # noqa: BLE001 -- a judge that breaks never fails a step
             log.warning("run %s step %s: the judge failed to run", run.get("id"), step.get("order"), exc_info=True)
             verdict["judge"] = {"verdict": "unjudged", "problems": [], "by": {}}
+        # An HTML deck or page is also reviewed as DESIGN: measured in a browser, then a vision judge
+        # (app/execution/design_checks.py). Skipped, never failed, where no headless browser is installed.
+        from app.execution import design_checks
+
+        if design_checks.looks_like_html(output) and design_checks.chromium():
+            try:
+                verdict["design"] = await design_checks.review(
+                    output, f"{step.get('title') or ''}: {step.get('prompt') or ''}")
+            except Exception:  # noqa: BLE001
+                log.warning("run %s step %s: the design review failed to run", run.get("id"), step.get("order"),
+                            exc_info=True)
     return verdict
 
 
@@ -1074,23 +1085,26 @@ def _fix_reasons(verdict: dict) -> list[str]:
     from app.execution import run_judge
 
     reasons = list(verdict.get("failed") or [])
-    j = verdict.get("judge") or {}
-    if j.get("verdict") == "fail" and run_judge.mode() in ("revise", "enforce"):
-        reasons += [f"a reviewer found: {p}" for p in j.get("problems") or ["the output is not acceptable"]]
+    for key, who in (("judge", "a reviewer found"), ("design", "a design review found")):
+        j = verdict.get(key) or {}
+        if j.get("verdict") == "fail" and run_judge.mode() in ("revise", "enforce"):
+            reasons += [f"{who}: {p}" for p in j.get("problems") or ["the output is not acceptable"]]
     return reasons
 
 
 def _judge_blocks(verdict: dict) -> bool:
     from app.execution import run_judge
 
-    return (verdict.get("judge") or {}).get("verdict") == "fail" and run_judge.mode() == "enforce"
+    return run_judge.mode() == "enforce" and any((verdict.get(k) or {}).get("verdict") == "fail"
+                                                  for k in ("judge", "design"))
 
 
 def _check_record(step: dict, verdict: Optional[dict]) -> dict:
     """What a step's entry keeps of its checks: enough for the page and for step_checks.record to learn from."""
     if not verdict:
         return {}
-    keep = {k: verdict[k] for k in ("passed", "failed", "shadow", "held", "retried", "judge") if verdict.get(k)}
+    keep = {k: verdict[k] for k in ("passed", "failed", "shadow", "held", "retried", "judge", "design")
+            if verdict.get(k)}
     return {"checks": {"passed": bool(verdict.get("passed")), **keep}, **({"way": step["way"]} if step.get("way") else {})}
 
 
@@ -1234,7 +1248,7 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
         elif _judge_blocks(verdict):
             run["status"], run["waiting"] = "failed", None
             run["error"] = (f"step {step['order']}: the quality judge failed it after a retry: "
-                            + "; ".join(verdict["judge"]["problems"]))[:600]
+                            + "; ".join((verdict.get("judge") or {}).get("problems") or (verdict.get("design") or {}).get("problems") or []))[:600]
         else:
             entry = {"order": step["order"], "title": step["title"], "actor": "session", "output": str(output),
                      **_check_record(step, {**verdict, **({"retried": True} if (run.get("waiting") or {}).get(

@@ -1,0 +1,306 @@
+{
+ "Why small teams should adopt AI code review": [
+  {
+   "title": "Why Small Teams Should Adopt AI Code Review",
+   "subtitle": "Punch above your weight with automated quality and speed."
+  },
+  {
+   "title": "Multiply Your Bus Factor",
+   "bullets": [
+    "Eliminate the single-reviewer bottleneck instantly.",
+    "Get consistent feedback even when senior devs are busy.",
+    "Onboard junior developers with instant, safe guidance."
+   ],
+   "detail": "AI acts as a tireless extra team member, ensuring every pull request gets immediate attention so knowledge silos don't halt your release cycle or burn out your lead developer.",
+   "stat": "45%",
+   "stat_label": "Faster time-to-merge for small teams"
+  },
+  {
+   "title": "Stop Policing, Start Building",
+   "bullets": [
+    "Automate nitpicks on style, naming, and formatting.",
+    "Reserve human brainpower for complex architecture logic.",
+    "Eliminate the emotional friction of style arguments."
+   ],
+   "detail": "By letting AI handle the tedious linting and convention checks, your tight-knit team can focus human review entirely on business logic, security flaws, and the creative vision of the project.",
+   "stat": "60%",
+   "stat_label": "Reduction in trivial review comments"
+  },
+  {
+   "title": "Ship Secure Code at Startup Speed",
+   "bullets": [
+    "Catch common vulnerabilities before they hit production.",
+    "Scan for leaked secrets and dependency risks automatically.",
+    "Maintain security without hiring a dedicated SecOps team."
+   ],
+   "detail": "AI reviewers are trained to spot OWASP Top 10 risks and exposed API keys in seconds, giving resource-strapped teams enterprise-grade security hardening without slowing down aggressive shipping deadlines.",
+   "stat": "10x",
+   "stat_label": "Faster vulnerability detection than manual review"
+  },
+  {
+   "title": "Build a Living Knowledge Base",
+   "bullets": [
+    "Capture institutional knowledge automatically in code.",
+    "Explain the 'why' behind every AI suggestion.",
+    "Prevent the same bugs from recurring across sprints."
+   ],
+   "detail": "Every AI review leaves a documented trail of logic and fixes, transforming tribal knowledge into a searchable record that prevents new hires from repeating the mistakes the team solved months ago.",
+   "stat": "80%",
+   "stat_label": "Reduction in recurring bug patterns"
+  }
+ ],
+ "Online tutoring for CBSE class 9-12 in Pune": [
+  {
+   "title": "Master CBSE 9-12: Your Gateway to Top Scores",
+   "subtitle": "Expert online tutoring for Pune students, combining local curriculum insight with flexible digital learning."
+  },
+  {
+   "title": "The Pune Advantage: Local Experts, Global Reach",
+   "bullets": [
+    "Tutors are alumni from top Pune colleges and CBSE schools.",
+    "Deep familiarity with local exam patterns and school-specific syllabi.",
+    "Eliminates travel time, connecting you to the best city-wide talent."
+   ],
+   "detail": "Our educators, many from Fergusson College and COEP, understand the academic pressure in Pune and tailor sessions to match the pace of DAV, Kendriya Vidyalaya, and other leading CBSE schools.",
+   "stat": "500+",
+   "stat_label": "Qualified Pune-based tutors"
+  },
+  {
+   "title": "Precision Learning for Classes 9-12",
+   "bullets": [
+    "Complete syllabus coverage for Science, Commerce, and Humanities.",
+    "Intensive board exam prep with solved previous year papers.",
+    "Foundation building for JEE, NEET, and CA alongside school studies."
+   ],
+   "detail": "We provide a dual focus that strengthens core concepts for final board exams while simultaneously laying the groundwork for competitive entrance tests, ensuring no student has to choose between school success and career goals.",
+   "stat": "94%",
+   "stat_label": "Students scored above 85% in CBSE Boards"
+  },
+  {
+   "title": "Interactive Tech, Human Connection",
+   "bullets": [
+    "Real-time digital whiteboard for solving complex numericals and diagrams.",
+    "Recorded sessions for unlimited revision before unit tests.",
+    "Dedicated doubt-solving via chat even outside scheduled classes."
+   ],
+   "detail": "Our proprietary platform uses two-way audio, video, and an infinite whiteboard to replicate a physical classroom's energy, allowing a Pune student to instantly clarify a trigonometry doubt at 9 PM before an exam.",
+   "stat": "1-on-1",
+   "stat_label": "Personalized attention in every session"
+  },
+  {
+   "title": "Proven Results, Trusted by Pune Parents",
+   "bullets": [
+    "Average grade improvement of 20% within one academic term.",
+    "Flexible scheduling around school timings and extracurriculars.",
+    "Monthly progress reports shared directly with parents."
+   ],
+   "detail": "A parent from Kothrud noted that her son not only topped his class 11 Chemistry exam but also rediscovered his confidence, attributing the turnaround to the consistent mentorship and structured testing provided by our tutors.",
+   "stat": "2000+",
+   "stat_label": "Pune families enrolled since 2020"
+  }
+ ],
+ "Reducing hospital readmissions with follow-up calls": [
+  {
+   "title": "The Power of Connection: Reducing Hospital Readmissions with Follow-Up Calls",
+   "subtitle": "Transforming post-discharge care through timely, structured patient outreach."
+  },
+  {
+   "title": "The Readmission Challenge",
+   "bullets": [
+    "Costly penalties for excess 30-day readmissions.",
+    "Discharge instructions often misunderstood or forgotten.",
+    "Medication errors spike immediately after returning home.",
+    "Patients struggle to navigate complex follow-up care."
+   ],
+   "detail": "Nearly one in five Medicare patients returns to the hospital within a month, costing billions annually and signaling critical breakdowns in the transition from hospital to home.",
+   "stat": "17%",
+   "stat_label": "30-day all-cause readmission rate for Medicare patients"
+  },
+  {
+   "title": "A Simple, High-Impact Intervention",
+   "bullets": [
+    "Structured call within 48-72 hours of discharge.",
+    "Reconcile medications and clarify the care plan.",
+    "Assess symptoms and flag early warning signs.",
+    "Confirm scheduled follow-up appointments."
+   ],
+   "detail": "A standardized script ensures every call covers the four pillars of transitional care: medication review, symptom management, appointment confirmation, and patient understanding of red flags.",
+   "stat": "48-72 hours",
+   "stat_label": "Optimal window for the first follow-up call"
+  },
+  {
+   "title": "Measurable Impact on Outcomes",
+   "bullets": [
+    "Significant drop in 30-day readmission rates.",
+    "Improved patient satisfaction and care experience.",
+    "Higher rates of follow-up appointment adherence.",
+    "Reduced emergency department utilization."
+   ],
+   "detail": "Hospitals implementing robust post-discharge calling programs have demonstrated a relative reduction in readmissions by up to 25%, directly linking a low-cost intervention to improved clinical and financial performance.",
+   "stat": "25%",
+   "stat_label": "Relative reduction in readmissions with structured follow-up calls"
+  },
+  {
+   "title": "Building a Sustainable Program",
+   "bullets": [
+    "Integrate calls into existing discharge workflows.",
+    "Use a simple, templated documentation tool.",
+    "Train staff on empathetic listening and teach-back.",
+    "Escalate clinical concerns to a provider immediately."
+   ],
+   "detail": "Success depends on execution, not just intention; programs that embed call protocols into the electronic health record and empower callers with a clear escalation pathway see the most durable results.",
+   "stat": "90 seconds",
+   "stat_label": "Average time to escalate a critical finding during a call"
+  }
+ ],
+ "A quarterly sales review for a D2C tea brand": [
+  {
+   "title": "Q3 2024 Sales Review: Steep & Steady Growth",
+   "subtitle": "Unwrapping performance, customer trends, and the path forward for our D2C tea brand."
+  },
+  {
+   "title": "Top-Line Revenue & Profitability",
+   "bullets": [
+    "Total revenue hit $2.4M, up 18% YoY.",
+    "Gross margin improved to 72% via optimized sourcing.",
+    "Average order value grew to $48.50."
+   ],
+   "detail": "Revenue growth was fueled by a 22% increase in returning customers, while margin gains reflect new direct-trade supplier contracts that reduced our cost of goods sold by 5%.",
+   "stat": "+18%",
+   "stat_label": "Year-over-Year Revenue Growth"
+  },
+  {
+   "title": "Customer Acquisition & Retention",
+   "bullets": [
+    "Customer base expanded 25% to 38K active buyers.",
+    "Subscription churn dropped to a record low 4.2%.",
+    "Referral program drove 18% of new acquisitions."
+   ],
+   "detail": "Our shift to a quiz-based onboarding funnel improved new subscriber retention by 30% in the first 60 days, while the refreshed loyalty tiers successfully reactivated 2,100 lapsed customers.",
+   "stat": "4.2%",
+   "stat_label": "Monthly Subscription Churn Rate"
+  },
+  {
+   "title": "Product Mix & Seasonal Winners",
+   "bullets": [
+    "Matcha blends surged 40%, leading all categories.",
+    "Limited-edition summer iced tea kits sold out in 10 days.",
+    "Herbal sampler bundle became top repeat-purchase item."
+   ],
+   "detail": "The seasonal shift toward iced and cold-brew formats drove a 50% volume increase in loose-leaf sales, with the new tropical matcha blend alone generating $180K in revenue and attracting significant first-time buyers.",
+   "stat": "+40%",
+   "stat_label": "Matcha Category Sales Increase"
+  },
+  {
+   "title": "Strategic Priorities for Q4",
+   "bullets": [
+    "Launch holiday gift sets by November 1st.",
+    "Scale SMS marketing to 15% of total revenue.",
+    "Introduce a caffeine-free wellness line."
+   ],
+   "detail": "We plan to capitalize on Q4 gifting trends by bundling bestsellers into limited-edition tins, while expanding our text-message campaigns to reduce cart abandonment and drive early access sales for the new wellness collection.",
+   "stat": "$3.1M",
+   "stat_label": "Q4 Revenue Target"
+  }
+ ],
+ "Teaching kids to code with block-based tools": [
+  {
+   "title": "Unlocking Creativity: Teaching Kids to Code with Blocks",
+   "subtitle": "Building foundational logic through visual, drag-and-drop programming."
+  },
+  {
+   "title": "Why Start with Blocks?",
+   "bullets": [
+    "Eliminates syntax frustration completely.",
+    "Makes abstract logic tangible and visual.",
+    "Provides instant, satisfying feedback loops."
+   ],
+   "detail": "Block-based tools remove the barrier of typing and syntax errors, allowing young learners to focus entirely on computational thinking concepts like sequencing, loops, and conditionals from the very first session.",
+   "stat": "90%",
+   "stat_label": "of parents report increased problem-solving persistence after block coding courses."
+  },
+  {
+   "title": "Core Concepts Without the Keyboard",
+   "bullets": [
+    "Snapping blocks teaches program structure.",
+    "Loops and conditionals become physical puzzles.",
+    "Debugging is a visual hunt for mismatched shapes."
+   ],
+   "detail": "Children naturally grasp cause-and-effect by connecting colorful blocks, transforming complex ideas like parallel execution into manageable experiments where they can physically trace the flow of their program step by step.",
+   "stat": "7",
+   "stat_label": "years old, the typical starting age for mastering block-based loops."
+  },
+  {
+   "title": "From Consumer to Creator",
+   "bullets": [
+    "Builds interactive stories, not just games.",
+    "Empowers artistic expression through code.",
+    "Shifts screen time from passive to productive."
+   ],
+   "detail": "Platforms like Scratch foster a vibrant community where kids share projects and remix each other's code, teaching collaborative software development practices and digital citizenship long before they enter a formal classroom.",
+   "stat": "100M+",
+   "stat_label": "projects shared in the Scratch online community."
+  },
+  {
+   "title": "Bridging to Text-Based Languages",
+   "bullets": [
+    "Blocks mirror real code structures exactly.",
+    "Dual views connect blocks to JavaScript or Python.",
+    "Builds confidence before tackling syntax rules."
+   ],
+   "detail": "Modern tools often display the text code generated by block stacks in real time, demystifying the transition and proving that the logic they've mastered is identical to what professional developers use daily.",
+   "stat": "75%",
+   "stat_label": "faster transition to text coding vs. starting with traditional syntax drills."
+  }
+ ],
+ "Cutting cloud costs by 30% without slowing teams down": [
+  {
+   "title": "Cutting Cloud Costs by 30% Without Slowing Teams Down",
+   "subtitle": "A practical framework for aligning FinOps with developer velocity"
+  },
+  {
+   "title": "Shift Left with Real-Time Cost Visibility",
+   "bullets": [
+    "Embed cost data directly into existing CI/CD pipelines",
+    "Show per-commit cost impact before production deployment",
+    "Replace monthly spreadsheets with live engineering dashboards"
+   ],
+   "detail": "When developers see the dollar impact of their infrastructure choices at pull request time, they naturally optimize resource selection without waiting for a finance review cycle.",
+   "stat": "23%",
+   "stat_label": "Average idle and over-provisioned resources identified immediately"
+  },
+  {
+   "title": "Automate Rightsizing with Guardrails, Not Gates",
+   "bullets": [
+    "Set automated policies to scale down non-production off-hours",
+    "Use spot and reserved instances for fault-tolerant workloads",
+    "Let teams override recommendations with one-click justification"
+   ],
+   "detail": "Automated rightsizing that adjusts resources based on actual usage patterns removes manual toil, while self-service overrides ensure developers never face a blocker during critical launches.",
+   "stat": "40%",
+   "stat_label": "Typical compute savings from automated off-hour scheduling"
+  },
+  {
+   "title": "Incentivize Ownership Without Penalizing Experimentation",
+   "bullets": [
+    "Assign cloud budgets as team-level cost targets, not individual limits",
+    "Celebrate cost reduction wins in sprint reviews publicly",
+    "Treat cost overruns as learning signals, not compliance failures"
+   ],
+   "detail": "Shifting from a fear-based chargeback model to a shared responsibility model encourages teams to treat cloud efficiency as an engineering challenge rather than a bureaucratic burden.",
+   "stat": "30%",
+   "stat_label": "Reduction in waste within two quarters using positive reinforcement"
+  },
+  {
+   "title": "Standardize on Curated, Golden Path Architectures",
+   "bullets": [
+    "Offer pre-approved infrastructure templates for common patterns",
+    "Eliminate orphaned resources with automated lifecycle policies",
+    "Reduce cognitive load by limiting ungoverned service choices"
+   ],
+   "detail": "By providing well-architected, cost-optimized templates that handle logging, scaling, and backups automatically, teams accelerate delivery while the platform inherently prevents expensive misconfigurations.",
+   "stat": "35%",
+   "stat_label": "Faster time-to-deployment using golden path templates"
+  }
+ ]
+}

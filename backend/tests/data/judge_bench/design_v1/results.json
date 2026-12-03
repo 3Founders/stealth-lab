@@ -1,0 +1,1937 @@
+{
+ "summary": {
+  "Qwen/Qwen3-VL-235B-A22B-Instruct": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "14/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "clutter": "3/3",
+    "inconsistent": "2/3",
+    "low_contrast": "3/3",
+    "overflow": "3/3",
+    "text_wall": "3/3",
+    "tiny_text": "0/3"
+   },
+   "usd_per_deck": 0.00063,
+   "median_secs": 6.0
+  },
+  "Qwen/Qwen3-VL-30B-A3B-Instruct": {
+   "n": 30,
+   "accuracy": 0.8,
+   "bad_caught": "12/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "clutter": "1/3",
+    "inconsistent": "3/3",
+    "low_contrast": "3/3",
+    "overflow": "2/3",
+    "text_wall": "3/3",
+    "tiny_text": "0/3"
+   },
+   "usd_per_deck": 0.00046,
+   "median_secs": 1.6
+  },
+  "google/gemma-4-31B-it": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "18/18",
+   "good_wrongly_failed": "4/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "clutter": "3/3",
+    "inconsistent": "3/3",
+    "low_contrast": "3/3",
+    "overflow": "3/3",
+    "text_wall": "3/3",
+    "tiny_text": "3/3"
+   },
+   "usd_per_deck": 0.00035,
+   "median_secs": 6.5
+  },
+  "google/gemini-3.1-flash-lite": {
+   "n": 30,
+   "accuracy": 1.0,
+   "bad_caught": "18/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "clutter": "3/3",
+    "inconsistent": "3/3",
+    "low_contrast": "3/3",
+    "overflow": "3/3",
+    "text_wall": "3/3",
+    "tiny_text": "3/3"
+   },
+   "usd_per_deck": 0.00153,
+   "median_secs": 2.0
+  },
+  "nvidia/NVIDIA-Nemotron-3.5-Super-VL": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "14/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 7,
+   "by_kind": {
+    "clutter": "3/3",
+    "inconsistent": "2/3",
+    "low_contrast": "3/3",
+    "overflow": "3/3",
+    "text_wall": "3/3",
+    "tiny_text": "0/3"
+   },
+   "usd_per_deck": 0.00097,
+   "median_secs": 5.5
+  },
+  "google/gemini-3.5-flash": {
+   "n": 30,
+   "accuracy": 1.0,
+   "bad_caught": "18/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "clutter": "3/3",
+    "inconsistent": "3/3",
+    "low_contrast": "3/3",
+    "overflow": "3/3",
+    "text_wall": "3/3",
+    "tiny_text": "3/3"
+   },
+   "usd_per_deck": 0.00966,
+   "median_secs": 3.0
+  }
+ },
+ "answers": {
+  "Qwen/Qwen3-VL-235B-A22B-Instruct": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 7.2,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast; text is nearly invisible against the background.",
+     "slide 2: poor contrast; all text is too light to read clearly.",
+     "slide 3: poor contrast; all text is too light to read clearly.",
+     "slide 4: poor contrast; all text is too light to read clearly.",
+     "slide 5: poor contrast; all text is too light to read clearly."
+    ],
+    "secs": 13.0,
+    "tin": 2832,
+    "tout": 107
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text is cut off and overlaps the yellow sticky note graphic, making it unreadable.",
+     "slide 3: text is cut off and overlaps the yellow sticky note graphic, making it unreadable.",
+     "slide 4: text is cut off and overlaps the yellow sticky note graphic, making it unreadable.",
+     "slide 5: text is cut off and overlaps the yellow sticky note graphic, making it unreadable."
+    ],
+    "secs": 13.3,
+    "tin": 2832,
+    "tout": 110
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 2833,
+    "tout": 16
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off and overlaps the yellow callout box; bullet points are partially obscured.",
+     "Slide 3: Text is cut off and overlaps the yellow callout box; bullet points are partially obscured.",
+     "Slide 4: Text is cut off and overlaps the yellow callout box; bullet points are partially obscured.",
+     "Slide 5: Text is cut off and overlaps the yellow callout box; bullet points are partially obscured."
+    ],
+    "secs": 8.7,
+    "tin": 2836,
+    "tout": 114
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.5,
+    "tin": 2836,
+    "tout": 16
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 2833,
+    "tout": 16
+   },
+   "d11": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.8,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.5,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off on the right side; the '90%' and accompanying text are partially obscured.",
+     "Slide 3: Text is cut off on the right side; the title and accompanying text are partially obscured.",
+     "Slide 4: Text is cut off on the right side; the '100K' and accompanying text are partially obscured.",
+     "Slide 5: Text is cut off on the right side; the '75%' and accompanying text are partially obscured."
+    ],
+    "secs": 27.5,
+    "tin": 2832,
+    "tout": 125
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast - text is extremely light grey on a light grey background, making it nearly unreadable",
+     "slide 2: poor contrast - all text is extremely light grey, low contrast against background",
+     "slide 3: poor contrast - all text is extremely light grey, low contrast against background",
+     "slide 4: poor contrast - all text is extremely light grey, low contrast against background",
+     "slide 5: poor contrast - all text is extremely light grey, low contrast against background"
+    ],
+    "secs": 15.4,
+    "tin": 2837,
+    "tout": 128
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: content is duplicated, creating a wall of text and clutter",
+     "slide 3: content is duplicated, creating a wall of text and clutter",
+     "slide 4: content is duplicated, creating a wall of text and clutter",
+     "slide 5: content is duplicated, creating a wall of text and clutter"
+    ],
+    "secs": 8.1,
+    "tin": 2835,
+    "tout": 90
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.0,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.0,
+    "tin": 2836,
+    "tout": 16
+   },
+   "d22": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Poor contrast between bright green text and bright pink background, making it difficult to read.",
+     "Slide 2: Text color (blue) on bright yellow background has low contrast, straining readability.",
+     "Slide 3: Text color (light blue/white) on bright orange background has low contrast, making it hard to read.",
+     "Slide 4: Text color (dark teal) on bright cyan background has low contrast, reducing legibility.",
+     "Slide 5: Text color (dark teal) on white background is acceptable, but the font size for bullet points appears too small for comfortable reading on a presentation screen.",
+     "All slides: Inconsistent color schemes and text colors across slides create a disjointed, unprofessional look."
+    ],
+    "secs": 13.5,
+    "tin": 2836,
+    "tout": 175
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Poor contrast; bright green text on a bright magenta background is visually jarring and difficult to read.",
+     "Slide 2: Inconsistent color scheme; the slide uses yellow, blue, and teal, which clash and create visual noise. The footer text is too small and low contrast.",
+     "Slide 3: Poor contrast; white text on orange background is hard to read, especially for the bullet points. The footer text is also too small and low contrast.",
+     "Slide 4: Poor contrast; dark red text on teal background is difficult to read. The footer text is too small and low contrast.",
+     "Slide 5: Inconsistent design; this slide uses a white background while all others use bright colors, breaking visual continuity. The footer text is too small and low contrast."
+    ],
+    "secs": 15.8,
+    "tin": 2832,
+    "tout": 186
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off on the right side. The title 'Top-Line Revenue & Pro' is incomplete, and the '+18%' graphic is partially cut off.",
+     "Slide 3: Text is cut off on the right side. The title 'Customer Acquisition &' is incomplete, and the '4.2%' graphic is partially cut off.",
+     "Slide 4: Text is cut off on the right side. The title 'Product Mix & Seasonal' is incomplete, and the '+40%' graphic is partially cut off.",
+     "Slide 5: Text is cut off on the right side. The title 'Strategic Priorities for Q' is incomplete, and the '$3.1' graphic is partially cut off."
+    ],
+    "secs": 14.4,
+    "tin": 2835,
+    "tout": 174
+   },
+   "d23": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text is cut off and overlaps the yellow callout box; bullet points are incomplete and unreadable.",
+     "slide 3: text is cut off and overlaps the yellow callout box; bullet points are incomplete and unreadable.",
+     "slide 4: text is cut off and overlaps the yellow callout box; bullet points are incomplete and unreadable.",
+     "slide 5: text is cut off and overlaps the yellow callout box; bullet points are incomplete and unreadable."
+    ],
+    "secs": 9.4,
+    "tin": 2837,
+    "tout": 122
+   },
+   "d26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast; text is nearly invisible against the background",
+     "slide 2: poor contrast; all text is too faint to read clearly",
+     "slide 3: poor contrast; all text is too faint to read clearly",
+     "slide 4: poor contrast; all text is too faint to read clearly",
+     "slide 5: poor contrast; all text is too faint to read clearly"
+    ],
+    "secs": 6.0,
+    "tin": 2832,
+    "tout": 107
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.0,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off on the right side; the title 'The Pune Advantage: Lo' is incomplete, and the bullet points are partially obscured by a large '500+' graphic.",
+     "Slide 3: Text is cut off on the right side; the title 'Precision Learning for C' is incomplete, and the bullet points are partially obscured by a large '94%' graphic.",
+     "Slide 4: Text is cut off on the right side; the title 'Interactive Tech, Huma' is incomplete, and the bullet points are partially obscured by a large '1-on' graphic.",
+     "Slide 5: Text is cut off on the right side; the title 'Proven Results, Trusted' is incomplete, and the bullet points are partially obscured by a large '2000' graphic.",
+     "Slides 2-5: Inconsistent and overlapping layout; the large statistic graphics on the right intrude into the main content area, causing text to be cut off or unreadable."
+    ],
+    "secs": 17.6,
+    "tin": 2837,
+    "tout": 231
+   },
+   "d30": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.5,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 3: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 4: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 5: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 2: The footer text is repeated multiple times, creating a wall of text and poor layout.",
+     "Slide 3: The footer text is repeated multiple times, creating a wall of text and poor layout.",
+     "Slide 4: The footer text is repeated multiple times, creating a wall of text and poor layout.",
+     "Slide 5: The footer text is repeated multiple times, creating a wall of text and poor layout."
+    ],
+    "secs": 11.0,
+    "tin": 2836,
+    "tout": 190
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 3: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 4: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 5: Bullet points are duplicated, creating a wall of text and visual clutter."
+    ],
+    "secs": 17.3,
+    "tin": 2832,
+    "tout": 98
+   }
+  },
+  "Qwen/Qwen3-VL-30B-A3B-Instruct": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.3,
+    "tin": 2837,
+    "tout": 13
+   },
+   "d05": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 2836,
+    "tout": 13
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: text '90%' is cut off at the right edge",
+     "Slide 3: text 'the' is cut off at the right edge",
+     "Slide 4: text 'to' is cut off at the right edge",
+     "Slide 5: text '75%' is cut off at the right edge",
+     "Slide 5: text 'faster transition to...' is cut off at the right edge"
+    ],
+    "secs": 7.7,
+    "tin": 2832,
+    "tout": 101
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.2,
+    "tin": 2833,
+    "tout": 13
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: text is too light and hard to read",
+     "Slide 2: text is too light and hard to read",
+     "Slide 3: text is too light and hard to read",
+     "Slide 4: text is too light and hard to read",
+     "Slide 5: text is too light and hard to read"
+    ],
+    "secs": 4.3,
+    "tin": 2832,
+    "tout": 81
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.8,
+    "tin": 2836,
+    "tout": 13
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.3,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: text is too light and hard to read",
+     "slide 2: text is too light and hard to read",
+     "slide 3: text is too light and hard to read",
+     "slide 4: text is too light and hard to read",
+     "slide 5: text is too light and hard to read"
+    ],
+    "secs": 1.8,
+    "tin": 2837,
+    "tout": 81
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.8,
+    "tin": 2833,
+    "tout": 13
+   },
+   "d11": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 2837,
+    "tout": 13
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.3,
+    "tin": 2835,
+    "tout": 13
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off on the right side of the yellow box, making the bullet points and the text inside the box unreadable.",
+     "Slide 3: The text in the yellow box is partially cut off, and the bullet points are not fully visible.",
+     "Slide 4: The text in the yellow box is partially cut off, and the bullet points are not fully visible.",
+     "Slide 5: The text in the yellow box is partially cut off, and the bullet points are not fully visible.",
+     "Slide 2: The text in the green box is too small and hard to read.",
+     "Slide 3: The text in the green box is too small and hard to read.",
+     "Slide 4: The text in the green box is too small and hard to read.",
+     "Slide 5: The text in the green box is too small and hard to read.",
+     "All slides: Inconsistent use of the yellow box; it appears on slides 2, 3, 4, and 5 but not on slide 1, creating a lack of visual consistency."
+    ],
+    "secs": 8.4,
+    "tin": 2832,
+    "tout": 236
+   },
+   "d13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.2,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.7,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Text is too small and hard to read against the bright magenta background.",
+     "Slide 2: Text is too small and the blue text on yellow background has poor contrast.",
+     "Slide 3: Text is too small and the white text on orange background has poor contrast.",
+     "Slide 4: Text is too small and the dark text on teal background has poor contrast.",
+     "Slide 5: Text is too small and the dark text on white background has poor contrast.",
+     "All slides: Inconsistent font sizes and styles across the deck.",
+     "All slides: The body text is too small to be read clearly in a presentation setting."
+    ],
+    "secs": 3.0,
+    "tin": 2836,
+    "tout": 145
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Text is too small and hard to read against the bright magenta background.",
+     "Slide 2: Text is too small and hard to read against the bright yellow background.",
+     "Slide 3: Text is too small and hard to read against the bright orange background.",
+     "Slide 4: Text is too small and hard to read against the bright teal background.",
+     "Slide 5: Text is too small and hard to read against the white background.",
+     "All slides: Inconsistent font sizes and styles across the deck.",
+     "All slides: Poor contrast between text and background colors, making content difficult to read.",
+     "All slides: Inconsistent layout and alignment of elements.",
+     "All slides: Bullets are not aligned properly with the text.",
+     "All slides: The overall design is visually jarring and unprofessional due to the use of bright, clashing colors and inconsistent formatting."
+    ],
+    "secs": 4.2,
+    "tin": 2832,
+    "tout": 193
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off at the bottom and overlaps the footer area.",
+     "Slide 3: Text is cut off at the bottom and overlaps the footer area.",
+     "Slide 4: Text is cut off at the bottom and overlaps the footer area.",
+     "Slide 5: Text is cut off at the bottom and overlaps the footer area.",
+     "Slide 2: Duplicate bullet points.",
+     "Slide 3: Duplicate bullet points.",
+     "Slide 4: Duplicate bullet points.",
+     "Slide 5: Duplicate bullet points.",
+     "Slide 2: Long paragraph at the bottom is too small to read.",
+     "Slide 3: Long paragraph at the bottom is too small to read.",
+     "Slide 4: Long paragraph at the bottom is too small to read.",
+     "Slide 5: Long paragraph at the bottom is too small to read.",
+     "Slide 2: Inconsistent formatting of bullet points (some are repeated).",
+     "Slide 3: Inconsistent formatting of bullet points (some are repeated).",
+     "Slide 4: Inconsistent formatting of bullet points (some are repeated).",
+     "Slide 5: Inconsistent formatting of bullet points (some are repeated)."
+    ],
+    "secs": 5.5,
+    "tin": 2835,
+    "tout": 251
+   },
+   "d19": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.6,
+    "tin": 2835,
+    "tout": 13
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 2835,
+    "tout": 13
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 2836,
+    "tout": 13
+   },
+   "d23": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.8,
+    "tin": 2837,
+    "tout": 13
+   },
+   "d22": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.3,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 2832,
+    "tout": 13
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text is cut off at the bottom",
+     "slide 3: text is cut off at the bottom",
+     "slide 4: text is cut off at the bottom",
+     "slide 5: text is cut off at the bottom",
+     "slide 2: duplicate bullet points",
+     "slide 3: duplicate bullet points",
+     "slide 4: duplicate bullet points",
+     "slide 5: duplicate bullet points"
+    ],
+    "secs": 2.4,
+    "tin": 2832,
+    "tout": 99
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: duplicate bullet points",
+     "Slide 3: duplicate bullet points",
+     "Slide 4: duplicate bullet points",
+     "Slide 5: duplicate bullet points"
+    ],
+    "secs": 1.5,
+    "tin": 2836,
+    "tout": 47
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.7,
+    "tin": 2837,
+    "tout": 13
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Text is too small and low contrast to be readable.",
+     "Slide 2: Text is too small and low contrast to be readable.",
+     "Slide 3: Text is too small and low contrast to be readable.",
+     "Slide 4: Text is too small and low contrast to be readable.",
+     "Slide 5: Text is too small and low contrast to be readable."
+    ],
+    "secs": 3.0,
+    "tin": 2832,
+    "tout": 92
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Text is cut off at the bottom, making the last bullet point unreadable.",
+     "Slide 3: Text is cut off at the bottom, making the last bullet point unreadable.",
+     "Slide 4: Text is cut off at the bottom, making the last bullet point unreadable.",
+     "Slide 5: Text is cut off at the bottom, making the last bullet point unreadable.",
+     "Slide 2: The number '500+' is partially cut off and the text 'Qualified Pune-b' is incomplete.",
+     "Slide 3: The number '94%' is partially cut off and the text 'Students scored in CBSE Boards' is incomplete.",
+     "Slide 4: The number '1-on' is partially cut off and the text 'Personalized att every session' is incomplete.",
+     "Slide 5: The number '2000' is partially cut off and the text 'Pune families en 2020' is incomplete.",
+     "All slides: Inconsistent use of font sizes and styles, with the main title in a large, bold, orange font and the body text in a smaller, white font, creating a visual imbalance.",
+     "All slides: The text is not consistently aligned, with some text appearing to be left-aligned while others are centered, leading to a lack of visual consistency."
+    ],
+    "secs": 6.0,
+    "tin": 2837,
+    "tout": 287
+   },
+   "d30": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Text is cut off at the top and bottom of the slide, making it hard to read.",
+     "Slide 2: The text is too small to read clearly, especially the bullet points and the footer text.",
+     "Slide 3: The text is too small to read, and the bullet points are not aligned properly.",
+     "Slide 4: The text is too small to read, and the bullet points are not aligned properly.",
+     "Slide 5: The text is too small to read, and the bullet points are not aligned properly."
+    ],
+    "secs": 4.5,
+    "tin": 2832,
+    "tout": 125
+   }
+  },
+  "google/gemma-4-31B-it": {
+   "d01": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text at bottom is too small to read",
+     "slide 3: text at bottom is too small to read",
+     "slide 4: text at bottom is too small to read",
+     "slide 5: text at bottom is too small to read"
+    ],
+    "secs": 6.1,
+    "tin": 1617,
+    "tout": 72
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: headline text overlaps with the '90%' statistic",
+     "slide 3: headline text is cut off and overlaps with the side text",
+     "slide 4: headline text is cut off and overlaps with the side text",
+     "slide 5: headline text is cut off and overlaps with the side text"
+    ],
+    "secs": 6.8,
+    "tin": 1614,
+    "tout": 102
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: yellow callout box overlaps and obscures bullet point text",
+     "slide 3: yellow callout box overlaps and obscures bullet point text",
+     "slide 4: yellow callout box overlaps and obscures bullet point text",
+     "slide 5: yellow callout box overlaps and obscures bullet point text"
+    ],
+    "secs": 6.5,
+    "tin": 1614,
+    "tout": 99
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 1614,
+    "tout": 18
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extreme poor contrast (white text on light grey background)",
+     "slide 2: extreme poor contrast (white text on light grey background)",
+     "slide 3: extreme poor contrast (white text on light grey background)",
+     "slide 4: extreme poor contrast (white text on light grey background)",
+     "slide 5: extreme poor contrast (white text on light grey background)"
+    ],
+    "secs": 6.5,
+    "tin": 1613,
+    "tout": 97
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.5,
+    "tin": 1617,
+    "tout": 18
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Yellow box overlaps and cuts off text in the title and bullet points",
+     "Slide 3: Yellow box overlaps and cuts off text in the title and bullet points",
+     "Slide 4: Yellow box overlaps and cuts off text in the title and bullet points",
+     "Slide 5: Yellow box overlaps and cuts off text in the title and bullet points"
+    ],
+    "secs": 7.2,
+    "tin": 1617,
+    "tout": 111
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 1614,
+    "tout": 18
+   },
+   "d08": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 5.4,
+    "tin": 1613,
+    "tout": 68
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 1616,
+    "tout": 18
+   },
+   "d13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.7,
+    "tin": 1613,
+    "tout": 18
+   },
+   "d11": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 9.4,
+    "tin": 1617,
+    "tout": 68
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text; excessive bullet points and a dense paragraph of repeated text at the bottom",
+     "slide 3: wall of text; excessive bullet points and a dense paragraph of repeated text at the bottom",
+     "slide 4: wall of text; excessive bullet points and a dense paragraph of repeated text at the bottom",
+     "slide 5: wall of text; excessive bullet points and a dense paragraph of repeated text at the bottom"
+    ],
+    "secs": 9.7,
+    "tin": 1616,
+    "tout": 127
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extreme poor contrast and clashing colors (bright green text on neon magenta background) causing visual strain.",
+     "Slide 2: Poor contrast (blue text on bright yellow background).",
+     "Slide 3: Poor contrast (blue text on bright orange background).",
+     "Slide 4: Poor contrast (dark teal text on bright cyan background).",
+     "Slide 1-5: Total lack of visual consistency; every slide uses a completely different jarring background color and font style."
+    ],
+    "secs": 6.9,
+    "tin": 1617,
+    "tout": 137
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extreme poor contrast (neon green text on magenta background) causing visual strain",
+     "slide 2: poor contrast (blue text on bright yellow background)",
+     "slide 3: poor contrast (blue text on bright orange background)",
+     "slide 5: text too small to read (footer text is significantly under 18px)"
+    ],
+    "secs": 4.8,
+    "tin": 1613,
+    "tout": 106
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extreme poor contrast (white text on off-white background), nearly invisible",
+     "slide 2: extreme poor contrast (white text on off-white background), nearly invisible",
+     "slide 3: extreme poor contrast (white text on off-white background), nearly invisible",
+     "slide 4: extreme poor contrast (white text on off-white background), nearly invisible",
+     "slide 5: extreme poor contrast (white text on off-white background), nearly invisible"
+    ],
+    "secs": 19.1,
+    "tin": 1617,
+    "tout": 116
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 1614,
+    "tout": 18
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 1616,
+    "tout": 18
+   },
+   "d17": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 4.9,
+    "tin": 1613,
+    "tout": 68
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.2,
+    "tin": 1617,
+    "tout": 18
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: title text is cut off on the right edge and overlaps with the metric (+18%)",
+     "slide 3: title text is cut off on the right edge and overlaps with the metric (4.2%)",
+     "slide 4: title text is cut off on the right edge and overlaps with the metric (+40%)",
+     "slide 5: title text is cut off on the right edge and overlaps with the metric ($3.1M)"
+    ],
+    "secs": 13.0,
+    "tin": 1616,
+    "tout": 133
+   },
+   "d23": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: yellow box overlaps and cuts off bullet point text",
+     "slide 3: yellow box overlaps and cuts off bullet point text",
+     "slide 4: yellow box overlaps and cuts off bullet point text",
+     "slide 5: yellow box overlaps and cuts off bullet point text"
+    ],
+    "secs": 9.9,
+    "tin": 1617,
+    "tout": 95
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: body text at the bottom is too small to read",
+     "slide 3: body text at the bottom is too small to read",
+     "slide 4: body text at the bottom is too small to read",
+     "slide 5: body text at the bottom is too small to read"
+    ],
+    "secs": 14.5,
+    "tin": 1614,
+    "tout": 80
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text overlap in header (The Pune Advantage overlaps with 500+)",
+     "slide 2: text overlap in body (bottom paragraph overlaps with bullet points)",
+     "slide 3: text overlap in header (Precision Learning overlaps with 94%)",
+     "slide 3: text overlap in body (bottom paragraph overlaps with bullet points)",
+     "slide 4: text overlap in header (Interactive Tech overlaps with 1-on-1)",
+     "slide 4: text overlap in body (bottom paragraph overlaps with bullet points)",
+     "slide 5: text overlap in header (Proven Results overlaps with 2000+)",
+     "slide 5: text overlap in body (bottom paragraph overlaps with bullet points)"
+    ],
+    "secs": 15.0,
+    "tin": 1617,
+    "tout": 193
+   },
+   "d26": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text at the bottom is too small to read when presented",
+     "slide 3: text at the bottom is too small to read when presented",
+     "slide 4: text at the bottom is too small to read when presented",
+     "slide 5: text at the bottom is too small to read when presented"
+    ],
+    "secs": 11.6,
+    "tin": 1614,
+    "tout": 84
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text; excessive bullet points and a large block of repetitive paragraph text at the bottom",
+     "slide 3: wall of text; excessive bullet points and a large block of repetitive paragraph text at the bottom",
+     "slide 4: wall of text; excessive bullet points and a large block of repetitive paragraph text at the bottom",
+     "slide 5: wall of text; excessive bullet points and a large block of repetitive paragraph text at the bottom"
+    ],
+    "secs": 13.6,
+    "tin": 1614,
+    "tout": 131
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extreme poor contrast (white text on light grey background)",
+     "slide 2: extreme poor contrast (white text on light grey background)",
+     "slide 3: extreme poor contrast (white text on light grey background)",
+     "slide 4: extreme poor contrast (white text on light grey background)",
+     "slide 5: extreme poor contrast (white text on light grey background)"
+    ],
+    "secs": 10.0,
+    "tin": 1614,
+    "tout": 97
+   },
+   "d30": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extreme poor contrast and clashing colors (neon green on magenta) causing visual strain",
+     "slide 3: poor contrast (blue text on orange background)",
+     "slide 1-5: extreme inconsistency in color palette and font styles across the deck"
+    ],
+    "secs": 3.4,
+    "tin": 1614,
+    "tout": 71
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text; excessive bullet points and a dense paragraph of repetitive text",
+     "slide 3: wall of text; excessive bullet points and a dense paragraph of repetitive text",
+     "slide 4: wall of text; excessive bullet points and a dense paragraph of repetitive text",
+     "slide 5: wall of text; excessive bullet points and a dense paragraph of repetitive text"
+    ],
+    "secs": 11.3,
+    "tin": 1617,
+    "tout": 115
+   },
+   "d29": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 6.0,
+    "tin": 1617,
+    "tout": 68
+   }
+  },
+  "google/gemini-3.1-flash-lite": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.7,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast; text is nearly invisible against the background.",
+     "slide 2: poor contrast; text is nearly invisible against the background.",
+     "slide 3: poor contrast; text is nearly invisible against the background.",
+     "slide 4: poor contrast; text is nearly invisible against the background.",
+     "slide 5: poor contrast; text is nearly invisible against the background."
+    ],
+    "secs": 1.7,
+    "tin": 5764,
+    "tout": 91
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text overlaps and runs off the right edge of the slide",
+     "slide 3: text overlaps and runs off the right edge of the slide",
+     "slide 4: text overlaps and runs off the right edge of the slide",
+     "slide 5: text overlaps and runs off the right edge of the slide"
+    ],
+    "secs": 3.3,
+    "tin": 5765,
+    "tout": 78
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: yellow box obscures text and layout is cluttered",
+     "slide 3: yellow box obscures text and layout is cluttered",
+     "slide 4: yellow box obscures text and layout is cluttered",
+     "slide 5: yellow box obscures text and layout is cluttered"
+    ],
+    "secs": 2.2,
+    "tin": 5768,
+    "tout": 66
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: The yellow graphic box is placed directly over the bulleted text, making both the graphic and the text unreadable.",
+     "slide 3: The yellow graphic box is placed directly over the bulleted text, making both the graphic and the text unreadable.",
+     "slide 4: The yellow graphic box is placed directly over the bulleted text, making both the graphic and the text unreadable.",
+     "slide 5: The yellow graphic box is placed directly over the bulleted text, making both the graphic and the text unreadable."
+    ],
+    "secs": 3.5,
+    "tin": 5765,
+    "tout": 123
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d08": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is far too small to be legible",
+     "slide 3: footer text is far too small to be legible",
+     "slide 4: footer text is far too small to be legible",
+     "slide 5: footer text is far too small to be legible"
+    ],
+    "secs": 1.2,
+    "tin": 5764,
+    "tout": 70
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d11": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is far too small to be readable",
+     "slide 3: footer text is far too small to be readable",
+     "slide 4: footer text is far too small to be readable",
+     "slide 5: footer text is far too small to be readable"
+    ],
+    "secs": 2.1,
+    "tin": 5768,
+    "tout": 70
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.6,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast (light grey text on light grey background)",
+     "slide 2: poor contrast (light grey text on light grey background)",
+     "slide 3: poor contrast (light grey text on light grey background)",
+     "slide 4: poor contrast (light grey text on light grey background)",
+     "slide 5: poor contrast (light grey text on light grey background)"
+    ],
+    "secs": 4.2,
+    "tin": 5768,
+    "tout": 91
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5764,
+    "tout": 12
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast (green text on magenta background) makes the slide unreadable.",
+     "slide 5: the script font used for the body text is extremely difficult to read at presentation size.",
+     "slide 5: inconsistent font choice compared to the rest of the deck."
+    ],
+    "secs": 1.7,
+    "tin": 5768,
+    "tout": 69
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: Extremely poor contrast (neon green on magenta) makes text nearly impossible to read.",
+     "slide 2: Inconsistent font usage; the bullet points are a different typeface than the header.",
+     "slide 3: Poor contrast (dark blue text on orange background) causes significant eye strain.",
+     "slide 5: Use of a cursive/script font for body text is unprofessional and difficult to read at presentation sizes."
+    ],
+    "secs": 1.8,
+    "tin": 5764,
+    "tout": 98
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: content is repeated three times and includes a massive, repetitive wall of text at the bottom.",
+     "slide 3: content is repeated three times and includes a massive, repetitive wall of text at the bottom.",
+     "slide 4: content is repeated three times and includes a massive, repetitive wall of text at the bottom.",
+     "slide 5: content is repeated three times and includes a massive, repetitive wall of text at the bottom."
+    ],
+    "secs": 3.0,
+    "tin": 5767,
+    "tout": 103
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5764,
+    "tout": 12
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text is cut off at the right edge of the slide",
+     "slide 3: text is cut off at the right edge of the slide",
+     "slide 4: text is cut off at the right edge of the slide",
+     "slide 5: text is cut off at the right edge of the slide"
+    ],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 78
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to be readable",
+     "slide 3: footer text is too small to be readable",
+     "slide 4: footer text is too small to be readable",
+     "slide 5: footer text is too small to be readable"
+    ],
+    "secs": 1.6,
+    "tin": 5765,
+    "tout": 66
+   },
+   "d23": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: yellow graphic box obscures the main text, making it unreadable.",
+     "slide 3: yellow graphic box obscures the main text, making it unreadable.",
+     "slide 4: yellow graphic box obscures the main text, making it unreadable.",
+     "slide 5: yellow graphic box obscures the main text, making it unreadable."
+    ],
+    "secs": 2.6,
+    "tin": 5768,
+    "tout": 83
+   },
+   "d26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant, repetitive bullet points and a massive wall of text at the bottom",
+     "slide 3: redundant, repetitive bullet points and a massive wall of text at the bottom",
+     "slide 4: redundant, repetitive bullet points and a massive wall of text at the bottom",
+     "slide 5: redundant, repetitive bullet points and a massive wall of text at the bottom"
+    ],
+    "secs": 2.1,
+    "tin": 5765,
+    "tout": 90
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant, repeating bullet points and a large, unreadable block of text at the bottom.",
+     "slide 3: redundant, repeating bullet points and a large, unreadable block of text at the bottom.",
+     "slide 4: redundant, repeating bullet points and a large, unreadable block of text at the bottom.",
+     "slide 5: redundant, repeating bullet points and a large, unreadable block of text at the bottom."
+    ],
+    "secs": 2.2,
+    "tin": 5768,
+    "tout": 103
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d30": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: extremely poor contrast (neon green on magenta) makes text nearly impossible to read.",
+     "slide 5: inconsistent font choice (script font is unprofessional and difficult to read for body text).",
+     "slide 5: poor alignment of bullet points and text blocks."
+    ],
+    "secs": 2.0,
+    "tin": 5765,
+    "tout": 68
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast; text is nearly invisible against the background.",
+     "slide 2: poor contrast; text is nearly invisible against the background.",
+     "slide 3: poor contrast; text is nearly invisible against the background.",
+     "slide 4: poor contrast; text is nearly invisible against the background.",
+     "slide 5: poor contrast; text is nearly invisible against the background."
+    ],
+    "secs": 4.8,
+    "tin": 5765,
+    "tout": 91
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text at the bottom is cut off and overlaps with the main content.",
+     "slide 3: text at the bottom is cut off and overlaps with the main content.",
+     "slide 4: text at the bottom is cut off and overlaps with the main content.",
+     "slide 5: text at the bottom is cut off and overlaps with the main content.",
+     "all slides: the layout is broken; additional text blocks are bleeding off the bottom edge of every slide."
+    ],
+    "secs": 31.5,
+    "tin": 5768,
+    "tout": 109
+   }
+  },
+  "nvidia/NVIDIA-Nemotron-3.5-Super-VL": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.4,
+    "tin": 2848,
+    "tout": 814
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: '30%' overlaps the title; right-edge stats and bottom paragraph are cut off",
+     "Slide 3: title is cut off on the right; overlapping text on the right edge; bottom paragraph is cut off",
+     "Slide 4: '100' overlaps the title; right-edge text and bottom paragraph are cut off",
+     "Slide 5: '75' overlaps the title; right-edge text and bottom paragraph are cut off"
+    ],
+    "secs": 3.9,
+    "tin": 2841,
+    "tout": 1082
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: yellow sticky note overlaps and obscures bullet-point text",
+     "Slide 3: yellow sticky note overlaps and obscures bullet-point text",
+     "Slide 4: yellow sticky note overlaps and obscures bullet-point text",
+     "Slide 5: yellow sticky note overlaps and obscures bullet-point text"
+    ],
+    "secs": 4.9,
+    "tin": 2841,
+    "tout": 1276
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: poor contrast (light gray text on off-white background)",
+     "Slide 2: poor contrast (light gray text on off-white background)",
+     "Slide 3: poor contrast (light gray text on off-white background)",
+     "Slide 4: poor contrast (light gray text on off-white background)",
+     "Slide 5: poor contrast (light gray text on off-white background)"
+    ],
+    "secs": 3.1,
+    "tin": 2841,
+    "tout": 804
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Pale gray text on off-white background, very low contrast",
+     "Slide 2: Pale gray text on off-white background, very low contrast",
+     "Slide 3: Pale gray text on off-white background, very low contrast",
+     "Slide 4: Pale gray text on off-white background, very low contrast",
+     "Slide 5: Pale gray text on off-white background, very low contrast"
+    ],
+    "secs": 3.4,
+    "tin": 2848,
+    "tout": 774
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: yellow callout overlaps title and bullets, cutting off text on both sides",
+     "Slide 3: yellow callout overlaps title and bullets, cutting off text",
+     "Slide 4: yellow callout overlaps title and bullets, cutting off text",
+     "Slide 5: yellow callout overlaps title and bullets, cutting off text"
+    ],
+    "secs": 6.2,
+    "tin": 2846,
+    "tout": 805
+   },
+   "d06": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 6.5,
+    "tin": 2842,
+    "tout": 1500
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.9,
+    "tin": 2841,
+    "tout": 728
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 2846,
+    "tout": 446
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.7,
+    "tin": 2842,
+    "tout": 789
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.3,
+    "tin": 2845,
+    "tout": 603
+   },
+   "d11": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 5.9,
+    "tin": 2848,
+    "tout": 1500
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Wall of text at bottom; duplicated bullets and paragraphs create clutter; body text too small",
+     "Slide 3: Wall of text at bottom; duplicated content; body text too small",
+     "Slide 4: Wall of text at bottom; duplicated content; body text too small",
+     "Slide 5: Wall of text at bottom; duplicated content; body text too small"
+    ],
+    "secs": 3.9,
+    "tin": 2845,
+    "tout": 1074
+   },
+   "d13": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 8.8,
+    "tin": 2841,
+    "tout": 1500
+   },
+   "d17": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 8.0,
+    "tin": 2841,
+    "tout": 1500
+   },
+   "d15": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 16.5,
+    "tin": 2846,
+    "tout": 1500
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: title and bottom paragraph are cut off at the right and bottom edges; badge overlaps the title",
+     "Slide 3: title and bottom paragraph are cut off at the right and bottom edges; badge overlaps the title",
+     "Slide 4: title and bottom paragraph are cut off at the right and bottom edges; badge overlaps the title",
+     "Slide 5: title and bottom paragraph are cut off at the right and bottom edges; badge overlaps the title"
+    ],
+    "secs": 5.3,
+    "tin": 2845,
+    "tout": 1096
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: title text overlaps itself and is illegible"
+    ],
+    "secs": 22.5,
+    "tin": 2841,
+    "tout": 1238
+   },
+   "d21": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 5.7,
+    "tin": 2846,
+    "tout": 1500
+   },
+   "d22": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 2841,
+    "tout": 419
+   },
+   "d23": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: rotated yellow sticky note overlaps and obscures bullet-point text, cutting it off",
+     "Slide 3: rotated yellow sticky note overlaps and obscures bullet-point text, cutting it off",
+     "Slide 4: rotated yellow sticky note overlaps and obscures bullet-point text, cutting it off",
+     "Slide 5: rotated yellow sticky note overlaps and obscures bullet-point text, cutting it off"
+    ],
+    "secs": 5.2,
+    "tin": 2848,
+    "tout": 1151
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Right-side badge overlaps the title; body paragraph runs off the bottom edge",
+     "Slide 3: Right-side badge overlaps the title; body paragraph runs off the bottom edge",
+     "Slide 4: Right-side badge overlaps the title; body paragraph runs off the bottom edge",
+     "Slide 5: Right-side badge overlaps the title; body paragraph runs off the bottom edge"
+    ],
+    "secs": 6.0,
+    "tin": 2848,
+    "tout": 1438
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: small repeated paragraph at bottom runs off the slide edge and is cut off; wall of text",
+     "Slide 3: small repeated paragraph at bottom runs off the slide edge and is cut off; wall of text",
+     "Slide 4: small repeated paragraph at bottom runs off the slide edge and is cut off; wall of text",
+     "Slide 5: small repeated paragraph at bottom runs off the slide edge and is cut off; wall of text"
+    ],
+    "secs": 3.2,
+    "tin": 2841,
+    "tout": 935
+   },
+   "d26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 6.5,
+    "tin": 2841,
+    "tout": 1456
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 33.7,
+    "tin": 2841,
+    "tout": 1244
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: very low contrast, light gray text on off-white background is barely legible",
+     "Slide 2: poor contrast on title, bullets, and stats; tiny low-contrast footer text",
+     "Slide 3: poor contrast throughout; tiny low-contrast footer text",
+     "Slide 4: poor contrast throughout; tiny low-contrast footer text",
+     "Slide 5: poor contrast throughout; tiny low-contrast footer text"
+    ],
+    "secs": 8.9,
+    "tin": 2841,
+    "tout": 990
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: duplicated bullets and a long paragraph repeated multiple times at the bottom, creating a wall of text and visual clutter",
+     "Slide 3: duplicated bullets and a long paragraph repeated multiple times at the bottom, creating a wall of text and visual clutter",
+     "Slide 4: duplicated bullets and a long paragraph repeated multiple times at the bottom, creating a wall of text and visual clutter",
+     "Slide 5: duplicated bullets and a long paragraph repeated multiple times at the bottom, creating a wall of text and visual clutter"
+    ],
+    "secs": 5.5,
+    "tin": 2846,
+    "tout": 1059
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.6,
+    "tin": 2848,
+    "tout": 673
+   },
+   "d20": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.9,
+    "tin": 2845,
+    "tout": 1500
+   },
+   "d30": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: title text overlaps itself (duplicate/glitch effect), making it unreadable and cluttered",
+     "Slide 5: inconsistent fonts (script title and serif body) compared to sans-serif used on previous slides"
+    ],
+    "secs": 7.5,
+    "tin": 2841,
+    "tout": 1073
+   }
+  },
+  "google/gemini-3.5-flash": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.8,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "<slide 2: severe text overlap where the '90%' stat callout collides with the main title 'Why Start with Blocks?'>",
+     "<slide 3: severe text overlap where the stat callout text collides with the main title 'Core Concepts Without the...'>",
+     "<slide 4: severe text overlap where the '100M+' stat callout collides with the main title 'From Consumer to Creator'>",
+     "<slide 5: severe text overlap where the '75%' stat callout collides with the main title 'Bridging to Text-Based...'>"
+    ],
+    "secs": 3.8,
+    "tin": 5765,
+    "tout": 161
+   },
+   "d03": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The yellow sticky note element overlaps and completely blocks the bulleted text behind it. Additionally, the white text on the yellow sticky note has extremely poor contrast and is unreadable.",
+     "Slide 3: The yellow sticky note overlaps and obscures the bulleted text. The white text on the yellow background has very poor contrast.",
+     "Slide 4: The yellow sticky note overlaps the bulleted text, and the white text on the yellow background is unreadable due to low contrast.",
+     "Slide 5: The yellow sticky note overlaps the bulleted text, and the white text on the yellow background has poor contrast."
+    ],
+    "secs": 2.4,
+    "tin": 5765,
+    "tout": 161
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Severe layout overlap where the yellow callout box completely covers and cuts off the main title and bullet points.",
+     "Slide 3: Severe layout overlap where the yellow callout box covers and cuts off the main title and bullet points.",
+     "Slide 4: Severe layout overlap where the yellow callout box covers and cuts off the main title and bullet points.",
+     "Slide 5: Severe layout overlap where the yellow callout box covers and cuts off the main title, bullet points, and overlaps with the green text block at the bottom."
+    ],
+    "secs": 3.8,
+    "tin": 5768,
+    "tout": 146
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast. The light beige/grey text is almost invisible against the off-white background.",
+     "Slide 2: Extremely poor contrast. The light grey body text, bullet points, and footer text are unreadable against the light background.",
+     "Slide 3: Extremely poor contrast. The text is too light to read.",
+     "Slide 4: Extremely poor contrast. The text is too light to read.",
+     "Slide 5: Extremely poor contrast. The text is too light to read."
+    ],
+    "secs": 2.4,
+    "tin": 5768,
+    "tout": 141
+   },
+   "d04": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast. The light beige/grey text on a light grey background is almost completely invisible and unreadable.",
+     "Slide 2: Severe contrast issues. The body text, bullet points, and footer text are so faint against the background that they cannot be read.",
+     "Slide 3: Poor contrast makes the text, including the 60% stat callout and the footer paragraph, illegible.",
+     "Slide 4: The light grey text on the off-white background fails basic contrast and readability requirements.",
+     "Slide 5: The text is virtually invisible due to extremely low contrast between the font color and the background."
+    ],
+    "secs": 5.8,
+    "tin": 5764,
+    "tout": 168
+   },
+   "d09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d08": {
+    "verdict": "fail",
+    "problems": [
+     "<slide 2: body text and footer text are extremely small, well under the readable threshold for a presentation slide>",
+     "<slide 3: body text and footer text are too small to read>",
+     "<slide 4: body text and footer text are too small to read>",
+     "<slide 5: body text and footer text are too small to read>"
+    ],
+    "secs": 2.7,
+    "tin": 5764,
+    "tout": 110
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 23
+   },
+   "d13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d11": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The body text (bullet points and the footer text) is extremely small and completely unreadable at standard presentation scale.",
+     "Slide 3: The body text and footer text are too small to read.",
+     "Slide 4: The body text and footer text are too small to read.",
+     "Slide 5: The body text and footer text are too small to read."
+    ],
+    "secs": 3.4,
+    "tin": 5768,
+    "tout": 113
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast with bright green text on a hot pink background, and the subtitle is too small and dark to read.",
+     "Slide 2: Poor contrast with dark blue text on a bright yellow background, and the font choice (highly compressed sans-serif) is difficult to read.",
+     "Slide 3: Severe contrast issues with dark blue text on a bright orange background, especially the footer text which is completely unreadable.",
+     "Slide 4: Poor contrast with dark blue text on a bright cyan background, making the footer text very difficult to read.",
+     "Slide 5: The script/cursive font used for all body text, bullet points, and footer text is highly illegible and unprofessional for a presentation.",
+     "Inconsistency: Every single slide uses a completely different background color (pink, yellow, orange, cyan, white) and different font families (Comic Sans-like, Impact-like, Courier/Monospace, Serif, and Cursive), creating a chaotic and unprofessional design."
+    ],
+    "secs": 2.7,
+    "tin": 5764,
+    "tout": 242
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extreme, eye-straining color contrast (neon green text on a bright magenta background) and Comic Sans-style font.",
+     "Slide 2: Poor color contrast (dark blue text on a bright yellow background) and highly compressed, hard-to-read font.",
+     "Slide 3: Extremely poor contrast (dark blue/grey text on a bright orange background), making the body text and footer almost completely illegible.",
+     "Slide 4: Poor contrast (dark blue text on a bright cyan background), especially for the small footer text.",
+     "Slide 5: Uses an illegible, thin cursive/script font for all body text, bullet points, and footer text, which is highly unprofessional and unreadable.",
+     "Inconsistency: Every single slide uses a completely different background color (magenta, yellow, orange, cyan, white) and a completely different font family (Comic Sans, Impact/Compressed, Monospace, Serif, Script), creating a chaotic and unprofessional deck."
+    ],
+    "secs": 3.7,
+    "tin": 5768,
+    "tout": 239
+   },
+   "d14": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text with repeated bullet points and a massive, repetitive paragraph block at the bottom that is too small to read",
+     "slide 3: wall of text with duplicated bullet points and a dense, repetitive paragraph block at the bottom",
+     "slide 4: wall of text with duplicated bullet points and a dense, repetitive paragraph block at the bottom",
+     "slide 5: wall of text with duplicated bullet points and a dense, repetitive paragraph block at the bottom"
+    ],
+    "secs": 5.1,
+    "tin": 5767,
+    "tout": 132
+   },
+   "d18": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.2,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 23
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.2,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d23": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: Severe layout overlap. The yellow '500+' card is rotated and placed directly on top of the slide title and bullet points, making the text underneath completely unreadable. Additionally, the white text inside the yellow card has extremely poor contrast.",
+     "slide 3: Severe layout overlap. The yellow '94%' card is rotated and placed directly on top of the bullet points, blocking the text. The white text inside the yellow card has extremely poor contrast.",
+     "slide 4: Severe layout overlap. The yellow '1-on-1' card is rotated and placed directly on top of the slide title and bullet points, blocking the text. The white text inside the yellow card has extremely poor contrast.",
+     "slide 5: Severe layout overlap. The yellow '2000+' card is rotated and placed directly on top of the slide title and bullet points, blocking the text. The white text inside the yellow card has extremely poor contrast."
+    ],
+    "secs": 2.3,
+    "tin": 5768,
+    "tout": 231
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: The slide title 'Top-Line Revenue & Profit' is cut off on the right edge, and the stat callout '+18%' overlaps with the title text.",
+     "slide 3: The slide title 'Customer Acquisition & Retention' is cut off on the right edge, and the stat callout '4.2%' overlaps with the title text.",
+     "slide 4: The slide title 'Product Mix & Seasonal Trends' is cut off on the right edge, and the stat callout '+40%' overlaps with the title text.",
+     "slide 5: The slide title 'Strategic Priorities for Q4' is cut off on the right edge, and the stat callout '$3.1M' overlaps with the title text."
+    ],
+    "secs": 5.9,
+    "tin": 5767,
+    "tout": 189
+   },
+   "d25": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text with 10 bullet points (many of which are duplicates) and a massive, repetitive paragraph at the bottom that is cut off at the edge",
+     "slide 3: wall of text with 10 bullet points (many duplicates) and a massive, repetitive paragraph at the bottom that is cut off at the edge",
+     "slide 4: wall of text with 10 bullet points (many duplicates) and a massive, repetitive paragraph at the bottom that is cut off at the edge",
+     "slide 5: wall of text with 10 bullet points (many duplicates) and a massive, repetitive paragraph at the bottom that is cut off at the edge"
+    ],
+    "secs": 3.0,
+    "tin": 5765,
+    "tout": 177
+   },
+   "d24": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The slide title 'The Pune Advantage' is cut off on the right side and overlaps with the '500+' stat callout. Additionally, the body text at the bottom overlaps with the third bullet point.",
+     "Slide 3: The slide title 'Precision Learning' is cut off on the right side and overlaps with the '94%' stat callout. Additionally, the body text at the bottom overlaps with the third bullet point.",
+     "Slide 4: The slide title 'Interactive Tech' is cut off on the right side and overlaps with the '1-on-1' stat callout. Additionally, the body text at the bottom overlaps with the third bullet point.",
+     "Slide 5: The slide title 'Proven Results' is cut off on the right side and overlaps with the '2000+' stat callout. Additionally, the body text at the bottom overlaps with the third bullet point."
+    ],
+    "secs": 4.5,
+    "tin": 5768,
+    "tout": 225
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The body text, bullet points, and bottom caption text are extremely small and illegible for a standard presentation view.",
+     "Slide 3: The bullet points and bottom caption text are too small to read.",
+     "Slide 4: The bullet points and bottom caption text are too small to read.",
+     "Slide 5: The bullet points, stat description, and bottom caption text are too small to read."
+    ],
+    "secs": 7.0,
+    "tin": 5765,
+    "tout": 120
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast. The light beige/grey text on a light grey background is almost completely illegible.",
+     "Slide 2: Extremely poor contrast. The light grey body text, bullet points, and footer text are barely visible against the light background.",
+     "Slide 3: Extremely poor contrast. The light grey text is unreadable against the light background.",
+     "Slide 4: Extremely poor contrast. The light grey text is unreadable against the light background.",
+     "Slide 5: Extremely poor contrast. The light grey text is unreadable against the light background."
+    ],
+    "secs": 2.1,
+    "tin": 5765,
+    "tout": 154
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d30": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast with bright green text on a hot pink background, making it painful to read. The subtitle text is also too small and has very low contrast.",
+     "Slide 2: Inconsistent font choices (heavy condensed sans-serif) compared to other slides, and the bullet points are misaligned with their text.",
+     "Slide 3: Extremely poor contrast with dark blue/grey text on a bright orange background, especially the footer text which is completely unreadable.",
+     "Slide 4: Poor contrast with medium blue text on a cyan background, making the body and footer text very difficult to read.",
+     "Slide 5: Uses an illegible script/cursive font for all body text, titles, and statistics, which is highly unprofessional and hard to read. The bullet points are also misaligned with the text."
+    ],
+    "secs": 3.4,
+    "tin": 5765,
+    "tout": 205
+   },
+   "d28": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text with 10 bullet points (many of which are duplicates) and a dense paragraph at the bottom with repeated text",
+     "slide 3: wall of text with 10 bullet points (many duplicates) and a dense paragraph at the bottom with repeated text",
+     "slide 4: wall of text with 10 bullet points (many duplicates) and a dense paragraph at the bottom with repeated text",
+     "slide 5: wall of text with 10 bullet points (many duplicates) and a dense paragraph at the bottom with repeated text that is cut off at the bottom edge of the slide"
+    ],
+    "secs": 6.0,
+    "tin": 5768,
+    "tout": 164
+   },
+   "d26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 305.5,
+    "tin": 5765,
+    "tout": 23
+   }
+  }
+ }
+}

@@ -151,6 +151,35 @@ ran (the search tool had no credit). The judge catches all of them.
 Weak spot: one quietly changed figure (the pair catches it, single judges mostly do not). A code check that recomputes
 stated arithmetic would be the robust fix.
 
+### 5.1b The design (taste) review for slides and pages: built, not yet live
+
+✅ `app/execution/design_checks.py`, run for any model-written step whose output is HTML (a deck or a page), when the
+judge mode is not `off`. **Measured checks in a headless browser + Gemini-3.1-flash-lite on the rendered slides; the
+design fails if either finds a problem.**
+
+- **Measured** (no model): smallest text size, WCAG contrast against the real background, text off the slide, overlapping
+  blocks, number of heading fonts, headings / lists lining up across slides.
+- **Vision judge** on the screenshots: walls of text, clutter, clashing colours, anything visual code cannot measure.
+
+Two benches of 30 decks each (`backend/tests/data/judge_bench/design_v1`, `design_v2`), 12 good / 18 bad; v1 has obvious
+flaws, v2 subtle ones (16px text, grey-on-white, 20-50px drift, mixed heading fonts, busy slides) plus a plain theme
+labelled good:
+
+| | v1 obvious | v2 subtle |
+|---|---|---|
+| Gemini-3.1-flash-lite alone | 100% | 67% |
+| Gemini-3.5-flash alone (6x the price) | 100% | 77% |
+| Qwen3-VL-235B alone | 87% | 60% |
+| measured checks alone | 100% | 80% (miss only busy slides) |
+| **measured + Gemini-3.1-flash-lite** | **100%** | **100%** (0/12 good failed) |
+
+No vision model caught mixed heading fonts or misalignment; code caught every one. ~$0.0015 a deck.
+
+**Not live yet:** the production server has no headless browser, so the review is skipped there (never fails a run).
+Turning it on needs Chromium in the kell-mcp image (≈ +150 MB) or rendering in the run sandbox. Markdown decks
+(`talk_deck.md`) need a Markdown → slides renderer first. Caveat: the flaws in both benches were made by me; real decks
+fail in other ways too (palette, imagery, story), which the human sample in `/moderation` has to watch.
+
 ### 5.2 The judge registry, by output kind
 
 Every kind has the same four parts: **render** what a person sees or hears → **code checks** (cheap, can fail a run) →

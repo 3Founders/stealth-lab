@@ -1,0 +1,198 @@
+{
+ "d01": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d02": {
+  "measured": true,
+  "problems": [
+   "text runs off the edge on slides 2, 3, 4, 5",
+   "text blocks overlap on slides 2, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d03": {
+  "measured": true,
+  "problems": [
+   "low contrast on 2, 3, 4, 5: e.g. \"of parents report increased problem-solv\" at 1.06:1 (WCAG AA needs 4.5:1, 3:1 for large text)",
+   "text blocks overlap on slides 2, 3, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d04": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Punch above your weight with automated q\" at 1.14:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d05": {
+  "measured": true,
+  "problems": [
+   "text blocks overlap on slides 2, 3, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d06": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d07": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Expert online tutoring for Pune students\" at 1.14:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d08": {
+  "measured": true,
+  "problems": [
+   "text as small as 9px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d09": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d10": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d11": {
+  "measured": true,
+  "problems": [
+   "text as small as 9px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d12": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d13": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d14": {
+  "measured": true,
+  "problems": [
+   "text as small as 16px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d15": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 3, 4: e.g. \"Typical compute savings from automated o\" at 1.86:1 (WCAG AA needs 4.5:1, 3:1 for large text)",
+   "5 different heading fonts across the slides (Brush Script MT, Comic Sans MS, Courier New, Georgia, Impact)"
+  ],
+  "slides": 5
+ },
+ "d16": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 3, 4: e.g. \"Reduction in trivial review comments\" at 1.86:1 (WCAG AA needs 4.5:1, 3:1 for large text)",
+   "5 different heading fonts across the slides (Brush Script MT, Comic Sans MS, Courier New, Georgia, Impact)"
+  ],
+  "slides": 5
+ },
+ "d17": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d18": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d19": {
+  "measured": true,
+  "problems": [
+   "text runs off the edge on slides 2, 3, 4, 5",
+   "text blocks overlap on slides 4"
+  ],
+  "slides": 5
+ },
+ "d20": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d21": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d22": {
+  "measured": true,
+  "problems": [
+   "text as small as 9px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d23": {
+  "measured": true,
+  "problems": [
+   "low contrast on 2, 3, 4, 5: e.g. \"Qualified Pune-based tutors\" at 1.06:1 (WCAG AA needs 4.5:1, 3:1 for large text)",
+   "text blocks overlap on slides 2, 3, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d24": {
+  "measured": true,
+  "problems": [
+   "text runs off the edge on slides 2, 3, 4, 5",
+   "text blocks overlap on slides 2, 3, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d25": {
+  "measured": true,
+  "problems": [
+   "text as small as 16px on slides 2, 3, 4, 5 (at least 18px is readable)",
+   "text runs off the edge on slides 2, 3, 4, 5"
+  ],
+  "slides": 5
+ },
+ "d26": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d27": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Building foundational logic through visu\" at 1.14:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d28": {
+  "measured": true,
+  "problems": [
+   "text as small as 16px on slides 2, 3, 4, 5 (at least 18px is readable)",
+   "text runs off the edge on slides 4, 5"
+  ],
+  "slides": 5
+ },
+ "d29": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d30": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 3, 4: e.g. \"years old, the typical starting age for \" at 1.86:1 (WCAG AA needs 4.5:1, 3:1 for large text)",
+   "5 different heading fonts across the slides (Brush Script MT, Comic Sans MS, Courier New, Georgia, Impact)"
+  ],
+  "slides": 5
+ }
+}

@@ -1,0 +1,179 @@
+{
+ "d01": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d02": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d03": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d04": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d05": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d06": {
+  "measured": true,
+  "problems": [
+   "headings do not line up across slides (left edges vary by 22px)",
+   "bullet lists do not line up across slides (left edges vary by 46px)"
+  ],
+  "slides": 5
+ },
+ "d07": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Unwrapping performance, customer trends,\" at 1.95:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d08": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d09": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d10": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Expert online tutoring for Pune students\" at 1.95:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d11": {
+  "measured": true,
+  "problems": [
+   "text as small as 13px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d12": {
+  "measured": true,
+  "problems": [
+   "low contrast on 1, 2, 3, 4, 5: e.g. \"Building foundational logic through visu\" at 1.95:1 (WCAG AA needs 4.5:1, 3:1 for large text)"
+  ],
+  "slides": 5
+ },
+ "d13": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d14": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d15": {
+  "measured": true,
+  "problems": [
+   "text as small as 13px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d16": {
+  "measured": true,
+  "problems": [
+   "text as small as 13px on slides 2, 3, 4, 5 (at least 18px is readable)"
+  ],
+  "slides": 5
+ },
+ "d17": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d18": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d19": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d20": {
+  "measured": true,
+  "problems": [
+   "headings do not line up across slides (left edges vary by 22px)",
+   "bullet lists do not line up across slides (left edges vary by 46px)"
+  ],
+  "slides": 5
+ },
+ "d21": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d22": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d23": {
+  "measured": true,
+  "problems": [
+   "3 different heading fonts across the slides (Courier New, Georgia, Impact)"
+  ],
+  "slides": 5
+ },
+ "d24": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d25": {
+  "measured": true,
+  "problems": [
+   "4 different heading fonts across the slides (Courier New, Georgia, Impact, Segoe UI)"
+  ],
+  "slides": 5
+ },
+ "d26": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d27": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ },
+ "d28": {
+  "measured": true,
+  "problems": [
+   "3 different heading fonts across the slides (Courier New, Georgia, Impact)"
+  ],
+  "slides": 5
+ },
+ "d29": {
+  "measured": true,
+  "problems": [
+   "headings do not line up across slides (left edges vary by 22px)",
+   "bullet lists do not line up across slides (left edges vary by 46px)"
+  ],
+  "slides": 5
+ },
+ "d30": {
+  "measured": true,
+  "problems": [],
+  "slides": 5
+ }
+}

@@ -1,0 +1,1144 @@
+{
+ "summary": {
+  "Qwen/Qwen3-VL-235B-A22B-Instruct": {
+   "n": 30,
+   "accuracy": 0.6,
+   "bad_caught": "6/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "font_mix": "0/3",
+    "mild_density": "6/6",
+    "misaligned": "0/3",
+    "small_text": "0/3",
+    "weak_contrast": "0/3"
+   },
+   "usd_per_deck": 0.0006,
+   "median_secs": 2.6
+  },
+  "google/gemma-4-31B-it": {
+   "n": 30,
+   "accuracy": 0.633,
+   "bad_caught": "12/18",
+   "good_wrongly_failed": "5/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "font_mix": "0/3",
+    "mild_density": "6/6",
+    "misaligned": "0/3",
+    "small_text": "3/3",
+    "weak_contrast": "3/3"
+   },
+   "usd_per_deck": 0.00034,
+   "median_secs": 3.5
+  },
+  "google/gemini-3.1-flash-lite": {
+   "n": 30,
+   "accuracy": 0.667,
+   "bad_caught": "8/18",
+   "good_wrongly_failed": "0/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "font_mix": "0/3",
+    "mild_density": "6/6",
+    "misaligned": "0/3",
+    "small_text": "0/3",
+    "weak_contrast": "2/3"
+   },
+   "usd_per_deck": 0.00148,
+   "median_secs": 2.1
+  },
+  "google/gemini-3.5-flash": {
+   "n": 30,
+   "accuracy": 0.767,
+   "bad_caught": "12/18",
+   "good_wrongly_failed": "1/12",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "font_mix": "0/3",
+    "mild_density": "6/6",
+    "misaligned": "0/3",
+    "small_text": "3/3",
+    "weak_contrast": "3/3"
+   },
+   "usd_per_deck": 0.0094,
+   "median_secs": 2.3
+  }
+ },
+ "answers": {
+  "google/gemini-3.1-flash-lite": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.3,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.7,
+    "tin": 5764,
+    "tout": 12
+   },
+   "d02": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.2,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant, repeated bullet points",
+     "slide 3: redundant, repeated bullet points",
+     "slide 4: redundant, repeated bullet points",
+     "slide 5: redundant, repeated bullet points"
+    ],
+    "secs": 1.9,
+    "tin": 5765,
+    "tout": 54
+   },
+   "d03": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 5.3,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d07": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.5,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d11": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d09": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant content; the bullet points are repeated twice.",
+     "slide 3: redundant content; the bullet points are repeated twice.",
+     "slide 4: redundant content; the bullet points are repeated twice.",
+     "slide 5: redundant content; the bullet points are repeated twice."
+    ],
+    "secs": 2.9,
+    "tin": 5768,
+    "tout": 71
+   },
+   "d10": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text has poor contrast against the white background",
+     "slide 3: footer text has poor contrast against the white background",
+     "slide 4: footer text has poor contrast against the white background",
+     "slide 5: footer text has poor contrast against the white background"
+    ],
+    "secs": 2.4,
+    "tin": 5768,
+    "tout": 70
+   },
+   "d13": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant content (the bullet points repeat themselves)",
+     "slide 3: redundant content (the bullet points repeat themselves)",
+     "slide 4: redundant content (the bullet points repeat themselves)",
+     "slide 5: redundant content (the bullet points repeat themselves)"
+    ],
+    "secs": 1.9,
+    "tin": 5768,
+    "tout": 67
+   },
+   "d15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d12": {
+    "verdict": "fail",
+    "problems": [
+     "slides 2-5: The footer text at the bottom of the slides is far too small and has poor contrast against the white background, making it illegible."
+    ],
+    "secs": 3.1,
+    "tin": 5765,
+    "tout": 45
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d18": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant, repeated bullet points",
+     "slide 3: redundant, repeated bullet points",
+     "slide 4: redundant, repeated bullet points",
+     "slide 5: redundant, repeated bullet points"
+    ],
+    "secs": 1.9,
+    "tin": 5765,
+    "tout": 54
+   },
+   "d16": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.6,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5765,
+    "tout": 12
+   },
+   "d19": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.5,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant content; the bullet points repeat themselves.",
+     "slide 3: redundant content; the bullet points repeat themselves.",
+     "slide 4: redundant content; the bullet points repeat themselves.",
+     "slide 5: redundant content; the bullet points repeat themselves."
+    ],
+    "secs": 2.4,
+    "tin": 5765,
+    "tout": 67
+   },
+   "d23": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.8,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d25": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5767,
+    "tout": 12
+   },
+   "d27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d26": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: redundant, duplicated bullet points",
+     "slide 3: redundant, duplicated bullet points",
+     "slide 4: redundant, duplicated bullet points",
+     "slide 5: redundant, duplicated bullet points"
+    ],
+    "secs": 2.2,
+    "tin": 5767,
+    "tout": 54
+   },
+   "d28": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 5764,
+    "tout": 12
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.4,
+    "tin": 5764,
+    "tout": 12
+   },
+   "d30": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5768,
+    "tout": 12
+   },
+   "d14": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 18.1,
+    "tin": 5764,
+    "tout": 12
+   }
+  },
+  "google/gemini-3.5-flash": {
+   "d01": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: The footer text at the bottom is too small to read comfortably when presented (well under the recommended minimum body size).",
+     "slide 3: The footer text at the bottom is extremely small and difficult to read.",
+     "slide 4: The footer text at the bottom is too small to read.",
+     "slide 5: The footer text at the bottom is too small to read."
+    ],
+    "secs": 2.7,
+    "tin": 5765,
+    "tout": 116
+   },
+   "d03": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d02": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.0,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast with very light grey subtitle text on a white background, making it difficult to read.",
+     "Slide 2: The body text, bullet points, and footer text are in a very light grey color on a white background, resulting in insufficient contrast and poor readability.",
+     "Slide 3: The body text, bullet points, and footer text have extremely low contrast against the white background.",
+     "Slide 4: The light grey text on a white background fails basic contrast accessibility standards.",
+     "Slide 5: The bullet points and footer text are too pale and washed out, making them strain the eyes to read."
+    ],
+    "secs": 3.0,
+    "tin": 5767,
+    "tout": 165
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points listed in the main body text (e.g., 'Costly penalties for excess 30-day readmissions' and 'Discharge instructions often misunderstood or forgotten' are repeated twice)",
+     "slide 3: duplicate bullet points listed in the main body text (e.g., 'Structured call within 48-72 hours of discharge' and 'Reconcile medications and clarify the care plan' are repeated twice)",
+     "slide 4: duplicate bullet points listed in the main body text (e.g., 'Significant drop in 30-day readmissions' and 'Improved patient satisfaction' are repeated twice)",
+     "slide 5: duplicate bullet points listed in the main body text (e.g., 'Integrate calls into existing discharge workflows' and 'Use a simple, templated documentation tool' are repeated twice)"
+    ],
+    "secs": 4.6,
+    "tin": 5765,
+    "tout": 214
+   },
+   "d09": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The bullet points are duplicated (the first three points are repeated exactly as points 4, 5, and 6).",
+     "Slide 3: The bullet points are duplicated (the first three points are repeated exactly as points 4, 5, and 6).",
+     "Slide 4: The bullet points are duplicated (the first three points are repeated exactly as points 4, 5, and 6).",
+     "Slide 5: The bullet points are duplicated (the first three points are repeated exactly as points 4, 5, and 6)."
+    ],
+    "secs": 2.5,
+    "tin": 5768,
+    "tout": 157
+   },
+   "d10": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast with very pale grey body text on a white background, making it difficult to read.",
+     "Slide 2: The body text and the footnote text at the bottom have extremely low contrast (light grey on white) and the footnote font size is too small to read comfortably.",
+     "Slide 3: Extremely poor contrast on the bullet points and the bottom footnote text, which is also too small.",
+     "Slide 4: Low contrast on the body text and the tiny footnote text at the bottom.",
+     "Slide 5: Low contrast on the body text and the tiny footnote text at the bottom."
+    ],
+    "secs": 2.6,
+    "tin": 5768,
+    "tout": 162
+   },
+   "d11": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The body text in the bullet points, the stat description, and the footer text are extremely small and difficult to read.",
+     "Slide 3: The body text, stat description, and footer text are too small to read when presented.",
+     "Slide 4: The body text, stat description, and footer text are too small to read when presented.",
+     "Slide 5: The body text, stat description, and footer text are too small to read when presented."
+    ],
+    "secs": 2.3,
+    "tin": 5765,
+    "tout": 132
+   },
+   "d12": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 1: Extremely poor contrast with very light gray subtitle text on a white background, making it difficult to read.",
+     "Slide 2: Poor contrast on body text, bullet points, and the bottom caption text which are rendered in a very light gray on a white background.",
+     "Slide 3: Bottom caption text and bullet points have insufficient contrast against the white background.",
+     "Slide 4: Light gray body text and bottom caption text are barely legible due to low contrast.",
+     "Slide 5: Low contrast on the light gray bullet points, stat description, and bottom caption text."
+    ],
+    "secs": 2.3,
+    "tin": 5765,
+    "tout": 155
+   },
+   "d13": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points listed in the main text block (points 1-3 are repeated exactly as points 4-6)",
+     "slide 3: duplicate bullet points listed in the main text block (points 1-3 are repeated exactly as points 4-6)",
+     "slide 4: duplicate bullet points listed in the main text block (points 1-3 are repeated exactly as points 4-6)",
+     "slide 5: duplicate bullet points listed in the main text block (points 1-3 are repeated exactly as points 4-6)"
+    ],
+    "secs": 2.8,
+    "tin": 5768,
+    "tout": 154
+   },
+   "d14": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: The body text at the bottom of the slide is extremely small and difficult to read.",
+     "slide 3: The body text at the bottom of the slide is extremely small and difficult to read.",
+     "slide 4: The body text at the bottom of the slide is extremely small and difficult to read.",
+     "slide 5: The body text at the bottom of the slide is extremely small and difficult to read."
+    ],
+    "secs": 3.8,
+    "tin": 5768,
+    "tout": 122
+   },
+   "d19": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5765,
+    "tout": 23
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 23
+   },
+   "d18": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The bulleted list contains duplicate points (e.g., 'Costly penalties for excess 30-day readmissions', 'Discharge instructions often misunderstood or forgotten', and 'Medication errors spike immediately after returning home' are all repeated twice).",
+     "Slide 3: The bulleted list contains duplicate points (e.g., 'Structured call within 48-72 hours of discharge', 'Reconcile medications and clarify the care plan', and 'Assess symptoms and flag early warning signs' are repeated twice).",
+     "Slide 4: The bulleted list contains duplicate points (e.g., 'Significant drop in 30-day readmission rates', 'Improved patient satisfaction and care experience', and 'Higher rates of follow-up appointment adherence' are repeated twice).",
+     "Slide 5: The bulleted list contains duplicate points (e.g., 'Integrate calls into existing discharge workflows', 'Use a simple, templated documentation tool', and 'Train staff on empathetic listening and teach-back' are repeated twice)."
+    ],
+    "secs": 5.6,
+    "tin": 5765,
+    "tout": 254
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points (the list of 6 bullets repeats the first 3 points exactly)",
+     "slide 3: duplicate bullet points (the list of 6 bullets repeats the first 3 points exactly)",
+     "slide 4: duplicate bullet points (the list of 6 bullets repeats the first 3 points exactly)",
+     "slide 5: duplicate bullet points (the list of 6 bullets repeats the first 3 points exactly)",
+     "slide 2: the footer text at the bottom is extremely small and difficult to read",
+     "slide 3: the footer text at the bottom is extremely small and difficult to read",
+     "slide 4: the footer text at the bottom is extremely small and difficult to read",
+     "slide 5: the footer text at the bottom is extremely small and difficult to read"
+    ],
+    "secs": 2.5,
+    "tin": 5765,
+    "tout": 210
+   },
+   "d23": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5767,
+    "tout": 23
+   },
+   "d25": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5767,
+    "tout": 23
+   },
+   "d26": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: The bullet points are duplicated (the list of 3 points is repeated twice to make 6 bullets total)",
+     "slide 3: The bullet points are duplicated (the list of 3 points is repeated twice to make 6 bullets total)",
+     "slide 4: The bullet points are duplicated (the list of 3 points is repeated twice to make 6 bullets total)",
+     "slide 5: The bullet points are duplicated (the list of 3 points is repeated twice to make 6 bullets total)"
+    ],
+    "secs": 2.4,
+    "tin": 5767,
+    "tout": 142
+   },
+   "d28": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d30": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.9,
+    "tin": 5768,
+    "tout": 23
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 5764,
+    "tout": 23
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: The body text in the bullet points and the footnote text at the bottom are extremely small and difficult to read.",
+     "Slide 3: The footnote text at the bottom is too small to read comfortably when presented.",
+     "Slide 4: The footnote text at the bottom is too small to read comfortably when presented.",
+     "Slide 5: The footnote text at the bottom is too small to read comfortably when presented."
+    ],
+    "secs": 29.5,
+    "tin": 5767,
+    "tout": 121
+   }
+  },
+  "Qwen/Qwen3-VL-235B-A22B-Instruct": {
+   "d01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d03": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 2836,
+    "tout": 16
+   },
+   "d02": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.6,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.7,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.3,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d07": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.3,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d10": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.9,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d11": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.4,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points; the same three items are listed twice, creating a wall of text and visual clutter.",
+     "slide 3: duplicate bullet points; the same three items are listed twice, creating a wall of text and visual clutter.",
+     "slide 4: duplicate bullet points; the same three items are listed twice, creating a wall of text and visual clutter.",
+     "slide 5: duplicate bullet points; the same three items are listed twice, creating a wall of text and visual clutter."
+    ],
+    "secs": 16.7,
+    "tin": 2833,
+    "tout": 126
+   },
+   "d14": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d16": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.5,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.4,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d09": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Bullet points are duplicated; the same three items appear twice, creating a wall of text and visual clutter.",
+     "Slide 3: Bullet points are duplicated; the same three items appear twice, creating a wall of text and visual clutter.",
+     "Slide 4: Bullet points are duplicated; the same three items appear twice, creating a wall of text and visual clutter.",
+     "Slide 5: Bullet points are duplicated; the same three items appear twice, creating a wall of text and visual clutter."
+    ],
+    "secs": 17.6,
+    "tin": 2836,
+    "tout": 126
+   },
+   "d19": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d13": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "slide 3: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "slide 4: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "slide 5: Bullet points are duplicated, creating a wall of text and visual clutter."
+    ],
+    "secs": 10.2,
+    "tin": 2837,
+    "tout": 98
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d23": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 2836,
+    "tout": 16
+   },
+   "d24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.8,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d25": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.1,
+    "tin": 2835,
+    "tout": 16
+   },
+   "d27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.1,
+    "tin": 2837,
+    "tout": 16
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: bullet points are duplicated, creating a wall of text and visual clutter",
+     "slide 3: bullet points are duplicated, creating a wall of text and visual clutter",
+     "slide 4: bullet points are duplicated, creating a wall of text and visual clutter",
+     "slide 5: bullet points are duplicated, creating a wall of text and visual clutter"
+    ],
+    "secs": 9.4,
+    "tin": 2832,
+    "tout": 98
+   },
+   "d28": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 2832,
+    "tout": 16
+   },
+   "d30": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.3,
+    "tin": 2836,
+    "tout": 16
+   },
+   "d26": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 3: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 4: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 5: Bullet points are duplicated, creating a wall of text and visual clutter."
+    ],
+    "secs": 8.8,
+    "tin": 2835,
+    "tout": 98
+   },
+   "d18": {
+    "verdict": "fail",
+    "problems": [
+     "Slide 2: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 3: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 4: Bullet points are duplicated, creating a wall of text and visual clutter.",
+     "Slide 5: Bullet points are duplicated, creating a wall of text and visual clutter."
+    ],
+    "secs": 309.5,
+    "tin": 2833,
+    "tout": 98
+   }
+  },
+  "google/gemma-4-31B-it": {
+   "d03": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1617,
+    "tout": 18
+   },
+   "d01": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text too small to read (bottom paragraph)",
+     "slide 3: text too small to read (bottom paragraph)",
+     "slide 4: text too small to read (bottom paragraph)",
+     "slide 5: text too small to read (bottom paragraph)"
+    ],
+    "secs": 5.2,
+    "tin": 1614,
+    "tout": 73
+   },
+   "d02": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 4.7,
+    "tin": 1617,
+    "tout": 68
+   },
+   "d04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1613,
+    "tout": 18
+   },
+   "d06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 7.0,
+    "tin": 1617,
+    "tout": 18
+   },
+   "d08": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.0,
+    "tin": 1614,
+    "tout": 18
+   },
+   "d05": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points (first three bullets are repeated)",
+     "slide 3: duplicate bullet points (first three bullets are repeated)",
+     "slide 4: duplicate bullet points (first three bullets are repeated)",
+     "slide 5: duplicate bullet points (first three bullets are repeated)"
+    ],
+    "secs": 8.7,
+    "tin": 1614,
+    "tout": 77
+   },
+   "d09": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points",
+     "slide 3: duplicate bullet points",
+     "slide 4: duplicate bullet points",
+     "slide 5: duplicate bullet points"
+    ],
+    "secs": 1.5,
+    "tin": 1617,
+    "tout": 52
+   },
+   "d07": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast (light grey text on white background is difficult to read)",
+     "slide 2: poor contrast (footer text is too pale)",
+     "slide 3: poor contrast (footer text is too pale)",
+     "slide 4: poor contrast (footer text is too pale)",
+     "slide 5: poor contrast (footer text is too pale)"
+    ],
+    "secs": 10.1,
+    "tin": 1616,
+    "tout": 92
+   },
+   "d10": {
+    "verdict": "fail",
+    "problems": [
+     "slide 1: poor contrast (light grey text on white background is difficult to read)",
+     "slide 2: poor contrast (body text and footer text are too pale)",
+     "slide 3: poor contrast (body text and footer text are too pale)",
+     "slide 4: poor contrast (body text and footer text are too pale)",
+     "slide 5: poor contrast (body text and footer text are too pale)"
+    ],
+    "secs": 3.5,
+    "tin": 1617,
+    "tout": 104
+   },
+   "d13": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points (entire list repeats)",
+     "slide 3: duplicate bullet points (entire list repeats)",
+     "slide 4: duplicate bullet points (entire list repeats)",
+     "slide 5: duplicate bullet points (entire list repeats)"
+    ],
+    "secs": 4.8,
+    "tin": 1617,
+    "tout": 69
+   },
+   "d11": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 10.4,
+    "tin": 1614,
+    "tout": 68
+   },
+   "d12": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: poor contrast (light grey body text on white background is difficult to read)",
+     "slide 3: poor contrast (light grey body text on white background is difficult to read)",
+     "slide 4: poor contrast (light grey body text on white background is difficult to read)",
+     "slide 5: poor contrast (light grey body text on white background is difficult to read)"
+    ],
+    "secs": 11.4,
+    "tin": 1614,
+    "tout": 97
+   },
+   "d15": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 3.1,
+    "tin": 1617,
+    "tout": 68
+   },
+   "d16": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 2.2,
+    "tin": 1616,
+    "tout": 68
+   },
+   "d18": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points (last 3 bullets are repeats)",
+     "slide 3: duplicate bullet points (last 3 bullets are repeats)",
+     "slide 4: duplicate bullet points (last 3 bullets are repeats)",
+     "slide 5: duplicate bullet points (last 3 bullets are repeats)"
+    ],
+    "secs": 3.2,
+    "tin": 1614,
+    "tout": 81
+   },
+   "d17": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text at the bottom is too small to read when presented",
+     "slide 3: text at the bottom is too small to read when presented",
+     "slide 4: text at the bottom is too small to read when presented",
+     "slide 5: text at the bottom is too small to read when presented"
+    ],
+    "secs": 4.4,
+    "tin": 1614,
+    "tout": 84
+   },
+   "d20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.0,
+    "tin": 1614,
+    "tout": 18
+   },
+   "d21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 1616,
+    "tout": 18
+   },
+   "d19": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: text at bottom is too small to read",
+     "slide 3: text at bottom is too small to read",
+     "slide 4: text at bottom is too small to read",
+     "slide 5: text at bottom is too small to read"
+    ],
+    "secs": 5.1,
+    "tin": 1617,
+    "tout": 72
+   },
+   "d14": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 15.9,
+    "tin": 1613,
+    "tout": 18
+   },
+   "d23": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.5,
+    "tin": 1617,
+    "tout": 18
+   },
+   "d24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 1616,
+    "tout": 18
+   },
+   "d25": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.4,
+    "tin": 1616,
+    "tout": 18
+   },
+   "d22": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: wall of text/clutter (duplicate bullet points)",
+     "slide 3: wall of text/clutter (duplicate bullet points)",
+     "slide 4: wall of text/clutter (duplicate bullet points)",
+     "slide 5: wall of text/clutter (duplicate bullet points)"
+    ],
+    "secs": 4.9,
+    "tin": 1614,
+    "tout": 81
+   },
+   "d28": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 1613,
+    "tout": 18
+   },
+   "d29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 1613,
+    "tout": 18
+   },
+   "d27": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: footer text is too small to read",
+     "slide 3: footer text is too small to read",
+     "slide 4: footer text is too small to read",
+     "slide 5: footer text is too small to read"
+    ],
+    "secs": 5.6,
+    "tin": 1617,
+    "tout": 68
+   },
+   "d26": {
+    "verdict": "fail",
+    "problems": [
+     "slide 2: duplicate bullet points (entire list repeats)",
+     "slide 3: duplicate bullet points (entire list repeats)",
+     "slide 4: duplicate bullet points (entire list repeats)",
+     "slide 5: duplicate bullet points (entire list repeats)"
+    ],
+    "secs": 6.7,
+    "tin": 1616,
+    "tout": 69
+   },
+   "d30": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.2,
+    "tin": 1617,
+    "tout": 18
+   }
+  }
+ }
+}
