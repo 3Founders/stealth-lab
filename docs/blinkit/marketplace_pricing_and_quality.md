@@ -78,7 +78,14 @@ Read the other way: **at a ₹150 price a run may cost about ₹50** (150 × 0.3
 - **1–3 tiers**, never set by hand. Most Ways will have one or two.
 - **Limits are shown in the customer's terms** ("up to 20 pages"), never in tokens.
 
-Status: ❌. Today a Way version has one price (`procedures.price_paise`).
+Status: ⚠️ the math is built, nothing calls it yet. `app/services/way_pricing.py`: quantiles, the GST-inclusive floor
+(§10.2, loading 1.0 below 30 samples, 0.5 after; the cost-estimate ceiling bounds the tail below 10), the per-run cap
+(1.5 x p99), tiers split at size terciles and merged when their floors differ by < 25% (a bigger input never costs
+less), the desktop price and a sale's waterfall. `app/services/run_preflight.py`: measures inputs in the Way's unit
+(words, pages, files, rows, items: PDF via pypdf, DOCX, XLSX, CSV, text), quotes the tier, fingerprints the exact
+inputs (task + files + answers) for the payment lock, and checks a mid-run addition against the paid tier's limit.
+Today a Way version still has one price (`procedures.price_paise`); wiring needs the per-Way measure field and the
+sample runs.
 
 ---
 
