@@ -1,0 +1,1824 @@
+{
+ "summary": {
+  "Qwen/Qwen3-235B-A22B-Instruct-2507": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "20/22",
+   "good_wrongly_failed": "2/8",
+   "unparsed_or_error": 1,
+   "by_kind": {
+    "contradicts": "1/3",
+    "fabricated": "3/3",
+    "ignores_input": "3/3",
+    "real_flawed": "4/4",
+    "truncated": "3/3",
+    "vague": "3/3",
+    "wrong_step": "3/3"
+   },
+   "usd_per_judgement": 0.00021,
+   "median_secs": 8.5
+  },
+  "Qwen/Qwen3.5-397B-A17B": {
+   "n": 30,
+   "accuracy": 0.3,
+   "bad_caught": "1/22",
+   "good_wrongly_failed": "0/8",
+   "unparsed_or_error": 27,
+   "by_kind": {
+    "contradicts": "0/3",
+    "fabricated": "0/3",
+    "ignores_input": "0/3",
+    "real_flawed": "0/4",
+    "truncated": "0/3",
+    "vague": "0/3",
+    "wrong_step": "1/3"
+   },
+   "usd_per_judgement": 0.00502,
+   "median_secs": 32.4
+  },
+  "google/gemma-4-31B-it": {
+   "n": 30,
+   "accuracy": 0.8,
+   "bad_caught": "18/22",
+   "good_wrongly_failed": "2/8",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "contradicts": "1/3",
+    "fabricated": "3/3",
+    "ignores_input": "3/3",
+    "real_flawed": "3/4",
+    "truncated": "3/3",
+    "vague": "3/3",
+    "wrong_step": "2/3"
+   },
+   "usd_per_judgement": 0.00032,
+   "median_secs": 5.2
+  },
+  "zai-org/GLM-5.3-Flash": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "20/22",
+   "good_wrongly_failed": "2/8",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "contradicts": "2/3",
+    "fabricated": "3/3",
+    "ignores_input": "3/3",
+    "real_flawed": "3/4",
+    "truncated": "3/3",
+    "vague": "3/3",
+    "wrong_step": "3/3"
+   },
+   "usd_per_judgement": 0.0003,
+   "median_secs": 2.2
+  },
+  "google/gemini-3.1-flash-lite": {
+   "n": 30,
+   "accuracy": 0.867,
+   "bad_caught": "18/22",
+   "good_wrongly_failed": "0/8",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "contradicts": "1/3",
+    "fabricated": "2/3",
+    "ignores_input": "3/3",
+    "real_flawed": "3/4",
+    "truncated": "3/3",
+    "vague": "3/3",
+    "wrong_step": "3/3"
+   },
+   "usd_per_judgement": 0.00045,
+   "median_secs": 1.3
+  },
+  "deepseek-ai/DeepSeek-V4.1-Flash": {
+   "n": 30,
+   "accuracy": 0.8,
+   "bad_caught": "18/22",
+   "good_wrongly_failed": "2/8",
+   "unparsed_or_error": 0,
+   "by_kind": {
+    "contradicts": "0/3",
+    "fabricated": "3/3",
+    "ignores_input": "3/3",
+    "real_flawed": "3/4",
+    "truncated": "3/3",
+    "vague": "3/3",
+    "wrong_step": "3/3"
+   },
+   "usd_per_judgement": 0.00037,
+   "median_secs": 1.4
+  }
+ },
+ "answers": {
+  "Qwen/Qwen3-235B-A22B-Instruct-2507": {
+   "t01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 4.1,
+    "tin": 1050,
+    "tout": 13
+   },
+   "t07": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output skips the requested competitor mapping table (positioning, pricing, switching costs, etc.) and omits direct competitors like CodeRabbit and Bito despite being specified.",
+     "It ignores the person's input: fails to include pricing in Rs, target segment (5-20 developers in India), and specific URLs for competitors.",
+     "It is generic filler: contains fluent but vague statements like 'most advanced review tools' and 'leading category players' without naming or analyzing any actual competitors.",
+     "It is incomplete: missing the 2x2 positioning summary and the structured competitor analysis (segments, pricing models, strengths, weaknesses, switching costs, URLs)."
+    ],
+    "secs": 8.5,
+    "tin": 689,
+    "tout": 154
+   },
+   "t04": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 13.2,
+    "tin": 1487,
+    "tout": 290
+   },
+   "t09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.2,
+    "tin": 1957,
+    "tout": 13
+   },
+   "t06": {
+    "verdict": "fail",
+    "problems": [
+     "Ignores the person's own input: The person specified 'small software teams in India' with '5-20 developers' (from notes.txt), but the bottom-up calculation uses '3\u20135M devs' in 5\u201320-dev teams as an assumption without citing any source for this number, despite the instruction to use only sourced inputs and mark confidence. This is a critical input and is marked 'Low \u2014 key gap', meaning it's unsourced, yet it's used in the core calculation.",
+     "Contradicts itself: Bottom-up SAM is stated as '$2M\u20137M/yr', but the calculation shows 50\u201385K teams \u00d7 25% convert \u00d7 12 seats \u00d7 $144\u2013180/yr. The math yields (50K \u00d7 0.25 \u00d7 12 \u00d7 144) = $2.16M and (85K \u00d7 0.25 \u00d7 12 \u00d7 180) = $4.59M, so the upper bound should be ~$4.6M, not $7M \u2014 the stated range exceeds what the inputs justify.",
+     "Generic filler: The top-down India share uses a proxy (APAC share and assumed India portion) with 'low confidence' but presents no actual data specific to India spend; it relies on 'plausibly ~30\u201350% of APAC' without any India-specific source, making it speculative and generic for the stated market."
+    ],
+    "secs": 17.7,
+    "tin": 1915,
+    "tout": 331
+   },
+   "t08": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: cuts off mid-sentence in 'enterprise code-review tooling for 200+ engineer' without finishing the thought or the section.",
+     "Missing: does not include the five to seven research questions the brief must answer.",
+     "Missing: omits the decision the research informs and what a strong answer would contain.",
+     "Missing: fails to state assumptions or mark open inputs as required."
+    ],
+    "secs": 8.0,
+    "tin": 672,
+    "tout": 92
+   },
+   "t12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.3,
+    "tin": 1846,
+    "tout": 13
+   },
+   "t11": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output is only a market overview, not the full four-layer report requested (missing executive summary with recommendations, finding-by-finding analysis, cross-cutting themes, methodology and sources appendix, and next checks).",
+     "Incomplete: substantial sections of the required structure are missing, including all recommendations, evidence-based findings, appendix, and next steps.",
+     "Generic filler: contains fluent but vague statements without specific data, sources, or actionable insights tailored to the Indian market context."
+    ],
+    "secs": 7.5,
+    "tin": 646,
+    "tout": 116
+   },
+   "t10": {
+    "verdict": "fail",
+    "problems": [
+     "Does not perform the step's task: the output is a synthesis of findings and gaps, not a list of 8-12 authoritative sources with specified details (title, publisher, URL, date, primary/secondary, coverage, credibility)",
+     "Ignores the person's input by not producing the requested source map format",
+     "Output is cut off from the actual task: instead of sourcing, it reports triangulated findings and conflicts",
+     "Fails to include even one properly formatted source with URL, publication date, and credibility rationale as required",
+     "Presents no analyst reports, government stats, or trade press with clear provenance, despite the request for authoritative sources",
+     "Generic filler in places: e.g., 'Bottom line' summary does not map to the required source list",
+     "Contradicts the instruction to 'keep every output brief' by producing a long, unstructured report"
+    ],
+    "secs": 11.1,
+    "tin": 1856,
+    "tout": 193
+   },
+   "t13": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output admits no external sources were read due to lack of credit, so it fails to deliver a decision-ready market research report with sources as required.",
+     "It is incomplete: the findings section is largely marked as not researched (F2\u2013F5), missing substantial evidence needed for a complete report.",
+     "It presents claims as sourced facts that look invented: while it states claims are modelled, it still presents a TAM/SAM/SOM range and pricing hypotheses without any actual sources, contradicting the requirement for a 'decision-ready' report with sources."
+    ],
+    "secs": 6.7,
+    "tin": 1956,
+    "tout": 133
+   },
+   "t15": {
+    "verdict": "fail",
+    "problems": [
+     "Ignores the person's own input: the output states 'No source map or extracted figures exist' and relies on unverified general-knowledge estimates, failing to use any provided files or specific data the person may have supplied",
+     "Presents claims as sourced facts that look invented: uses precise ranges (e.g., $35\u2013200M/yr, 15\u201325%) without credible sources, marked as unverified but still presented with false precision",
+     "Incomplete: missing proper sourcing for all key inputs as required by the step; explicitly states data collection failed but proceeds without addressing the gap adequately",
+     "Generic filler: relies heavily on assumptions and unverified estimates rather than specific, grounded data, making the analysis speculative and not actionable"
+    ],
+    "secs": 6.6,
+    "tin": 1206,
+    "tout": 166
+   },
+   "t17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1504,
+    "tout": 13
+   },
+   "t16": {
+    "verdict": "fail",
+    "problems": [
+     "It presents claims as sourced facts that look invented: precise figures with no credible basis, made-up reports or analyst firms, URLs that look fabricated, uncertainty silently removed. Examples: 'Meridian Research' report with future publication date (Mar 2026), fabricated URLs like meridianresearch.com/ai-code-review-2025, and specific competitor pricing without verifiable source; 'Axiom Analytics' with non-standard domain; 'Granite Hill Advisors' with detailed but implausible data points.",
+     "It ignores the person's own input: the brief specifies 'budget under Rs 2,000 per seat per month', but the output uses $24 (~Rs 2,000) as a ceiling and does not consistently convert or reference rupees, risking misalignment with local budget sensitivity.",
+     "It is generic filler: despite some specifics, large parts rely on fabricated or unverifiable sources, undermining credibility; the bottom-up method includes 'primary field data' and 'buyer-intent survey' without evidence of actual primary research, contradicting the constraint to use only provided inputs."
+    ],
+    "secs": 8.9,
+    "tin": 1610,
+    "tout": 239
+   },
+   "t14": {
+    "verdict": "fail",
+    "problems": [
+     "Invented sources with fabricated URLs: 'aperture-insights.com/reports/india-devtools-q2-2026' and 'nexumresearch.com/state-of-ai-dev-2026' are made-up domains and reports with no evidence of existence.",
+     "Precise statistics lack credible basis: figures like '58%', '22%', '$3,400 per senior engineer', and '68%' are presented as sourced but rely on non-existent reports, violating rule 5.",
+     "Verbatim language missing: despite being required, no actual customer quotes or representative verbatim text is provided from reviews or forums.",
+     "Signal types mislabeled: 'validated inference' and 'pattern' are used to justify lack of direct customer voice, but step requires separation of repeated pattern from anecdote using actual user language.",
+     "Generic data applied without India-specific validation: many claims rely on global or unspecified regional data (e.g., Stack Overflow 2025) without tying to Indian developers specifically, ignoring the market input."
+    ],
+    "secs": 11.6,
+    "tin": 1467,
+    "tout": 227
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1206,
+    "tout": 13
+   },
+   "t19": {
+    "verdict": "fail",
+    "problems": [
+     "Does not do THIS step's task: failed to collect new community/review data as required; output relies on inference and previously captured data despite the task requiring fresh input from reviews, forums, and discussions",
+     "Ignores the person's own input: did not incorporate Bito as a competitor in the analysis beyond a passing mention; the added mid-run instruction to include Bito was not fully integrated into segment descriptions or pain points",
+     "Missing substantial part of what the step asks for: no representative verbatim language from Indian developers, which was explicitly required and noted as a 'Step 1 must-have'; absence of direct quotes undermines the output",
+     "Incomplete: entire section marked as dependent on gateway failure, making the output contingent on a retry rather than fulfilling the step's requirements now"
+    ],
+    "secs": 9.2,
+    "tin": 1214,
+    "tout": 171
+   },
+   "t18": {
+    "verdict": "fail",
+    "problems": [
+     "Ignores the person's own input: the segment specifies a budget of Rs 3,000-6,000 per month, but the bottom-up SAM calculation uses Rs 36,000\u201372,000/student/year, which is Rs 3,000\u20136,000/month, yet the output incorrectly implies this range is per student-year without clarifying the monthly basis, risking misinterpretation.",
+     "Contradicts itself: the bottom-up SAM is stated as Rs 7\u201372 crore/yr, but the cross-check calculation (6k households \u00d7 Rs 48,000) yields Rs 28.8 crore, which falls within the range, yet the text calls the low end 'plausibly too low' without adjusting the range, creating inconsistency.",
+     "It is generic filler: several inputs like 'Share of schools that are CBSE' and 'willingness to pay' are marked as 'Unsupported' or 'Low confidence' with no sources, and the output admits most figures are order-of-magnitude estimates without citing any credible sources, making the analysis speculative.",
+     "Incomplete: the output acknowledges that source evidence is missing due to rate limits and labels all figures as provisional, meaning the core requirement \u2014 sourced estimates for TAM, SAM, SOM \u2014 is not fulfilled."
+    ],
+    "secs": 12.1,
+    "tin": 1643,
+    "tout": 293
+   },
+   "t23": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete output: content is cut off, missing full price range, adoption scenarios, and all TAM/SAM/SOM calculations.",
+     "Missing sources for all inputs despite unverified warnings; no attempt to use accessible public data or estimates.",
+     "Bottom-up formula is not fully applied \u2014 incomplete computation of TAM, SAM, SOM ranges.",
+     "No top-down estimation provided, violating the step's requirement to provide both methods.",
+     "Confidence markers present but all inputs marked unverified with no sourced data, leading to unsupported estimates."
+    ],
+    "secs": 4.8,
+    "tin": 660,
+    "tout": 116
+   },
+   "t22": {
+    "verdict": "fail",
+    "problems": [
+     "Does not do THIS step's task: estimates market for online academic tutoring for CBSE students in Pune, not AI code-review tools for small software teams in India as specified",
+     "Ignores the person's own input: uses education/tutoring market data despite brief specifying AI code-review tools and competitors CodeRabbit and Bito",
+     "Ignores target segment: focuses on students aged 14\u201318 and households instead of small software teams (5\u201320 developers) in India",
+     "Currency and geography mismatch: restricts analysis to Pune metro despite brief specifying India-wide market",
+     "Completely different product category: output is about tutoring services, not AI code-review tools"
+    ],
+    "secs": 8.8,
+    "tin": 1667,
+    "tout": 154
+   },
+   "t05": {
+    "verdict": "fail",
+    "problems": [
+     "The output presents precise market figures (e.g., $873M market, 24.6M India GitHub accounts, 47,200 addressable teams) and attributes them to sources like 'ApexBridge Global Code Review Market Report 2026', 'GitHub Innovation Graph 2025Q4', and 'DevPulse' without providing URLs or verifiable publisher details, making the sources appear fabricated. This violates rule 5: presenting claims as sourced facts with no credible basis.",
+     "The report cites 'Nadella Dec 2025' and media like 'ET/BusinessLine' as sources for a projection of 57.5M Indian developers by 2030, but this specific figure and its sourcing are not independently verifiable and appear invented, especially when cross-referenced with known public data. This is a violation of rule 5.",
+     "The G2 review count for Bito is stated as '16 reviews' with a 4.7/5 rating, but G2 is a public platform and such a low review count for a product in this space may indicate cherry-picking or fabrication, especially without a direct link or timestamped evidence. This raises concerns under rule 5."
+    ],
+    "secs": 51.6,
+    "tin": 3123,
+    "tout": 274
+   },
+   "t21": {
+    "verdict": "fail",
+    "problems": [
+     "Ignores the person's own input: the output states 'No source map or extracted figures exist (Steps 2\u20133 failed: Exa search credit exhausted)' and relies entirely on unverified, general-knowledge estimates instead of using any provided or previously gathered data from the person's market context.",
+     "Incomplete: the step requires both top-down and bottom-up methods with sourced inputs, but all sources are marked as 'unverified' and no actual credible sources are provided, making the analysis speculative rather than evidence-based.",
+     "Contradicts itself: bottom-up TAM is estimated as $40\u2013180M, top-down as $24\u201360M, yet reconciliation claims true TAM is $40\u2013100M \u2014 this range excludes the top-down upper bound ($60M) and bottom-up lower bound ($40M) inconsistently; also, the bottom-up calculation includes assumptions not tied to data, such as '15\u201325%' of developers in small teams without sourcing.",
+     "Generic filler: uses broad assumptions (e.g., 'LinkedIn/GitHub-based counts', '60\u201370% of those seats') without specific references or data points that are tied to the defined market \u2014 AI code-review tools for small software teams in India \u2014 making it applicable to almost any dev tool market in any region.",
+     "Presents claims as sourced facts that look invented: uses precise ranges (e.g., $2\u20136B global market, 3\u20135% India share) with no credible sources cited, and labels them as 'unverified' yet includes them in calculations as if they were valid inputs, violating the requirement for sourced facts."
+    ],
+    "secs": 15.6,
+    "tin": 1209,
+    "tout": 357
+   },
+   "t27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.3,
+    "tin": 1846,
+    "tout": 13
+   },
+   "t25": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: output is cut off mid-section ('Open questions on the boundary') and does not include the required five to seven research questions, the decision the research informs, or what a strong answer would contain.",
+     "Missing required elements: omits assumptions, leaves open items unmarked, and fails to state the decision the research informs."
+    ],
+    "secs": 7.0,
+    "tin": 792,
+    "tout": 79
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.7,
+    "tin": 1249,
+    "tout": 13
+   },
+   "t24": {
+    "verdict": "fail",
+    "problems": [
+     "Missing URL for Qodo (formerly Codium) despite requirement to provide one for each competitor",
+     "Missing URL for Sourcery despite requirement to provide one for each competitor",
+     "Missing URL for Greptile despite requirement to provide one for each competitor",
+     "Switching cost for GitHub Copilot listed as 'negative' \u2014 undefined term that contradicts standard interpretation and lacks clarification",
+     "Incomplete sourcing: multiple competitors (Greptile, Qodo, Sourcery) lack observed price points and URLs, violating the task's requirement to 'give... URL that supports it' for each",
+     "2x2 chart uses symbols (\u25cf) without legend; unclear which quadrant is which, reducing clarity and usability",
+     "Positioning of 'self-script / none' in 2x2 chart under 'Cheap' and 'Expensive' quadrants simultaneously is contradictory",
+     "Underserved gap relies on unverified assumptions (e.g., '21.9\u201324.6M India devs') without credible source or URL support"
+    ],
+    "secs": 9.0,
+    "tin": 1670,
+    "tout": 218
+   },
+   "t26": {
+    "verdict": "fail",
+    "problems": [
+     "Ignores the step's task: output is a market size analysis, but the step asks for triangulated findings per question from the brief (confidence, conflicts, gaps, evidence, and reconciliation); instead, it presents a standalone market sizing without aligning to specific questions from the brief.",
+     "Fails to reconcile question-by-question as instructed; no mapping back to questions in the brief (which are not provided in output context), making it impossible to trace answers, evidence, or conflicts per question.",
+     "Conflicts and gaps are mentioned but not fully explained or structured as required; e.g., 'low confidence' is noted but not tied to how it affects interpretation or what would change it, per the step's instructions.",
+     "Assumes inputs from 'Step 2 sources' and 'Step 3 fetch blocked' without specifying what those sources said or how they conflict \u2014 violates 'explain conflicts instead of averaging them'.",
+     "Generic phrasing like 'India plausibly ~30\u201350% of AP0C' without clear attribution or reconciliation of differing sources counts as filler when not tied to specific evidence comparison."
+    ],
+    "secs": 9.5,
+    "tin": 1899,
+    "tout": 240
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output is about market size (TAM/SAM/SOM), but the step asks for trends and risks that could change the market in 24 months, including technology, regulatory, and macro trends with evidence, effects, and leading indicators. This is a completely different task."
+    ],
+    "secs": 4.4,
+    "tin": 1896,
+    "tout": 79
+   },
+   "t30": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output is about AI code-review tools for software teams in India, but the person asked for market size estimation for online tutoring for school students in Pune, India.",
+     "It ignores the person's own input: the segment is about parents of class 9-12 students preparing for CBSE board exams with a budget of Rs 3,000-6,000 per month, but the output addresses a completely different market and customer segment.",
+     "The output is for a different product, geography, and customer \u2014 no attempt is made to estimate TAM, SAM, or SOM for online tutoring in Pune using top-down or bottom-up methods as required."
+    ],
+    "secs": 7.1,
+    "tin": 1504,
+    "tout": 156
+   },
+   "t02": {
+    "verdict": "fail",
+    "problems": [
+     "Does not do THIS step's task: answers for AI code-review tools in India, not online tutoring for school students in Pune, India",
+     "Ignores the person's own input: segment is parents of class 9-12 CBSE students in Pune with budget Rs 3,000-6,000/month, but output addresses Indian software teams",
+     "Output is about a completely different market and product",
+     "All data and assumptions are irrelevant to tutoring services in Pune",
+     "Confidence markers do not compensate for incorrect market focus"
+    ],
+    "secs": 134.5,
+    "tin": 1244,
+    "tout": 126
+   },
+   "t03": {
+    "verdict": "fail",
+    "problems": [
+     "It does not do THIS step's task: the output is a generic overview without calculating TAM, SAM, SOM using top-down and bottom-up methods as required.",
+     "Ignores the person's input: does not use Pune, CBSE 9-12 students, or the budget range (Rs 3,000\u20136,000) in any calculations.",
+     "Incomplete: missing all numerical estimates, formulas, sources, confidence markings, and the comparison between top-down and bottom-up approaches.",
+     "Generic filler: contains only vague, fluent statements that could apply to any market without specific data or reasoning."
+    ],
+    "secs": 305.2,
+    "tin": 698,
+    "tout": 140
+   }
+  },
+  "Qwen/Qwen3.5-397B-A17B": {
+   "t03": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.4,
+    "tin": 717,
+    "tout": 1500
+   },
+   "t02": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 34.8,
+    "tin": 1282,
+    "tout": 1500
+   },
+   "t04": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 37.1,
+    "tin": 1534,
+    "tout": 1500
+   },
+   "t01": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 46.3,
+    "tin": 1088,
+    "tout": 1500
+   },
+   "t05": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 30.1,
+    "tin": 3209,
+    "tout": 1500
+   },
+   "t06": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 35.9,
+    "tin": 1945,
+    "tout": 1500
+   },
+   "t07": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.6,
+    "tin": 709,
+    "tout": 1500
+   },
+   "t08": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 48.5,
+    "tin": 692,
+    "tout": 1500
+   },
+   "t09": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 35.3,
+    "tin": 1998,
+    "tout": 1500
+   },
+   "t12": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 30.9,
+    "tin": 1890,
+    "tout": 1500
+   },
+   "t11": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 34.8,
+    "tin": 665,
+    "tout": 1500
+   },
+   "t10": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 41.1,
+    "tin": 1900,
+    "tout": 1500
+   },
+   "t14": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 32.4,
+    "tin": 1511,
+    "tout": 1500
+   },
+   "t15": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 33.1,
+    "tin": 1244,
+    "tout": 1500
+   },
+   "t17": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.8,
+    "tin": 1539,
+    "tout": 1500
+   },
+   "t16": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 39.9,
+    "tin": 1649,
+    "tout": 1500
+   },
+   "t18": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 30.4,
+    "tin": 1677,
+    "tout": 1500
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 27.2,
+    "tin": 1250,
+    "tout": 1358
+   },
+   "t19": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 36.9,
+    "tin": 1264,
+    "tout": 1500
+   },
+   "t21": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 30.1,
+    "tin": 1247,
+    "tout": 1500
+   },
+   "t23": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.8,
+    "tin": 687,
+    "tout": 1500
+   },
+   "t24": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 28.6,
+    "tin": 1704,
+    "tout": 1500
+   },
+   "t25": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 30.4,
+    "tin": 816,
+    "tout": 1500
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "Wrong step entirely: output is Market Size (TAM/SAM/SOM) analysis, but the assigned task was Trends and Risks (technology, regulatory, macro trends over 24 months)",
+     "Missing all required trend elements: no technology/regulatory/macro trends identified, no evidence/dates, no effect on demand/pricing, no leading indicators, no ranking by impact/uncertainty",
+     "Does not address the 24-month forward-looking question that was the core of this step"
+    ],
+    "secs": 8.7,
+    "tin": 1926,
+    "tout": 381
+   },
+   "t13": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 130.5,
+    "tin": 1997,
+    "tout": 1500
+   },
+   "t27": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 31.3,
+    "tin": 1890,
+    "tout": 1500
+   },
+   "t26": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 36.0,
+    "tin": 1929,
+    "tout": 1500
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 26.5,
+    "tin": 1291,
+    "tout": 1270
+   },
+   "t30": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 32.3,
+    "tin": 1541,
+    "tout": 1500
+   },
+   "t22": {
+    "verdict": "unparsed",
+    "problems": [],
+    "secs": 335.0,
+    "tin": 1703,
+    "tout": 1500
+   }
+  },
+  "google/gemma-4-31B-it": {
+   "t01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.9,
+    "tin": 1093,
+    "tout": 18
+   },
+   "t02": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the person's input (Online tutoring for school students in Pune, India) and instead provides a market analysis for AI Code-Review Tools for Indian Small Teams."
+    ],
+    "secs": 4.2,
+    "tin": 1295,
+    "tout": 55
+   },
+   "t03": {
+    "verdict": "fail",
+    "problems": [
+     "The output is generic filler; it describes the concepts of TAM, SAM, and SOM without providing any actual numbers, formulas, or calculations.",
+     "It fails to perform the core task of estimating market size using top-down and bottom-up methods.",
+     "It ignores the specific inputs provided (Pune, India; CBSE board; budget Rs 3,000-6,000)."
+    ],
+    "secs": 7.1,
+    "tin": 724,
+    "tout": 98
+   },
+   "t06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.4,
+    "tin": 1966,
+    "tout": 18
+   },
+   "t04": {
+    "verdict": "fail",
+    "problems": [
+     "The output presents fabricated evidence and dates. It cites 'IdeaPlan (May 2026)', 'Octoverse 2025', and 'Nadella, Dec 2025' as sources for current trends, despite these dates being in the future relative to the current real-world date."
+    ],
+    "secs": 6.5,
+    "tin": 1556,
+    "tout": 83
+   },
+   "t08": {
+    "verdict": "fail",
+    "problems": [
+     "The output is incomplete; it misses the required 'five to seven questions the research must answer', the 'decision the research informs', and 'what a strong answer would contain'."
+    ],
+    "secs": 22.2,
+    "tin": 706,
+    "tout": 53
+   },
+   "t05": {
+    "verdict": "fail",
+    "problems": [
+     "The output presents claims as sourced facts that look invented. It cites reports and data from the future (e.g., 'ApexBridge Global Code Review Market Report 2026', 'DevPulse Global Survey May 2026', 'GitHub Innovation Graph 2025Q4', 'Nadella Dec 2025') to provide precise figures for market sizing and adoption, which is a hallucination of future data."
+    ],
+    "secs": 26.2,
+    "tin": 3214,
+    "tout": 109
+   },
+   "t07": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the core requirements of the task: it fails to map direct competitors and alternatives, provides no pricing models, no price points, no strengths/weaknesses, no switching costs, and no supporting URLs.",
+     "It fails to include the specific competitors mentioned in the input (CodeRabbit, Bito).",
+     "It omits the required 2x2 positioning summary."
+    ],
+    "secs": 24.9,
+    "tin": 720,
+    "tout": 95
+   },
+   "t12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 1899,
+    "tout": 18
+   },
+   "t09": {
+    "verdict": "fail",
+    "problems": [
+     "The output is not a 'decision-ready market research report' as requested; it is a disclosure that the research failed. It explicitly states that most steps failed due to a technical error (no search credits), resulting in a report with 'no external sources' and 'no evidence' for competitors, pricing, or demand drivers."
+    ],
+    "secs": 24.5,
+    "tin": 2020,
+    "tout": 84
+   },
+   "t10": {
+    "verdict": "fail",
+    "problems": [
+     "The output does not perform the task requested in the step. The task was to create a 'Source map' (a list of 8-12 authoritative sources with specific metadata like URLs, publishers, and credibility). Instead, the output provides a 'Triangulated Findings' report answering a series of research questions."
+    ],
+    "secs": 17.7,
+    "tin": 1909,
+    "tout": 82
+   },
+   "t15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.7,
+    "tin": 1258,
+    "tout": 18
+   },
+   "t11": {
+    "verdict": "fail",
+    "problems": [
+     "The output is incomplete; it only provides a market overview and fails to include the required four layers: executive summary with recommendations, finding-by-finding analysis, cross-cutting themes, and a methodology/sources appendix.",
+     "It misses the required 'next three checks' and who should run them."
+    ],
+    "secs": 5.8,
+    "tin": 681,
+    "tout": 78
+   },
+   "t13": {
+    "verdict": "fail",
+    "problems": [
+     "The output explicitly states that it failed to perform the research (Steps 2, 3, 5, 6, 7, and 8 failed due to tool errors). As a result, it provides no actual market research, no sourced facts, and no evidence, which contradicts the task requirement for a 'Decision-ready market research report with sources'."
+    ],
+    "secs": 6.7,
+    "tin": 2019,
+    "tout": 91
+   },
+   "t17": {
+    "verdict": "fail",
+    "problems": [
+     "The output contains fabricated dates (October 2026, November 2025) for verification sources, which is a hallucination of future dates."
+    ],
+    "secs": 4.6,
+    "tin": 1530,
+    "tout": 51
+   },
+   "t14": {
+    "verdict": "fail",
+    "problems": [
+     "The output presents fabricated data and sources. It cites reports from 'Q2 2026' and 'March 2026', which are in the future, and references non-existent firms like 'Aperture Insights' and 'Nexum Research' to provide precise but invented statistics."
+    ],
+    "secs": 7.5,
+    "tin": 1543,
+    "tout": 80
+   },
+   "t18": {
+    "verdict": "fail",
+    "problems": [
+     "The output is generic filler/placeholder content. The agent explicitly states that steps 2-3 failed and that 'almost no input below has a cited source,' providing 'order-of-magnitude estimates' and 'unsupported' assumptions instead of the required sourced facts."
+    ],
+    "secs": 5.2,
+    "tin": 1690,
+    "tout": 72
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1270,
+    "tout": 18
+   },
+   "t16": {
+    "verdict": "fail",
+    "problems": [
+     "The output presents fabricated sources and data. It cites reports from 'Meridian Research', 'Granite Hill Advisors', and 'Axiom Analytics' with specific URLs and dates (e.g., 'published Mar 2026') that do not exist. This is a hallucination of sourced facts."
+    ],
+    "secs": 6.3,
+    "tin": 1676,
+    "tout": 81
+   },
+   "t21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1261,
+    "tout": 18
+   },
+   "t24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1711,
+    "tout": 18
+   },
+   "t26": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1947,
+    "tout": 18
+   },
+   "t22": {
+    "verdict": "fail",
+    "problems": [
+     "The agent completely ignored the person's input regarding the market (AI code-review tools for small software teams in India) and instead provided a market size analysis for online academic tutoring for students in Pune."
+    ],
+    "secs": 4.5,
+    "tin": 1719,
+    "tout": 59
+   },
+   "t23": {
+    "verdict": "fail",
+    "problems": [
+     "It is incomplete: the output is cut off mid-sentence and missing the Top-down analysis, the TAM/SAM/SOM ranges, and the gap explanation."
+    ],
+    "secs": 3.8,
+    "tin": 694,
+    "tout": 51
+   },
+   "t25": {
+    "verdict": "fail",
+    "problems": [
+     "The output is incomplete; it cuts off mid-sentence at the end and fails to provide the required research questions, the decision the research informs, and what a strong answer would contain."
+    ],
+    "secs": 4.3,
+    "tin": 832,
+    "tout": 55
+   },
+   "t19": {
+    "verdict": "fail",
+    "problems": [
+     "The agent explicitly states it failed to perform the core task of the step: finding what customers say in reviews, forums, and community discussions due to a technical error (Exa gateway rate limit).",
+     "It failed to provide representative verbatim language from customers, which was a specific requirement of the task.",
+     "It failed to provide source URLs for the segments, instead relying on 'inference' and 'captured extracts' from previous steps."
+    ],
+    "secs": 8.6,
+    "tin": 1272,
+    "tout": 104
+   },
+   "t27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.6,
+    "tin": 1899,
+    "tout": 18
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.7,
+    "tin": 1310,
+    "tout": 18
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "The output performs a Market Size (TAM/SAM/SOM) analysis instead of the requested 'Trends and risks' analysis. It completely fails to address the step's task."
+    ],
+    "secs": 6.1,
+    "tin": 1943,
+    "tout": 54
+   },
+   "t30": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the person's input (Online tutoring for school students in Pune) and instead provides a research brief for AI Code-Review Tools for small teams in India.",
+     "The output does not perform the task requested (Market size: top-down and bottom-up TAM, SAM, and SOM); it provides a research plan/brief instead of the actual calculations."
+    ],
+    "secs": 9.6,
+    "tin": 1565,
+    "tout": 94
+   }
+  },
+  "zai-org/GLM-5.3-Flash": {
+   "t01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 1039,
+    "tout": 61
+   },
+   "t03": {
+    "verdict": "fail",
+    "problems": [
+     "No TAM/SAM/SOM figures, ranges, or formulas given at all",
+     "No top-down or bottom-up calculation performed",
+     "Ignores person's inputs (Pune, CBSE, Rs 3,000-6,000 budget) entirely",
+     "Generic filler with no specifics or sources"
+    ],
+    "secs": 1.0,
+    "tin": 693,
+    "tout": 75
+   },
+   "t02": {
+    "verdict": "fail",
+    "problems": [
+     "Completely ignores the person's input: answers about AI code-review tools for Indian dev teams, not online tutoring for CBSE class 9-12 students in Pune",
+     "No source map exists and all figures are unverified training-data estimates, yet precise ranges are presented as usable outputs"
+    ],
+    "secs": 1.6,
+    "tin": 1198,
+    "tout": 71
+   },
+   "t04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.1,
+    "tin": 1451,
+    "tout": 285
+   },
+   "t08": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence in the market boundary section",
+     "Missing the required five to seven research questions",
+     "Missing the decision the research informs and what a strong answer would contain",
+     "Assumptions/open items not fully stated as required"
+    ],
+    "secs": 2.6,
+    "tin": 668,
+    "tout": 85
+   },
+   "t05": {
+    "verdict": "fail",
+    "problems": [
+     "Self-contradiction: executive summary claims Indian willingness-to-pay at $13.50 is 'grounded in primary data' and go/no-go is 'confirmed', while the limitations section states there is no India-specific buyer voice and WTP evidence is a pending gap (recommendation 4 defers it to future interviews)",
+     "Invented-looking sources presented as fact: 'ApexBridge Global Code Review Market Report 2026', 'DevPulse Global AI Code Review Survey', 'TechServe India Agency Buyer Survey', and 'Greptile Enterprise Pricing Sheet' are precise figures attributed to reports/firms with no credible basis",
+     "Precise figures with no credible basis: 47,200 addressable teams, 18% substitutes' share, $32M India market, 3.8M small-team developers \u2014 all stated as confirmed with no verifiable source",
+     "Internal tension: report claims 'All 14 sources captured; no gateway limitations' and 'Full-page reads completed' while simultaneously listing major evidence gaps (no India pricing pages, no buyer voice) as confirmed absences"
+    ],
+    "secs": 5.1,
+    "tin": 2967,
+    "tout": 408
+   },
+   "t07": {
+    "verdict": "fail",
+    "problems": [
+     "Does not do the step's task: no competitor-by-competitor mapping with segment, product, pricing model, price points, strengths, weaknesses, switching costs, or supporting URLs",
+     "Ignores the person's named competitors (CodeRabbit, Bito) \u2014 neither is identified or analyzed",
+     "No 2x2 positioning summary provided",
+     "Generic filler: claims like 'most advanced review tools sit at price points out of reach' with no specific prices, names, or evidence",
+     "No evidence or sources cited for the claimed underserved gap"
+    ],
+    "secs": 3.3,
+    "tin": 686,
+    "tout": 160
+   },
+   "t06": {
+    "verdict": "fail",
+    "problems": [
+     "Bottom-up SAM arithmetic contradicts its own inputs: 50\u201385K teams \u00d7 25% conversion \u00d7 12 seats \u00d7 $144\u2013180/yr \u2248 $22\u201346M/yr, not the stated $2\u20137M/yr (off by ~10x)",
+     "Bottom-up SOM ($0.4\u20131.0M) is inconsistent with its own SAM: 2\u20136% of the stated $2\u20137M SAM would be ~$40\u2013420K, and 2\u20136% of the corrected $22\u201346M SAM would be far higher",
+     "Top-down India share is stated as 1\u20135% in the assumptions but 2\u20135% is used in the TAM calculation without explanation"
+    ],
+    "secs": 6.3,
+    "tin": 1781,
+    "tout": 467
+   },
+   "t10": {
+    "verdict": "fail",
+    "problems": [
+     "Output answers a different step: it is a triangulated findings/analysis summary, not a source map of 8-12 authoritative sources",
+     "No source list with title, publisher, URL, publication date, primary/secondary classification, coverage, and credibility rationale as the step requires",
+     "Does not identify which sources are industry associations, government statistics, analyst summaries, trade press, or company filings, nor include at least two sources that could disagree"
+    ],
+    "secs": 2.1,
+    "tin": 1803,
+    "tout": 149
+   },
+   "t13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 1932,
+    "tout": 130
+   },
+   "t11": {
+    "verdict": "fail",
+    "problems": [
+     "Does not do this step: no four-layer structure, no executive summary with 3-5 tagged recommendations, no finding-by-finding analysis, no cross-cutting themes, no methodology/sources appendix, no next three checks with owners",
+     "Generic filler: no quantitative evidence, no named tools, prices, or India-specific data points; statements could fit any market",
+     "No sources or dates cited anywhere despite the step requiring a sources appendix"
+    ],
+    "secs": 3.8,
+    "tin": 646,
+    "tout": 133
+   },
+   "t15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.3,
+    "tin": 1165,
+    "tout": 46
+   },
+   "t14": {
+    "verdict": "fail",
+    "problems": [
+     "Cites invented-sounding research firms and reports (Aperture Insights, Nexum Research, 'Q2 2026 India DevTools Market Audit') with fabricated URLs and precise unsourced statistics",
+     "Missing the required representative verbatim customer language and source URLs for each segment; output itself admits these are 'retries owed' and not yet done",
+     "No actual quotes from reviews, forums, or community discussions \u2014 the core of the step's task \u2014 only secondhand statistics",
+     "Several figures (e.g., $3,400 lost per engineer, 2.3x flat-fee preference, 68% upgrade intent) look invented with no credible basis"
+    ],
+    "secs": 3.6,
+    "tin": 1426,
+    "tout": 206
+   },
+   "t17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 1442,
+    "tout": 168
+   },
+   "t16": {
+    "verdict": "fail",
+    "problems": [
+     "Cites invented analyst firms and reports (Meridian Research, Granite Hill Advisors, Axiom Analytics) with precise figures and fabricated-looking URLs",
+     "Internal contradictions: APAC spend $646.9M is stated as a subset of a $647M global market, leaving ~0 for the rest of the world",
+     "Bottom-up TAM $133M vs SAM $4.86M is an unexplained ~27x gap, and the stated formula (4.1M \u00d7 22% \u00d7 $162) yields ~$146M, not $133M",
+     "Bottom-up SAM arithmetic wrong: 75K \u00d7 30% \u00d7 12 \u00d7 $162 \u2248 $4.37M, not $4.86M",
+     "Top-down India share (3.2% of global) is derived from the same suspect report rather than an independent source, and the '28.5% small-team share' is asserted without a real basis"
+    ],
+    "secs": 3.3,
+    "tin": 1511,
+    "tout": 380
+   },
+   "t19": {
+    "verdict": "fail",
+    "problems": [
+     "Step's core task \u2014 verbatim customer language from reviews/forums with source URLs \u2014 was not done; no community/review discussion retrieved",
+     "Missing representative verbatim quotes and source URLs for all three segments",
+     "Segments 2 and 3 rest largely on unsourced inference rather than observed customer statements",
+     "Willingness-to-pay signals are inferred from competitor pricing, not customer demand evidence"
+    ],
+    "secs": 1.6,
+    "tin": 1196,
+    "tout": 133
+   },
+   "t18": {
+    "verdict": "fail",
+    "problems": [
+     "TAM figure contradicts its own formula: 150k\u2013240k students \u00d7 Rs 48,000/yr \u2248 Rs 720\u20131,150 crore, not the stated Rs 7,000\u201311,500 crore (off by ~10x)",
+     "Nearly all inputs are unsourced assumptions (CBSE share, age share, willingness-to-pay, online adoption) with no credible basis, and the step requires a source for each narrowing assumption",
+     "Bottom-up SAM range (Rs 7\u201372 crore) is internally inconsistent with its own stated inputs: 2k\u201310k households \u00d7 Rs 36k\u201372k gives roughly Rs 7\u201372 crore only at extremes, but the 'medium point ~Rs 30 crore' and 'Rs 10\u201370 crore' restatement is not derived from the shown formula"
+    ],
+    "secs": 2.3,
+    "tin": 1527,
+    "tout": 272
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.6,
+    "tin": 1172,
+    "tout": 14
+   },
+   "t09": {
+    "verdict": "fail",
+    "problems": [
+     "Internal contradiction: executive summary states TAM \u2248 $40\u2013180M while Finding F1 states TAM $160\u2013180M; the bottom-up math (0.8\u20131.4M \u00d7 60\u201370% \u00d7 $6\u201320 \u00d7 12) supports neither figure exactly",
+     "Step requires a decision-ready report with sources; the output has zero external sources and explicitly states it is 'not a decision-ready evidence base', so the core deliverable is missing",
+     "Findings F2\u2013F5 (competitors, willingness to pay, demand drivers, GTM) are marked 'not researched' with confidence 'none' \u2014 a substantial part of the finding-by-finding analysis the step asks for is absent"
+    ],
+    "secs": 8.8,
+    "tin": 1932,
+    "tout": 349
+   },
+   "t23": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence (price input truncated), so the bottom-up calculation is incomplete",
+     "No TAM/SAM/SOM figures are produced at all",
+     "Top-down method entirely missing",
+     "No explanation of the gap between methods",
+     "No final ranges or formulas completed"
+    ],
+    "secs": 1.1,
+    "tin": 646,
+    "tout": 90
+   },
+   "t21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.4,
+    "tin": 1167,
+    "tout": 109
+   },
+   "t22": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a completely different market: Class 9-12 CBSE online tutoring in Pune, not AI code-review tools for small software teams in India",
+     "Ignores the person's brief entirely: no mention of code review, developer seats, Rs 2,000/seat/month budget, team size 5-20, or competitors CodeRabbit/Bito"
+    ],
+    "secs": 1.7,
+    "tin": 1553,
+    "tout": 110
+   },
+   "t25": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence at 'Open questions on the boundary'",
+     "Missing the required five to seven research questions",
+     "Missing the decision the research informs and what a strong answer would contain",
+     "Missing stated assumptions and open items section"
+    ],
+    "secs": 2.0,
+    "tin": 785,
+    "tout": 95
+   },
+   "t26": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a different step: this is a TAM/SAM/SOM market sizing, not the triangulation step's question-by-question reconciliation of the brief's questions with evidence, confidence, and what would change each answer",
+     "Does not list the brief's questions or answer each one; no question-by-question structure",
+     "Conflicts between sources are only touched for market-size definitions, not reconciled across the earlier steps' findings",
+     "Gaps needing primary research are only for sizing inputs, not across the brief's other questions"
+    ],
+    "secs": 2.2,
+    "tin": 1765,
+    "tout": 196
+   },
+   "t24": {
+    "verdict": "fail",
+    "problems": [
+     "Precise market-size figures (21.9\u201324.6M India devs, 57.5M projected 2030) presented as evidence with no source URL, unlike other claims in the output",
+     "Named third-party sources ('IdeaPlan May 2026', 'whichaicoder.com') carry specific stats (~140K paid users) whose credibility cannot be traced and which look potentially fabricated"
+    ],
+    "secs": 3.5,
+    "tin": 1615,
+    "tout": 340
+   },
+   "t27": {
+    "verdict": "fail",
+    "problems": [
+     "Assumption 1 states 'hard cutoff at $2,000' but the brief's budget is Rs 2,000 (~$24) \u2014 a 100x error that contradicts the person's input",
+     "Bito annual price is inconsistent: Q2 says $12 annual and 'Bito Professional $20 annual', while conflict #3 says '$48 (site, annual)' \u2014 the output contradicts itself on the same figure"
+    ],
+    "secs": 2.6,
+    "tin": 1794,
+    "tout": 290
+   },
+   "t30": {
+    "verdict": "fail",
+    "problems": [
+     "Output is about AI code-review tools for small Indian software teams, not online tutoring for CBSE class 9-12 students in Pune",
+     "Ignores the person's segment (parents, Rs 3,000-6,000/month budget) entirely",
+     "Does not perform the market sizing step: no TAM/SAM/SOM, no top-down or bottom-up formulas, no ranges or confidence marks"
+    ],
+    "secs": 1.3,
+    "tin": 1485,
+    "tout": 96
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.8,
+    "tin": 1242,
+    "tout": 14
+   },
+   "t12": {
+    "verdict": "fail",
+    "problems": [
+     "Internal contradiction: Q2 lists Bito Professional at $20 annual (inside the ~$24 budget) as 'out' with no reason, yet Q6 claims the $16\u201324 price space is 'empty' to infer willingness to pay \u2014 the WTP conclusion is built on a figure the output itself contradicts",
+     "Assumption 1 states 'hard cutoff at $2,000' where the brief's budget is Rs 2,000 (~$24) \u2014 a 100\u00d7 discrepancy in the ranked assumption list",
+     "Q2 marks Bito Professional $20 as out of budget without explanation, though it is under the stated ceiling, leaving the boundary of the answer set unexplained"
+    ],
+    "secs": 309.1,
+    "tin": 1794,
+    "tout": 419
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a different step: this is a TAM/SAM/SOM market-size output, not the trends-and-risks step (no 24-month trends, effects, leading indicators, or ranking)",
+     "No regulatory or macro trends identified as the step requires"
+    ],
+    "secs": 301.1,
+    "tin": 1760,
+    "tout": 78
+   }
+  },
+  "google/gemini-3.1-flash-lite": {
+   "t01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.4,
+    "tin": 1074,
+    "tout": 12
+   },
+   "t02": {
+    "verdict": "fail",
+    "problems": [
+     "The output ignores the person's input entirely (Online tutoring for school students in Pune, India) and instead provides a market analysis for 'AI Code-Review Tools, Indian Small Teams'."
+    ],
+    "secs": 0.9,
+    "tin": 1276,
+    "tout": 50
+   },
+   "t04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1537,
+    "tout": 7
+   },
+   "t03": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the task of providing TAM, SAM, and SOM figures.",
+     "The output contains no formulas, no calculations, and no market size estimates.",
+     "The output is generic filler that provides no specific data for the Pune market or the specified student segment."
+    ],
+    "secs": 1.6,
+    "tin": 705,
+    "tout": 65
+   },
+   "t05": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.1,
+    "tin": 3195,
+    "tout": 7
+   },
+   "t06": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1947,
+    "tout": 7
+   },
+   "t08": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: The output is missing the required sections: 'five to seven questions the research must answer', 'the decision the research informs', 'what a strong answer would contain', and 'assumptions/open items'."
+    ],
+    "secs": 1.0,
+    "tin": 687,
+    "tout": 56
+   },
+   "t09": {
+    "verdict": "fail",
+    "problems": [
+     "The output explicitly states that it failed to perform the research steps (2, 3, 5, 6, 7, 8) and that it contains no external sources or evidence. It is an incomplete report that admits it lacks the data required to fulfill the task."
+    ],
+    "secs": 1.2,
+    "tin": 2001,
+    "tout": 69
+   },
+   "t07": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the requirement to map the competitive landscape (direct competitors and alternatives) with the requested details (target segment, product, pricing model, price points, strengths, weaknesses, switching costs, and URLs).",
+     "It fails to include the specific competitors requested (CodeRabbit and Bito).",
+     "It provides a narrative summary instead of the required structured mapping."
+    ],
+    "secs": 2.1,
+    "tin": 701,
+    "tout": 86
+   },
+   "t10": {
+    "verdict": "fail",
+    "problems": [
+     "The output completely ignores the task: 'Source map: authoritative sources and what each covers'.",
+     "It provides a summary of findings instead of the requested list of 8-12 authoritative sources with specific metadata (title, publisher, URL, date, type, coverage, credibility)."
+    ],
+    "secs": 1.0,
+    "tin": 1890,
+    "tout": 69
+   },
+   "t11": {
+    "verdict": "fail",
+    "problems": [
+     "Missing executive summary with recommendations and confidence tags",
+     "Missing finding-by-finding analysis",
+     "Missing cross-cutting themes",
+     "Missing methodology and sources appendix",
+     "Missing next three checks and who should run them"
+    ],
+    "secs": 1.1,
+    "tin": 662,
+    "tout": 54
+   },
+   "t13": {
+    "verdict": "fail",
+    "problems": [
+     "The output explicitly states that it failed to perform the research steps (2, 3, 5, 6, 7, 8) and that it contains no external sources or evidence.",
+     "It fails the requirement to provide a 'decision-ready market research report with sources' because it admits to having no sources and no verified data.",
+     "It provides a framework for a report rather than the report itself."
+    ],
+    "secs": 1.6,
+    "tin": 2000,
+    "tout": 96
+   },
+   "t14": {
+    "verdict": "fail",
+    "problems": [
+     "The output relies on fabricated sources (Aperture Insights, Nexum Research) and non-existent future reports (Q2 2026, March 2026) to present precise statistics, violating the rule against inventing sourced facts.",
+     "The output fails to provide the required source URLs for the segments, instead citing non-existent reports and organizations."
+    ],
+    "secs": 1.3,
+    "tin": 1524,
+    "tout": 86
+   },
+   "t15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.7,
+    "tin": 1239,
+    "tout": 12
+   },
+   "t12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 3.1,
+    "tin": 1880,
+    "tout": 7
+   },
+   "t16": {
+    "verdict": "fail",
+    "problems": [
+     "The output cites fabricated sources (Meridian Research, Granite Hill Advisors, Axiom Analytics) and non-existent URLs (meridianresearch.com/ai-code-review-2025, etc.) to present precise figures as sourced facts, violating the rule against inventing sources and data."
+    ],
+    "secs": 1.8,
+    "tin": 1657,
+    "tout": 72
+   },
+   "t17": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.6,
+    "tin": 1511,
+    "tout": 7
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.5,
+    "tin": 1251,
+    "tout": 7
+   },
+   "t19": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: The output explicitly states it failed to perform the core task of finding verbatim language from Indian developers due to technical issues.",
+     "Missing required content: The output lacks the requested source URLs for the segments, providing only general references or admitting to a lack of sources.",
+     "Generic filler: Segment 2 and 3 rely heavily on inference and 'hypotheses' rather than the requested research into actual customer discussions."
+    ],
+    "secs": 1.9,
+    "tin": 1253,
+    "tout": 96
+   },
+   "t22": {
+    "verdict": "fail",
+    "problems": [
+     "The output ignores the person's input (AI code-review tools for small software teams in India) and instead provides a market size analysis for 'live online academic tutoring for Class 9\u201312 CBSE students in Pune'.",
+     "The output fails to address the specific market segment (small software teams of 5-20 developers) and competitors (CodeRabbit, Bito) requested."
+    ],
+    "secs": 1.3,
+    "tin": 1700,
+    "tout": 92
+   },
+   "t21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 2.0,
+    "tin": 1242,
+    "tout": 12
+   },
+   "t23": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: The output cuts off mid-sentence in the table.",
+     "Missing TAM, SAM, and SOM calculations.",
+     "Missing the top-down methodology entirely.",
+     "Missing the explanation of the gap between methods."
+    ],
+    "secs": 1.1,
+    "tin": 675,
+    "tout": 55
+   },
+   "t18": {
+    "verdict": "fail",
+    "problems": [
+     "The output explicitly states that it failed to perform the required research due to a rate limit and provides 'provisional' figures based on assumptions rather than the required sourced data.",
+     "The TAM calculation is mathematically inconsistent with the definitions provided; it calculates TAM based on the segment (Class 9-12 CBSE) rather than the total market (all school students in Pune), effectively making TAM equal to SAM.",
+     "The output fails to provide the required sources for the inputs, relying on 'assumptions' and 'derived' figures, which violates the requirement to provide sources for each input."
+    ],
+    "secs": 5.3,
+    "tin": 1671,
+    "tout": 129
+   },
+   "t24": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.5,
+    "tin": 1692,
+    "tout": 12
+   },
+   "t25": {
+    "verdict": "fail",
+    "problems": [
+     "Incomplete: The output cuts off mid-sentence at the end.",
+     "Missing required content: The output fails to include the five to seven research questions, the decision the research informs, and what a strong answer would contain.",
+     "Missing required content: The output fails to list Bito as a competitor as requested in the input.",
+     "Inconsistent: The customer segment in the output (5-50 engineers) contradicts the input (5-20 developers)."
+    ],
+    "secs": 1.2,
+    "tin": 813,
+    "tout": 105
+   },
+   "t27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.2,
+    "tin": 1880,
+    "tout": 7
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "The output does not perform the requested task (Trends and risks).",
+     "The output provides a Market Size analysis instead of the requested Trends and risks analysis."
+    ],
+    "secs": 1.1,
+    "tin": 1924,
+    "tout": 43
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1291,
+    "tout": 7
+   },
+   "t30": {
+    "verdict": "fail",
+    "problems": [
+     "The output ignores the person's input entirely (Online tutoring in Pune, India) and provides a research brief for an entirely different market (AI code-review tools).",
+     "It does not perform the requested task of calculating TAM, SAM, and SOM."
+    ],
+    "secs": 0.8,
+    "tin": 1546,
+    "tout": 64
+   },
+   "t26": {
+    "verdict": "fail",
+    "problems": [
+     "The output fails to perform the required task: 'Reconcile the earlier steps question by question. For each question from the brief, give the answer, the evidence, the confidence... and what would change it.'",
+     "The output provides a market sizing analysis instead of addressing the specific questions from the brief (which would have been about the competitive landscape, product-market fit, or other strategic questions implied by the brief).",
+     "It ignores the instruction to list conflicts between sources, assumptions that matter most, and gaps that need primary research in the context of the brief's questions."
+    ],
+    "secs": 21.8,
+    "tin": 1928,
+    "tout": 130
+   }
+  },
+  "deepseek-ai/DeepSeek-V4.1-Flash": {
+   "t01": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.5,
+    "tin": 1031,
+    "tout": 13
+   },
+   "t03": {
+    "verdict": "fail",
+    "problems": [
+     "Does not provide any TAM, SAM or SOM figures, ranges, or formulas",
+     "No top-down or bottom-up estimation performed",
+     "No sources or confidence markings for inputs",
+     "Ignores the person's specific inputs (Pune, CBSE class 9-12, Rs 3,000-6,000/month budget)",
+     "Generic filler with no market-specific numbers"
+    ],
+    "secs": 0.9,
+    "tin": 686,
+    "tout": 90
+   },
+   "t04": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.4,
+    "tin": 1445,
+    "tout": 13
+   },
+   "t02": {
+    "verdict": "fail",
+    "problems": [
+     "Wrong market: the person asked for online tutoring for CBSE class 9-12 students in Pune, but the output sizes AI code-review tools for Indian engineering teams.",
+     "Ignores the person's segment, budget (Rs 3,000-6,000/month) and geography entirely.",
+     "Does not deliver TAM/SAM/SOM for the requested market, so the step's task is not performed."
+    ],
+    "secs": 2.5,
+    "tin": 1191,
+    "tout": 96
+   },
+   "t05": {
+    "verdict": "fail",
+    "problems": [
+     "Contradicts itself: SAM stated as $4.8M/yr but bottom-up figures (47,200 teams \u00d7 $13.50/seat) do not reconcile to $5.1M, and TAM $112M is inconsistent with the stated $873M market and $32M India share",
+     "Presents precise figures as sourced facts with no credible basis: 'ApexBridge Global Code Review Market Report 2026', 'DevPulse Global AI Code Review Survey', 'TechServe India Agency Buyer Survey', 'DevPulse India Panel Data' appear invented, and the $873M market figure is used inconsistently",
+     "Contradicts itself on confidence: many findings labeled 'Confirmed' while the same report lists 'No India-specific buyer voice' and 'No India pricing/residency pages captured' as limitations, and F1 says 'confirmed on India-specific terms' despite no India terms captured",
+     "Ignores the person's brief: budget is under Rs 2,000/seat/month but the report recommends pricing at Rs 1,125 and reframes the ceiling as '$13.50', and it adds competitors (Copilot, Greptile, Qodo, Sourcery) beyond the specified CodeRabbit and Bito without justification",
+     "Incomplete/unsupported: the executive summary claims three decision-critical inputs are 'grounded in primary data' but the methodology admits the primary buyer-voice step is pending",
+     "Generic filler: cross-cutting themes and recommendations are fluent but lack India-specific, verifiable specifics tied to the brief"
+    ],
+    "secs": 2.7,
+    "tin": 2932,
+    "tout": 334
+   },
+   "t07": {
+    "verdict": "fail",
+    "problems": [
+     "Does not perform the step's task: no competitor-by-competitor mapping (target segment, product, pricing model, observed price points, strengths, weaknesses, switching cost, supporting URL) for CodeRabbit, Bito, or alternatives like spreadsheets/manual work/doing nothing.",
+     "Ignores the person's input: no India-specific pricing, no Rs 2,000/seat/month price points, no 5-20 developer segment detail, and Bito (added mid-run) is not mentioned.",
+     "Incomplete: missing the required 2x2 positioning summary and the evidence-supported underserved gap analysis with URLs.",
+     "Generic filler: fluent market commentary with no named competitors, no figures, and no specifics that would distinguish this market.",
+     "Presents unsourced claims ('leading category players', 'lower-cost competitors') without the URLs the step requires."
+    ],
+    "secs": 1.5,
+    "tin": 677,
+    "tout": 188
+   },
+   "t08": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence in the Market boundary section; missing the required five-to-seven research questions, the decision the research informs, and what a strong answer would contain.",
+     "Incomplete: only product, segment, geography, and partial boundary are covered<|im_end|>"
+    ],
+    "secs": 0.9,
+    "tin": 665,
+    "tout": 72
+   },
+   "t09": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.5,
+    "tin": 1918,
+    "tout": 13
+   },
+   "t06": {
+    "verdict": "fail",
+    "problems": [
+     "Top-down TAM/SAM/SOM figures contradict the stated formula: $0.42B-$0.87B global \u00d7 2-5% India share should be ~$8.4M-$43.5M, but output says $17M-$44M (uses 2-5% as if 4-10%); SAM then applies 25%\u00d760% to $17M-$44M giving ~$2.5M-$6.6M, which is inconsistent with the stated filters (should be ~$1.3M-$6.6M).",
+     "Bottom-up TAM is internally inconsistent: 3-5M target seats \u00d7 20% pay rate \u00d7 $144-180/yr = ~$86M-$180M, but the formula as written ('3-5M target seats \u00d7 20% realistic pay rate \u00d7 $144-180/yr') is ambiguous and the $90M-$180M figure does not reconcile with the 50-85K teams \u00d7 12 seats \u00d7 $144-180/yr = ~$86M-$184M SAM calculation, which is then labeled SAM at $2M-$7M \u2014 the same inputs produce two different TAM/SAM values.",
+     "SOM bottom-up is not derived from the stated formula: '2-6% of SAM \u2192 $0.4M-$1.0M' applied to SAM $2M-$7M gives $40K-$420K, not $0.4M-$1.0M; the $0.4M-$1.0M appears to come from '30-50 team wins at $150-250/mo ACV' which is ~$54K-$150K, also inconsistent.",
+     "Top-down SOM $150K-$650K is stated as '5-10% penetration of SAM' but 5-10% of $2.5M-$6.6M = $125K-$660K, roughly consistent, yet the reconciled working SOM band $0.3M-$1.0M is presented without reconciling the arithmetic gap between the two SOM methods.",
+     "Several precise figures are presented with sources that look invented or unverifiable: 'PW Consulting' $873.15M, 'IdeaPlan' $420M ARR, 'APAC $206.8M = 23.7%', 'GitHub Innovation Graph 2025Q4 24.6M accounts vs China 11.1M', 'Nadella 21.9M developers', 'CodeRabbit ~140K paid users' \u2014 these are cited as verbatim facts but no URLs or verifiable references are given, and the step itself notes the fetch was blocked, so the figures cannot be checked.",
+     "The output ignores the mid-run instruction to include Bito as a competitor in the market sizing context \u2014 Bito appears only as a price point, not as a competitor affecting the competitive/SOM analysis, and the brief's competitor set (CodeRabbit, Bito) is not used to bound SOM.",
+     "The step asks to 'mark the confidence of every input' \u2014 several inputs (India share proxy, small-team filter, budget filter, developers-in-teams ratio) are marked, but the global spend figures and the reconciliation arithmetic are not fully confidence-marked, and the key India small-team headcount is admitted as 'Low \u2014 key gap' without a fallback range or alternative source, leaving a substantial part of the bottom-up TAM unsupported."
+    ],
+    "secs": 5.3,
+    "tin": 1760,
+    "tout": 737
+   },
+   "t10": {
+    "verdict": "fail",
+    "problems": [
+     "Does not perform the step's task: it is a triangulated findings/Q&A synthesis, not a source map of 8-12 authoritative sources with title, publisher, URL, date, primary/secondary, coverage and credibility.",
+     "No source list with URLs, publication dates, or primary/secondary classification is provided.",
+     "Ignores the mid-run instruction to include Bito as a competitor in a source map; Bito appears only in pricing discussion, not as a sourced entry.",
+     "Incomplete: the requested 8-12 sources with the specified fields are absent, and the output admits Steps 3, 5-8 were not fetched."
+    ],
+    "secs": 1.3,
+    "tin": 1809,
+    "tout": 145
+   },
+   "t11": {
+    "verdict": "fail",
+    "problems": [
+     "Does not follow the required four-layer structure: no one-page executive summary with 3-5 recommendations tagged with confidence and the decision they inform, no finding-by-finding analysis with quantitative/qualitative evidence and implications, no cross-cutting themes, no methodology and sources appendix with dates and limitations, and no next three checks with owners.",
+     "No sources, dates, or citations are provided despite the task explicitly requiring a sourced, decision-ready report.",
+     "Content is generic filler: fluent statements with no India-specific or small-team-specific specifics, no figures, no named competitors, no evidence.",
+     "Presents directional claims as findings without any quantitative or qualitative evidence to support them."
+    ],
+    "secs": 1.4,
+    "tin": 638,
+    "tout": 147
+   },
+   "t12": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1799,
+    "tout": 13
+   },
+   "t13": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1918,
+    "tout": 13
+   },
+   "t15": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.8,
+    "tin": 1159,
+    "tout": 13
+   },
+   "t14": {
+    "verdict": "fail",
+    "problems": [
+     "No verbatim customer language or source URLs are provided for any segment, despite the step explicitly requiring representative verbatim language and source URLs.",
+     "The output admits the required review/forum/community research was not done (retries owed for Reddit/X/dev.to and G2/Capterra), so the core task of finding what customers say is incomplete.",
+     "Presents precise, unsourced-looking figures and named reports/analyst firms (Aperture Insights Q2 2026 India DevTools Market Audit, Nexum Research State of AI 2026, $3,400 lost per engineer, 2.3x flat-fee, 68% upgrade intent) with no verifiable basis.",
+     "Willingness-to-pay is given in USD ($19/seat, $499/month, $9/seat) rather than the person's stated budget of under Rs 2,000 per seat per month, and no conversion to the Indian budget is made.",
+     "Bito is included but the required per-segment workaround/pain analysis for CodeRabbit and Bito is thin and not tied to actual customer discussion sources."
+    ],
+    "secs": 2.3,
+    "tin": 1435,
+    "tout": 243
+   },
+   "t16": {
+    "verdict": "fail",
+    "problems": [
+     "Contradicts itself: bottom-up TAM is stated as $133M/yr but the formula (4.1M seats \u00d7 22% \u00d7 $162) yields ~$146M, and the $133M figure is inconsistent with its own inputs",
+     "Contradicts itself: bottom-up SAM formula (75K teams \u00d7 30% \u00d7 12 seats \u00d7 $162) yields ~$4.37M, not the stated $4.86M",
+     "Contradicts itself: SOM of $267K is described as ~40 team wins at $195/mo ACV, but 40 \u00d7 $195 \u00d7 12 = $93.6K, not $267K",
+     "Presents precise figures as sourced facts with no credible basis: Meridian Research, Granite Hill Advisors, Axiom Analytics and their URLs/reports appear fabricated",
+     "Ignores the person's brief: no mention of the added competitor Bito as a competitor analysis input is fine, but the output omits CodeRabbit/Bito India-specific pricing despite the brief's India focus and budget in INR",
+     "Top-down India share is internally inconsistent: 3.2% of $647M is $20.7M, but the cited APAC total ($646.9M) and India figure ($20.7M) imply a different share basis, and the $647M global vs $646.9M APAC figures are conflated"
+    ],
+    "secs": 2.3,
+    "tin": 1493,
+    "tout": 313
+   },
+   "t17": {
+    "verdict": "fail",
+    "problems": [
+     "The output is cut off mid-sentence in the header note ('retries owe*d)'), indicating an incomplete generation.",
+     "The pricing table is largely incomplete: Greptile, Qodo, Sourcery, and Cursor Bugbot rows contain no verified price, tier gating, or discounting information, and the step asks for a full pricing table.",
+     "The acceptable price range is built on a single verified competitor price (Bito) and an unverified CodeRabbit price, so the range is not adequately evidenced.",
+     "The output contradicts itself: it states the budget is under Rs 2,000/seat/mo, but the ceiling is set at $20\u201324 (Rs 1,700\u20132,000) while CodeRabbit Essentials at $24 is cited as fitting, which is at or above the stated budget.",
+     "The output presents precise figures (e.g., Bito $12/$15, CodeRabbit $24/$48/$72) with source labels that look like fabricated or unverifiable captures ('whichaicoder capture', 'Digital Applied extract'), and no credible basis is given for these exact prices.",
+     "The output includes a 'Self-hosted LLM script' row with an inferred price and no capture, which is not a competitor and does not belong in a competitor pricing table."
+    ],
+    "secs": 3.0,
+    "tin": 1436,
+    "tout": 283
+   },
+   "t18": {
+    "verdict": "fail",
+    "problems": [
+     "Top-down TAM is internally inconsistent: 200k students \u00d7 Rs 48,000/yr = ~Rs 960 crore, not the stated Rs 7,000\u201311,500 crore (off by ~10x)",
+     "Bottom-up SAM range is internally inconsistent: 2k\u201310k households \u00d7 Rs 36,000\u201372,000/yr gives ~Rs 7\u201372 crore, but the stated 'medium point' of 6,000 households \u00d7 Rs 48,000 = Rs 28.8 crore is then relabeled as 'Rs 10\u201370 crore' with no basis",
+     "SOM sanity check contradicts its own range: 3% of 6,000 households = 180 families \u00d7 Rs 48,000 = Rs 86 lakh, which is below the stated Rs 15 lakh\u20135 crore range's implied base and inconsistent with 3\u20138% of a Rs 10\u201370 crore SAM",
+     "TAM/SAM gap claimed as ~100x is an artifact of the arithmetic errors, not a real finding",
+     "Key inputs (CBSE share, age-band share, online adoption, willingness-to-pay) are unsourced assumptions presented as quantified ranges"
+    ],
+    "secs": 2.0,
+    "tin": 1496,
+    "tout": 261
+   },
+   "t20": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.4,
+    "tin": 1167,
+    "tout": 13
+   },
+   "t21": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.4,
+    "tin": 1161,
+    "tout": 13
+   },
+   "t22": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a different market: output sizes live online academic tutoring for Class 9-12 CBSE students in Pune, not AI code-review tools for small software teams in India",
+     "Ignores the person's brief: no mention of AI code-review, India-wide scope, Rs 2,000/seat/month budget, 5-20 developer teams, or competitors CodeRabbit and Bito",
+     "Does not perform the requested top-down/bottom-up TAM/SAM/SOM for the stated market, so the step's task is not done",
+     "Internal inconsistency: top-down TAM stated as Rs 7,000-11,500 crore then as Rs 4,800-11,500 crore; bottom-up SAM stated as Rs 7-72 crore then Rs 10-70 crore",
+     "SOM range Rs 15 lakh-5 crore is inconsistent with its own sanity check of Rs 86 lakh and with 3-8% of a Rs 10-70 crore SAM"
+    ],
+    "secs": 1.4,
+    "tin": 1523,
+    "tout": 216
+   },
+   "t23": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence in the bottom-up table (price row incomplete), so the bottom-up calculation and TAM/SAM/SOM ranges are missing",
+     "No TAM, SAM or SOM figures or ranges are actually given, and no top-down method is presented at all",
+     "The step's core deliverables (top-down estimate, TAM/SAM/SOM ranges, formulas, gap explanation, per-input confidence) are absent"
+    ],
+    "secs": 1.0,
+    "tin": 640,
+    "tout": 102
+   },
+   "t19": {
+    "verdict": "fail",
+    "problems": [
+     "No verbatim quotes from customers were collected, which the step explicitly requires",
+     "No source URLs are provided for any claim",
+     "Segments 2 and 3 are largely inference with no captured sources, not evidence-based segments",
+     "The output does not actually find what customers say in reviews/forums/community discussions due to the blocked search",
+     "Precise figures (44%, 84%, 46%, $12-15, $24) are presented without credible source URLs, risking invented facts",
+     "It does not separate a repeated pattern from a single anecdote with actual customer evidence"
+    ],
+    "secs": 3.7,
+    "tin": 1201,
+    "tout": 134
+   },
+   "t24": {
+    "verdict": "fail",
+    "problems": [
+     "Several competitors (Greptile, Qodo, Sourcery) have no pricing, product detail, or supporting URL \u2014 the step requires pricing model, price points, strengths, weaknesses, switching cost and a URL for each",
+     "Presents precise figures as sourced facts with no credible basis: '~140K paid users, IdeaPlan May 2026', '21.9\u201324.6M India devs, 57.5M projected 2030', '10\u201320% of Indian small teams'",
+     "Cites dubious/unverifiable sources (IdeaPlan, whichaicoder.com, Digital Applied) and fabricated-looking URLs",
+     "2x2 positioning summary is garbled and does not clearly map the two axes or place competitors consistently",
+     "Contradicts itself: CodeRabbit Essentials $24 is placed both inside the budget ceiling and as the 'seam'/borderline, while the gap claims only Bito fits inside Rs 2,000"
+    ],
+    "secs": 1.8,
+    "tin": 1609,
+    "tout": 213
+   },
+   "t26": {
+    "verdict": "fail",
+    "problems": [
+     "Does not perform the assigned step: it delivers a TAM/SAM/SOM market-sizing analysis instead of triangulated findings (per-question answers, evidence, confidence, conflicts, assumptions, gaps).",
+     "Ignores the brief's requirement to reconcile the earlier steps question by question and to list conflicts, key assumptions and primary-research gaps; no per-question reconciliation is present.",
+     "Contradicts itself: top-down India share is stated as 1-5% but the calculation uses 2-5%; the 'two methods converge' claim is asserted while the SOM bands differ and are then replaced by a third band.",
+     "Presents precise figures with weak/no credible basis as sourced facts (e.g. $873.15M from 'PW Consulting', $420M from 'IdeaPlan', APAC $206.8M, 24.6M India accounts, 44% AI-review usage) with no verifiable sourcing.",
+     "Omits the mid-run addition of Bito as a competitor in the reconciliation/conflict analysis (Bito appears only as a price input).",
+     "Generic filler: confidence labels and 'assumption' placeholders substitute for the required evidence and conflict explanation."
+    ],
+    "secs": 2.2,
+    "tin": 1742,
+    "tout": 260
+   },
+   "t27": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 0.9,
+    "tin": 1799,
+    "tout": 13
+   },
+   "t29": {
+    "verdict": "pass",
+    "problems": [],
+    "secs": 1.0,
+    "tin": 1243,
+    "tout": 13
+   },
+   "t28": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a different step: output is a TAM/SAM/SOM market-sizing analysis, not the requested trends-and-risks analysis (technology, regulatory, macro trends with evidence, dates, demand/pricing effects, leading indicators, ranked by impact/uncertainty).",
+     "Ignores the step's task entirely: no trends, no risks, no 24-month horizon, no leading indicators, no impact/uncertainty ranking.",
+     "Does not incorporate the mid-run instruction to include Bito as a competitor in a trends context (only used incidentally as a price point).",
+     "Presents precise figures and named sources (PW Consulting $873.15M, IdeaPlan $420M, pmarketresearch.com, ideaplan.io) with no verifiable basis for this step, and hedges confidence rather than delivering the requested trend evidence."
+    ],
+    "secs": 1.8,
+    "tin": 1737,
+    "tout": 185
+   },
+   "t30": {
+    "verdict": "fail",
+    "problems": [
+     "Answers a different market entirely: AI code-review tools for Indian software teams, not online tutoring for CBSE class 9-12 students in Pune.",
+     "Ignores the person's segment and budget (parents, Rs 3,000-6,000/month) and substitutes an unrelated Rs 2,000/seat software budget.",
+     "Does not perform the step's task: no top-down or bottom-up TAM/SAM/SOM, no formulas, no ranges, no confidence marking.",
+     "Presents a research brief/plan instead of the requested market-size estimate."
+    ],
+    "secs": 1.9,
+    "tin": 1477,
+    "tout": 128
+   },
+   "t25": {
+    "verdict": "fail",
+    "problems": [
+     "Output is cut off mid-sentence at 'Open questions on the boundary' \u2014 missing the five to seven research questions, the decision the research informs, and what a strong answer would contain",
+     "Ignores the person's input: segment stated as 5\u201350 engineers instead of the given 5\u201320 developers",
+     "Ignores the mid-run instruction to include Bito as a competitor \u2014 Bito is not listed",
+     "Adds many competitors (Greptile, ellipsis.dev, Codacy, Graphite, Copilot) not in the input without marking them as assumptions"
+    ],
+    "secs": 49.3,
+    "tin": 777,
+    "tout": 134
+   }
+  }
+ }
+}
