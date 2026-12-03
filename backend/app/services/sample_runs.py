@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 
 SAMPLE_OWNER = "kell-sample-runs"
 DEFAULT_BUDGET_RUPEES = 300.0          # §10.6: cap sample spend per Way
+SAMPLE_TIMEOUT_S = 45 * 60             # one sample that has not finished by then is stopped (a dead connection, a stall)
 WORDS_PER_PAGE = 400
 
 SIZES = {
@@ -190,6 +191,9 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     if isinstance(way["steps"], str):
         way["steps"] = json.loads(way["steps"])
     measure = await way_tiers.measure_for(pool, way)
+    # Samples left "running" by a process that died (one at a time per Way, so none of them is still live).
+    await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: abandoned' "
+                       "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'", way["id"], SAMPLE_OWNER)
     spent, report = 0.0, []
     for size in plan_sizes(measure):
         for k in range(per_size):
@@ -197,14 +201,31 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                 report.append({"size": size, "skipped": "budget reached"})
                 continue
             seed = int(size) * 10 + k
+
+            def progress(event: dict, _size: float = size) -> None:
+                log.warning("sample %s %g %s: %s", way["id"][:8], _size, measure,
+                            {k: event.get(k) for k in ("type", "order", "title", "status") if event.get(k) is not None})
+
             try:
                 got = await generate(way, measure, size, seed=seed, complete=complete)
                 task, supplied = materialise(measure, size, got, way, seed=seed)
-                result = await start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
-                                     step_inputs=supplied, purpose="sample",
-                                     cost_cap=max(1.0, budget_rupees - spent))   # one run cannot overshoot the budget
+                # on_progress keeps the run in the foreground: without it a Way that wants a sandbox is handed to a
+                # background task and start() returns "running", which a sample would mistake for a finished attempt.
+                result = await asyncio.wait_for(
+                    start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
+                          step_inputs=supplied, purpose="sample", on_progress=progress,
+                          cost_cap=max(1.0, budget_rupees - spent)),   # one run cannot overshoot the budget
+                    SAMPLE_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
-                log.warning("sample run %s at %s %s failed to start", way["id"], size, measure, exc_info=True)
+                log.warning("sample run %s at %s %s did not finish", way["id"], size, measure, exc_info=True)
+                if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+                    try:
+                        await pool.execute(
+                            "UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: timed out' "
+                            "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'",
+                            way["id"], SAMPLE_OWNER)
+                    except Exception:  # noqa: BLE001
+                        log.warning("could not stop the timed-out sample", exc_info=True)
                 report.append({"size": size, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
                 continue
             rid = str(result.get("run_id") or result.get("id"))

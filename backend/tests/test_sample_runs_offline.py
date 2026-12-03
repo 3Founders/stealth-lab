@@ -64,7 +64,7 @@ def test_run_stops_at_the_budget_and_recomputes(monkeypatch):
 
     async def fake_start(pool, way_id, **kw):
         starts.append(kw)
-        assert kw["purpose"] == "sample" and kw["mode"] == "headless"
+        assert kw["purpose"] == "sample" and kw["mode"] == "headless" and callable(kw["on_progress"])
         return {"run_id": f"r{len(starts)}", "status": "done"}
 
     async def fake_recompute(pool, row_id, **kw):
