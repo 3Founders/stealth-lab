@@ -7,6 +7,7 @@ import { routeGoals, routeWays, type GoalRankResult, type RouteGoal, type RouteT
 import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
+import WayThumb from "@/components/way/WayThumb";
 import "./route.css";
 
 const EXAMPLES = [
@@ -204,7 +205,7 @@ export default function TaskPage() {
           ))}
         </div>
 
-        <section aria-labelledby="h-ways" style={{ marginTop: 32 }}>
+        <section aria-labelledby="h-ways" style={{ marginTop: 32, gridColumn: "1 / -1" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16, flexWrap: "wrap" }}>
             <h2 id="h-ways" className="h2" style={{ margin: 0 }}>Ways</h2>
             <span className="caption">{publicWays.state === "loading" ? "searching…" : publicWays.ways.length ? `${publicWays.ways.length} shown` : ""}</span>
@@ -217,7 +218,7 @@ export default function TaskPage() {
             </p>
           )}
           {publicWays.ways.length > 0 && (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16, marginTop: 16 }}>
+            <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "8px 24px", marginTop: 16 }}>
               {publicWays.ways.map((way) => {
                 const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : null;
                 return (
@@ -227,6 +228,7 @@ export default function TaskPage() {
                     className="route-goal"
                     style={{ display: "block", textDecoration: "none", color: "inherit" }}
                   >
+                    <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
                     <header>
                       <h2>{way.goal_name}</h2>
                       <span className="caption">{way.mode_label || way.mode}</span>

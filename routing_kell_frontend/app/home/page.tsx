@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
+import WayThumb from "@/components/way/WayThumb";
 import "../route/route.css";
 
 const EXAMPLES = [
@@ -80,11 +81,12 @@ export default function Home() {
         )}
 
         {state === "ok" && ways.length > 0 && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 16, marginTop: 20 }}>
+          <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "8px 24px", marginTop: 20 }}>
             {ways.map((way) => {
               const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : null;
               return (
                 <Link key={way.id} href={`/way/${encodeURIComponent(way.id)}`} className="route-goal" style={{ display: "block", textDecoration: "none", color: "inherit" }}>
+                  <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
                   <header>
                     <h2>{way.goal_name}</h2>
                     <span className="caption">{way.mode_label || way.mode}</span>

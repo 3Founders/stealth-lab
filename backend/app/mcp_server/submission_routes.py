@@ -7,6 +7,17 @@
     GET  /v1/goals/submissions                  -> the caller's submissions
     GET  /v1/goals/submissions/{id}             -> one, with each step's state and the reason for a rejection
     GET  /v1/goals/submissions/{id}/reviews     -> public: ratings and comments, newest first
+    POST /v1/goals/submissions/{id}/thumbnail   {image_b64}  -> your own thumbnail, screened (ready | held | refused)
+    DELETE /v1/goals/submissions/{id}/thumbnail -> back to the generated one
+    POST /v1/goals/submissions/{id}/thumbnail/regenerate  -> a new generated look (a few a day)
+    GET  /v1/ways/thumbnails/{sha256}.webp      -> public: a ready thumbnail kept in the database
+    GET  /v1/goals/objections/categories        -> public: the standard objection categories
+    POST /v1/goals/submissions/{id}/objections  {target, category, description, screenshot_b64?}  -> an objection
+    GET  /v1/goals/objections                   -> moderators (KELL_MODERATORS): the review queue + held uploads
+    GET  /v1/goals/objections/{id}/screenshot   -> moderators: the private screenshot
+    POST /v1/goals/objections/{id}              {uphold, note}  -> moderators: decide
+    GET  /v1/goals/thumbnails/{id}/image        -> moderators: a held upload
+    POST /v1/goals/thumbnails/{id}              {approve, reason}  -> moderators: decide on a held upload
     POST /v1/goals/submissions/{id}/reviews     {rating, body}  -> your review (edits your earlier one)
     POST /v1/goals/submissions/{id}/steps/{n}   {kind, description | prompt, locator}  -> fix step n, reviewed again
     POST /v1/goals/submissions/{id}/steps       {steps: [{order, ...}]}  -> fix several steps, reviewed together
@@ -143,6 +154,233 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         if found is None:
             return _error(request, "no such Way", 404)
         return _json(request, found)
+
+    # ---- the Way's thumbnail (app/services/way_thumbnails.py). The author only; every upload is screened.
+    THUMB_BODY_MAX = 7 * 1024 * 1024 + 512 * 1024      # a 5 MB image as base64 in JSON, with room for the wrapper
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/thumbnail", methods=["POST", "DELETE", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_thumbnail(request: Request) -> Response:
+        """POST {image_b64} -> the author's own picture (screened; ready, held or refused with the reason).
+        DELETE -> back to the generated picture."""
+        import base64
+        import binascii
+
+        from app.services import way_thumbnails as thumbs
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        sid = request.path_params["submission_id"]
+        try:
+            if request.method == "DELETE":
+                return _json(request, await thumbs.remove_custom(pool, subject, sid))
+            raw = await request.body()
+            if len(raw) > THUMB_BODY_MAX:
+                return _error(request, "the image is over 5 MB", 413)
+            try:
+                import json as _json_mod
+                body = _json_mod.loads(raw or b"{}")
+                b64 = str(body.get("image_b64") or "") if isinstance(body, dict) else ""
+                if b64.startswith("data:"):
+                    b64 = b64.split(",", 1)[-1]
+                data = base64.b64decode(b64, validate=True)
+            except (ValueError, binascii.Error):
+                return _error(request, "send {image_b64}: the image as base64", 400)
+            if not data:
+                return _error(request, "send {image_b64}: the image as base64", 400)
+            out = await thumbs.upload(pool, subject, sid, data)
+            out.update(await thumbs.view(pool, sid, owner=True))
+            return _json(request, out)
+        except LookupError as exc:
+            return _error(request, str(exc), 404)
+        except thumbs.ThumbnailError as exc:
+            return _error(request, str(exc), 400)
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/thumbnail/regenerate", methods=["POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_thumbnail_regenerate(request: Request) -> Response:
+        """A new generated look for the author's Way (a different style or palette), a few times a day."""
+        from app.services import way_thumbnails as thumbs
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        sid = request.path_params["submission_id"]
+        try:
+            out = await thumbs.regenerate(pool, subject, sid)
+            out.update(await thumbs.view(pool, sid, owner=True))
+            return _json(request, out)
+        except LookupError as exc:
+            return _error(request, str(exc), 404)
+        except thumbs.ThumbnailError as exc:
+            return _error(request, str(exc), 400)
+
+    # ---- objections to a Way or its thumbnail (app/services/way_objections.py), and the team's review queue.
+    OBJECTION_BODY_MAX = 11 * 1024 * 1024 + 512 * 1024    # an 8 MB screenshot as base64 in JSON, with room to spare
+
+    @server.custom_route("/v1/goals/objections/categories", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def objection_categories(request: Request) -> Response:
+        """PUBLIC. The standard categories, so the dialog and the server never disagree on the list."""
+        from app.services import way_objections
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        return _json(request, {"categories": way_objections.categories()})
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/objections", methods=["POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_objection(request: Request) -> Response:
+        """{target: way|thumbnail, category, description, screenshot_b64?} -> filed, re-checked, maybe hidden."""
+        import base64
+        import binascii
+        import json as _json_mod
+
+        from app.services import way_objections
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        raw = await request.body()
+        if len(raw) > OBJECTION_BODY_MAX:
+            return _error(request, "the screenshot is over 8 MB", 413)
+        try:
+            body = _json_mod.loads(raw or b"{}")
+        except ValueError:
+            return _error(request, "send JSON", 400)
+        if not isinstance(body, dict):
+            return _error(request, "send JSON", 400)
+        shot = None
+        b64 = str(body.get("screenshot_b64") or "")
+        if b64:
+            try:
+                shot = base64.b64decode(b64.split(",", 1)[-1] if b64.startswith("data:") else b64, validate=True)
+            except (ValueError, binascii.Error):
+                return _error(request, "the screenshot was not valid base64", 400)
+        try:
+            return _json(request, await way_objections.file(
+                pool, subject, request.path_params["submission_id"], target=str(body.get("target") or ""),
+                category=str(body.get("category") or ""), description=str(body.get("description") or ""),
+                screenshot=shot))
+        except LookupError as exc:
+            return _error(request, str(exc), 404)
+        except way_objections.ObjectionError as exc:
+            return _error(request, str(exc), 400)
+        except ValueError:
+            return _error(request, "no published Way with that id", 404)
+
+    async def _moderator(request: Request) -> tuple[Any, Any, Any]:
+        from app.services import way_objections
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return None, None, early
+        if not await way_objections.is_moderator(pool, subject):
+            return None, None, _error(request, "only kell's moderators can read the review queue", 403)
+        return subject, pool, None
+
+    @server.custom_route("/v1/goals/objections", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def objection_queue(request: Request) -> Response:
+        """Moderators: open objections (urgent first) and uploads held by the image screen."""
+        from app.services import way_objections, way_thumbnails
+
+        subject, pool, early = await _moderator(request)
+        if early is not None:
+            return early
+        status = str(request.query_params.get("status") or "open")
+        if status not in ("open", "upheld", "dismissed"):
+            status = "open"
+        return _json(request, {"objections": await way_objections.queue(pool, status=status),
+                               "held_thumbnails": await way_thumbnails.held(pool) if status == "open" else []})
+
+    @server.custom_route("/v1/goals/objections/{objection_id}/screenshot", methods=["GET", "OPTIONS"],
+                         include_in_schema=False)
+    async def objection_screenshot(request: Request) -> Response:
+        from app.services import way_objections
+
+        subject, pool, early = await _moderator(request)
+        if early is not None:
+            return early
+        try:
+            data = await way_objections.screenshot_bytes(pool, request.path_params["objection_id"])
+        except ValueError:
+            data = None
+        if not data:
+            return _error(request, "no screenshot", 404)
+        return Response(data, media_type="image/webp", headers={**cors_headers(request), "Cache-Control": "no-store",
+                                                                "X-Content-Type-Options": "nosniff"})
+
+    @server.custom_route("/v1/goals/objections/{objection_id}", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def objection_decide(request: Request) -> Response:
+        """{uphold: bool, note} -> the decision, applied to every open objection on the same target."""
+        from app.services import way_objections
+
+        subject, pool, early = await _moderator(request)
+        if early is not None:
+            return early
+        body = await _body(request)
+        if not isinstance(body.get("uphold"), bool):
+            return _error(request, "send {uphold: true|false, note}", 400)
+        try:
+            return _json(request, await way_objections.decide(pool, request.path_params["objection_id"],
+                                                              uphold=body["uphold"], actor=subject,
+                                                              note=str(body.get("note") or "")))
+        except (LookupError, ValueError):
+            return _error(request, "no objection with that id", 404)
+
+    @server.custom_route("/v1/goals/thumbnails/{thumb_id}/image", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def held_thumbnail_image(request: Request) -> Response:
+        """Moderators: a held upload, to decide on it. Never public."""
+        from app.services import way_thumbnails
+
+        subject, pool, early = await _moderator(request)
+        if early is not None:
+            return early
+        try:
+            data = await way_thumbnails.held_image(pool, request.path_params["thumb_id"])
+        except ValueError:
+            data = None
+        if not data:
+            return _error(request, "no held thumbnail with that id", 404)
+        return Response(bytes(data), media_type="image/webp",
+                        headers={**cors_headers(request), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    @server.custom_route("/v1/goals/thumbnails/{thumb_id}", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def held_thumbnail_decide(request: Request) -> Response:
+        """Moderators: {approve: bool, reason} on a held upload."""
+        from app.services import way_thumbnails
+
+        subject, pool, early = await _moderator(request)
+        if early is not None:
+            return early
+        body = await _body(request)
+        if not isinstance(body.get("approve"), bool):
+            return _error(request, "send {approve: true|false, reason}", 400)
+        try:
+            return _json(request, await way_thumbnails.decide(pool, request.path_params["thumb_id"],
+                                                              approve=body["approve"], actor=subject,
+                                                              reason=str(body.get("reason") or "")))
+        except (LookupError, ValueError):
+            return _error(request, "no held thumbnail with that id", 404)
+
+    @server.custom_route("/v1/ways/thumbnails/{name}", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def way_thumbnail_file(request: Request) -> Response:
+        """PUBLIC. A ready thumbnail kept in the database (no public bucket configured). Content-addressed, so it is
+        cached for a year; only a READY thumbnail is ever served (way_thumbnails.served_bytes)."""
+        from app.services import way_thumbnails as thumbs
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        pool = pool_getter()
+        if pool is None:
+            return _error(request, "the server is starting; retry shortly", 503)
+        name = request.path_params["name"]
+        data = await thumbs.served_bytes(pool, name[:-5] if name.endswith(".webp") else "")
+        if not data:
+            return Response(status_code=404, headers=cors_headers(request))
+        return Response(bytes(data), media_type="image/webp", headers={
+            **cors_headers(request), "Cache-Control": "public, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"})
 
     @server.custom_route("/v1/goals/submissions/{submission_id}/reviews", methods=["GET", "POST", "OPTIONS"],
                          include_in_schema=False)

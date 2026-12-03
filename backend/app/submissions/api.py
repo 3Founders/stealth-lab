@@ -231,6 +231,8 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         if owned is not None:
             owned = dict(owned)
             owned.update(await _price_and_licence(pool, owned, viewer_id))
+            owned.update(await _thumb_view(pool, owned, owner=True))
+            owned.update(await _hidden(pool, submission_id))
             return owned
 
     row = await store.get(pool, submission_id, owner_id=None)
@@ -238,6 +240,9 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         return None
     # Only a published Way is public. A draft, a withdrawn one, or one still in review is the author's business.
     if row.get("status") not in ("approved", "ai_approved"):
+        return None
+    # Nor one hidden while kell's team reviews an objection (app/services/way_objections.py).
+    if (await _hidden(pool, submission_id)).get("hidden"):
         return None
 
     # Price, licence and declared inputs are all about this exact procedure version (docs/procedure_billing.md
@@ -262,8 +267,34 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         # What this Way will probably cost to run, before anyone has run it: a RANGE, with its assumptions
         # (docs/pricingestimation.md §4). Absent once a run has measured the real figure.
         "cost_estimate": _estimate_for(row),
+        **(await _thumb_view(pool, row, owner=False)),
     }
     return public
+
+
+async def _hidden(pool: Any, submission_id: str) -> dict:
+    """{hidden, hidden_reason}: a Way taken off the catalogue while an objection is reviewed. Never takes the page down."""
+    try:
+        row = await pool.fetchrow("SELECT hidden_at, hidden_reason FROM goal_submissions WHERE id::text = $1",
+                                  str(submission_id))
+    except Exception:  # noqa: BLE001 -- not migrated yet: nothing is hidden
+        return {"hidden": False}
+    if not row or not row["hidden_at"]:
+        return {"hidden": False}
+    return {"hidden": True, "hidden_reason": row["hidden_reason"] or "Hidden while our team reviews an objection."}
+
+
+async def _thumb_view(pool: Any, row: dict, *, owner: bool) -> dict:
+    """The Way's thumbnail (and, for its author, the state of their upload). Never takes the page down."""
+    from app.services import way_thumbnails as thumbs
+
+    try:
+        out = await thumbs.view(pool, row["id"], owner=owner)
+        if out.get("thumb_url") is None and row.get("status") in ("approved", "ai_approved"):
+            thumbs.ensure_soon(pool, [row["id"]])
+        return out
+    except Exception:  # noqa: BLE001 -- e.g. the table is not migrated yet: the page shows its text tile
+        return {"thumb_url": None}
 
 
 async def mine(pool: Any, owner_id: str) -> list[dict]:
@@ -295,6 +326,8 @@ async def start_run(pool: Any, owner_id: str, submission_id: str, input: str = "
         raise runs.RunError("no submission with that id")
     if row["status"] not in ("ai_approved", "approved") or not row["parent"]:
         raise runs.RunError(f"this Way is {row['status'].replace('_', ' ')}; only an approved Way runs")
+    if (await _hidden(pool, submission_id)).get("hidden"):
+        raise runs.RunError("this Way is hidden while our team reviews an objection; it cannot run until then")
     return await way_runs.start(pool, row["parent"], owner_id=owner_id, input=input, mode=mode, finder=finder)
 
 
@@ -389,7 +422,7 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                   p.price_currency, g.parent_procedure_id::text AS parent
            FROM goal_submissions g
            LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-           WHERE g.status IN ('approved', 'ai_approved') AND g.id <> $1::uuid
+           WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
              AND g.goal_id IS NOT DISTINCT FROM $2::uuid
            ORDER BY g.created_at DESC LIMIT $3""",
         str(submission_id), row["goal_id"], int(limit), relation="same Goal")
@@ -401,7 +434,7 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                       p.price_currency, g.parent_procedure_id::text AS parent
                FROM goal_submissions g
                LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-               WHERE g.status IN ('approved', 'ai_approved') AND g.id <> $1::uuid AND g.owner_id = $2
+               WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid AND g.owner_id = $2
                ORDER BY g.created_at DESC LIMIT $3""",
             str(submission_id), row["owner_id"], int(limit), relation="by the same author")
 
@@ -417,10 +450,25 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                       p.price_currency, g.parent_procedure_id::text AS parent
                FROM goal_submissions g
                LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-               WHERE g.status IN ('approved', 'ai_approved') AND g.id <> $1::uuid
+               WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
                ORDER BY g.created_at DESC LIMIT $2""",
             str(submission_id), remaining, relation="another published Way")
         similar.extend([d for d in discover if d["id"] not in seen])
+
+    # Every tile's thumbnail in one query; a tile without one stays a text tile (the page draws it).
+    ids = [w["id"] for w in (*similar, *follows)]
+    if ids:
+        from app.services import way_thumbnails as thumbs
+        try:
+            rows = await pool.fetch(
+                """SELECT DISTINCT ON (submission_id) submission_id::text AS id, sha256, stored_in
+                   FROM way_thumbnails WHERE submission_id = ANY($1::uuid[]) AND status = 'ready'
+                   ORDER BY submission_id, (source = 'custom') DESC, created_at DESC""", ids)
+            by_id = {r["id"]: thumbs.url_for(r["sha256"], r["stored_in"]) for r in rows}
+        except Exception:  # noqa: BLE001 -- no thumbnails is a text-only rail, not a broken page
+            by_id = {}
+        for w in (*similar, *follows):
+            w["thumb_url"] = by_id.get(w["id"])
 
     return {"follows": follows, "similar": similar}
 

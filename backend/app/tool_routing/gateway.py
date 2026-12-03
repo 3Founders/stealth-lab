@@ -483,16 +483,17 @@ def image_size(arguments: dict[str, Any]) -> str:
     return min(IMAGE_SIZES, key=lambda s: abs(int(s.split("x")[0]) / int(s.split("x")[1]) - want))
 
 
-async def generate_image(prompt: str, size: str = "1024x1024") -> tuple[bytes, float]:
-    """One image from DeepInfra's OpenAI-compatible images endpoint -> (png bytes, seconds)."""
+async def generate_image(prompt: str, size: str = "1024x1024", *, model: Optional[str] = None) -> tuple[bytes, float]:
+    """One image from DeepInfra's OpenAI-compatible images endpoint -> (png bytes, seconds). `model` overrides the
+    gateway's default (the Way thumbnails pass THUMB_IMAGE_MODEL)."""
     from app.tool_routing.providers import BASE, deepinfra_key
 
     if size not in IMAGE_SIZES:
         size = "1024x1024"
     t0 = time.monotonic()
-    async with httpx.AsyncClient(timeout=90) as client:
+    async with httpx.AsyncClient(timeout=120) as client:
         r = await client.post(f"{BASE}/openai/images/generations", headers={"authorization": f"Bearer {deepinfra_key()}"},
-                              json={"model": IMAGE_MODEL, "prompt": prompt[:2000], "n": 1, "size": size,
+                              json={"model": model or IMAGE_MODEL, "prompt": prompt[:2000], "n": 1, "size": size,
                                     "response_format": "b64_json"})
     if r.status_code >= 300:
         raise GatewayRefused(f"the image model refused the request (HTTP {r.status_code})")

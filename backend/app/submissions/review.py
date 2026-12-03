@@ -493,6 +493,10 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         parent = None
     await pool.execute("UPDATE goal_submissions SET status = $2, parent_procedure_id = $3::uuid, updated_at = now() "
                        "WHERE id = $1::uuid", submission_id, status, parent)
+    if status in ("ai_approved", "approved"):
+        # Its catalogue picture, drawn in the background from its title and description (app/services/way_thumbnails.py).
+        from app.services import way_thumbnails
+        way_thumbnails.ensure_soon(pool, [submission_id])
     emailed = False
     if status == "needs_changes" and notify:
         full = await store.get(pool, submission_id)

@@ -1,0 +1,49 @@
+/* A Way's thumbnail (components/way/WayThumb.tsx): always 16:9, so a grid of cards lines up whether a picture has
+   loaded, is still being drawn, or failed and fell back to the text tile. */
+.way-thumb {
+  position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden;
+  border-radius: 8px; border: 1px solid var(--rule); background: var(--surface, #f4f2ec);
+}
+.way-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+  animation: way-thumb-in .42s cubic-bezier(.32, .72, 0, 1) both; }
+@keyframes way-thumb-in { from { opacity: 0; transform: scale(1.015); } to { opacity: 1; transform: none; } }
+
+/* The text tile: the Way's name, large and clipped, on a colour taken from that name. */
+.way-thumb-text { display: flex; align-items: flex-end; padding: 14px 16px; box-sizing: border-box; }
+.way-thumb-name {
+  font-size: clamp(15px, 2.2vw, 20px); font-weight: 600; line-height: 1.2; letter-spacing: -.01em;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.way-thumb-text[data-tone="light"] .way-thumb-name { color: #171717; }
+.way-thumb-text[data-tone="dark"] .way-thumb-name { color: #F6F3EC; }
+
+/* On a catalogue card (an open card: a rule on top, no box) the picture leads, above the title. */
+.way-card-thumb { margin: 0 0 16px; transition: transform .18s ease; }
+a:hover > .way-card-thumb, a:focus-visible > .way-card-thumb { transform: translateY(-2px); }
+@media (prefers-reduced-motion: reduce) { .way-card-thumb { transition: none; } a:hover > .way-card-thumb { transform: none; } }
+
+/* At the top of a Way page, under its name: a measured width, so it leads without pushing the price off screen. */
+.way-hero { grid-column: 1 / -1; width: 100%; max-width: 880px; margin: 4px 0 28px; }
+.way-hero-thumb { border-radius: 10px; }
+.way-hero-thumb .way-thumb-name { font-size: clamp(20px, 3vw, 30px); }
+
+/* A reader's way to object, under the picture: quiet text, right-aligned, out of the way of the page. */
+.way-objection-links { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+.way-hidden-note { grid-column: 1 / -1; max-width: 880px; margin-bottom: 18px; }
+
+/* The author's controls under it. */
+.way-thumb-tools { display: grid; gap: 8px; margin-top: 10px; }
+.way-thumb-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.way-thumb-actions button, .way-thumb-actions label {
+  font: inherit; font-size: 13px; padding: 6px 12px; border: 1px solid var(--rule-strong, var(--rule));
+  border-radius: 999px; background: none; color: var(--ink); cursor: pointer;
+}
+.way-thumb-actions button:hover, .way-thumb-actions label:hover { background: var(--soft, rgba(0, 0, 0, .04)); }
+.way-thumb-actions button:disabled { opacity: .5; cursor: default; }
+.way-thumb-actions input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.way-thumb-actions label:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+.way-thumb-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--grey, #6b6b6b); }
+.way-thumb-note[data-tone="bad"] { color: var(--ink); border-left: 2px solid var(--ink); padding-left: 10px; }
+.way-thumb-note[data-tone="warn"] { color: var(--ink); border-left: 2px solid var(--yellow, #FFD21F); padding-left: 10px; }
+
+@media (prefers-reduced-motion: reduce) { .way-thumb img { animation: none; } }

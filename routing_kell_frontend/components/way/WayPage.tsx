@@ -27,6 +27,9 @@ import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
 import { WayChat, type Artifact, type CostEstimate, type Turn, type WayInputDef, type WayQuestion } from "@/components/way/WayChat";
+import WayThumb, { thumbSrc } from "@/components/way/WayThumb";
+import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
+import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
 import "@/app/way/way.css";
 import "@/app/way/chat.css";
 import "@/app/way/run-panel.css";
@@ -76,6 +79,14 @@ export type Submission = {
   output?: WayOutput | null;
   /** Others like this, for the rail at the foot of the page — the "more like this" a video site would show. */
   similar?: WaySibling[];
+  /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the text tile stands in. */
+  thumb_url?: string | null;
+  thumb_source?: "generated" | "custom" | null;
+  /** Present only for the Way's author: the state of their upload and the limits, for the controls. */
+  thumbnail?: ThumbnailState;
+  /** Author's view only: the Way is off the catalogue while kell's team reviews an objection (way_objections.py). */
+  hidden?: boolean;
+  hidden_reason?: string;
 };
 
 export type WayOutput = {
@@ -252,7 +263,7 @@ export default function WayPage({ id }: { id: string }) {
         // own goal, then — when that goal is unique — other published Ways. Every tile names its
         // relation, and a failure here must never take the Way page down.
         if (!way.similar?.length) {
-          type CatalogueRow = { id?: string; goal_name?: string; description?: string; price_paise?: number | null; price_currency?: string | null };
+          type CatalogueRow = { id?: string; goal_name?: string; description?: string; price_paise?: number | null; price_currency?: string | null; thumb_url?: string | null };
           const pick = (rows: CatalogueRow[], relation: string): WaySibling[] =>
             rows
               .filter((r) => r?.id && r.id !== way.id)
@@ -262,7 +273,7 @@ export default function WayPage({ id }: { id: string }) {
                 goal_name: r.goal_name || "Untitled Way",
                 description: r.description || "",
                 relation,
-                thumb_url: null,
+                thumb_url: r.thumb_url ?? null,
                 price_paise: r.price_paise ?? null,
                 price_currency: r.price_currency ?? "INR",
               }));
@@ -351,6 +362,11 @@ export function WayCard({ way }: { way: Submission }) {
   // reload as if the purchase had happened.
   const [buying, setBuying] = useState(false);
   const [buyError, setBuyError] = useState<string | null>(null);
+  // The thumbnail is the one part of the Way its author changes from this page, so it is kept here and replaced by
+  // the server's answer after an upload, a new look, or a switch back.
+  const [thumb, setThumb] = useState({ url: way.thumb_url ?? null, state: way.thumbnail ?? null });
+  // "Raise an objection": one dialog, opened about the Way or about its thumbnail.
+  const [objecting, setObjecting] = useState<ObjectionTarget | null>(null);
   const price = priceLabel(way.price_paise, way.price_currency ?? "INR");
   const output = way.output ?? null;
 
@@ -465,6 +481,46 @@ export function WayCard({ way }: { way: Submission }) {
           )}
         </div>
       </header>
+
+      {way.hidden && (
+        <div className="kwm-notice way-hidden-note" data-tone="bad" role="status">
+          <p>{way.hidden_reason || "Hidden while our team reviews an objection."}</p>
+          <p className="kwm-small kwm-muted">
+            Only you can see this page right now. It is off the catalogue and cannot be run until the review is done.
+          </p>
+        </div>
+      )}
+
+      {/* The Way's picture: drawn from its own title and description, or its author's upload once it is checked. */}
+      <div className="way-hero">
+        <WayThumb url={thumb.url} title={way.goal_name} className="way-hero-thumb" eager sizes="(max-width: 900px) 100vw, 880px" />
+        {thumb.state ? (
+          <WayThumbTools
+            wayId={way.id}
+            state={thumb.state}
+            onChange={(next) => setThumb({ url: next.thumb_url, state: next.thumbnail })}
+          />
+        ) : (
+          <div className="way-objection-links">
+            {thumb.url && (
+              <button type="button" className="obj-open" onClick={() => setObjecting("thumbnail")}>
+                Report this thumbnail
+              </button>
+            )}
+            <button type="button" className="obj-open" onClick={() => setObjecting("way")}>
+              Raise an objection about this Way
+            </button>
+          </div>
+        )}
+      </div>
+      <ObjectionDialog
+        wayId={way.id}
+        wayName={way.goal_name}
+        open={objecting !== null}
+        initialTarget={objecting ?? "way"}
+        hasThumbnail={!!thumb.url}
+        onClose={() => setObjecting(null)}
+      />
 
       <div className="kwm-cols">
         <div className="kwm-main">
@@ -641,7 +697,7 @@ function WayRail({ items }: { items: WaySibling[] }) {
                 >
                   {s.thumb_url && (
                     <span className="kwm-rail-thumb">
-                      <img src={s.thumb_url} alt="" loading="lazy" width={120} height={68} />
+                      <img src={thumbSrc(s.thumb_url) ?? ""} alt="" loading="lazy" width={120} height={68} />
                     </span>
                   )}
                   <span className="kwm-rail-body">

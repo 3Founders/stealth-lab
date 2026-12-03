@@ -17,18 +17,34 @@ def _plain(row: dict) -> dict:
 
 
 async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 0) -> list[dict]:
+    from app.services import way_thumbnails as thumbs
+
     term = (q or "").strip()
     rows = await pool.fetch(
-        """SELECT g.id::text AS id, g.goal_name, g.description, g.mode, g.status, g.created_at,
+        f"""SELECT g.id::text AS id, g.goal_name, g.description, g.mode, g.status, g.created_at,
                   g.parent_procedure_id::text AS parent_procedure_id,
                   p.price_paise, p.price_currency,
+                  th.thumb_sha, th.thumb_stored_in,
                   count(s.*) AS steps
            FROM goal_submissions g
            LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
            LEFT JOIN procedures p ON p.id = g.parent_procedure_id
-           WHERE g.status IN ('approved', 'ai_approved')
+           {thumbs.ACTIVE_LATERAL}
+           WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL
              AND ($1 = '' OR g.goal_name ILIKE '%' || $1 || '%' OR g.description ILIKE '%' || $1 || '%')
-           GROUP BY g.id, p.price_paise, p.price_currency
+           GROUP BY g.id, p.price_paise, p.price_currency, th.thumb_sha, th.thumb_stored_in
            ORDER BY g.created_at DESC, g.id DESC LIMIT $2 OFFSET $3""",
         term, int(limit), max(0, int(offset)))
-    return [_plain(dict(r)) for r in rows]
+    out = []
+    missing = []
+    for r in rows:
+        row = _plain(dict(r))
+        sha, where = row.pop("thumb_sha", None), row.pop("thumb_stored_in", None)
+        row["thumb_url"] = thumbs.url_for(sha, where)
+        if not sha:
+            missing.append(row["id"])
+        out.append(row)
+    # A Way published before thumbnails existed (or whose picture failed) gets one drawn now, in the background;
+    # this page shows its text tile meanwhile.
+    thumbs.ensure_soon(pool, missing)
+    return out

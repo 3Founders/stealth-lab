@@ -16,6 +16,8 @@ export type PublicWay = {
   price_paise: number | null;
   price_currency: string;
   step_count: number;
+  /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the card shows its text tile. */
+  thumb_url?: string | null;
 };
 
 /** Published Ways, newest first. `q` searches the goal name and the description. */
