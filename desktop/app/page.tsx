@@ -2980,7 +2980,7 @@ export default function Home() {
           )}
         </div>
       )}
-      <div className="dg-shell" ref={shellRef} hidden={pane !== "code"} data-left={leftOpen ? "open" : "closed"} data-right={rightOpen ? "open" : "closed"} data-menu={leftOpen ? "open" : "closed"}
+      <div className="dg-shell" ref={shellRef} hidden={pane !== "code"} data-left={leftOpen ? "open" : "closed"} data-right={rightOpen && !execId ? "open" : "closed"} data-menu={leftOpen ? "open" : "closed"}
         data-resizing={resizing ?? undefined} data-execfull={execId && execFull ? "on" : undefined}
         style={{ "--dk-left": `${widths.left}px`, "--dk-right": `${widths.right}px` } as React.CSSProperties}>
         <div className="dg-scrim" onClick={() => setLeftOpen(false)} aria-hidden="true" />
@@ -3329,7 +3329,9 @@ export default function Home() {
               <GlobeIcon size={16} />
             </button>
             <ThemeToggle className="dg-theme" />
-            {!rightOpen && (
+            {/* An execution has no chat agents or chat changes: the right panel (this chat's) stays closed over it, and its
+                files are one click away through the deck's own folder button (2026-12-03: it showed the repo's changes). */}
+            {!rightOpen && !execId && (
               <button type="button" className="dk-icon dk-icon-sm dk-head-toggle dk-show-right" aria-label="Show the changes panel" title="Show the changes panel"
                 onClick={() => toggleSidebar("right")}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></svg>
