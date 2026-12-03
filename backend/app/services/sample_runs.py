@@ -1,0 +1,249 @@
+"""Sample runs: kell runs a Way on generated inputs of different sizes to measure what it costs
+(docs/blinkit/marketplace_pricing_and_quality.md §2 "Sample runs before sale", §10.6).
+
+Each sample is a real headless run (way_runs.start with purpose="sample"): never sold, never gated by a purchase, and
+its measured cost and input size become samples for the Way's tiers (way_tiers.recompute), exactly like a live run.
+
+  plan_sizes(measure)          the sizes to try, small to large, in the Way's own unit
+  generate(way, measure, size) a model writes a realistic task (and step inputs, and a document) of about that size
+  materialise(...)             turns the model's answer into run inputs, padding documents / rows to the target size
+  run(pool, row_id, ...)       runs the samples within a rupee budget, then recomputes the tiers
+
+kell pays for these (owner, 2026-12-03). The budget is a hard stop: once the samples have spent it, no more start.
+
+CLI (production env via `railway run`; needs the owner's go, it spends money):
+    python -m app.services.sample_runs --way <procedures row id | submission id> [--per-size 1] [--budget 300]
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import csv
+import io
+import json
+import logging
+import random
+from typing import Any, Optional
+
+from app.services import way_tiers
+
+log = logging.getLogger(__name__)
+
+SAMPLE_OWNER = "kell-sample-runs"
+DEFAULT_BUDGET_RUPEES = 300.0          # §10.6: cap sample spend per Way
+WORDS_PER_PAGE = 400
+
+SIZES = {
+    "words": [60, 400, 1500, 4000],
+    "pages": [1, 4, 12, 30],
+    "rows": [10, 100, 600],
+    "items": [1, 5, 15],
+    "files": [1, 3, 6],
+}
+
+GEN_PROMPT = """You write realistic test inputs for an automated procedure (a "Way"), so it can be run to measure its
+cost. You are given the Way and the size the input should have. Write what a real customer would plausibly give it.
+
+Answer ONLY a JSON object:
+{
+  "task": "what the customer asks for, in their words (1-4 sentences)",
+  "inputs": {"<key>": "<value>", ...},        // a value for EVERY declared input key listed, as text
+  "document": "a realistic document the customer attaches, or empty",
+  "items": ["one item per entry", ...],        // only when the size is counted in items
+  "csv_header": ["col", ...], "csv_rows": [["v", ...], ...]   // only when the size is counted in rows: 5-8 rows
+}
+Keep the document under 700 words; kell repeats and varies it to reach the size. Use invented but realistic names,
+companies and numbers. Never real private people."""
+
+
+def plan_sizes(measure: str) -> list[float]:
+    return [float(x) for x in SIZES.get(measure, SIZES["words"])]
+
+
+def declared_inputs(way: dict) -> list[dict]:
+    """[{key: "<order>.<name>", label, type}] for every input the Way's steps declare."""
+    steps = way.get("steps") or []
+    if isinstance(steps, str):
+        steps = json.loads(steps)
+    out = []
+    for s in steps if isinstance(steps, list) else []:
+        if not isinstance(s, dict):
+            continue
+        order = int(s.get("order") or s.get("step_order") or 0)
+        for i in s.get("inputs") or []:
+            if isinstance(i, dict) and i.get("name"):
+                out.append({"key": f"{order}.{i['name']}", "label": str(i.get("label") or i.get("description") or ""),
+                            "type": str(i.get("type") or "text")})
+    return out
+
+
+def _way_text(way: dict) -> str:
+    steps = way.get("steps") or []
+    if isinstance(steps, str):
+        steps = json.loads(steps)
+    lines = [f"Name: {way.get('name') or ''}", f"Goal: {way.get('goal') or ''}", "Steps:"]
+    for s in steps if isinstance(steps, list) else []:
+        if isinstance(s, dict):
+            body = str(s.get("instruction") or s.get("prompt") or s.get("description") or "")[:400]
+            lines.append(f"- {s.get('title') or ''}: {body}")
+    return "\n".join(lines)[:6000]
+
+
+async def generate(way: dict, measure: str, size: float, *, seed: int = 0, complete: Any = None) -> dict:
+    """One sample input, as the model's raw JSON answer (validated loosely: missing parts are empty)."""
+    if complete is None:
+        from app.submissions.review import complete
+    from app.services.untrusted import wrap_untrusted
+
+    ask = (f"The size is counted in {measure}; this sample should be about {size:g} {measure}.\n"
+           f"Declared input keys: {json.dumps(declared_inputs(way))}\n"
+           f"Variation #{seed}: make it different from other samples (another industry, tone or situation).")
+    messages = [{"role": "system", "content": GEN_PROMPT},
+                {"role": "user", "content": wrap_untrusted(_way_text(way), label="way") + "\n\n" + ask}]
+    answer, _model = await complete(messages, json_mode=True, max_tokens=2500)
+    try:
+        got = json.loads(answer)
+    except ValueError:
+        got = {}
+    return got if isinstance(got, dict) else {}
+
+
+def _pad_words(text: str, words: int, rng: random.Random) -> str:
+    """Repeat a document's paragraphs, shuffled, until it has about `words` words (cost follows length)."""
+    paras = [p for p in (text or "").split("\n") if p.strip()] or ["(no document)"]
+    out, n = [], 0
+    while n < words:
+        p = paras[rng.randrange(len(paras))]
+        out.append(p)
+        n += len(p.split())
+    return "\n\n".join(out)
+
+
+def _b64(data: bytes, name: str) -> dict:
+    return {"name": name, "b64": base64.b64encode(data).decode("ascii")}
+
+
+def materialise(measure: str, size: float, got: dict, way: dict, *, seed: int = 0) -> tuple[str, dict]:
+    """(task text, step_inputs incl. run-wide files "0.fileN") reaching about `size` in `measure`."""
+    rng = random.Random(seed)
+    task = str(got.get("task") or "Please run this on the attached input.").strip()
+    inputs = got.get("inputs") if isinstance(got.get("inputs"), dict) else {}
+    doc = str(got.get("document") or "")
+    supplied: dict[str, Any] = {}
+    file_keys = [d["key"] for d in declared_inputs(way) if d["type"] in ("file", "files", "upload", "document")]
+    for d in declared_inputs(way):
+        if d["key"] not in file_keys:
+            supplied[d["key"]] = str(inputs.get(d["key"]) or task)[:4000]
+
+    files: list[dict] = []
+    if measure == "words":
+        target = max(0, int(size) - len(task.split()))
+        if target > 40:
+            files.append(_b64(_pad_words(doc or task, target, rng).encode(), "brief.md"))
+    elif measure == "pages":
+        files.append(_b64(_pad_words(doc or task, int(size * WORDS_PER_PAGE), rng).encode(), "document.md"))
+    elif measure == "files":
+        for i in range(int(size)):
+            files.append(_b64(_pad_words(doc or task, 300, random.Random(seed * 100 + i)).encode(), f"file{i + 1}.md"))
+    elif measure == "rows":
+        header = [str(x) for x in (got.get("csv_header") or ["name", "value"])]
+        base = [r for r in (got.get("csv_rows") or []) if isinstance(r, list)] or [["a", "1"]]
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(header)
+        for i in range(int(size)):
+            row = list(base[i % len(base)])
+            row = [f"{c} {i + 1}" if j == 0 else c for j, c in enumerate(row)]
+            w.writerow(row)
+        files.append(_b64(buf.getvalue().encode(), "data.csv"))
+    elif measure == "items":
+        items = [str(x) for x in (got.get("items") or []) if str(x).strip()] or [task]
+        task = task + "\n" + "\n".join(items[i % len(items)] for i in range(int(size)))
+
+    # A declared file input takes the first file; the rest are run-wide attachments.
+    for k in file_keys:
+        if files:
+            supplied[k] = files.pop(0)
+    for i, f in enumerate(files):
+        supplied[f"0.file{i + 1}"] = f
+    return task, supplied
+
+
+async def _spent(pool: Any, run_id: str) -> float:
+    v = await pool.fetchval("SELECT coalesce(sum(estimated_cost), 0) FROM llm_spend WHERE run_id = $1::uuid", run_id)
+    return float(v or 0) * way_tiers.inr_per_usd()
+
+
+async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = DEFAULT_BUDGET_RUPEES,
+              complete: Any = None, start: Any = None) -> dict:
+    """Run the samples for one Way version, smallest size first, and stop at the budget. -> a report."""
+    from app.execution import way_runs
+    from app.services.procedure_billing import procedure_row
+
+    if start is None:
+        start = way_runs.start
+    head = await procedure_row(pool, ref)
+    if head is None:
+        raise LookupError(f"no active Way {ref}")
+    row = await pool.fetchrow("SELECT id::text AS id, name, goal, steps FROM procedures WHERE id = $1::uuid", head["id"])
+    way = dict(row)
+    if isinstance(way["steps"], str):
+        way["steps"] = json.loads(way["steps"])
+    measure = await way_tiers.measure_for(pool, way)
+    spent, report = 0.0, []
+    for size in plan_sizes(measure):
+        for k in range(per_size):
+            if spent >= budget_rupees:
+                report.append({"size": size, "skipped": "budget reached"})
+                continue
+            seed = int(size) * 10 + k
+            try:
+                got = await generate(way, measure, size, seed=seed, complete=complete)
+                task, supplied = materialise(measure, size, got, way, seed=seed)
+                result = await start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
+                                     step_inputs=supplied, purpose="sample")
+            except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
+                log.warning("sample run %s at %s %s failed to start", way["id"], size, measure, exc_info=True)
+                report.append({"size": size, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                continue
+            rid = str(result.get("run_id") or result.get("id"))
+            cost = await _spent(pool, rid)
+            spent += cost
+            status = result.get("status")
+            if status not in ("done", "failed", "cancelled"):
+                # Waiting on a person or a session: a sample cannot answer, so it ends here (its cost still counts).
+                await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), "
+                                   "error = 'sample run: stopped where it needed a person' WHERE id = $1::uuid", rid)
+                status = "stopped (needed a person)"
+            report.append({"size": size, "run_id": rid, "status": status, "cost_rupees": round(cost, 4),
+                           "error": (result.get("error") or "")[:200]})
+    tiers = await way_tiers.recompute(pool, way["id"], way=way)
+    return {"way": way["name"], "row_id": way["id"], "measure": measure, "spent_rupees": round(spent, 2),
+            "budget_rupees": budget_rupees, "runs": report, "tiers": tiers}
+
+
+def main() -> None:
+    import argparse
+    import os
+
+    import asyncpg
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--way", required=True)
+    ap.add_argument("--per-size", type=int, default=1)
+    ap.add_argument("--budget", type=float, default=DEFAULT_BUDGET_RUPEES, help="rupees")
+    args = ap.parse_args()
+
+    async def go() -> None:
+        pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
+        try:
+            out = await run(pool, args.way, per_size=args.per_size, budget_rupees=args.budget)
+            print(json.dumps(out, indent=2, default=str), flush=True)
+        finally:
+            await pool.close()
+
+    asyncio.run(go())
+
+
+if __name__ == "__main__":
+    main()

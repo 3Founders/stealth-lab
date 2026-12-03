@@ -85,7 +85,7 @@ def test_measure_equals_the_ledger_sum_per_step():
     ])
     out = asyncio.run(way_runs.measure_run(pool, _run()))
     assert out["cost_usd"] == round(0.0031, 6)
-    assert out["cost_paise"] == round(0.0031 * 100, 4)   # sub-paisa precision: a step is often under one paisa
+    assert out["cost_paise"] == round(0.0031 * __import__("app.services.way_tiers", fromlist=["x"]).inr_per_usd() * 100, 4)   # dollars -> rupees; sub-paisa precision: a step is often under one paisa
     assert [s["order"] for s in out["steps"]] == [1, 2]
     assert out["tokens_in"] == 800 and out["tokens_out"] == 2140
 

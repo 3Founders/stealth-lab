@@ -272,6 +272,6 @@ def test_start_files_become_the_first_addition_and_the_task_joins_the_input(monk
     with pytest.raises(StopAsyncIteration):
         run(way_runs.start(P(), "11111111-1111-1111-1111-111111111111", owner_id="u1", mode="headless",
                            step_inputs={"0.task": "Plan my Goa trip", "0.file1": {"name": "dates.txt", "b64": b64(b"5-7")}}))
-    insert = calls[0][1]
+    insert = next(c for c in calls if c[0] == "insert")[1]
     assert insert[2] == "Plan my Goa trip"                              # the task is the run's input
     assert "0.file1" not in insert[6] and "0.task" not in insert[6]     # not frozen twice as step inputs

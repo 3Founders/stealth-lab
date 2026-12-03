@@ -245,13 +245,45 @@ async def _fresh_additions(pool: Any, run: dict) -> None:
         run["additions"] = raw
 
 
+async def _check_tier_room(pool: Any, run: dict, item: dict) -> float:
+    """Something added mid-run (a note, an answer, a file) counts against the size the run was paid for
+    (docs/blinkit/marketplace_pricing_and_quality.md §4 step 6). Refuses an addition that would take a paid run past
+    its tier; returns how much it adds, in the Way's unit, so the run's measured size stays true for pricing."""
+    from app.services import run_preflight, way_tiers
+
+    row = await pool.fetchrow(
+        """SELECT r.input_size, p.price_measure, pp.size_limit FROM way_runs r
+             JOIN procedures p ON p.id = r.procedure_row_id
+             LEFT JOIN procedure_purchases pp ON pp.used_by_run_id = r.id AND pp.status = 'paid'
+            WHERE r.id = $1::uuid""", run["id"])
+    try:
+        row = dict(row) if row is not None else {}
+    except (TypeError, ValueError):
+        return 0.0
+    if not row.get("price_measure"):
+        return 0.0
+    measure = str(row["price_measure"])
+    text, files = item.get("text") or "", way_tiers.given_files(item.get("files") or [])
+    limit = float(row["size_limit"]) if row.get("size_limit") is not None else None
+    ok, why = run_preflight.fits_after(measure, float(row.get("input_size") or 0), limit, text, files)
+    if not ok:
+        raise RunError(why)
+    if measure == "items":
+        return float(len([x for x in text.splitlines() if x.strip()]))
+    return float(run_preflight.measure(measure, text, files))
+
+
 async def _append_addition(pool: Any, run: dict, item: dict) -> None:
     """Append one addition, atomically in the database (so a concurrent step's save cannot lose it) and in `run`."""
     from app.execution import run_additions
 
     run_additions.check_room(run.get("additions") or [], item)
+    more = await _check_tier_room(pool, run, item)
     await pool.execute("UPDATE way_runs SET additions = coalesce(additions, '[]'::jsonb) || $2::jsonb, "
                        "updated_at = now() WHERE id = $1::uuid", run["id"], _jsonable([item]))
+    if more:
+        await pool.execute("UPDATE way_runs SET input_size = coalesce(input_size, 0) + $2 WHERE id = $1::uuid",
+                           run["id"], more)
     run["additions"] = [*(run.get("additions") or []), item]
 
 
@@ -833,6 +865,35 @@ def _ask_or_fail(run: dict, step: dict, question: str) -> None:
     raise _AskPerson(question)
 
 
+async def _cost_cap(pool: Any, run: dict) -> Optional[float]:
+    """The run's spending cap in rupees (1.5 x p99 of its tier, way_pricing.spending_cap_rupees), or None."""
+    try:
+        cap = await pool.fetchval("SELECT cost_cap_rupees FROM way_runs WHERE id = $1::uuid", run["id"])
+        return float(cap) if cap is not None and float(cap) > 0 else None
+    except Exception:  # noqa: BLE001 -- no cap known: the run goes on (the global per-run limit still applies)
+        return None
+
+
+async def _over_cap(pool: Any, run: dict, cap: Optional[float]) -> str:
+    """Before each step: has the run already spent its cap? A run past it stops (§4 step 7: an overrun is kell's
+    error, and it counts as a failed attempt, so the buyer is refunded rather than charged for it)."""
+    if cap is None:
+        return ""
+    try:
+        spent = await pool.fetchval("SELECT coalesce(sum(estimated_cost), 0) FROM llm_spend WHERE run_id = $1::uuid",
+                                    run["id"])
+        from app.services.way_tiers import inr_per_usd
+
+        rupees = float(spent or 0) * inr_per_usd()
+    except Exception:  # noqa: BLE001
+        return ""
+    if rupees <= cap:
+        return ""
+    log.warning("run %s: spent Rs %.2f, over its cap of Rs %.2f", run["id"], rupees, cap)
+    return (f"this run used more than this Way normally costs (Rs {rupees:.2f} against a limit of Rs {cap:.2f}), so "
+            f"kell stopped it; it is not charged as a run")
+
+
 async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                   on_progress: Optional[Callable[[dict[str, Any]], Any]] = None) -> dict:
     """Run every step kell can run, and stop at the first one the session or a person must do. With `finder` (a
@@ -844,9 +905,16 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
     from app.execution import run_additions
 
     plan = run["plan"]
+    cap = await _cost_cap(pool, run)
     while run["status"] in ("running",) and run["next_step"] <= len(plan):
         step = plan[run["next_step"] - 1]
         await _fresh_additions(pool, run)          # anything the person added while the last step ran
+        over = await _over_cap(pool, run, cap)
+        if over:
+            run["status"], run["error"], run["waiting"] = "failed", over, None
+            await _emit(on_progress, {"event": "step", "status": "failed", "order": step["order"], "of": len(plan),
+                                      "title": step["title"], "kind": step["kind"], "error": over})
+            break
         await _emit(on_progress, {"event": "step", "status": "running", "order": step["order"], "of": len(plan),
                                   "title": step["title"], "kind": step["kind"]})
         # What the person supplied for THIS step, attached to the runtime copy (docs/blinkit/presentation_rooms.md).
@@ -966,7 +1034,7 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
                 finder: Optional[_lk.Lookup] = None,
                 on_progress: Optional[Callable[[dict[str, Any]], Any]] = None,
                 overrides: Optional[list[dict]] = None, room_id: Optional[str] = None,
-                step_inputs: Optional[dict] = None) -> dict:
+                step_inputs: Optional[dict] = None, purpose: str = "live") -> dict:
     """Load a Way into a run and go as far as kell can on its own. With `finder`, the steps JEV judged may need a
     lookup (once per version of the Way, way_lookups.hints) look up when the run reaches them. `on_progress` hears each
     step start and end (see `advance`). `overrides` is what the person changed in the procedure panel: only a step's
@@ -987,9 +1055,37 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     # The licence gate, in the one path every run goes through: the website's start_run, the
     # MCP run_way tool, and a sub-Way executed by the executor. A free version never queries a
     # licence; a priced one refuses with a named error before any step runs (docs/procedure_billing.md §3).
-    from app.services import procedure_billing
-    purchase = await procedure_billing.check_entitlement(
+    from app.services import procedure_billing, way_tiers
+    if purpose not in ("live", "sample"):
+        raise RunError("purpose is live or sample")
+    # A sample run is kell measuring its own cost (app/services/sample_runs.py): never sold, never gated. Only server
+    # code passes purpose="sample"; no route exposes it.
+    purchase = None if purpose == "sample" else await procedure_billing.check_entitlement(
         pool, procedure_row_id=way["id"], buyer_user_id=owner_id)
+    # What this run is given, in the Way's own unit: every run is a cost sample at this size (way_tiers.samples), and a
+    # paid run must fit the tier it was bought for (docs/blinkit/marketplace_pricing_and_quality.md §4 step 5).
+    try:
+        measure = await way_tiers.measure_for(pool, way)
+        input_size: Optional[float] = way_tiers.run_size(measure, task=input or "", files=wide_files,
+                                                         step_inputs=step_inputs)
+    except Exception:  # noqa: BLE001 -- an input kell cannot measure never stops a run; it is just not a sample
+        log.warning("way %s: could not measure the run's input", way["id"], exc_info=True)
+        measure, input_size = "words", None
+    cap = None
+    if purchase and purchase.get("size_limit") is not None and input_size is not None             and input_size > float(purchase["size_limit"]):
+        raise RunError(
+            f"this run is given {input_size:g} {measure}, and your purchase covers "
+            f"{way_tiers.describe_limit(measure, float(purchase['size_limit']))}: give it less, or buy the larger size")
+    if purchase and purchase.get("cap_rupees") is not None:
+        cap = float(purchase["cap_rupees"])
+    else:
+        try:
+            priced = await way_tiers.tiers_of(pool, way["id"])
+        except Exception:  # noqa: BLE001 -- no tiers known: no per-run cap beyond the global limit
+            priced = None
+        if priced and priced["tiers"]:
+            i = way_tiers.tier_index(input_size or 0, priced["tiers"])
+            cap = float(priced["tiers"][i if i is not None else -1]["cap_rupees"])
     plan = await expand(pool, way, owner_id)
     from app.execution import step_checks
 
@@ -1033,6 +1129,11 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
            VALUES ($1::uuid, $2, $3, $4, $5::jsonb, $6::uuid, $7::jsonb)
            RETURNING id::text""", way["id"], owner_id, input or "", mode, _jsonable(plan),
         room_id or None, _jsonable(dict(step_inputs or {})))  # NOT NULL DEFAULT '{}': an explicit NULL is refused
+    try:
+        await pool.execute("UPDATE way_runs SET input_size = $2, purpose = $3, cost_cap_rupees = $4 "
+                           "WHERE id = $1::uuid", rid, input_size, purpose, cap)
+    except Exception:  # noqa: BLE001 -- before db/234: the run goes on unmeasured
+        log.warning("run %s: could not record its size and cap", rid, exc_info=True)
     if start_additions:
         await pool.execute("UPDATE way_runs SET additions = $2::jsonb WHERE id = $1::uuid", rid,
                            _jsonable(start_additions))
@@ -1129,6 +1230,12 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
         # A successful run is the measurement (docs/blinkit/measurement.md). A failed one still cost money, but it
         # must not set the price of a Way that has never *succeeded* — one flaky run would otherwise price it.
         await measure_run(pool, run)
+        try:
+            from app.services import way_tiers
+
+            await way_tiers.recompute(pool, str(run.get("procedure_row_id") or run.get("way_id")))
+        except Exception:  # noqa: BLE001 -- a stale tier is better than a failed settle
+            log.warning("run %s: tier recompute failed", run.get("id"), exc_info=True)
     elif run.get("status") == "failed":
         # Each failure is counted on the purchase; the second stops retrying and the payment is owed back
         # (db/232, docs/blinkit/marketplace_pricing_and_quality.md §1.1).
@@ -1166,11 +1273,15 @@ async def measure_run(pool: Any, run: dict) -> Optional[dict]:
     await pool.execute(
         "UPDATE way_runs SET cost_usd = $2, tokens_in = $3, tokens_out = $4 WHERE id = $1::uuid",
         run_id, cost, tin, tout)
-    # Micros (1e-6 of a rupee), not paise: a text step often costs less than one paisa.
-    if cost > 0 and round(cost * 100 * 1_000_000) == 0:
+    # Micros (1e-6 of a rupee), not paise: a text step often costs less than one paisa. llm_spend is in dollars.
+    from app.services.way_tiers import inr_per_usd
+
+    rupees = cost * inr_per_usd()
+    if rupees > 0 and round(rupees * 1_000_000) == 0:
         micros = 1                      # never record a paid run as free; the floor must stay above zero
     else:
-        micros = round(cost * 100 * 1_000_000)
+        micros = round(rupees * 1_000_000)
+    way_row = str(run.get("procedure_row_id") or run.get("way_id"))   # _load and view() name it way_id
     # The Way's own measured cost: a running mean over its successful runs, on the exact version row.
     await pool.execute(
         """UPDATE procedures p
@@ -1178,10 +1289,10 @@ async def measure_run(pool: Any, run: dict) -> Optional[dict]:
                   measured_cost_micros = round(
                       (COALESCE(p.measured_cost_micros, 0) * p.measured_runs + $2) / (p.measured_runs + 1)),
                   measured_cost_paise = round(
-                      (COALESCE(p.measured_cost_micros, 0) * p.measured_runs + $2) / (p.measured_runs + 1) / 1000000.0)
+                      (COALESCE(p.measured_cost_micros, 0) * p.measured_runs + $2) / (p.measured_runs + 1) / 10000.0)
             WHERE p.id = $1::uuid""",
-        str(run["procedure_row_id"]), micros)
-    return {"run_id": run_id, "cost_usd": round(cost, 6), "cost_paise": round(cost * 100, 4),
+        way_row, micros)
+    return {"run_id": run_id, "cost_usd": round(cost, 6), "cost_paise": round(rupees * 100, 4),
             "tokens_in": tin, "tokens_out": tout,
             "steps": [{"order": r["step_order"], "cost_usd": round(float(r["cost"] or 0), 6),
                        "tokens_in": int(r["tin"] or 0), "tokens_out": int(r["tout"] or 0)} for r in rows]}

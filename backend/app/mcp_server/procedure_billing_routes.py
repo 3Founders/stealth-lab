@@ -68,9 +68,58 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
         try:
             # No callback from the request: create_purchase sends the buyer to the Way's own paid page
             # (derived from the submission), never to whatever page the browser came from.
+            inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else None
             result = await procedure_billing.create_purchase(
                 pool_getter(), procedure_row_id=ref.strip(),
-                buyer_user_id=str(who.actor_id))
+                buyer_user_id=str(who.actor_id), inputs=inputs)
         except procedure_billing.ProcedureBillingError as exc:
             return _err(request, exc.status_code, str(exc))
         return _json(request, result)
+
+    @server.custom_route("/v1/procedures/{procedure_id}/quote", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def quote(request: Request) -> Response:
+        """Preflight before paying (docs/blinkit/marketplace_pricing_and_quality.md §4 steps 2-3): measure the inputs
+        the person means to give, and answer the tier and price they fit. Writes nothing; no sign-in needed to see a
+        price, but it is rate limited like a purchase.
+
+          {"procedure_row_id": "...", "inputs": {"0.task": "...", "0.file1": {"name", "b64"}, ...}}
+          -> {"price_paise", "tier", "covers", "size", "measure", "tiers": [{covers, price_paise}]}
+          -> {"price_paise"} for a Way with one price; 413 {"error"} when the inputs fit no tier
+        """
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        if not BY_ADDRESS.allow(client_address(request)):
+            return _err(request, 429, "too many requests; try again in a moment")
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(request, 400, "the request body must be JSON")
+        if not isinstance(body, dict):
+            return _err(request, 400, "the request body must be a JSON object")
+        ref = body.get("procedure_row_id") or request.path_params.get("procedure_id")
+        pool = pool_getter()
+        row = await procedure_billing.procedure_row(pool, str(ref or "").strip())
+        if row is None:
+            return _err(request, 404, "no such Way")
+        price = row.get("price_paise")
+        if price is None or int(price) <= 0:
+            return _json(request, {"price_paise": 0, "free": True})
+        inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else None
+        try:
+            t = await procedure_billing.tier_price(pool, row["id"], inputs=inputs)
+        except procedure_billing.ProcedureBillingError as exc:
+            return _err(request, exc.status_code, str(exc))
+        except Exception:  # noqa: BLE001 -- an unreadable input is a refusal, not a 500
+            return _err(request, 400, "kell could not read those inputs")
+        if t is None:
+            return _json(request, {"price_paise": int(price), "currency": row.get("price_currency") or "INR"})
+        from app.services import way_tiers
+
+        priced = await way_tiers.tiers_of(pool, row["id"]) or {"tiers": [], "measure": t["measure"]}
+        return _json(request, {
+            "price_paise": t["price_paise"], "currency": row.get("price_currency") or "INR", "tier": t["tier"],
+            "covers": t["limit_text"], "size": t["input_size"], "measure": t["measure"],
+            "tiers": [{"covers": way_tiers.describe_limit(priced["measure"], x.get("size_max")),
+                       "price_paise": int(x["price_paise"]),
+                       "desktop_price_paise": int(x.get("desktop_price_paise") or x["price_paise"])}
+                      for x in priced["tiers"]]})

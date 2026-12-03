@@ -21,7 +21,7 @@ DSN = os.environ.get("PURCHASE_GAPS_DSN", "")
 DB = Path(__file__).resolve().parents[1] / "db"
 MIGRATIONS = ["216_procedure_licences.sql", "217_one_run_purchases.sql", "220_purchase_checkout_url.sql",
               "221_purchase_submission.sql", "223_multiple_paid_purchases.sql",
-              "232_purchase_failures_and_refunds.sql"]
+              "232_purchase_failures_and_refunds.sql", "234_way_price_tiers.sql"]
 
 pytestmark = pytest.mark.skipif(not DSN.startswith("postgresql://") or "127.0.0.1" not in DSN,
                                 reason="needs a loopback scratch database in PURCHASE_GAPS_DSN")
@@ -31,8 +31,10 @@ pytestmark = pytest.mark.skipif(not DSN.startswith("postgresql://") or "127.0.0.
 async def pool():
     p = await asyncpg.create_pool(DSN, min_size=1, max_size=2)
     async with p.acquire() as c:
-        await c.execute("DROP TABLE IF EXISTS procedure_purchases, procedure_licences, procedures CASCADE")
+        await c.execute("DROP TABLE IF EXISTS way_price_tiers, procedure_purchases, procedure_licences, way_runs, "
+                        "procedures CASCADE")
         await c.execute("CREATE TABLE procedures (id uuid PRIMARY KEY, t_invalid timestamptz)")
+        await c.execute("CREATE TABLE way_runs (id uuid PRIMARY KEY, procedure_row_id uuid, status text, cost_usd numeric)")
         for name in MIGRATIONS:
             await c.execute((DB / name).read_text(encoding="utf-8"))
     yield p

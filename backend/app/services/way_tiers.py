@@ -1,0 +1,214 @@
+"""A Way's price tiers, computed from its own runs and kept current (docs/blinkit/marketplace_pricing_and_quality.md §2-§4).
+
+way_pricing.py is the pure maths; run_preflight.py measures inputs. This module is the glue with the database:
+
+  measure_for(pool, way)      the unit the Way's cost follows (procedures.price_measure; chosen once and stored)
+  run_size(...)               what a run was given, measured in that unit (stored on way_runs.input_size at start)
+  samples(pool, row_id)       (size, cost in rupees) of every finished run with a measured cost: sample and live runs
+  recompute(pool, row_id)     tiers from the samples (bounded by the cost-estimate ceiling while they are few) -> stored
+  tiers_of(pool, row_id)      the stored tiers, or None (the Way keeps its single price)
+  quote(pool, row_id, ...)    preflight against the stored tiers: size, tier, price, limit, cap, hash
+
+A Way is paid or free by its own price (procedures.price_paise > 0 or not); the tiers only set HOW MUCH a paid Way
+costs, never whether it is paid. No price is ever typed by hand.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Optional, Sequence
+
+from app.services import run_preflight, way_pricing
+
+log = logging.getLogger(__name__)
+
+# Words that point at the unit a Way's cost follows, checked in order (the first unit with a hit wins).
+_MEASURE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("rows", ("csv", "spreadsheet", "xlsx", "excel", "rows", "dataset", "table of")),
+    ("pages", ("pdf", "pages", "document", "paper", "report", "contract", "resume", "invoice", "deck")),
+    ("items", ("each url", "list of urls", "urls", "each company", "list of companies", "each item", "one per line",
+               "list of names", "each lead", "leads")),
+    ("files", ("files", "images", "photos", "screenshots", "attachments")),
+)
+
+
+def inr_per_usd() -> float:
+    from app.services.wallet import rates
+
+    return float(rates()[0])
+
+
+def choose_measure(way: dict) -> str:
+    """The unit a Way's cost most plausibly follows, from its own text. Words when nothing points elsewhere: every
+    input has words, and a model's cost follows the tokens it reads."""
+    parts = [str(way.get("name") or ""), str(way.get("goal") or "")]
+    steps = way.get("steps") or []
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            steps = []
+    for s in steps if isinstance(steps, list) else []:
+        if isinstance(s, dict):
+            parts += [str(s.get(k) or "") for k in ("title", "instruction", "prompt")]
+            for i in s.get("inputs") or []:
+                parts.append(json.dumps(i, default=str) if not isinstance(i, str) else i)
+    text = " ".join(parts).lower()
+    for unit, hints in _MEASURE_HINTS:
+        if any(h in text for h in hints):
+            return unit
+    return "words"
+
+
+async def measure_for(pool: Any, way: dict) -> str:
+    """The Way version's stored measure; chosen and stored on first use."""
+    m = await pool.fetchval("SELECT price_measure FROM procedures WHERE id = $1::uuid", str(way["id"]))
+    if m:
+        return str(m)
+    m = choose_measure(way)
+    await pool.execute("UPDATE procedures SET price_measure = $2 WHERE id = $1::uuid AND price_measure IS NULL",
+                       str(way["id"]), m)
+    return m
+
+
+def given_files(files: Sequence[dict]) -> list[run_preflight.Given]:
+    return [run_preflight.Given.from_b64(f) for f in files or [] if isinstance(f, dict) and f.get("b64")]
+
+
+def step_input_text(step_inputs: Optional[dict]) -> str:
+    """The text of declared step inputs (files among them are measured as files)."""
+    out = []
+    for v in (step_inputs or {}).values():
+        if isinstance(v, str):
+            out.append(v)
+    return "\n".join(out)
+
+
+def step_input_files(step_inputs: Optional[dict]) -> list[dict]:
+    return [v for v in (step_inputs or {}).values() if isinstance(v, dict) and v.get("b64")]
+
+
+def run_size(measure: str, *, task: str = "", files: Sequence[dict] = (), step_inputs: Optional[dict] = None) -> float:
+    """What a run is given, in the Way's unit: the task, the declared step inputs and every attached file."""
+    text = "\n".join(t for t in (task or "", step_input_text(step_inputs)) if t.strip())
+    return float(run_preflight.measure(measure, text, given_files(list(files) + step_input_files(step_inputs))))
+
+
+def run_hash(*, task: str = "", files: Sequence[dict] = (), step_inputs: Optional[dict] = None) -> str:
+    plain = {k: v for k, v in (step_inputs or {}).items() if not (isinstance(v, dict) and v.get("b64"))}
+    return run_preflight.input_hash(task or "", given_files(list(files) + step_input_files(step_inputs)), plain)
+
+
+async def samples(pool: Any, row_id: str) -> tuple[list[tuple[float, float]], int]:
+    """(size, cost in rupees) for every successful run of this version with both measured; and how many were samples."""
+    rows = await pool.fetch(
+        "SELECT input_size, cost_usd, purpose FROM way_runs WHERE procedure_row_id = $1::uuid AND status = 'done' "
+        "AND cost_usd IS NOT NULL AND input_size IS NOT NULL", str(row_id))
+    fx = inr_per_usd()
+    pts = [(float(r["input_size"]), float(r["cost_usd"]) * fx) for r in rows]
+    return pts, sum(1 for r in rows if r["purpose"] == "sample")
+
+
+async def estimate_high(pool: Any, row_id: str) -> Optional[float]:
+    """The cost-estimate ceiling for one run, in rupees (cost_estimate.py's token-composition bound)."""
+    steps = await pool.fetchval("SELECT steps FROM procedures WHERE id = $1::uuid", str(row_id))
+    if isinstance(steps, str):
+        steps = json.loads(steps)
+    if not steps:
+        return None
+    from app.submissions.cost_estimate import estimate_cost
+
+    try:
+        return float(estimate_cost(steps).high_usd) * inr_per_usd()
+    except Exception:  # noqa: BLE001 -- no estimate is "unknown", not an error
+        log.warning("way %s: cost estimate failed", row_id, exc_info=True)
+        return None
+
+
+def _tier_json(t: way_pricing.Tier, *, desktop_saving_rupees: float) -> dict:
+    d = t.dist
+    return {"size_max": t.size_max, "price_paise": t.floor_paise,
+            "desktop_price_paise": way_pricing.desktop_price_paise(t.floor_paise, desktop_saving_rupees, 0.0),
+            "cap_rupees": round(t.cap_rupees, 4), "n": d.n, "mean": round(d.mean, 4), "p95": round(d.p95, 4),
+            "p99": round(d.p99, 4), "from_estimate": d.from_estimate}
+
+
+async def recompute(pool: Any, row_id: str, *, way: Optional[dict] = None) -> Optional[dict]:
+    """Tiers from this version's samples, stored in way_price_tiers. With fewer than MIN_SAMPLES runs there is one tier,
+    its tail bounded by the cost-estimate ceiling; with none at all, one tier priced on the ceiling alone."""
+    if way is None:
+        row = await pool.fetchrow("SELECT id::text AS id, name, goal, steps FROM procedures WHERE id = $1::uuid",
+                                  str(row_id))
+        if row is None:
+            return None
+        way = dict(row)
+    measure = await measure_for(pool, way)
+    pts, n_sample = await samples(pool, row_id)
+    high = await estimate_high(pool, row_id)
+    if len(pts) >= way_pricing.MIN_SAMPLES:
+        ts = way_pricing.tiers(pts)
+    else:
+        try:
+            d = way_pricing.Distribution.of([c for _, c in pts], estimate_high=high)
+        except ValueError:
+            return None                          # no runs and no estimate: cannot be priced yet
+        ts = [way_pricing.Tier(None, d, way_pricing.floor_paise(d), way_pricing.spending_cap_rupees(d),
+                               [s for s, _ in pts])]
+    # On the person's own computer kell does not pay for the models: the mean model cost is passed through (§10.7).
+    out = [_tier_json(t, desktop_saving_rupees=t.dist.mean) for t in ts]
+    await pool.execute(
+        """INSERT INTO way_price_tiers (procedure_row_id, measure, tiers, samples, sample_runs, estimate_high, computed_at)
+           VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, now())
+           ON CONFLICT (procedure_row_id) DO UPDATE SET measure = EXCLUDED.measure, tiers = EXCLUDED.tiers,
+               samples = EXCLUDED.samples, sample_runs = EXCLUDED.sample_runs, estimate_high = EXCLUDED.estimate_high,
+               computed_at = now()""",
+        str(row_id), measure, json.dumps(out), len(pts), n_sample, high)
+    return {"measure": measure, "tiers": out, "samples": len(pts), "sample_runs": n_sample, "estimate_high": high}
+
+
+async def tiers_of(pool: Any, row_id: str) -> Optional[dict]:
+    row = await pool.fetchrow(
+        "SELECT measure, tiers, samples, sample_runs, estimate_high, computed_at FROM way_price_tiers "
+        "WHERE procedure_row_id = $1::uuid", str(row_id))
+    if row is None:
+        return None
+    tiers = row["tiers"]
+    if isinstance(tiers, str):
+        tiers = json.loads(tiers)
+    return {"measure": row["measure"], "tiers": tiers, "samples": int(row["samples"]),
+            "sample_runs": int(row["sample_runs"]),
+            "estimate_high": float(row["estimate_high"]) if row["estimate_high"] is not None else None,
+            "computed_at": row["computed_at"].isoformat() if row["computed_at"] else None}
+
+
+def tier_index(size: float, tiers: Sequence[dict]) -> Optional[int]:
+    for i, t in enumerate(tiers):
+        if t.get("size_max") is None or size <= float(t["size_max"]):
+            return i
+    return None
+
+
+def describe_limit(measure: str, size_max: Optional[float]) -> str:
+    return f"any number of {measure}" if size_max is None else f"up to {size_max:g} {measure}"
+
+
+async def quote(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict] = (),
+                step_inputs: Optional[dict] = None) -> Optional[dict]:
+    """Preflight against the stored tiers. None when the Way has no tiers (it keeps its single price)."""
+    t = await tiers_of(pool, row_id)
+    if t is None:
+        return None
+    measure, tiers = t["measure"], t["tiers"]
+    size = run_size(measure, task=task, files=files, step_inputs=step_inputs)
+    i = tier_index(size, tiers)
+    if i is None:
+        return {"refused": f"this is {size:g} {measure}; this Way takes {describe_limit(measure, tiers[-1].get('size_max'))}",
+                "size": size, "measure": measure}
+    tier = tiers[i]
+    return {"size": size, "measure": measure, "tier": i, "price_paise": int(tier["price_paise"]),
+            "desktop_price_paise": int(tier.get("desktop_price_paise") or tier["price_paise"]),
+            "limit": tier.get("size_max"), "limit_text": describe_limit(measure, tier.get("size_max")),
+            "cap_rupees": float(tier["cap_rupees"]),
+            "hash": run_hash(task=task, files=files, step_inputs=step_inputs),
+            "tiers": [{"limit_text": describe_limit(measure, x.get("size_max")), "price_paise": int(x["price_paise"])}
+                      for x in tiers]}

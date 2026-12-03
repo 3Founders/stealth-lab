@@ -84,8 +84,16 @@ Status: ⚠️ the math is built, nothing calls it yet. `app/services/way_pricin
 less), the desktop price and a sale's waterfall. `app/services/run_preflight.py`: measures inputs in the Way's unit
 (words, pages, files, rows, items: PDF via pypdf, DOCX, XLSX, CSV, text), quotes the tier, fingerprints the exact
 inputs (task + files + answers) for the payment lock, and checks a mid-run addition against the paid tier's limit.
-Today a Way version still has one price (`procedures.price_paise`); wiring needs the per-Way measure field and the
-sample runs.
+**Wired (2026-12-03, db/234):** `app/services/way_tiers.py` picks each Way's measure from its own text
+(`procedures.price_measure`, overridable), measures every run's input at start (`way_runs.input_size`), turns every
+successful run with a measured cost into a sample, and recomputes the tiers after each one (`way_price_tiers`). With
+fewer than 10 samples a Way has one tier bounded by the cost-estimate ceiling. A Way is still paid or free by its own
+`price_paise`; the tiers set **how much** a paid Way costs. `app/services/sample_runs.py` generates realistic inputs at
+4 sizes per measure and runs them headless (`purpose='sample'`, never gated, budget ₹300 per Way by default):
+`python -m app.services.sample_runs --way <id> [--per-size 1] [--budget 300]`.
+
+Fixed on the way: `measure_run` read a key run dicts do not have, so no run's cost had ever been recorded; and it
+treated `llm_spend` dollars as rupees.
 
 ---
 
@@ -94,12 +102,12 @@ sample runs.
 | # | Step | Who pays | Status |
 |---|---|---|---|
 | 1 | Person adds inputs: files, fields, the task | free | ✅ (`0.task` / `0.fileN`, `app/execution/run_additions.py`) |
-| 2 | **Preflight:** code measures the input against the Way's measure; a cheap model call checks the task is in scope. Rate-limited per person | free to them, ~₹0.1 to kell | ❌ |
-| 3 | Tier and quote shown; too big → larger tier offered, or refused with the reason | — | ❌ |
-| 4 | **Pay.** The price is locked to the tier, the Way version and **a hash of the inputs that passed preflight** | Razorpay Payment Link | ⚠️ pay ✅; tier and input hash ❌ |
-| 5 | Run starts only on Razorpay's webhook; inputs must match the hash | — | ⚠️ webhook gate ✅; hash ❌ |
-| 6 | **Mid-run additions and answers to `ASK:` questions count against the tier's limits.** One that would exceed the tier is refused with the reason, or offered as a separate run | — | ❌ **needed change** in `run_additions.py` and `way_runs.add` / `report` |
-| 7 | **Overrun:** a run that costs more than its tier predicted despite passing preflight is a kell error. kell absorbs it and the run recalibrates the distribution and the tier limits | kell | ❌ |
+| 2 | **Preflight:** code measures the input against the Way's measure; a cheap model call checks the task is in scope. Rate-limited per person | free to them, ~₹0.1 to kell | ⚠️ measuring ✅ (`POST /v1/procedures/{id}/quote`); scope check ❌ |
+| 3 | Tier and quote shown; too big → larger tier offered, or refused with the reason | — | ⚠️ backend ✅ (quote lists every tier; 413 past the last); website still shows one price |
+| 4 | **Pay.** The price is locked to the tier, the Way version and **a hash of the inputs that passed preflight** | Razorpay Payment Link | ✅ purchase records tier, limit, cap, size and hash; with no inputs it is the smallest tier; a checkout for another size is cancelled at Razorpay first |
+| 5 | Run starts only on Razorpay's webhook; inputs must match the hash | — | ✅ the run's measured input must fit the paid tier's limit (size, not the exact hash, so a buyer may fix a typo) |
+| 6 | **Mid-run additions and answers to `ASK:` questions count against the tier's limits.** One that would exceed the tier is refused with the reason, or offered as a separate run | — | ✅ (`way_runs._check_tier_room`) |
+| 7 | **Overrun:** a run that costs more than its tier predicted despite passing preflight is a kell error. kell absorbs it and the run recalibrates the distribution and the tier limits | kell | ✅ a run past its cap (1.5 × p99) stops before the next step and counts as a failed attempt (refunded on the second) |
 | 8 | **Quality:** step checks, then the judge. One revision on a fail. The purchase is used up **only on pass**; a second fail = automatic refund | — | ❌ (today: used up at `done`) |
 | 9 | **Delivered.** 7-day review window ("did this do what it promised?", report a problem via the objection dialog); then the creator's 25% becomes payable | — | ❌ |
 
