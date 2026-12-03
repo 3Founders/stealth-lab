@@ -14,7 +14,7 @@ Status marks: ✅ built, ⚠️ partly built, ❌ designed, not built.
 |---|---|---|
 | D1 | **One payment buys one run.** | ✅ built: `db/217_one_run_purchases.sql`, `procedure_billing.bind_purchase` / `consume_run` / `release_run` |
 | D2 | **Creator share 25% of net receipts** (payment minus tax collected, Razorpay fee and refunds). Recorded as owed; paid out of band until Razorpay Route eligibility (> ₹40 lakh domestic turnover, see `docs/procedure_billing.md` §2.3). Never show a withdrawable balance before a payout rail exists. | ❌ |
-| D3 | **No hand-set prices.** Each Way gets a cost distribution; prices and tiers are derived from it (§2–3). | ❌ |
+| D3 | **No hand-set prices.** Each Way gets a cost distribution; prices and tiers are derived from it (§2–3). | ✅ live 2026-12-04 (db/234; sample runs started on the 5 published Ways) |
 | D4 | **Desktop runs ("run on this computer") cost slightly less**: no sandbox, and the person's own lane pays the models (§6). | ❌ |
 | D5 | **kell pays for runs for now**, including the sample runs that measure a Way. Recovering it through a creator upload fee or ads is undecided. | — |
 | D6 | **Quality checks are required** before a run counts as delivered: correctness always, taste for creative output (§5). | ❌ |
@@ -103,7 +103,7 @@ treated `llm_spend` dollars as rupees.
 |---|---|---|---|
 | 1 | Person adds inputs: files, fields, the task | free | ✅ (`0.task` / `0.fileN`, `app/execution/run_additions.py`) |
 | 2 | **Preflight:** code measures the input against the Way's measure; a cheap model call checks the task is in scope. Rate-limited per person | free to them, ~₹0.1 to kell | ⚠️ measuring ✅ (`POST /v1/procedures/{id}/quote`); scope check ❌ |
-| 3 | Tier and quote shown; too big → larger tier offered, or refused with the reason | — | ⚠️ backend ✅ (quote lists every tier; 413 past the last); website still shows one price |
+| 3 | Tier and quote shown; too big → larger tier offered, or refused with the reason | — | ✅ the Way page lists each size and its price (2026-12-04); the buyer picks one and the purchase carries `tier`; inputs larger than the size bought are refused at run start with "buy the larger size" |
 | 4 | **Pay.** The price is locked to the tier, the Way version and **a hash of the inputs that passed preflight** | Razorpay Payment Link | ✅ purchase records tier, limit, cap, size and hash; with no inputs it is the smallest tier; a checkout for another size is cancelled at Razorpay first |
 | 5 | Run starts only on Razorpay's webhook; inputs must match the hash | — | ✅ the run's measured input must fit the paid tier's limit (size, not the exact hash, so a buyer may fix a typo) |
 | 6 | **Mid-run additions and answers to `ASK:` questions count against the tier's limits.** One that would exceed the tier is refused with the reason, or offered as a separate run | — | ✅ (`way_runs._check_tier_room`) |
