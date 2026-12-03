@@ -77,3 +77,22 @@ def test_run_stops_at_the_budget_and_recomputes(monkeypatch):
     assert len(starts) == 2 and out["spent_rupees"] == 400
     assert [round(k["cost_cap"]) for k in starts] == [300, 100], "each run is capped at the budget left"
     assert [r.get("skipped") for r in out["runs"]][2:] == ["budget reached", "budget reached"]
+
+
+def test_a_person_step_is_answered_and_the_run_goes_on():
+    calls = []
+
+    async def fake_complete(messages, **kw):
+        return "Brief: a 20-minute talk for ML reviewers.", "m"
+
+    async def fake_report(pool, rid, **kw):
+        calls.append(kw)
+        return {"run_id": rid, "status": "done"}
+
+    async def fake_get(pool, rid, **kw):
+        raise AssertionError("not polled")
+
+    first = {"run_id": "r1", "status": "waiting_human", "waiting_on": {"title": "Give the talk brief"}}
+    out = asyncio.run(sr._drive(None, {"name": "Talk", "steps": []}, first, "Make a talk",
+                                complete=fake_complete, report=fake_report, get=fake_get))
+    assert out["status"] == "done" and calls[0]["done"] is True and "20-minute" in calls[0]["note"]

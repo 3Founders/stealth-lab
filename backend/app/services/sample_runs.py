@@ -57,6 +57,49 @@ Keep the document under 700 words; kell repeats and varies it to reach the size.
 companies and numbers. Never real private people."""
 
 
+PERSON_PROMPT = """You play the customer of an automated procedure (a "Way") that is being test-run to measure its cost.
+The run has reached a step that a PERSON does, or it asks the person a question. Write what a real customer would
+reply there: the brief, the choice, the details or the confirmation the step asks for, consistent with the task they
+gave. Invented but realistic; never real private people. Answer with the reply text only, under 300 words."""
+MAX_PERSON_TURNS = 8
+
+
+async def person_reply(way: dict, waiting: dict, task: str, *, complete: Any = None) -> str:
+    """What the sample's 'customer' says at a step that waits on a person."""
+    if complete is None:
+        from app.submissions.review import complete
+    from app.services.untrusted import wrap_untrusted
+
+    asked = json.dumps({k: waiting.get(k) for k in ("title", "description", "question", "question_text", "given")
+                        if waiting.get(k)}, default=str)[:3000]
+    messages = [{"role": "system", "content": PERSON_PROMPT},
+                {"role": "user", "content": wrap_untrusted(_way_text(way), label="way")
+                 + "\n\nThe customer's task: " + task[:2000]
+                 + "\n\nThe step waiting on them:\n" + wrap_untrusted(asked, label="step")}]
+    answer, _model = await complete(messages, max_tokens=700)
+    return (answer or "").strip() or "Done, as described."
+
+
+async def _drive(pool: Any, way: dict, result: dict, task: str, *, complete: Any, report: Any, get: Any) -> dict:
+    """Carry a sample run to an end: wait while it runs in the background, answer steps that wait on a person."""
+    rid = str(result.get("run_id") or result.get("id"))
+    turns = 0
+    while True:
+        status = result.get("status")
+        if status == "running":
+            await asyncio.sleep(15)
+            result = await get(pool, rid, owner_id=SAMPLE_OWNER)
+            continue
+        if status == "waiting_human" and turns < MAX_PERSON_TURNS:
+            turns += 1
+            waiting = result.get("waiting_on") or {}
+            note = await person_reply(way, waiting, task, complete=complete)
+            log.warning("sample %s: answered a person's step (%s)", rid[:8], str(waiting.get("title") or "")[:80])
+            result = await report(pool, rid, owner_id=SAMPLE_OWNER, done=True, note=note)
+            continue
+        return result
+
+
 def plan_sizes(measure: str) -> list[float]:
     return [float(x) for x in SIZES.get(measure, SIZES["words"])]
 
@@ -183,6 +226,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
 
     if start is None:
         start = way_runs.start
+    report_fn, get_fn = way_runs.report, way_runs.get
     head = await procedure_row(pool, ref)
     if head is None:
         raise LookupError(f"no active Way {ref}")
@@ -211,11 +255,13 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                 task, supplied = materialise(measure, size, got, way, seed=seed)
                 # on_progress keeps the run in the foreground: without it a Way that wants a sandbox is handed to a
                 # background task and start() returns "running", which a sample would mistake for a finished attempt.
-                result = await asyncio.wait_for(
-                    start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
-                          step_inputs=supplied, purpose="sample", on_progress=progress,
-                          cost_cap=max(1.0, budget_rupees - spent)),   # one run cannot overshoot the budget
-                    SAMPLE_TIMEOUT_S)
+                async def one() -> dict:
+                    first = await start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
+                                        step_inputs=supplied, purpose="sample", on_progress=progress,
+                                        cost_cap=max(1.0, budget_rupees - spent))   # cannot overshoot the budget
+                    return await _drive(pool, way, first, task, complete=complete, report=report_fn, get=get_fn)
+
+                result = await asyncio.wait_for(one(), SAMPLE_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
                 log.warning("sample run %s at %s %s did not finish", way["id"], size, measure, exc_info=True)
                 if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
