@@ -38,13 +38,30 @@ function hash(text: string): number {
     h ^= text.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
+  // FNV's low bits are weak and the colour is picked by `% TILES.length`; a final avalanche (murmur3's fmix32)
+  // spreads every input bit across them, so similar names stop landing on the same colour.
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
   return h >>> 0;
 }
 
 export function tileFor(title: string) {
   const h = hash(title.trim().toLowerCase());
   const [a, b, tone] = TILES[h % TILES.length];
-  return { a, b, tone, angle: 110 + (h % 140) };
+  // Two or three soft shapes, placed from further bits of the same hash: the same Way always gets the same tile,
+  // and two Ways that share a colour pair still differ in composition.
+  let s = h;
+  const next = (n: number) => { s = Math.imul(s ^ (s >>> 15), 2246822507) >>> 0; return s % n; };
+  const shapes = Array.from({ length: 2 + next(2) }, () => ({
+    kind: next(2) ? ("circle" as const) : ("rect" as const),
+    x: 20 + next(120),
+    y: 15 + next(60),
+    size: 10 + next(22),
+  }));
+  return { a, b, tone, angle: 110 + (h % 140), shapes };
 }
 
 export default function WayThumb({
@@ -64,6 +81,7 @@ export default function WayThumb({
   const [broken, setBroken] = useState(false);
   const src = thumbSrc(url);
   if (!src || broken) {
+    // No text: the card prints the Way's name right below, so the tile is a picture-in-waiting, not a second title.
     const t = tileFor(title || "Way");
     return (
       <span
@@ -72,7 +90,13 @@ export default function WayThumb({
         style={{ backgroundImage: `linear-gradient(${t.angle}deg, ${t.a}, ${t.b})` }}
         aria-hidden="true"
       >
-        <span className="way-thumb-name">{title || "Way"}</span>
+        <svg className="way-thumb-shapes" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
+          {t.shapes.map((s, i) =>
+            s.kind === "circle"
+              ? <circle key={i} cx={s.x} cy={s.y} r={s.size} />
+              : <rect key={i} x={s.x - s.size} y={s.y - s.size * 0.6} width={s.size * 2} height={s.size * 1.2} rx={s.size * 0.25} />,
+          )}
+        </svg>
       </span>
     );
   }

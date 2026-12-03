@@ -55,7 +55,9 @@ describe("WayThumb", () => {
 
   it("falls back to a text tile with no picture, and when the picture fails", () => {
     mount(<WayThumb url={null} title="Plan a weekend trip" />);
-    expect(host!.querySelector(".way-thumb-name")!.textContent).toBe("Plan a weekend trip");
+    const tile = host!.querySelector(".way-thumb-text")!;
+    expect(tile.textContent).toBe("");                       // no text: the card prints the name below
+    expect(tile.querySelectorAll("svg circle, svg rect").length).toBeGreaterThanOrEqual(2);
     act(() => root!.unmount());
     host!.remove();
     mount(<WayThumb url="https://broken.example/x.webp" title="Broken" />);

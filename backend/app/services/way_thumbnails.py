@@ -194,14 +194,69 @@ async def art_direction(title: str, description: str, *, avoid: tuple[str, ...] 
     return base
 
 
-def image_prompt(art: Art) -> str:
-    """The image model's prompt. Everything the model must NOT draw is said last and plainly (FLUX weighs the end)."""
+def image_prompt(art: Art, title: str = "", description: str = "") -> str:
+    """The image model's prompt, in the shape that worked when the owner tried it by hand in ChatGPT (2026-12-03):
+    what the picture is for, what the Way does, then the art direction as explicit rules, then what never to draw.
+    The Way's own words give the model context for the subject; the rules keep the catalogue coherent."""
     bg, cols = PALETTES[art.palette]
-    return (f"Thumbnail illustration, 16:9. Subject: {art.subject}. Style: {STYLES[art.style]}. "
-            f"Colour palette: background {bg}, colours {', '.join(cols)}; use only these colours. "
-            f"Mood: {art.mood}. One clear focal point, centred, generous empty space around it, nothing touching the "
-            f"edges, readable when small. No text, no letters, no numbers, no words, no logos, no watermark, "
-            f"no signature, no human faces, no user-interface screenshots.")
+    lines = ["Create a 16:9 thumbnail illustration for a marketplace listing of an AI procedure."]
+    if title:
+        lines.append(f'Procedure: "{_clean(title, 160)}"')
+    if description:
+        lines.append(f'What it does: "{_clean(description, 400)}"')
+    lines += [
+        "",
+        f"Subject: {art.subject}",
+        f"Style: {STYLES[art.style]}.",
+        f"Palette: background {bg}; colours {', '.join(cols)}. Use only these colours.",
+        f"Mood: {art.mood}.",
+        "Composition: one clear focal point, centred, with generous empty space around it; nothing touches the edges; "
+        "it must read at a glance when shown small on a card. Polished, premium, editorial quality.",
+        "",
+        "Never: text, letters, numbers, words, logos, watermarks, signatures, people's faces, user-interface "
+        "screenshots, photorealism of real people or brands.",
+    ]
+    return "\n".join(lines)
+
+
+def _clean(text: str, n: int) -> str:
+    """A Way's own words inside the image prompt: one line, no quotes to break out of, bounded."""
+    return re.sub(r"\s+", " ", str(text or "")).replace('"', "'").strip()[:n]
+
+
+# --------------------------------------------------------------------------------------------------- drawing it
+
+async def _openai_image(prompt: str) -> bytes:
+    """OpenAI's image model (THUMB_IMAGE_PROVIDER=openai). It draws 3:2; normalise() trims it to 16:9, and the prompt
+    keeps the subject clear of the edges so the trim loses nothing."""
+    key = _openai_key()
+    if not key:
+        raise RuntimeError("THUMB_IMAGE_PROVIDER=openai but no OPENAI_API_KEY is set")
+    async with httpx.AsyncClient(timeout=180) as c:
+        r = await c.post("https://api.openai.com/v1/images/generations", headers={"authorization": f"Bearer {key}"},
+                         json={"model": os.environ.get("THUMB_OPENAI_IMAGE_MODEL", "gpt-image-1"), "prompt": prompt,
+                               "size": "1536x1024", "quality": os.environ.get("THUMB_OPENAI_QUALITY", "medium"), "n": 1})
+    if r.status_code >= 300:
+        raise RuntimeError(f"the OpenAI image model answered {r.status_code}")
+    return base64.b64decode((r.json().get("data") or [{}])[0].get("b64_json") or "")
+
+
+async def draw(prompt: str) -> bytes:
+    """One picture from the configured image model.
+
+    THUMB_IMAGE_PROVIDER=openai   OpenAI's image model (best prompt-following and finish; needs OPENAI_API_KEY)
+    otherwise                     FLUX through the gateway (DeepInfra); THUMB_IMAGE_MODEL picks which FLUX, e.g.
+                                  black-forest-labs/FLUX-1-dev, else the gateway's default (FLUX-1-schnell)
+    If OpenAI is chosen but fails, FLUX draws it instead, so a Way never waits on one provider."""
+    from app.tool_routing import gateway
+
+    if (os.environ.get("THUMB_IMAGE_PROVIDER") or "").lower() == "openai":
+        try:
+            return await _openai_image(prompt)
+        except Exception as exc:  # noqa: BLE001 -- fall back to FLUX
+            log.warning("thumbnail: OpenAI image failed (%s); drawing with FLUX", type(exc).__name__)
+    png, _secs = await gateway.generate_image(prompt, "1280x720", model=os.environ.get("THUMB_IMAGE_MODEL") or None)
+    return png
 
 
 # ------------------------------------------------------------------------------------------------------ the image
@@ -558,8 +613,6 @@ async def needs_generation(pool: Any, submission_id: str) -> bool:
 async def generate(pool: Any, submission_id: str, *, avoid_current: bool = False,
                    image_fn: Any = None, providers: Optional[list] = None) -> dict:
     """Draw one thumbnail for a published Way and make it the generated one. -> the row's {id, status, ...}."""
-    from app.tool_routing import gateway
-
     way = await _published(pool, submission_id)
     if way is None:
         raise ThumbnailError("only a published Way gets a thumbnail")
@@ -579,13 +632,12 @@ async def generate(pool: Any, submission_id: str, *, avoid_current: bool = False
             # "Try another" must look different: move to the next palette when the model repeated the current look.
             names = list(PALETTES)
             art.palette = names[(names.index(art.palette) + 1) % len(names)]
+        prompt = image_prompt(art, way["goal_name"] or "", way["description"] or "")
         async with _GEN_LIMIT:
             if image_fn is not None:
-                png, _secs = await image_fn(image_prompt(art), "1280x720")
+                png, _secs = await image_fn(prompt, "1280x720")
             else:
-                # THUMB_IMAGE_MODEL: a better (slower, dearer) model for catalogue pictures than the gateway default.
-                png, _secs = await gateway.generate_image(image_prompt(art), "1280x720",
-                                                          model=os.environ.get("THUMB_IMAGE_MODEL") or None)
+                png = await draw(prompt)
         webp, phash = normalise(png, strict=False)
         screen = await screen_image(webp)
         if screen is not None and screen.decision != "clear":

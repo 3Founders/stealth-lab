@@ -8,14 +8,10 @@
   animation: way-thumb-in .42s cubic-bezier(.32, .72, 0, 1) both; }
 @keyframes way-thumb-in { from { opacity: 0; transform: scale(1.015); } to { opacity: 1; transform: none; } }
 
-/* The text tile: the Way's name, large and clipped, on a colour taken from that name. */
-.way-thumb-text { display: flex; align-items: flex-end; padding: 14px 16px; box-sizing: border-box; }
-.way-thumb-name {
-  font-size: clamp(15px, 2.2vw, 20px); font-weight: 600; line-height: 1.2; letter-spacing: -.01em;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
-}
-.way-thumb-text[data-tone="light"] .way-thumb-name { color: #171717; }
-.way-thumb-text[data-tone="dark"] .way-thumb-name { color: #F6F3EC; }
+/* The fallback tile: no text (the card prints the name below), a gradient and a few soft shapes from the name. */
+.way-thumb-shapes { position: absolute; inset: 0; width: 100%; height: 100%; }
+.way-thumb-text[data-tone="light"] .way-thumb-shapes { fill: rgba(255, 255, 255, .42); }
+.way-thumb-text[data-tone="dark"] .way-thumb-shapes { fill: rgba(255, 255, 255, .12); }
 
 /* On a catalogue card (an open card: a rule on top, no box) the picture leads, above the title. */
 .way-card-thumb { margin: 0 0 16px; transition: transform .18s ease; }
@@ -25,7 +21,6 @@ a:hover > .way-card-thumb, a:focus-visible > .way-card-thumb { transform: transl
 /* At the top of a Way page, under its name: a measured width, so it leads without pushing the price off screen. */
 .way-hero { grid-column: 1 / -1; width: 100%; max-width: 880px; margin: 4px 0 28px; }
 .way-hero-thumb { border-radius: 10px; }
-.way-hero-thumb .way-thumb-name { font-size: clamp(20px, 3vw, 30px); }
 
 /* A reader's way to object, under the picture: quiet text, right-aligned, out of the way of the page. */
 .way-objection-links { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }

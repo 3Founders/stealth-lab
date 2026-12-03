@@ -132,11 +132,34 @@ def test_no_model_means_the_hash_look():
     assert art.by == "hash"
 
 
-def test_the_prompt_carries_the_palette_and_forbids_text():
+def test_the_prompt_carries_the_way_the_palette_and_forbids_text():
     art = t.Art("blueprint", "midnight-neon", "a shield over a grid")
-    p = t.image_prompt(art)
-    assert "#7C4DFF" in p and "#0F1226" in p and "No text" in p and "no human faces" in p
-    assert t.STYLES["blueprint"][:20] in p
+    p = t.image_prompt(art, 'Find CVEs "now"', "Scans a repository\nfor known vulnerabilities.")
+    assert "#7C4DFF" in p and "#0F1226" in p and t.STYLES["blueprint"][:20] in p
+    assert "Procedure: \"Find CVEs 'now'\"" in p                       # its own words, quotes defused, one line
+    assert 'What it does: "Scans a repository for known vulnerabilities."' in p
+    assert p.rstrip().splitlines()[-1].startswith("Never: text, letters")
+    assert "people's faces" in p
+
+
+def test_openai_drawing_falls_back_to_flux(monkeypatch):
+    from app.tool_routing import gateway
+
+    calls = []
+
+    async def openai_fails(prompt):
+        calls.append("openai")
+        raise RuntimeError("down")
+
+    async def flux(prompt, size, *, model=None):
+        calls.append(("flux", model))
+        return b"PNG", 0.1
+    monkeypatch.setattr(t, "_openai_image", openai_fails)
+    monkeypatch.setattr(gateway, "generate_image", flux)
+    monkeypatch.setenv("THUMB_IMAGE_PROVIDER", "openai")
+    monkeypatch.setenv("THUMB_IMAGE_MODEL", "black-forest-labs/FLUX-1-dev")
+    assert asyncio.run(t.draw("p")) == b"PNG"
+    assert calls == ["openai", ("flux", "black-forest-labs/FLUX-1-dev")]
 
 
 # ---------------------------------------------------------------------------------------------------- the image
@@ -304,7 +327,8 @@ def test_generation_draws_screens_and_stores_a_ready_thumbnail(monkeypatch):
     pool = FakePool()
     out = asyncio.run(t.generate(pool, "s1", image_fn=image, providers=[]))
     assert out["status"] == "ready" and out["thumb_url"].endswith(".webp")
-    assert prompts[0][1] == "1280x720" and "No text" in prompts[0][0]
+    assert prompts[0][1] == "1280x720" and "Never: text" in prompts[0][0]
+    assert "Security audit of a web app" in prompts[0][0]
     ready = [args for sql, args in pool.writes if "SET status = 'ready'" in sql]
     assert ready and ready[0][4] == "db"
 
