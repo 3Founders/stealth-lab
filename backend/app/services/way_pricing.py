@@ -1,0 +1,198 @@
+"""Price a Way from its measured cost distribution, never by hand (docs/blinkit/marketplace_pricing_and_quality.md §2, §3, §10).
+
+Pure functions, no I/O: the caller hands in cost samples (from sample runs and live runs, `way_runs.cost_usd`) and gets
+back quantiles, a price floor, a per-run spending cap, size tiers and the money breakdown of a sale. All money is in
+paise (integers) so nothing is lost to float rounding at the edges; costs come in as rupees (floats) from measurement.
+
+The floor, with P the GST-inclusive price (§10.2):
+    net receipts  N = P/(1+g) - f*P
+    contribution    = (1-s)*N - C            C = mean + k*(p95 - mean) + refund allowance
+    floor       P   = C / ((1-s)*(1/(1+g) - f) - m/(1+g))
+Price on the mean plus a loading, not on p95: over many runs kell pays the mean. The tail sets the spending CAP, not the
+price. With few samples the loading k is larger, and below MIN_SAMPLES the cost-estimate ceiling is used instead.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Iterable, Optional, Sequence
+
+MIN_SAMPLES = 10            # below this a band is priced from the estimate ceiling (open_questions.md Q2)
+STEADY_SAMPLES = 30         # from here the loading drops to its steady value (§10.6)
+
+
+@dataclass(frozen=True)
+class Terms:
+    gst: float = 0.18             # on the buyer's price (to confirm with a CA, §10)
+    fee: float = 0.0236           # Razorpay 2% + 18% GST on the fee, charged on the GST-inclusive price
+    creator: float = 0.25         # share of net receipts (owner, 2026-12-03)
+    margin: float = 0.40          # kell's target contribution, as a share of the price excluding GST
+    refund_rate: float = 0.03     # expected share of runs refunded, until a Way's own rate is known
+    cap_multiple: float = 1.5     # hard per-run spending cap = this x p99
+
+    @property
+    def denominator(self) -> float:
+        return (1 - self.creator) * (1 / (1 + self.gst) - self.fee) - self.margin / (1 + self.gst)
+
+
+def quantile(xs: Sequence[float], q: float) -> float:
+    """Linear-interpolated quantile (numpy's default), q in [0, 1]."""
+    if not xs:
+        raise ValueError("no samples")
+    s = sorted(xs)
+    pos = (len(s) - 1) * q
+    lo, hi = math.floor(pos), math.ceil(pos)
+    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
+
+
+def loading(n: int) -> float:
+    """How much of the p95 - mean gap is priced in: 1.0 while samples are few, 0.5 once steady."""
+    if n >= STEADY_SAMPLES:
+        return 0.5
+    return 1.0
+
+
+@dataclass
+class Distribution:
+    n: int
+    mean: float
+    p50: float
+    p95: float
+    p99: float
+    from_estimate: bool = False       # too few samples: the estimate ceiling stands in for the tail
+
+    @classmethod
+    def of(cls, costs: Sequence[float], *, estimate_high: Optional[float] = None) -> "Distribution":
+        costs = [float(c) for c in costs if c is not None and c >= 0]
+        if not costs:
+            if estimate_high is None:
+                raise ValueError("no samples and no estimate: this Way cannot be priced yet")
+            return cls(0, estimate_high, estimate_high, estimate_high, estimate_high, from_estimate=True)
+        d = cls(len(costs), sum(costs) / len(costs), quantile(costs, 0.5), quantile(costs, 0.95), quantile(costs, 0.99))
+        if d.n < MIN_SAMPLES and estimate_high is not None and estimate_high > d.p95:
+            # Too few runs to trust the tail: the estimate's ceiling bounds it (and the mean is pulled up halfway).
+            d.p95 = d.p99 = estimate_high
+            d.mean = (d.mean + estimate_high) / 2
+            d.from_estimate = True
+        return d
+
+
+def expected_cost(d: Distribution, price_guess: float, terms: Terms = Terms()) -> float:
+    """C: the cost a price has to carry per run = mean + loading x (p95 - mean) + refund allowance (§10.5)."""
+    tail = d.mean + loading(d.n) * (d.p95 - d.mean)
+    refunds = terms.refund_rate * (price_guess + 2 * tail)     # the price back, and both attempts' cost
+    return tail + refunds
+
+
+def floor_rupees(d: Distribution, terms: Terms = Terms()) -> float:
+    """The lowest GST-inclusive price that carries this Way's costs at the target margin. The refund allowance depends
+    on the price, so it is solved by fixed point (it converges in a few steps: the refund rate is small)."""
+    if terms.denominator <= 0:
+        raise ValueError("these terms leave nothing to cover costs: lower the margin or the creator share")
+    price = (d.mean + loading(d.n) * (d.p95 - d.mean)) / terms.denominator
+    for _ in range(20):
+        nxt = expected_cost(d, price, terms) / terms.denominator
+        if abs(nxt - price) < 0.005:
+            return nxt
+        price = nxt
+    return price
+
+
+def floor_paise(d: Distribution, terms: Terms = Terms()) -> int:
+    """The floor rounded UP to the next whole rupee, in paise."""
+    return int(math.ceil(floor_rupees(d, terms))) * 100
+
+
+def spending_cap_rupees(d: Distribution, terms: Terms = Terms()) -> float:
+    """The hard per-run ceiling the gateway enforces: cap_multiple x p99."""
+    return terms.cap_multiple * d.p99
+
+
+def allowed_cost(price_rupees: float, terms: Terms = Terms()) -> float:
+    """Read the other way: what a GST-inclusive price can carry per run at the target margin (§10.2)."""
+    return price_rupees * terms.denominator
+
+
+def waterfall(price_rupees: float, costs: dict[str, float], terms: Terms = Terms()) -> list[tuple[str, float]]:
+    """Where one sale's money goes (§10.1): the buyer's price down to kell's contribution, line by line."""
+    gst = price_rupees - price_rupees / (1 + terms.gst)
+    fee = terms.fee * price_rupees
+    net = price_rupees - gst - fee
+    creator = terms.creator * net
+    rows = [("buyer pays", price_rupees), ("GST", -gst), ("payment fee", -fee), ("net receipts", net),
+            ("creator share", -creator)]
+    left = net - creator
+    for name, c in costs.items():
+        rows.append((name, -c))
+        left -= c
+    rows.append(("contribution", left))
+    return [(k, round(v, 2)) for k, v in rows]
+
+
+def desktop_price_paise(cloud_paise: int, d_model_mean: float, sandbox_mean: float) -> int:
+    """On the person's own computer kell saves the models and the sandbox: pass that through at cost, not grossed up
+    (§10.7). Never below 1 rupee."""
+    saved = int(round((d_model_mean + sandbox_mean) * 100))
+    return max(100, cloud_paise - saved)
+
+
+# --------------------------------------------------------------------------------------------------- tiers
+
+@dataclass
+class Tier:
+    size_max: Optional[float]           # the input measure's upper bound for this tier; None = no bound (last tier)
+    dist: Distribution
+    floor_paise: int
+    cap_rupees: float
+    sizes: list[float] = field(default_factory=list)
+
+
+def tiers(samples: Iterable[tuple[float, float]], *, max_tiers: int = 3, min_per_tier: int = MIN_SAMPLES,
+          merge_within: float = 0.25, terms: Terms = Terms()) -> list[Tier]:
+    """Split (input size, cost) samples into at most `max_tiers` size bands, breaking where cost jumps: candidate cuts at
+    the size terciles, and two neighbouring bands whose floors differ by less than `merge_within` are merged. A band
+    needs `min_per_tier` samples of its own, or it is merged into its neighbour. Customers see the bands as limits in
+    their own terms ("up to 20 pages"); the caller names the measure."""
+    pts = sorted((float(s), float(c)) for s, c in samples)
+    if len(pts) < min_per_tier:
+        d = Distribution.of([c for _, c in pts])
+        return [Tier(None, d, floor_paise(d, terms), spending_cap_rupees(d, terms), [s for s, _ in pts])]
+    cuts = [quantile([s for s, _ in pts], q) for q in [i / max_tiers for i in range(1, max_tiers)]]
+    groups: list[list[tuple[float, float]]] = [[] for _ in range(len(cuts) + 1)]
+    for s, c in pts:
+        groups[sum(1 for x in cuts if s > x)].append((s, c))
+    # Too-small bands join the next (or previous) one.
+    merged: list[list[tuple[float, float]]] = []
+    for g in groups:
+        if merged and (len(merged[-1]) < min_per_tier):
+            merged[-1].extend(g)
+        else:
+            merged.append(list(g))
+    if len(merged) > 1 and len(merged[-1]) < min_per_tier:
+        merged[-2].extend(merged.pop())
+    # Bands whose prices barely differ are one tier: a tier must mean a different price.
+    out: list[list[tuple[float, float]]] = [merged[0]]
+    for g in merged[1:]:
+        a = floor_rupees(Distribution.of([c for _, c in out[-1]]), terms)
+        b = floor_rupees(Distribution.of([c for _, c in g]), terms)
+        if b <= a * (1 + merge_within):
+            out[-1].extend(g)
+        else:
+            out.append(g)
+    result = []
+    for i, g in enumerate(out):
+        d = Distribution.of([c for _, c in g])
+        result.append(Tier(None if i == len(out) - 1 else max(s for s, _ in g), d, floor_paise(d, terms),
+                           spending_cap_rupees(d, terms), [s for s, _ in g]))
+    # A later tier never costs less than an earlier one (a bigger input does not get cheaper).
+    for i in range(1, len(result)):
+        result[i].floor_paise = max(result[i].floor_paise, result[i - 1].floor_paise)
+    return result
+
+
+def tier_for(size: float, ts: Sequence[Tier]) -> Optional[Tier]:
+    """The tier an input of this size belongs to (preflight, §4 step 2-3)."""
+    for t in ts:
+        if t.size_max is None or size <= t.size_max:
+            return t
+    return None
