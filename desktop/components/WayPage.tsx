@@ -69,6 +69,8 @@ export default function WayPage({ id, onBack }: { id: string; onBack?: () => voi
   const [load, setLoad] = useState<Load>({ kind: "loading" })
   const [improving, setImproving] = useState(false)
   const [runInput, setRunInput] = useState("")
+  /** Files for the whole run: copied into its folder (inputs/) and kept with kell (owner, 2026-12-03). */
+  const [runFiles, setRunFiles] = useState<File[]>([])
   const [starting, setStarting] = useState(false)
   const [runErr, setRunErr] = useState<string | null>(null)
 
@@ -77,8 +79,15 @@ export default function WayPage({ id, onBack }: { id: string; onBack?: () => voi
     if (load.kind !== "ok") return
     setStarting(true); setRunErr(null)
     try {
+      const files = await Promise.all(runFiles.map((f) => new Promise<{ name: string; b64: string }>((resolve, reject) => {
+        const rd = new FileReader()
+        rd.onload = () => resolve({ name: f.name, b64: String(rd.result || "").split(",", 2)[1] || "" })
+        rd.onerror = () => reject(new Error(`${f.name} could not be read`))
+        rd.readAsDataURL(f)
+      })))
       const r = await fetch("/api/executions", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "start", submissionId: load.way.id, title: load.way.goal_name, input: runInput }) })
+        body: JSON.stringify({ action: "start", submissionId: load.way.id, title: load.way.goal_name, input: runInput,
+          ...(files.length ? { files } : {}) }) })
       const j = await r.json().catch(() => ({}))
       if (!r.ok || !j?.execution?.id) throw new Error(String(j?.error || `the app answered ${r.status}`))
       window.location.href = `/?exec=${encodeURIComponent(j.execution.id)}`
@@ -240,6 +249,20 @@ export default function WayPage({ id, onBack }: { id: string; onBack?: () => voi
             <label htmlFor="dkw-run-input" className="dkw-small dkw-muted">What it is for (the task, in your words)</label>
             <textarea id="dkw-run-input" value={runInput} onChange={(e) => setRunInput(e.target.value)} rows={3}
               placeholder="e.g. a 12-minute conference talk from my paper on sparse routing" />
+            <div className="dkw-run-files">
+              <label htmlFor="dkw-run-files" className="dkw-small">Attach files</label>
+              <input id="dkw-run-files" type="file" multiple onChange={(e) => {
+                const picked = Array.from(e.target.files || [])
+                if (picked.length) setRunFiles((all) => [...all, ...picked])
+                e.target.value = ""
+              }} />
+              {runFiles.map((f, i) => (
+                <span key={`${f.name}-${i}`} className="dkw-small dkw-muted">
+                  {f.name} <button type="button" aria-label={`Remove ${f.name}`}
+                    onClick={() => setRunFiles((all) => all.filter((_, j) => j !== i))}>×</button>
+                </span>
+              ))}
+            </div>
             <button type="submit" className="dkw-cta" disabled={starting}>{starting ? "Starting…" : "Run on this computer"}</button>
             {runErr && <p className="dkw-small" role="alert">{runErr}</p>}
             <p className="dkw-small dkw-muted">The AI steps run here, in a folder of their own under Documents/kell/Runs; a step that needs you waits for your answer. The run and its files are kept with kell, as on the website.</p>

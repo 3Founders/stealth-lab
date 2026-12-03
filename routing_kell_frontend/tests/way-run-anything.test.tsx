@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+// Owner, 2026-12-03: "user should be able to input things, at the start as well as in the mid run if that way asks so
+// ... we should automatically handle that". Every Way asks what the person wants (with attachments), a step's question
+// is answered in place (with files), and anything can be added while the run is going.
+import React, { act } from "react";
+// @ts-ignore this app does not install @types/react-dom
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock("@/lib/session", () => ({ getAccessToken: async () => "test-token" }));
+
+import WayRunPanel from "@/components/chat/WayRunPanel";
+
+let root: { render(n: React.ReactNode): void; unmount(): void } | null = null;
+let host: HTMLDivElement | null = null;
+afterEach(() => { act(() => root?.unmount()); host?.remove(); host = null; root = null; vi.unstubAllGlobals(); });
+
+const READY = { state: "ready", run: null, can_run: true, purchase: "none", price_paise: 0, submission_id: "way-1", inputs: [] };
+const QUESTION = {
+  state: "waiting_human", run: { run_id: "run-1", status: "waiting_human" }, can_run: true, submission_id: "way-1", inputs: [],
+  waiting: { kind: "question", order: 2, title: "Size it", description: "Which city should it focus on?" },
+};
+const RUNNING = { state: "running", run: { run_id: "run-1", status: "running" }, can_run: true, submission_id: "way-1", inputs: [] };
+
+function spyFetch(roomState: unknown, extra: (url: string) => unknown = () => undefined) {
+  const seen: { url: string; body?: string; method?: string }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    seen.push({ url: u, method: init?.method, body: typeof init?.body === "string" ? init.body : undefined });
+    const body = extra(u) ?? (u.includes("/steps/cost") ? { steps: [{ order: 1, title: "A" }, { order: 2, title: "B" }] }
+      : u.includes("/files?name=") ? { file_id: `f-${seen.length}`, name: decodeURIComponent(u.split("name=")[1]) }
+      : u.includes("/v1/goals/runs/") ? { outputs: [], steps: [], additions: [] }
+      : u.includes("/run/") ? { state: "running" } : roomState);
+    return { ok: true, status: 200, json: async () => body } as unknown as Response;
+  }));
+  return seen;
+}
+
+async function mount(roomState: unknown, extra?: (url: string) => unknown) {
+  const seen = spyFetch(roomState, extra);
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A Way" />); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+  return seen;
+}
+
+const typeInto = (el: HTMLTextAreaElement, v: string) => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, v);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const pick = (input: HTMLInputElement, files: File[]) => {
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+};
+const button = (re: RegExp) => [...host!.querySelectorAll("button")].find((b) => re.test(b.textContent || "")) as HTMLButtonElement;
+
+describe("give a run anything", () => {
+  it("asks what you want on a Way that declares no inputs, and starts with the text and the uploaded files", async () => {
+    const seen = await mount(READY);
+    expect(host!.textContent).toContain("What do you want it to do?");
+    await act(async () => { typeInto(host!.querySelector(".dg-way-task") as HTMLTextAreaElement, "Focus on Pune"); });
+    await act(async () => { pick(host!.querySelector("#dg-way-start-files") as HTMLInputElement, [new File(["a,b"], "teams.csv")]); });
+    expect(host!.textContent).toContain("teams.csv");
+    await act(async () => { button(/^Start/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const upload = seen.findIndex((s) => s.url.includes("/files?name=teams.csv"));
+    const start = seen.findIndex((s) => s.url.endsWith("/run/start"));
+    expect(upload).toBeGreaterThan(-1);
+    expect(start).toBeGreaterThan(upload);                                // the upload comes first
+    const values = JSON.parse(seen[start].body!).values;
+    expect(values["0.task"]).toBe("Focus on Pune");
+    expect(values["0.file1"]).toEqual({ file_id: expect.stringMatching(/^f-/), name: "teams.csv" });
+  });
+
+  it("shows a step's question and sends the answer with its files", async () => {
+    const seen = await mount(QUESTION);
+    expect(host!.textContent).toContain("Step 2 needs to know");
+    expect(host!.textContent).toContain("Which city should it focus on?");
+    await act(async () => { typeInto(host!.querySelector("#dg-way-note") as HTMLTextAreaElement, "Pune"); });
+    await act(async () => { pick(host!.querySelector("#dg-way-answer-files") as HTMLInputElement, [new File(["x"], "map.png")]); });
+    await act(async () => { button(/Answer and continue/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const resume = seen.find((s) => s.url.endsWith("/run/resume"))!;
+    expect(JSON.parse(resume.body!)).toEqual({ note: "Pune", file_ids: [expect.stringMatching(/^f-/)] });
+  });
+
+  it("refuses an empty answer to a question without calling the server", async () => {
+    const seen = await mount(QUESTION);
+    await act(async () => { button(/Answer and continue/).click(); });
+    expect(host!.querySelector(".dg-way-error")!.textContent).toMatch(/Answer the question/);
+    expect(seen.some((s) => s.url.endsWith("/run/resume"))).toBe(false);
+  });
+
+  it("adds a note while the run is going", async () => {
+    const seen = await mount(RUNNING);
+    expect(host!.textContent).toContain("Add something to this run");
+    const boxes = host!.querySelectorAll(".dg-way-add .dg-way-task");
+    await act(async () => { typeInto(boxes[0] as HTMLTextAreaElement, "Also compare with Gurugram"); });
+    await act(async () => { button(/^Add$/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const add = seen.find((s) => s.url.endsWith("/run/add"))!;
+    expect(JSON.parse(add.body!)).toEqual({ text: "Also compare with Gurugram", file_ids: [] });
+    expect(host!.textContent).toContain("The next steps will use it");
+  });
+
+  it("lists what the person gave the run", async () => {
+    await mount(RUNNING, (u) => (u.includes("/v1/goals/runs/") ? {
+      outputs: [], steps: [], additions: [
+        { kind: "attachment", files: [{ name: "brief.pdf", size: 10 }] },
+        { kind: "answer", order: 2, question: "Which city?", text: "Pune" },
+      ] } : undefined));
+    expect(host!.textContent).toContain("What you gave this run");
+    expect(host!.textContent).toContain("File: brief.pdf");
+    expect(host!.textContent).toContain("Asked: Which city?");
+  });
+});

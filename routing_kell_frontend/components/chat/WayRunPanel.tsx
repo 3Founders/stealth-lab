@@ -65,6 +65,44 @@ type Sandbox = { provider: string; state: "starting" | "ready" | "ended" | "unav
 type Page = { key: string; kind: "inputs" | "step" | "results"; step?: StepDef }
 type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string }
 type Refused = { name: string; why: string }
+/** A file the person picked, held until it is uploaded to the room with the action that sends it. */
+type Picked = { file: File; name: string }
+/** What the person gave the run besides declared inputs (backend: app/execution/run_additions.py). */
+type Addition = {
+  kind: "attachment" | "note" | "answer" | "given"; at?: string; text?: string; order?: number; question?: string
+  files?: { name: string; size: number }[]
+}
+
+/** Pick files to send with an action: a multi-file picker and the list of what is picked, each removable. */
+function Attach({ id, files, onChange, label = "Attach files" }: {
+  id: string; files: Picked[]; onChange: (next: Picked[]) => void; label?: string
+}) {
+  return (
+    <div className="dg-way-attach">
+      <label htmlFor={id} className="dg-way-attach-btn">{label}</label>
+      <input
+        id={id}
+        type="file"
+        multiple
+        onChange={(e) => {
+          const picked = Array.from(e.target.files || []).map((f) => ({ file: f, name: f.name }))
+          if (picked.length) onChange([...files, ...picked])
+          e.target.value = ""
+        }}
+      />
+      {files.length > 0 && (
+        <ul className="dg-way-attached">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`}>
+              <span>{f.name}</span>
+              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>×</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
 
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const token = await getAccessToken()
@@ -237,6 +275,17 @@ export default function WayRunPanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState("")
+  /** What the person wants and the files they attach for the whole run -- asked on EVERY Way, declared inputs or not
+   *  (owner, 2026-12-03: "user should be able to put anything anyways"). Sent as "0.task" / "0.fileN". */
+  const [taskText, setTaskText] = useState("")
+  const [startFiles, setStartFiles] = useState<Picked[]>([])
+  /** Files with an answer to a step's question, or with a finished human step. */
+  const [answerFiles, setAnswerFiles] = useState<Picked[]>([])
+  /** Anything added while the run is going: a note and files, sent to /run/add. */
+  const [addText, setAddText] = useState("")
+  const [addFiles, setAddFiles] = useState<Picked[]>([])
+  const [additions, setAdditions] = useState<Addition[]>([])
+  const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
   const [showAgain, setShowAgain] = useState(false)
   /** Why the run's outputs could not be read, when they could not. Kept apart from `error` so it is not lost. */
@@ -268,8 +317,10 @@ export default function WayRunPanel({
             steps?: RunStep[]
             input?: string
             sandbox?: Sandbox
+            additions?: Addition[]
           }>(`/v1/goals/runs/${encodeURIComponent(r.run.run_id)}`)
           setOutputs(full.outputs || [])
+          setAdditions(Array.isArray(full.additions) ? full.additions : [])
           setRunSteps(Array.isArray(full.steps) ? full.steps : [])
           setRunInput(typeof full.input === "string" ? full.input : "")
           setSandbox(full.sandbox || null)
@@ -347,19 +398,45 @@ export default function WayRunPanel({
       for (const [ref, chosen] of Object.entries(pickedFiles)) {
         withFiles[ref] = await uploadInput(roomId, chosen)
       }
+      // The run-wide box: what they want, and whatever they attached for the whole run.
+      if (taskText.trim()) withFiles["0.task"] = taskText.trim()
+      for (const [n, chosen] of startFiles.entries()) {
+        withFiles[`0.file${n + 1}`] = await uploadInput(roomId, chosen)
+      }
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/start`, {
         method: "POST", body: { submission_id: wayForRun, values: withFiles },
       })
+      setTaskText(""); setStartFiles([])
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
   async function resume() {
     if (!roomId) return
+    if (view?.waiting?.kind === "question" && !note.trim() && answerFiles.length === 0) {
+      setError("Answer the question, or attach a file."); return
+    }
     setBusy(true); setError(null)
     try {
-      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, { method: "POST", body: { note } })
-      setNote("")
+      const file_ids: string[] = []
+      for (const chosen of answerFiles) file_ids.push((await uploadInput(roomId, chosen)).file_id)
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, { method: "POST", body: { note, file_ids } })
+      setNote(""); setAnswerFiles([])
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Anything the person adds while the run is going; every step that has not run yet reads it. */
+  async function addToRun() {
+    if (!roomId) return
+    if (!addText.trim() && addFiles.length === 0) { setError("Write something or attach a file."); return }
+    setBusy(true); setError(null); setAdded(null)
+    try {
+      const file_ids: string[] = []
+      for (const chosen of addFiles) file_ids.push((await uploadInput(roomId, chosen)).file_id)
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/add`, { method: "POST", body: { text: addText, file_ids } })
+      setAddText(""); setAddFiles([])
+      setAdded("Added. The next steps will use it.")
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
@@ -500,6 +577,23 @@ export default function WayRunPanel({
         <header className="dg-way-head">
           <p className="dg-way-sub">{paused ? "Waiting on you" : "Running"}</p>
         </header>
+      )}
+
+      {/* Every Way takes a task and files, declared inputs or not (owner, 2026-12-03): before this, a Way that declared
+          nothing started with nothing from the person at all. */}
+      {(showAgain || (!running && !paused && !finished)) && canRun && view && (
+        <section className="dg-way-block">
+          <h2>What do you want it to do?</h2>
+          <textarea
+            className="dg-way-task"
+            value={taskText}
+            onChange={(e) => setTaskText(e.target.value)}
+            rows={3}
+            maxLength={4000}
+            placeholder="Your goal, the details that matter, anything it should know. Optional."
+          />
+          <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+        </section>
       )}
 
       {(view?.state === "needs_inputs" || (showAgain && view?.inputs?.length)) && (
@@ -772,15 +866,70 @@ export default function WayRunPanel({
       )}
 
       {paused && view?.waiting && (
-        <section className="dg-way-pause">
-          <h2>Waiting on you — step {view.waiting.order}</h2>
-          <p className="dg-way-pause-title">{view.waiting.title}</p>
-          {view.waiting.description && <p className="dg-way-note">{view.waiting.description}</p>}
+        <section className="dg-way-pause" data-kind={view.waiting.kind || undefined}>
+          {view.waiting.kind === "question" ? (
+            /* A step asked something it cannot go on without; it runs again once this is answered. */
+            <>
+              <h2>Step {view.waiting.order} needs to know</h2>
+              <p className="dg-way-pause-title">{view.waiting.description}</p>
+            </>
+          ) : (
+            <>
+              <h2>Waiting on you — step {view.waiting.order}</h2>
+              <p className="dg-way-pause-title">{view.waiting.title}</p>
+              {view.waiting.description && <p className="dg-way-note">{view.waiting.description}</p>}
+            </>
+          )}
           <form className="dg-way-pause-form" onSubmit={(e) => { e.preventDefault(); void resume() }}>
-            <label htmlFor="dg-way-note">What you did or found</label>
-            <input id="dg-way-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="A line or two is enough" />
-            <button type="submit" className="dg-way-start" disabled={busy}>{busy ? "Continuing…" : "Continue"}</button>
+            <label htmlFor="dg-way-note">{view.waiting.kind === "question" ? "Your answer" : "What you did or found"}</label>
+            <textarea id="dg-way-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2}
+              placeholder={view.waiting.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
+            <Attach id="dg-way-answer-files" files={answerFiles} onChange={setAnswerFiles} />
+            <button type="submit" className="dg-way-start" disabled={busy}>
+              {busy ? "Continuing…" : view.waiting.kind === "question" ? "Answer and continue" : "Continue"}
+            </button>
           </form>
+        </section>
+      )}
+
+      {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet. */}
+      {(running || paused) && (
+        <section className="dg-way-block dg-way-add">
+          <h2>Add something to this run</h2>
+          <textarea
+            className="dg-way-task"
+            value={addText}
+            onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
+            rows={2}
+            maxLength={4000}
+            placeholder="A detail it should use, a correction, another file — the steps still to run will see it."
+          />
+          <div className="dg-way-add-row">
+            <Attach id="dg-way-add-files" files={addFiles} onChange={setAddFiles} />
+            <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void addToRun()}>
+              {busy ? "Adding…" : "Add"}
+            </button>
+          </div>
+          {added && <p className="dg-way-note" role="status">{added}</p>}
+        </section>
+      )}
+
+      {additions.length > 0 && (
+        <section className="dg-way-block">
+          <h2>What you gave this run</h2>
+          <ul className="dg-way-additions">
+            {additions.map((a, i) => (
+              <li key={`${a.at || i}-${i}`}>
+                <span className="dg-way-kind">
+                  {a.kind === "attachment" ? "at the start" : a.kind === "answer" ? `answer · step ${a.order}`
+                    : a.kind === "given" ? `with step ${a.order}` : "added"}
+                </span>
+                {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                {(a.files || []).map((f) => <span key={f.name} className="dg-way-note">File: {f.name}</span>)}
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

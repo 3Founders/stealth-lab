@@ -22,7 +22,42 @@ type RunStep = {
 type RunView = {
   status: string; steps: RunStep[]; outputs: Output[]; input?: string; error?: string | null
   artifacts?: FileOut[]; artifacts_refused?: Refused[]; download_all?: string
-  waiting_on?: { order?: number; title?: string; description?: string } | null
+  waiting_on?: { kind?: string; order?: number; title?: string; description?: string } | null
+  /** What the person gave the run besides declared inputs (backend: app/execution/run_additions.py). */
+  additions?: { kind: string; text?: string; order?: number; question?: string; files?: { name: string; size: number }[] }[]
+}
+
+/** The person's picked files as {name, b64}, read in the page and sent to the app's server. */
+async function asGiven(files: File[]): Promise<{ name: string; b64: string }[]> {
+  return Promise.all(files.map((f) => new Promise<{ name: string; b64: string }>((resolve, reject) => {
+    const r = new FileReader()
+    r.onload = () => resolve({ name: f.name, b64: String(r.result || "").split(",", 2)[1] || "" })
+    r.onerror = () => reject(new Error(`${f.name} could not be read`))
+    r.readAsDataURL(f)
+  })))
+}
+
+/** A multi-file picker with the picked files listed, each removable. */
+function Attach({ id, files, onChange }: { id: string; files: File[]; onChange: (next: File[]) => void }) {
+  return (
+    <div className="dg-way-attach">
+      <label htmlFor={id} className="dg-way-attach-btn">Attach files</label>
+      <input id={id} type="file" multiple onChange={(e) => {
+        const picked = Array.from(e.target.files || [])
+        if (picked.length) onChange([...files, ...picked])
+        e.target.value = ""
+      }} />
+      {files.length > 0 && (
+        <ul className="dg-way-attached">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`}><span>{f.name}</span>
+              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>×</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 type Execution = {
   id: string; title: string; status: string; step?: number; error?: string; directory: string; runId?: string
@@ -87,6 +122,10 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
+  const [answerFiles, setAnswerFiles] = useState<File[]>([])
+  const [addText, setAddText] = useState("")
+  const [addFiles, setAddFiles] = useState<File[]>([])
+  const [added, setAdded] = useState<string | null>(null)
   const [openFile, setOpenFile] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -469,15 +508,78 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
       )}
 
       {waiting && run?.waiting_on && (
-        <section className="dg-way-pause">
-          <h2>Waiting on you — step {run.waiting_on.order}</h2>
-          <p className="dg-way-pause-title">{run.waiting_on.title}</p>
-          {run.waiting_on.description && <p className="dg-way-note">{run.waiting_on.description}</p>}
-          <form className="dg-way-pause-form" onSubmit={(e) => { e.preventDefault(); void act("answer", { note }).then(() => setNote("")) }}>
-            <label htmlFor="dk-exec-note">What you did or decided</label>
-            <input id="dk-exec-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="A line or two is enough" />
-            <button type="submit" className="dg-way-start" disabled={busy}>{busy ? "Continuing…" : "Continue"}</button>
+        <section className="dg-way-pause" data-kind={run.waiting_on.kind || undefined}>
+          {run.waiting_on.kind === "question" ? (
+            /* A step asked something it cannot go on without; it runs again once this is answered. */
+            <>
+              <h2>Step {run.waiting_on.order} needs to know</h2>
+              <p className="dg-way-pause-title">{run.waiting_on.description}</p>
+            </>
+          ) : (
+            <>
+              <h2>Waiting on you — step {run.waiting_on.order}</h2>
+              <p className="dg-way-pause-title">{run.waiting_on.title}</p>
+              {run.waiting_on.description && <p className="dg-way-note">{run.waiting_on.description}</p>}
+            </>
+          )}
+          <form className="dg-way-pause-form" onSubmit={(e) => {
+            e.preventDefault()
+            if (run.waiting_on?.kind === "question" && !note.trim() && answerFiles.length === 0) {
+              setError("Answer the question, or attach a file."); return
+            }
+            void (async () => {
+              const files = answerFiles.length ? await asGiven(answerFiles) : undefined
+              await act("answer", { note, files })
+              setNote(""); setAnswerFiles([])
+            })()
+          }}>
+            <label htmlFor="dk-exec-note">{run.waiting_on.kind === "question" ? "Your answer" : "What you did or decided"}</label>
+            <textarea id="dk-exec-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2}
+              placeholder={run.waiting_on.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
+            <Attach id="dk-exec-answer-files" files={answerFiles} onChange={setAnswerFiles} />
+            <button type="submit" className="dg-way-start" disabled={busy}>
+              {busy ? "Continuing…" : run.waiting_on.kind === "question" ? "Answer and continue" : "Continue"}
+            </button>
           </form>
+        </section>
+      )}
+
+      {/* Anything, any time: copied into the run's folder (inputs/) and sent to kell, so the steps still to run use it. */}
+      {(live || waiting) && ex?.runId && (
+        <section className="dg-way-block dg-way-add">
+          <h2>Add something to this run</h2>
+          <textarea className="dg-way-task" value={addText} rows={2} maxLength={4000}
+            onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
+            placeholder="A detail it should use, a correction, another file — the steps still to run will see it." />
+          <div className="dg-way-add-row">
+            <Attach id="dk-exec-add-files" files={addFiles} onChange={setAddFiles} />
+            <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void (async () => {
+              if (!addText.trim() && addFiles.length === 0) { setError("Write something or attach a file."); return }
+              const files = addFiles.length ? await asGiven(addFiles) : undefined
+              await act("add", { text: addText, files })
+              setAddText(""); setAddFiles([]); setAdded("Added. The next steps will use it.")
+            })()}>{busy ? "Adding…" : "Add"}</button>
+          </div>
+          {added && <p className="dg-way-note" role="status">{added}</p>}
+        </section>
+      )}
+
+      {(run?.additions?.length ?? 0) > 0 && (
+        <section className="dg-way-block">
+          <h2>What you gave this run</h2>
+          <ul className="dg-way-additions">
+            {run!.additions!.map((a, i) => (
+              <li key={i}>
+                <span className="dg-way-kind">
+                  {a.kind === "attachment" ? "at the start" : a.kind === "answer" ? `answer · step ${a.order}`
+                    : a.kind === "given" ? `with step ${a.order}` : "added"}
+                </span>
+                {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                {(a.files || []).map((f) => <span key={f.name} className="dg-way-note">File: {f.name}</span>)}
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

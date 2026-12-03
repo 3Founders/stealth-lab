@@ -191,3 +191,9 @@
 .dkw-run textarea { font: inherit; font-size: 14px; padding: 10px 12px; border: 1px solid var(--rule-strong); border-radius: 10px;
   background: var(--surface); color: var(--ink); resize: vertical; }
 .dkw-run .dkw-cta { justify-self: start; }
+/* The run's files: a dashed pill that opens the picker, and each picked file with a remove button. */
+.dkw-run-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dkw-run-files input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.dkw-run-files label { padding: 5px 12px; border: 1px dashed var(--rule-strong); border-radius: 999px; cursor: pointer; }
+.dkw-run-files label:hover, .dkw-run-files:focus-within label { border-color: var(--ink); }
+.dkw-run-files span button { font: inherit; border: 0; background: none; color: inherit; cursor: pointer; }

@@ -253,6 +253,31 @@
 .dg-way-inputs .dg-way-file input:hover { border-color: var(--ink); }
 .dg-way-file .dg-way-note { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* What the person gives besides declared inputs (owner, 2026-12-03): the task box every Way has, the answer to a step's
+   question, and anything added mid-run -- one text area and one attach control, styled like the inputs above. */
+.dg-way-task, .dg-way-pause-form textarea {
+  width: 100%; box-sizing: border-box; font: inherit; font-size: 15px; line-height: 1.5; padding: 10px 12px;
+  border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); resize: vertical;
+}
+.dg-way-attach { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dg-way-attach input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.dg-way-attach-btn { font-size: 13px; padding: 5px 12px; border: 1px dashed var(--rule-strong); border-radius: 999px;
+  color: var(--ink); cursor: pointer; }
+.dg-way-attach-btn:hover, .dg-way-attach:focus-within .dg-way-attach-btn { border-color: var(--ink); }
+.dg-way-attached { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.dg-way-attached li { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; padding: 3px 4px 3px 10px;
+  border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); max-width: 240px; }
+.dg-way-attached li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-way-attached button { font: inherit; font-size: 15px; line-height: 1; width: 22px; height: 22px; border: 0;
+  border-radius: 999px; background: none; color: var(--grey); cursor: pointer; }
+.dg-way-attached button:hover { color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+.dg-way-add-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dg-way-pause[data-kind="question"] { border-color: var(--ink); }
+.dg-way-additions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dg-way-additions li { display: grid; gap: 3px; padding: 8px 0; border-top: 1px solid var(--rule); }
+.dg-way-additions li:first-child { border-top: 0; }
+.dg-way-addition-text { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* Files: the same row shape as the Way page's lists. Each has View (read it here) and Download (take it). */
 .dg-way-files, .dg-way-refused { list-style: none; margin: 0; padding: 0; display: grid; }
 .dg-way-files > li { border-top: 1px solid var(--rule); padding: 10px 0; }
