@@ -1034,7 +1034,8 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
                 finder: Optional[_lk.Lookup] = None,
                 on_progress: Optional[Callable[[dict[str, Any]], Any]] = None,
                 overrides: Optional[list[dict]] = None, room_id: Optional[str] = None,
-                step_inputs: Optional[dict] = None, purpose: str = "live") -> dict:
+                step_inputs: Optional[dict] = None, purpose: str = "live",
+                cost_cap: Optional[float] = None) -> dict:
     """Load a Way into a run and go as far as kell can on its own. With `finder`, the steps JEV judged may need a
     lookup (once per version of the Way, way_lookups.hints) look up when the run reaches them. `on_progress` hears each
     step start and end (see `advance`). `overrides` is what the person changed in the procedure panel: only a step's
@@ -1086,6 +1087,8 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
         if priced and priced["tiers"]:
             i = way_tiers.tier_index(input_size or 0, priced["tiers"])
             cap = float(priced["tiers"][i if i is not None else -1]["cap_rupees"])
+    if cost_cap is not None and cost_cap > 0:
+        cap = min(cap, float(cost_cap)) if cap is not None else float(cost_cap)   # e.g. a sample run's budget left
     plan = await expand(pool, way, owner_id)
     from app.execution import step_checks
 

@@ -201,7 +201,8 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                 got = await generate(way, measure, size, seed=seed, complete=complete)
                 task, supplied = materialise(measure, size, got, way, seed=seed)
                 result = await start(pool, way["id"], owner_id=SAMPLE_OWNER, input=task, mode="headless",
-                                     step_inputs=supplied, purpose="sample")
+                                     step_inputs=supplied, purpose="sample",
+                                     cost_cap=max(1.0, budget_rupees - spent))   # one run cannot overshoot the budget
             except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
                 log.warning("sample run %s at %s %s failed to start", way["id"], size, measure, exc_info=True)
                 report.append({"size": size, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
