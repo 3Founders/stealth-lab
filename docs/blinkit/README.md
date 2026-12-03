@@ -18,6 +18,7 @@ two decisions made in conversation that those documents did not record.
 | **`storage_choice.md`** | R2 vs Backblaze B2: cost, measured latency from six locations, and why the CDN decides it | ⚠️ decided open; code provider-agnostic, provider not chosen |
 | **`launch_b2_cloudflare_india_us.md`** | the launch runbook: B2 US East + Cloudflare, for India and the US, every step in order | ⚠️ written; not yet executed |
 | **`what_was_done.md`** | what this session built, where it improves on the record, and what is still missing | ✅ built (purchase/run path, Way page) |
+| **`marketplace_pricing_and_quality.md`** | 2026-12-03 decisions: pay per run, 25% creator share, prices from cost distributions, input-size tiers, when the customer pays, quality checks and judges per output kind | ⚠️ pay-per-run built; the rest designed, not built |
 
 ---
 
