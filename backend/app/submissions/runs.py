@@ -133,6 +133,10 @@ def _context(run: dict, step: Optional[dict] = None) -> str:
         if len(body) > per_output:
             body = body[:per_output] + f"\n[... cut: {len(o['output'])} characters in all]"
         parts.append(f"Step {o['order']} ({o['title']}, done by {who}):\n{body}")
+    # What the person added (attachments, notes, answers to a step's question: app/execution/run_additions.py). Last,
+    # so the cut below, which keeps the end, never drops it; inline, since a run kell executes itself has no disk.
+    from app.execution import run_additions
+    parts.append(run_additions.context(run.get("additions") or [], sandboxed=False))
     text = "\n\n".join(p for p in parts if p)
     return text if per_output > MAX_CONTEXT else text[-MAX_CONTEXT:]
 
@@ -216,7 +220,7 @@ async def _run_tool(step: dict, run: dict) -> str:
         raise RunError(f"{server} has no tool kell can run")
     from app.services.untrusted import wrap_untrusted
 
-    base = (f"Earlier in this Way:\n{_context(run)}\n\n" if (run.get("input") or run["outputs"]) else "") + \
+    base = (f"Earlier in this Way:\n{_context(run)}\n\n" if (run.get("input") or run["outputs"] or run.get("additions")) else "") + \
         f"Your step: {step.get('prompt') or step['title']}"
     schemas = wrap_untrusted(json.dumps(tools, ensure_ascii=False)[:20000], label="tools")
     names = {t["name"] for t in tools}
@@ -355,7 +359,7 @@ async def _run_automated(step: dict, run: dict) -> str:
             return page
     if not step.get("prompt"):
         raise RunError(f"step {step['order']} has nothing for kell to do: no prompt and no locator")
-    user = [f"Earlier in this Way:\n{_context(run, step)}" if (run.get("input") or run["outputs"]) else "",
+    user = [f"Earlier in this Way:\n{_context(run, step)}" if (run.get("input") or run["outputs"] or run.get("additions")) else "",
             f"Your step: {step['prompt']}"]
     if page:
         user.append(wrap_untrusted(page, label=f"page:{value}"))

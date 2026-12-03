@@ -420,14 +420,30 @@ async def report_step(pool: Any, owner_id: str, run_id: str, *, output: Any = No
     return await way_runs.report(pool, run_id, owner_id=owner_id, output=output, failed=failed, files=decoded)
 
 
-async def finish_step(pool: Any, owner_id: str, run_id: str, note: str = "") -> dict:
-    """The person did what the run waits on. A run started before the Way executor continues on the older runner."""
-    from app.execution import way_runs
+async def finish_step(pool: Any, owner_id: str, run_id: str, note: str = "", files: Any = None) -> dict:
+    """The person did what the run waits on, or answered the question a step asked, with any files ([{name, b64}]).
+    A run started before the Way executor continues on the older runner."""
+    from app.execution import run_additions, way_runs
 
     try:
-        return await way_runs.report(pool, run_id, owner_id=owner_id, done=True, note=note)
+        return await way_runs.report(pool, run_id, owner_id=owner_id, done=True, note=note,
+                                     given=files if isinstance(files, list) and files else None)
+    except run_additions.AdditionError as exc:
+        raise runs.RunError(str(exc)) from exc
     except LookupError:
         return await runs.finish_human_step(pool, run_id, owner_id=owner_id, note=note)
+
+
+async def add_to_run(pool: Any, owner_id: str, run_id: str, text: str = "", files: Any = None) -> dict:
+    """Anything the person adds to a running run: a note, files ([{name, b64}]), both."""
+    from app.execution import run_additions, way_runs
+
+    if files is not None and not isinstance(files, list):
+        raise runs.RunError("files is a list of {name, b64}")
+    try:
+        return await way_runs.add(pool, run_id, owner_id=owner_id, text=str(text or ""), files=files)
+    except run_additions.AdditionError as exc:
+        raise runs.RunError(str(exc)) from exc
 
 
 async def get_run(pool: Any, owner_id: str, run_id: str) -> dict:

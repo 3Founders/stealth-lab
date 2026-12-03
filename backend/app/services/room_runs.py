@@ -443,7 +443,42 @@ async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
     return status, int(price)
 
 
-async def resume(pool: Any, *, room_id: str, note: str, owner_id: str) -> dict[str, Any]:
+async def _room_files(pool: Any, *, room_id: str, owner_id: str, file_ids: Any) -> list[dict[str, str]]:
+    """The room's uploads, by id, as [{name, b64}] for a run (an answer's files, or a mid-run addition)."""
+    import base64
+
+    from app.services import room_files
+
+    out = []
+    for fid in file_ids or []:
+        if not isinstance(fid, str) or not fid.strip():
+            raise RoomRunError("each file is the id of an upload in this room", 400)
+        try:
+            meta, data = await room_files.fetch(pool, str(owner_id), str(room_id), fid.strip())
+        except Exception as exc:  # noqa: BLE001 -- not this room's, or gone: said plainly
+            raise RoomRunError("a file could not be read from this room; upload it again", 400) from exc
+        out.append({"name": str(meta["name"]), "b64": base64.b64encode(data).decode("ascii")})
+    return out
+
+
+async def add(pool: Any, *, room_id: str, owner_id: str, text: str = "", file_ids: Any = None) -> dict[str, Any]:
+    """Anything the person adds to this room's run while it is going: a note, files, both (way_runs.add)."""
+    live = await _live_run(pool, room_id)
+    if live is None:
+        raise RoomRunError("this room has no run to add to", 409)
+    if str(live.get("owner_id") or "") != str(owner_id):
+        raise RoomRunError("this run is not yours", 403)
+    files = await _room_files(pool, room_id=room_id, owner_id=owner_id, file_ids=file_ids)
+    from app.execution import run_additions, way_runs
+
+    try:
+        out = await way_runs.add(pool, str(live["id"]), owner_id=str(owner_id), text=text, files=files)
+    except (way_runs.RunError, run_additions.AdditionError) as exc:
+        raise RoomRunError(str(exc), 409 if isinstance(exc, way_runs.RunError) else 400) from exc
+    return {"run": {"run_id": str(live["id"]), "status": out.get("status")}, "additions": out.get("additions", [])}
+
+
+async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids: Any = None) -> dict[str, Any]:
     """Answer the human step this room's run is paused on and continue from it.
 
     The counterpart of `start`: a run that stops at a human step needs a way back in, and the room is where the
@@ -457,10 +492,14 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str) -> dict[s
         raise RoomRunError("this run is not yours", 403)
     if live["status"] not in ("waiting_human", "waiting_session"):
         raise RoomRunError(f"this run is not waiting for you (it is {live['status']})", 409)
-    from app.execution import way_runs
+    from app.execution import run_additions, way_runs
 
+    # Files with the answer: to a step's question (the step then runs again with them) or with a finished human step.
+    given = await _room_files(pool, room_id=room_id, owner_id=owner_id, file_ids=file_ids) if file_ids else None
     try:
-        out = await way_runs.report(pool, str(live["id"]), owner_id=str(owner_id), done=True, note=note)
+        out = await way_runs.report(pool, str(live["id"]), owner_id=str(owner_id), done=True, note=note, given=given)
+    except run_additions.AdditionError as exc:
+        raise RoomRunError(str(exc), 400) from exc
     except way_runs.RunError as exc:
         raise RoomRunError(str(exc), 409) from exc
     return {"state": "running", "run": {"run_id": str(live["id"]), "status": out.get("status", "running")}}

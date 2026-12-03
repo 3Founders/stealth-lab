@@ -249,9 +249,28 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         note = data.get("note")
         if note is not None and not isinstance(note, str):
             return _error(request, "note must be text", 400)
+        file_ids = data.get("file_ids") or []
+        if not isinstance(file_ids, list):
+            return _error(request, "file_ids must be a list of this room's upload ids", 400)
         try:
             out = await rr.resume(pool, room_id=str(request.path_params["room_id"]),
-                                  note=(note or "").strip(), owner_id=subject)
+                                  note=(note or "").strip(), owner_id=subject, file_ids=file_ids)
+        except rr.RoomRunError as exc:
+            return _error(request, str(exc), exc.status_code)
+        return _json(request, out)
+
+    @server.custom_route("/v1/rooms/{room_id}/run/add", methods=["POST", "OPTIONS"], include_in_schema=False)
+    @handler
+    async def room_run_add(request: Request, pool: Any, subject: str) -> Response:
+        """{text, file_ids} -> added to the running run: every step that has not run yet reads it."""
+        data = await body_of(request)
+        text = data.get("text") or ""
+        file_ids = data.get("file_ids") or []
+        if not isinstance(text, str) or not isinstance(file_ids, list):
+            return _error(request, "send {text, file_ids}", 400)
+        try:
+            out = await rr.add(pool, room_id=str(request.path_params["room_id"]), owner_id=subject,
+                               text=text, file_ids=file_ids)
         except rr.RoomRunError as exc:
             return _error(request, str(exc), exc.status_code)
         return _json(request, out)

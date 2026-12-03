@@ -25,7 +25,10 @@
     POST /v1/goals/submissions/{id}/runs        {input}  -> run the approved Way; it pauses at a human step
     GET  /v1/goals/runs                         ?all=1  -> the caller's runs, newest first (open ones unless all=1)
     GET  /v1/goals/runs/{run_id}
-    POST /v1/goals/runs/{run_id}/done           {note}  -> the person did the step the run waits on; it continues
+    POST /v1/goals/runs/{run_id}/done           {note, files?}  -> the person did the step the run waits on, or answered
+                                                the question a step asked (the step runs again with it); it continues
+    POST /v1/goals/runs/{run_id}/add            {text, files?}  -> add anything to a running run
+    GET  /v1/goals/runs/{run_id}/added/{name}   -> a file the person added, back to them
     POST /v1/goals/runs/{run_id}/cancel         -> stop the run
     GET  /v1/goals/runs/{run_id}/artifacts/{name}  -> one file this run produced, as a download
     GET  /v1/goals/runs/{run_id}/artifacts.zip     -> all of them, as one archive
@@ -564,6 +567,41 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         subject, pool, early = await _begin(request)
         if early is not None:
             return early
+        if int(request.headers.get("content-length") or 0) > api.MAX_REPORT_BYTES:
+            return _error(request, "those files are too large to send in one go", 413)
         body = await _body(request)
         return await _answer(request, api.finish_step(pool, subject, request.path_params["run_id"],
-                                                      str(body.get("note") or "")))
+                                                      str(body.get("note") or ""), files=body.get("files")))
+
+    @server.custom_route("/v1/goals/runs/{run_id}/add", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def run_add(request: Request) -> Response:
+        """{text, files: [{name, b64}]} -> added to the running run; every step that has not run yet reads it."""
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        if int(request.headers.get("content-length") or 0) > api.MAX_REPORT_BYTES:
+            return _error(request, "those files are too large to send in one go", 413)
+        body = await _body(request)
+        return await _answer(request, api.add_to_run(pool, subject, request.path_params["run_id"],
+                                                     text=str(body.get("text") or ""), files=body.get("files")))
+
+    @server.custom_route("/v1/goals/runs/{run_id}/added/{name}", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def run_added_file(request: Request) -> Response:
+        """One file the person added to their run, back to them (the desktop saves these into the run's folder)."""
+        from app.execution import way_runs
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        try:
+            found = await way_runs.added_file(pool, request.path_params["run_id"], owner_id=subject,
+                                              name=request.path_params["name"])
+        except LookupError:
+            found = None
+        if not found:
+            return _error(request, "no such file in this run", 404)
+        name, data = found
+        safe = name.replace('"', "")
+        return Response(data, media_type="application/octet-stream", headers={
+            **cors_headers(request), "Content-Disposition": f'attachment; filename="{safe}"',
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
