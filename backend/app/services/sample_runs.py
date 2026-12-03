@@ -227,8 +227,6 @@ def main() -> None:
     import argparse
     import os
 
-    import asyncpg
-
     ap = argparse.ArgumentParser()
     ap.add_argument("--way", required=True)
     ap.add_argument("--per-size", type=int, default=1)
@@ -236,7 +234,9 @@ def main() -> None:
     args = ap.parse_args()
 
     async def go() -> None:
-        pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
+        from app.db.session import create_pool       # the server's pool: JSON codec, pooler-safe statements
+
+        pool = await create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=4)
         try:
             out = await run(pool, args.way, per_size=args.per_size, budget_rupees=args.budget)
             print(json.dumps(out, indent=2, default=str), flush=True)

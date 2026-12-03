@@ -482,7 +482,7 @@ async def tier_price(pool: Any, row_id: str, *, inputs: Optional[dict] = None,
         idx = int(tier)
     t = priced["tiers"][idx]
     return {"tier": idx, "price_paise": int(t["price_paise"]), "measure": priced["measure"], "size_limit": t.get("size_max"),
-            "input_size": None, "input_hash": None, "cap_rupees": float(t["cap_rupees"]),
+            "input_size": None, "input_hash": None, "cap_rupees": float(t["cap_rupees"]) if t.get("cap_rupees") is not None else None,
             "limit_text": way_tiers.describe_limit(priced["measure"], t.get("size_max"))}
 
 

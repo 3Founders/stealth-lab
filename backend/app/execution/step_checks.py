@@ -195,7 +195,7 @@ async def attach(pool: Any, plan: list[dict]) -> list[dict]:
 
 
 def _rules(raw: Any) -> list[dict]:
-    if isinstance(raw, str):
+    while isinstance(raw, str):
         try:
             raw = json.loads(raw)
         except ValueError:
@@ -239,7 +239,7 @@ async def record(pool: Any, run: dict) -> None:
                         r["state"] = "active"
                 if changed:
                     await conn.execute(
-                        "UPDATE way_step_checks SET rules = $2::jsonb, updated_at = now() WHERE procedure_row_id = $1::uuid",
+                        "UPDATE way_step_checks SET rules = $2::text::jsonb, updated_at = now() WHERE procedure_row_id = $1::uuid",
                         way, json.dumps(rules))
         except Exception:  # noqa: BLE001 -- bookkeeping must never touch the run
             log.warning("step checks: could not record run %s for %s", run.get("id"), way, exc_info=True)
@@ -341,7 +341,7 @@ async def draft_for_ways(pool: Any, way_rows: list[dict], *, complete: Any = Non
             log.warning("step checks: drafting failed for %s", w.get("id"), exc_info=True)
             continue
         await pool.execute(
-            "INSERT INTO way_step_checks (procedure_row_id, rules, drafted_by) VALUES ($1::uuid, $2::jsonb, 'model') "
+            "INSERT INTO way_step_checks (procedure_row_id, rules, drafted_by) VALUES ($1::uuid, $2::text::jsonb, 'model') "
             "ON CONFLICT (procedure_row_id) DO UPDATE SET rules = EXCLUDED.rules, drafted_by = EXCLUDED.drafted_by, "
             "updated_at = now()", str(w["id"]), json.dumps(rules))
         n += 1

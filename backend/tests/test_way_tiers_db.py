@@ -87,6 +87,7 @@ async def test_no_runs_is_one_tier_priced_on_the_estimate(pool):
     out = await way_tiers.recompute(pool, way)
     assert len(out["tiers"]) == 1 and out["tiers"][0]["from_estimate"] and out["tiers"][0]["size_max"] is None
     assert out["tiers"][0]["price_paise"] >= 100
+    assert out["tiers"][0]["cap_rupees"] is None, "an estimate alone is no basis for stopping a run"
 
 
 @pytest.mark.asyncio
@@ -189,3 +190,20 @@ async def test_a_size_picked_before_inputs_sets_price_and_limit(pool, monkeypatc
     with pytest.raises(pb.PurchaseError) as e:
         await pb.create_purchase(pool, procedure_row_id=way, buyer_user_id=str(uuid.uuid4()), tier=7)
     assert e.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_tiers_round_trip_through_the_servers_json_codec(pool):
+    from app.db.session import _init_connection
+
+    way = await _way(pool)
+    await _samples(pool, way, [(s, 4.0) for s in range(1, 21)])
+    codec = await asyncpg.create_pool(DSN, min_size=1, max_size=2, init=_init_connection)
+    try:
+        out = await way_tiers.recompute(codec, way)
+        assert out["tiers"][0]["cap_rupees"] is not None
+        stored = await pool.fetchval("SELECT jsonb_typeof(tiers) FROM way_price_tiers WHERE procedure_row_id = $1::uuid", way)
+        assert stored == "array", "tiers are a JSON array, not a JSON string"
+        assert (await way_tiers.quote(codec, way, files=[_doc(800)]))["tier"] == 0
+    finally:
+        await codec.close()

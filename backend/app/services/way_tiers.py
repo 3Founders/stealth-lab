@@ -129,7 +129,9 @@ def _tier_json(t: way_pricing.Tier, *, desktop_saving_rupees: float) -> dict:
     d = t.dist
     return {"size_max": t.size_max, "price_paise": t.floor_paise,
             "desktop_price_paise": way_pricing.desktop_price_paise(t.floor_paise, desktop_saving_rupees, 0.0),
-            "cap_rupees": round(t.cap_rupees, 4), "n": d.n, "mean": round(d.mean, 4), "p95": round(d.p95, 4),
+            # A cap needs a measured tail: from fewer than MIN_SAMPLES runs (or the estimate alone) it would stop
+            # ordinary runs, so there is none until the Way has been measured (the global per-run limit still holds).
+            "cap_rupees": round(t.cap_rupees, 4) if d.n >= way_pricing.MIN_SAMPLES else None, "n": d.n, "mean": round(d.mean, 4), "p95": round(d.p95, 4),
             "p99": round(d.p99, 4), "from_estimate": d.from_estimate}
 
 
@@ -158,7 +160,7 @@ async def recompute(pool: Any, row_id: str, *, way: Optional[dict] = None) -> Op
     out = [_tier_json(t, desktop_saving_rupees=t.dist.mean) for t in ts]
     await pool.execute(
         """INSERT INTO way_price_tiers (procedure_row_id, measure, tiers, samples, sample_runs, estimate_high, computed_at)
-           VALUES ($1::uuid, $2, $3::jsonb, $4, $5, $6, now())
+           VALUES ($1::uuid, $2, $3::text::jsonb, $4, $5, $6, now())
            ON CONFLICT (procedure_row_id) DO UPDATE SET measure = EXCLUDED.measure, tiers = EXCLUDED.tiers,
                samples = EXCLUDED.samples, sample_runs = EXCLUDED.sample_runs, estimate_high = EXCLUDED.estimate_high,
                computed_at = now()""",
@@ -173,7 +175,7 @@ async def tiers_of(pool: Any, row_id: str) -> Optional[dict]:
     if row is None:
         return None
     tiers = row["tiers"]
-    if isinstance(tiers, str):
+    while isinstance(tiers, str):              # rows written before ::text::jsonb were a JSON string inside jsonb
         tiers = json.loads(tiers)
     return {"measure": row["measure"], "tiers": tiers, "samples": int(row["samples"]),
             "sample_runs": int(row["sample_runs"]),
@@ -208,7 +210,7 @@ async def quote(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict]
     return {"size": size, "measure": measure, "tier": i, "price_paise": int(tier["price_paise"]),
             "desktop_price_paise": int(tier.get("desktop_price_paise") or tier["price_paise"]),
             "limit": tier.get("size_max"), "limit_text": describe_limit(measure, tier.get("size_max")),
-            "cap_rupees": float(tier["cap_rupees"]),
+            "cap_rupees": float(tier["cap_rupees"]) if tier.get("cap_rupees") is not None else None,
             "hash": run_hash(task=task, files=files, step_inputs=step_inputs),
             "tiers": [{"limit_text": describe_limit(measure, x.get("size_max")), "price_paise": int(x["price_paise"])}
                       for x in tiers]}

@@ -1086,7 +1086,10 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
             priced = None
         if priced and priced["tiers"]:
             i = way_tiers.tier_index(input_size or 0, priced["tiers"])
-            cap = float(priced["tiers"][i if i is not None else -1]["cap_rupees"])
+            got = priced["tiers"][i if i is not None else -1].get("cap_rupees")
+            cap = float(got) if got is not None else None
+    if purpose == "sample":
+        cap = None                               # a sample is what measures the cap; only its budget bounds it
     if cost_cap is not None and cost_cap > 0:
         cap = min(cap, float(cost_cap)) if cap is not None else float(cost_cap)   # e.g. a sample run's budget left
     plan = await expand(pool, way, owner_id)
