@@ -60,70 +60,60 @@ async function mount(run: unknown = RUN, full: unknown = FULL) {
   await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
 }
 
-const current = () => host!.querySelector(".dg-way-slide[data-current]");
-const slideTitle = () => current()?.querySelector(".dg-way-slide-title")?.textContent;
-const tabs = () => [...host!.querySelectorAll(".dg-way-tab")] as HTMLButtonElement[];
-/** Which step the track is translated to, as a percentage offset. */
-const trackOffset = () => (host!.querySelector(".dg-way-track") as HTMLElement | null)?.style.transform;
 
-describe("a Way shows one step per slide", () => {
-  it("puts the steps in a horizontal track with one step in view", async () => {
+// The run is master-detail (owner, 2026-12-04): the steps in a rail, the chosen page beside it.
+const current = () => host!.querySelector(".wr-page");
+const slideTitle = () => current()?.querySelector(".dg-way-slide-title")?.textContent;
+const items = () => [...host!.querySelectorAll(".wr-item")] as HTMLButtonElement[];
+const tabs = () => items().filter((b) => !b.hasAttribute("data-extra"));
+const extras = () => items().filter((b) => b.hasAttribute("data-extra"));
+const pager = () => [...host!.querySelectorAll(".wr-pager button")] as HTMLButtonElement[];
+
+describe("a Way run is a step rail beside the chosen page", () => {
+  it("shows one page at a time beside a rail of every step", async () => {
     await mount();
-    // Every step is laid out side by side (that is what lets the track slide rather than jump), and exactly one is
-    // the current, visible one.
-    const all = [...host!.querySelectorAll(".dg-way-slide")];
-    expect(all).toHaveLength(3);
-    expect(host!.querySelectorAll(".dg-way-slide[data-current]")).toHaveLength(1);
-    expect(host!.querySelector(".dg-way-track-frame")).not.toBeNull();
-    expect(trackOffset()).toContain("translate3d");
+    expect(host!.querySelectorAll(".wr-page")).toHaveLength(1);
+    expect(host!.querySelector(".wr-body > .wr-rail + .wr-pane")).not.toBeNull();
+    expect(host!.querySelector(".dg-way-main")!.getAttribute("data-run")).toBe("on");
   });
 
-  it("has the steps along the bottom, one tab each, named", async () => {
+  it("names every step in the rail, in order", async () => {
     await mount();
     expect(tabs()).toHaveLength(3);
-    expect(tabs().map((t) => t.querySelector(".dg-way-tab-t")?.textContent)).toEqual(
+    expect(tabs().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(
       ["Scope the talk", "Draft the argument", "Build the slides"],
     );
-    // The strip comes after the track in the DOM, so it sits along the bottom.
-    const deck = host!.querySelector(".dg-way-deck")!;
-    const kids = [...deck.children].map((e) => e.className);
-    expect(kids[0]).toContain("dg-way-track-frame");
-    expect(kids[1]).toContain("dg-way-strip");
   });
 
   it("opens on the last step that finished", async () => {
     await mount();
     expect(slideTitle()).toBe("Build the slides");
-    expect(current()!.querySelector(".dg-way-slide-count")!.textContent).toBe("3 / 3");
+    expect(current()!.textContent).toContain("Step 3 of 3");
   });
 
-  it("shows that step's own text and its own files on the slide", async () => {
+  it("shows that step's own text and its own files on its page", async () => {
     await mount();
     expect(current()!.querySelector(".dg-way-slide-out")!.textContent).toContain("The deck was built.");
-    const names = [...current()!.querySelectorAll(".dg-way-slide-files .dg-way-fname")].map((e) => e.textContent);
+    const names = [...current()!.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent);
     expect(names).toEqual(["talk_deck.md"]);
   });
 
-  it("the arrows move one step at a time and stop at the ends", async () => {
+  it("Previous and Next move one page at a time and stop at the ends", async () => {
     await mount();
-    const [prev, next] = [...host!.querySelectorAll(".dg-way-arrow")] as HTMLButtonElement[];
-    expect(trackOffset()).toContain("-200%");                    // on step 3 of 3
-    // After the last step comes the Results page, and that is the end of the deck.
-    await act(async () => { next.click(); });
-    expect(host!.querySelector(".dg-way-page[data-current]")?.getAttribute("aria-label")).toBe("What this run produced");
-    expect(next.disabled).toBe(true);
-    await act(async () => { prev.click(); });
+    // After the last step comes the Results page, and that is the end.
+    await act(async () => { pager()[1].click(); });
+    expect(current()?.getAttribute("aria-label")).toBe("What this run produced");
+    expect(pager()[1].disabled).toBe(true);
+    await act(async () => { pager()[0].click(); });
     expect(slideTitle()).toBe("Build the slides");
-    await act(async () => { prev.click(); });
+    await act(async () => { pager()[0].click(); });
     expect(slideTitle()).toBe("Draft the argument");
-    expect(trackOffset()).toContain("-100%");
-    await act(async () => { prev.click(); });
+    await act(async () => { pager()[0].click(); });
     expect(slideTitle()).toBe("Scope the talk");
-    expect(trackOffset()).toContain("-0%");
-    expect(prev.disabled).toBe(true);
+    expect(pager()[0].disabled).toBe(true);
   });
 
-  it("the bottom strip jumps straight to a step", async () => {
+  it("the rail jumps straight to a step", async () => {
     await mount();
     await act(async () => { tabs()[0].click(); });
     expect(slideTitle()).toBe("Scope the talk");
@@ -143,7 +133,7 @@ describe("a Way shows one step per slide", () => {
       ],
     });
     expect(slideTitle()).toBe("Draft the argument");
-    expect(current()!.querySelector(".dg-way-slide-count")!.textContent).toBe("2 / 3");
+    expect(current()!.textContent).toContain("Step 2 of 3");
   });
 
   it("still opens on the last step when nothing is more than a line", async () => {
@@ -158,7 +148,7 @@ describe("a Way shows one step per slide", () => {
     expect(slideTitle()).toBe("Build the slides");
   });
 
-  it("opens on the step a paused run is waiting for", async () => {
+  it("opens on the step a paused run is waiting for, with the answer box on that page", async () => {
     await mount(
       { ...RUN, state: "waiting_human", run: { run_id: "run-1", status: "waiting_human" },
         waiting: { order: 2, title: "Draft the argument" } },
@@ -166,6 +156,9 @@ describe("a Way shows one step per slide", () => {
     );
     expect(slideTitle()).toBe("Draft the argument");
     expect(current()!.getAttribute("data-state")).toBe("review");
+    expect(current()!.querySelector(".dg-way-pause form")).not.toBeNull();
+    expect(host!.querySelectorAll(".dg-way-pause")).toHaveLength(1);
+    expect(tabs()[1].querySelector(".wr-flag")?.textContent).toBe("you");
   });
 
   it("never says 'no output yet' for a step the run DID write", async () => {
@@ -173,12 +166,10 @@ describe("a Way shows one step per slide", () => {
     // here has text, so every step must show it -- not a placeholder.
     await mount();
     for (let i = 0; i < 3; i += 1) {
-      const text = host!.querySelector(".dg-way-slide-out")!.textContent || "";
+      await act(async () => { tabs()[i].click(); });
+      const text = current()!.querySelector(".dg-way-slide-out")!.textContent || "";
       expect(text).not.toContain("No output from this step yet");
       expect(text.trim().length).toBeGreaterThan(0);
-      const [, next] = [...host!.querySelectorAll(".dg-way-arrow")] as HTMLButtonElement[];
-      if (next.disabled) break;
-      await act(async () => { next.click(); });
     }
   });
 
@@ -206,18 +197,17 @@ describe("a Way shows one step per slide", () => {
     sandbox: { provider: "agent37", state: "ended" },
   };
 
-  it("opens with what the run was given and ends with what it produced", async () => {
+  it("starts with what the run was given and ends with what it produced", async () => {
     await mount(RUN, RICH);
-    const pages = [...host!.querySelectorAll(".dg-way-page")].map((p) => p.getAttribute("aria-label"));
-    expect(pages).toEqual(["What this run was given", "What this run produced"]);
-    const extra = [...host!.querySelectorAll(".dg-way-xtab")].map((t) => t.textContent);
-    expect(extra).toEqual(["Inputs", "Results · 2"]);
-    await act(async () => { (host!.querySelectorAll(".dg-way-xtab")[0] as HTMLButtonElement).click(); });
-    const given = host!.querySelector(".dg-way-page[data-current]")!.textContent || "";
+    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Inputs", "Results · 2 files"]);
+    expect(items()[0]).toBe(extras()[0]);
+    expect(items()[items().length - 1]).toBe(extras()[1]);
+    await act(async () => { extras()[0].click(); });
+    const given = current()!.textContent || "";
+    expect(current()!.getAttribute("aria-label")).toBe("What this run was given");
     expect(given).toContain("A 12-minute NeurIPS talk on sparse routing");
     expect(given).toContain("Venue");
     expect(given).toContain("NeurIPS 2026");
-    expect(trackOffset()).toContain("-0%");
   });
 
   it("a step's page shows the question it asked, what the person gave it, and the files it read", async () => {
@@ -226,7 +216,7 @@ describe("a Way shows one step per slide", () => {
     const one = current()!.textContent || "";
     expect(one).toContain("Who will judge the talk");
     expect(one).toContain("NeurIPS 2026");
-    expect(one).toContain("your answer");
+    expect(one).toContain("Your answer");
     expect(one).toContain("Area chair in efficient NLP");
     await act(async () => { tabs()[2].click(); });
     expect(current()!.querySelector(".dg-way-reads")!.textContent).toContain("outline.md");
@@ -252,10 +242,9 @@ describe("a Way shows one step per slide", () => {
 
   it("the results page lists every file and says the run ran in a sandbox", async () => {
     await mount(RUN, RICH);
-    const last = host!.querySelectorAll(".dg-way-xtab");
-    await act(async () => { (last[last.length - 1] as HTMLButtonElement).click(); });
-    const page = host!.querySelector(".dg-way-page[data-current]")!;
-    expect([...page.querySelectorAll(".dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
+    await act(async () => { extras()[1].click(); });
+    const page = current()!;
+    expect([...page.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
     expect(page.textContent).toContain("Agent37 sandbox");
     expect(page.textContent).toContain("Your answers");
   });
@@ -270,7 +259,7 @@ describe("a Way shows one step per slide", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
-    const text = host!.querySelector(".dg-way-slide-out")!.textContent || "";
+    const text = current()!.textContent || "";
     expect(text).toContain("could not be read");
     expect(text).toContain("not yours");
     expect(text).not.toContain("No output from this step yet");

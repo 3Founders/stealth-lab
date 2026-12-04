@@ -94,8 +94,10 @@ describe("give a run anything", () => {
 
   it("adds a note while the run is going", async () => {
     const seen = await mount(RUNNING);
-    expect(host!.textContent).toContain("Add something to this run");
-    const boxes = host!.querySelectorAll(".dg-way-add .dg-way-task");
+    // One line pinned under the page (owner, 2026-12-04), named for screen readers rather than by a heading.
+    const boxes = host!.querySelectorAll(".wr-compose .dg-way-task");
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].getAttribute("aria-label")).toBe("Add to this run");
     await act(async () => { typeInto(boxes[0] as HTMLTextAreaElement, "Also compare with Gurugram"); });
     await act(async () => { button(/^Add$/).click(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
@@ -110,8 +112,12 @@ describe("give a run anything", () => {
         { kind: "attachment", files: [{ name: "brief.pdf", size: 10 }] },
         { kind: "answer", order: 2, question: "Which city?", text: "Pune" },
       ] } : undefined));
-    expect(host!.textContent).toContain("What you gave this run");
-    expect(host!.textContent).toContain("File: brief.pdf");
-    expect(host!.textContent).toContain("Asked: Which city?");
+    // On the Inputs page, with everything else the run was given (owner, 2026-12-04).
+    const inputs = [...host!.querySelectorAll(".wr-item[data-extra]")][0] as HTMLButtonElement;
+    await act(async () => { inputs.click(); });
+    const page = host!.querySelector(".wr-page")!.textContent || "";
+    expect(page).toContain("Given along the way");
+    expect(page).toContain("brief.pdf");
+    expect(page).toContain("Asked: Which city?");
   });
 });

@@ -17,7 +17,6 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
-import { ChevronIcon } from "@/components/chat/icons"
 
 type InputDef = {
   step: number; step_title: string; key: string; label: string; required: boolean; help: string
@@ -528,7 +527,7 @@ export default function WayRunPanel({
     value,
   })))
   const answers = outputs.filter((o) => o.actor === "human")
-  const hasInputs = Boolean(runInput.trim()) || given.length > 0
+  const hasInputs = Boolean(runInput.trim()) || given.length > 0 || additions.length > 0
   const hasResults = Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
   const pages: Page[] = [
     ...(hasInputs ? [{ key: "inputs", kind: "inputs" as const }] : []),
@@ -540,13 +539,29 @@ export default function WayRunPanel({
   const slide = steps.length ? (pages[idx]?.step || steps[0]) : undefined
   // Keep the current step's tab visible in the bottom strip as the deck moves: with sixteen steps the strip scrolls
   // sideways, and the one you are on must not be the one you cannot see.
+  // The selected step stays in view in the rail, by scrolling the rail itself (scrollIntoView would also scroll the
+  // page around it). Vertical beside the page; a row above it on a narrow pane.
   const stripRef = useRef<HTMLOListElement | null>(null)
+  const paneRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
-    const el = stripRef.current?.querySelector<HTMLElement>('[aria-current="step"]')
-    // Optional call: `scrollIntoView` is absent in some embedded webviews and in jsdom, and a missing scroll helper
-    // must never take the pane down with it.
-    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+    const rail = stripRef.current
+    const row = rail?.querySelector<HTMLElement>('[aria-current="step"]')
+    if (!rail || !row) return
+    if (rail.scrollHeight > rail.clientHeight + 1) {
+      const top = row.offsetTop - rail.offsetTop
+      if (top < rail.scrollTop) rail.scrollTop = top - 8
+      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = top + row.offsetHeight - rail.clientHeight + 8
+    } else {
+      const left = row.offsetLeft - rail.offsetLeft
+      if (left < rail.scrollLeft) rail.scrollLeft = left - 8
+      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = left + row.offsetWidth - rail.clientWidth + 8
+    }
   }, [idx])
+  // A new page starts at its top.
+  useEffect(() => { paneRef.current?.scrollTo?.({ top: 0 }) }, [idx])
+  // A new question always brings the person to it.
+  const askedOrder = paused ? view?.waiting?.order : undefined
+  useEffect(() => { if (askedOrder != null) { setAt(askedOrder); setDriven(false) } }, [askedOrder])
   const go = (n: number) => {
     if (!pages.length) return
     setDriven(true)
@@ -559,15 +574,16 @@ export default function WayRunPanel({
       // Never steal an arrow from the message box or an input, and never from a dialog.
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
-      if (e.key === "ArrowRight") { go(idx + 1); e.preventDefault() }
-      if (e.key === "ArrowLeft") { go(idx - 1); e.preventDefault() }
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") { go(idx + 1); e.preventDefault() }
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp") { go(idx - 1); e.preventDefault() }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [idx, pages.length])
 
   return (
-    <section className="dg-way-main" aria-label={title ? `${title}: steps and run` : "Way run"}>
+    <section className="dg-way-main" data-run={total > 0 && slide ? "on" : undefined}
+      aria-label={title ? `${title}: steps and run` : "Way run"}>
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
@@ -643,295 +659,249 @@ export default function WayRunPanel({
         </section>
       )}
 
-      {total > 0 && slide && (
-        <section className="dg-way-deck" aria-roledescription="carousel" aria-label="The steps">
-          {/* A horizontal track: every step is laid out side by side and the track slides, so moving between steps is
-              one transform, not a re-render of different content. Nothing here pans or zooms -- the frame is fixed and
-              a step's output is VIEWED inside it (owner, 2026-11-26: "unmovable and unpannable, we should just have a
-              viewer for each step's outputs"). Only transform and opacity animate (docs/ios_animation.md §6). */}
-          <div className="dg-way-track-frame">
-            <div className="dg-way-track" style={{ transform: `translate3d(-${idx * 100}%, 0, 0)` }}>
-              {pages.map((page, pi) => {
-                const current = pi === idx
-                if (page.kind === "inputs") return (
-                  <article key="inputs" className="dg-way-page" data-current={current ? "true" : undefined}
-                    aria-hidden={current ? undefined : true} aria-label="What this run was given">
-                    <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
-                    <h2 className="dg-way-slide-title">What this run was given</h2>
-                    {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
-                    {given.length > 0 && (
-                      <dl className="dg-way-given">
-                        {given.map((g) => (
-                          <div key={`${g.step}.${g.label}`}>
-                            <dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt>
-                            <dd>{g.value}</dd>
-                          </div>
-                        ))}
-                      </dl>
+      {total > 0 && slide && (() => {
+        const page = pages[idx]
+        const waitingOrder = paused ? view?.waiting?.order : undefined
+        const onWaitingStep = page?.step && waitingOrder === page.step.order
+        const fileItem = (f: FileOut, where: string) => {
+          const full = files.find((x) => x.name === f.name) || f
+          const k = `${where}:${f.name}`
+          const open = openFile === k
+          return (
+            <li key={k} data-open={open ? "true" : "false"}>
+              <div className="dg-way-filerow">
+                <span className="dg-way-fname">{f.name}</span>
+                <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
+                {full.url && (
+                  <span className="dg-way-facts">
+                    <button type="button" onClick={() => void viewFile(full, where)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
+                    <button type="button" onClick={() => void downloadOne(full)}>Download</button>
+                  </span>
+                )}
+              </div>
+              {open && <FileViewer file={full} text={openText} error={openErr} />}
+            </li>
+          )
+        }
+        // The answer box sits inside the step that asked (owner, 2026-12-04), not under the steps.
+        const pauseCard = paused && view?.waiting ? (
+          <section className="dg-way-pause wr-ask" data-kind={view.waiting.kind || undefined} aria-label="This step needs you">
+            {view.waiting.kind === "question" ? (
+              <>
+                <h2>Step {view.waiting.order} needs to know</h2>
+                <p className="dg-way-pause-title">{view.waiting.description}</p>
+              </>
+            ) : (
+              <>
+                <h2>Waiting on you</h2>
+                <p className="dg-way-pause-title">{view.waiting.title}</p>
+                {view.waiting.description && <p className="dg-way-note">{view.waiting.description}</p>}
+              </>
+            )}
+            <form className="dg-way-pause-form" onSubmit={(e) => { e.preventDefault(); void resume() }}>
+              <label htmlFor="dg-way-note">{view.waiting.kind === "question" ? "Your answer" : "What you did or found"}</label>
+              <textarea id="dg-way-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3}
+                placeholder={view.waiting.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
+              <div className="wr-ask-row">
+                <Attach id="dg-way-answer-files" files={answerFiles} onChange={setAnswerFiles} />
+                <button type="submit" className="dg-way-start" disabled={busy}>
+                  {busy ? "Continuing…" : view.waiting.kind === "question" ? "Answer and continue" : "Continue"}
+                </button>
+              </div>
+            </form>
+          </section>
+        ) : null
+        const body = (() => {
+          if (!page) return null
+          if (page.kind === "inputs") return (
+            <article className="wr-page" aria-label="What this run was given">
+              <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
+              <h2 className="dg-way-slide-title">What this run was given</h2>
+              {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
+              {given.length > 0 && (
+                <dl className="dg-way-given">
+                  {given.map((g) => (<div key={`${g.step}.${g.label}`}><dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt><dd>{g.value}</dd></div>))}
+                </dl>
+              )}
+              {additions.length > 0 && (
+                <section className="dg-way-used">
+                  <h3>Given along the way</h3>
+                  <ul className="dg-way-additions">
+                    {additions.map((a, i) => (
+                      <li key={`${a.at || i}-${i}`}>
+                        <span className="wr-meta">
+                          {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
+                            : a.kind === "given" ? `With step ${a.order}` : "Added"}
+                        </span>
+                        {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                        {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                        {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </article>
+          )
+          if (page.kind === "results") return (
+            <article className="wr-page" aria-label="What this run produced">
+              <div className="dg-way-slide-top">
+                <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
+                {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
+                  ? "ran without a sandbox (none could be created)"
+                  : `ran in an isolated ${sandbox.provider === "agent37" ? "Agent37" : sandbox.provider} sandbox`}</span>}
+              </div>
+              <h2 className="dg-way-slide-title">
+                {view?.state === "done" ? "What this run produced" : view?.state === "failed" ? "What it produced before it stopped" : "What it has produced so far"}
+              </h2>
+              {files.length > 0 ? (
+                <section className="wr-files">
+                  <div className="wr-files-head">
+                    <h3>Files ({files.length})</h3>
+                    {files.length > 1 && (
+                      <button type="button" className="dg-way-all" disabled={busy} onClick={() => void downloadZip()}>Download all</button>
                     )}
-                  </article>
-                )
-                if (page.kind === "results") return (
-                  <article key="results" className="dg-way-page" data-current={current ? "true" : undefined}
-                    aria-hidden={current ? undefined : true} aria-label="What this run produced">
-                    <div className="dg-way-slide-top">
-                      <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
-                      {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
-                        ? "ran without a sandbox (none could be created)"
-                        : `ran in an isolated ${sandbox.provider === "agent37" ? "Agent37" : sandbox.provider} sandbox`}</span>}
+                  </div>
+                  <ul className="dg-way-files">{files.map((f) => fileItem(f, "results"))}</ul>
+                </section>
+              ) : (
+                <p className="dg-way-note">No files yet. Each step&apos;s own text is on its page.</p>
+              )}
+              {answers.length > 0 && (
+                <section className="dg-way-used">
+                  <h3>Your answers</h3>
+                  <dl className="dg-way-given">
+                    {answers.map((a) => (<div key={a.order}><dt>{a.title}<span className="dg-way-stepof">step {a.order}</span></dt><dd>{a.output}</dd></div>))}
+                  </dl>
+                </section>
+              )}
+              {refused.length > 0 && (
+                <section className="dg-way-used">
+                  <h3>Not kept</h3>
+                  <ul className="dg-way-refused">
+                    {refused.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
+                  </ul>
+                </section>
+              )}
+            </article>
+          )
+          const s = page.step!
+          const i = steps.findIndex((x) => x.order === s.order)
+          const wrote = outputs.find((o) => o.order === s.order)
+          const info = stepInfo(s.order)
+          const reads = (info?.imports || []).filter(Boolean)
+          const gave = Object.entries(info?.supplied || {})
+          const asks = s.is_human || info?.kind === "human"
+          const st = stateOf(s.order)
+          const question = asks && st !== "review" ? (info?.description || "") : ""
+          return (
+            <article className="wr-page" data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
+              <div className="dg-way-slide-top">
+                <span className="wr-meta">Step {i + 1} of {total}</span>
+                {s.is_human && <span className="dg-way-kind">you</span>}
+                {st === "review" && <span className="dg-way-kind" data-tone="review">waiting on you</span>}
+                {st === "running" && <span className="dg-way-kind">running</span>}
+              </div>
+              <h2 className="dg-way-slide-title">{s.title}</h2>
+              {st === "review" && pauseCard}
+              {(question || gave.length > 0 || reads.length > 0) && (
+                <section className="dg-way-used" aria-label="What this step used">
+                  {question && <p className="dg-way-ask"><span className="dg-way-kind">asks you</span>{question}</p>}
+                  {gave.length > 0 && (
+                    <dl className="dg-way-given">
+                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}
+                    </dl>
+                  )}
+                  {reads.length > 0 && (
+                    <p className="dg-way-reads">Read {reads.map((r, ri) => (
+                      <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
+                    ))} from earlier steps</p>
+                  )}
+                </section>
+              )}
+              {asks && wrote?.output && <p className="wr-meta">Your answer</p>}
+              {wrote?.output
+                ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
+                : outputs.length > 0 || outputsError
+                  ? <p className="dg-way-note">
+                      {outputsError
+                        ? `This run's text could not be read: ${outputsError}`
+                        : "This step's text did not load. The run has it — press Run again, or reload the page."}
+                    </p>
+                  : st !== "review" && <p className="dg-way-note">
+                      {st === "running" ? "Working on this step now…" : "No output from this step yet."}
+                    </p>}
+              {(wrote?.files?.length ?? 0) > 0 && (
+                <section className="wr-files">
+                  <h3>Files from this step</h3>
+                  <ul className="dg-way-files">{wrote!.files!.map((f) => fileItem(f, `s${s.order}`))}</ul>
+                </section>
+              )}
+              {(wrote?.files_refused?.length ?? 0) > 0 && (
+                <ul className="dg-way-refused">
+                  {wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
+                </ul>
+              )}
+            </article>
+          )
+        })()
+        return (
+          <>
+            {paused && !onWaitingStep && waitingOrder != null && (
+              <button type="button" className="wr-banner" onClick={() => { setAt(waitingOrder); setDriven(false) }}>
+                <span className="dg-way-kind" data-tone="review">needs you</span>
+                Step {waitingOrder} is waiting for your answer. Go to it
+              </button>
+            )}
+            <div className="wr-body">
+              <nav className="wr-rail" aria-label="Steps">
+                <ol ref={stripRef}>
+                  {pages.map((p, pi) => {
+                    const st = p.step ? stateOf(p.step.order) : undefined
+                    return (
+                      <li key={p.key}>
+                        <button type="button" className="wr-item" aria-current={pi === idx ? "step" : undefined}
+                          data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
+                          title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
+                          <span className="wr-mark" aria-hidden="true">
+                            {p.kind === "inputs" ? "↳" : p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
+                          </span>
+                          <span className="wr-label">
+                            {p.kind === "inputs" ? "Inputs" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                          </span>
+                          {st === "review" && <span className="wr-flag">you</span>}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </nav>
+              <div className="wr-pane">
+                <div className="wr-scroll" ref={paneRef}>
+                  {body}
+                  <div className="wr-pager">
+                    <button type="button" className="dg-way-swap" onClick={() => go(idx - 1)} disabled={idx === 0}>← Previous</button>
+                    <button type="button" className="dg-way-swap" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1}>Next →</button>
+                  </div>
+                </div>
+                {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet. */}
+                {(running || paused) && (
+                  <form className="wr-compose" onSubmit={(e) => { e.preventDefault(); void addToRun() }}>
+                    <div className="wr-compose-row">
+                      <textarea className="dg-way-task" value={addText} rows={1} maxLength={4000} aria-label="Add to this run"
+                        onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
+                        placeholder="Add a detail, a correction or a file for the steps still to run" />
+                      <Attach id="dg-way-add-files" files={addFiles} onChange={setAddFiles} />
+                      <button type="submit" className="dg-way-swap" disabled={busy}>{busy ? "Adding…" : "Add"}</button>
                     </div>
-                    <h2 className="dg-way-slide-title">
-                      {view?.state === "done" ? "What this run produced" : view?.state === "failed" ? "What it produced before it stopped" : "What it has produced so far"}
-                    </h2>
-                    {answers.length > 0 && (
-                      <section className="dg-way-used">
-                        <h3>Your answers</h3>
-                        <dl className="dg-way-given">
-                          {answers.map((a) => (<div key={a.order}><dt>{a.title}<span className="dg-way-stepof">step {a.order}</span></dt><dd>{a.output}</dd></div>))}
-                        </dl>
-                      </section>
-                    )}
-                    {files.length > 0 ? (
-                      <section className="dg-way-used">
-                        <h3>Files ({files.length})</h3>
-                        <ul className="dg-way-slide-files">
-                          {files.map((f) => (
-                            <li key={f.name} data-open={openFile === `results:${f.name}` ? "true" : "false"}>
-                              <div className="dg-way-filerow">
-                                <span className="dg-way-fname">{f.name}</span>
-                                <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
-                                <span className="dg-way-facts">
-                                  <button type="button" onClick={() => void viewFile(f, "results")} aria-expanded={openFile === `results:${f.name}`}>
-                                    {openFile === `results:${f.name}` ? "Hide" : "View"}
-                                  </button>
-                                  <button type="button" onClick={() => void downloadOne(f)}>Download</button>
-                                </span>
-                              </div>
-                              {openFile === `results:${f.name}` && <FileViewer file={f} text={openText} error={openErr} />}
-                            </li>
-                          ))}
-                        </ul>
-                        {files.length > 1 && (
-                          <p><button type="button" className="dg-way-all" disabled={busy} onClick={() => void downloadZip()}>
-                            Download all ({files.length})
-                          </button></p>
-                        )}
-                      </section>
-                    ) : (
-                      <p className="dg-way-slide-out dg-way-note">No files yet. Each step&apos;s own text is on its page.</p>
-                    )}
-                    {refused.length > 0 && (
-                      <section className="dg-way-used">
-                        <h3>Not kept</h3>
-                        <ul className="dg-way-refused">
-                          {refused.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
-                        </ul>
-                      </section>
-                    )}
-                  </article>
-                )
-                const s = page.step!
-                const i = steps.findIndex((x) => x.order === s.order)
-                const wrote = outputs.find((o) => o.order === s.order)
-                const info = stepInfo(s.order)
-                const reads = (info?.imports || []).filter(Boolean)
-                const gave = Object.entries(info?.supplied || {})
-                const asks = s.is_human || info?.kind === "human"
-                const question = asks ? (info?.description || (view?.waiting?.order === s.order ? view?.waiting?.description : "")) : ""
-                return (
-                  <article
-                    key={s.order}
-                    className="dg-way-slide"
-                    data-state={stateOf(s.order)}
-                    data-human={s.is_human ? "true" : "false"}
-                    data-current={current ? "true" : undefined}
-                    // A step off-screen is hidden from the reader and from tab order, but stays mounted so the track
-                    // can slide: unmounting would make the move a jump.
-                    aria-hidden={current ? undefined : true}
-                    aria-label={`Step ${i + 1} of ${total}: ${s.title}`}
-                  >
-                    <div className="dg-way-slide-top">
-                      <span className="dg-way-n" aria-hidden="true">{stateOf(s.order) === "done" ? "✓" : s.order}</span>
-                      <span className="dg-way-slide-count">{i + 1} / {total}</span>
-                      {s.is_human && <span className="dg-way-kind">you</span>}
-                      {stateOf(s.order) === "review" && <span className="dg-way-kind" data-tone="review">waiting</span>}
-                    </div>
-                    <h2 className="dg-way-slide-title">{s.title}</h2>
-                    {/* What the step used: the question it put to the person, what they supplied for it, and the files
-                        it read from earlier steps. Shown before its output, the order a reader needs them in. */}
-                    {(question || gave.length > 0 || reads.length > 0) && (
-                      <section className="dg-way-used" aria-label="What this step used">
-                        {question && <p className="dg-way-ask"><span className="dg-way-kind" data-tone="review">asks you</span>{question}</p>}
-                        {gave.length > 0 && (
-                          <dl className="dg-way-given">
-                            {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}
-                          </dl>
-                        )}
-                        {reads.length > 0 && (
-                          <p className="dg-way-reads">Read {reads.map((r, ri) => (
-                            <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
-                          ))} from earlier steps</p>
-                        )}
-                      </section>
-                    )}
-                    {asks && wrote?.output && <p className="dg-way-kind dg-way-answered">your answer</p>}
-                    {wrote?.output
-                      ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                      : outputs.length > 0 || outputsError
-                        ? <p className="dg-way-slide-out dg-way-note">
-                            {outputsError
-                              ? `This run's text could not be read: ${outputsError}`
-                              : "This step's text did not load. The run has it — press Run again, or reload the page."}
-                          </p>
-                        : <p className="dg-way-slide-out dg-way-note">
-                            {stateOf(s.order) === "running" ? "Working on this step now…"
-                              : stateOf(s.order) === "review" ? "This step waits for you." : "No output from this step yet."}
-                          </p>}
-                    {(wrote?.files?.length ?? 0) > 0 && (
-                      // The step's files open on its own slide, in the fixed viewer, so a step's page holds everything
-                      // it made. The same file also appears on the Results page.
-                      <ul className="dg-way-slide-files">
-                        {wrote!.files!.map((f) => {
-                          const full = files.find((x) => x.name === f.name) || f
-                          const open = openFile === `s${s.order}:${f.name}`
-                          return (
-                            <li key={f.name} data-open={open ? "true" : "false"}>
-                              <div className="dg-way-filerow">
-                                <span className="dg-way-fname">{f.name}</span>
-                                <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
-                                {full.url && (
-                                  <span className="dg-way-facts">
-                                    <button type="button" onClick={() => void viewFile(full, `s${s.order}`)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
-                                    <button type="button" onClick={() => void downloadOne(full)}>Download</button>
-                                  </span>
-                                )}
-                              </div>
-                              {open && <FileViewer file={full} text={openText} error={openErr} />}
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    )}
-                    {(wrote?.files_refused?.length ?? 0) > 0 && (
-                      <ul className="dg-way-refused">
-                        {wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
-                      </ul>
-                    )}
-                  </article>
-                )
-              })}
+                    {added && <span className="dg-way-note" role="status">{added}</span>}
+                  </form>
+                )}
+              </div>
             </div>
-          </div>
-
-          {/* The steps, along the bottom: numbered, named, and one click from any step. This is where the Way's shape
-              lives -- the slide is always one step, so the strip is what tells you how far through you are. */}
-          <nav className="dg-way-strip" aria-label="Steps">
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step"><ChevronIcon dir="left" /></button>
-            <ol className="dg-way-strip-list" ref={stripRef}>
-              {hasInputs && (
-                <li key="inputs">
-                  <button type="button" className="dg-way-xtab" aria-current={pages[idx]?.key === "inputs" ? "step" : undefined}
-                    onClick={() => go(0)} title="What this run was given">
-                    <span className="dg-way-tab-t">Inputs</span>
-                  </button>
-                </li>
-              )}
-              {steps.map((s) => (
-                <li key={s.order}>
-                  <button
-                    type="button"
-                    className="dg-way-tab"
-                    aria-current={pages[idx]?.step?.order === s.order ? "step" : undefined}
-                    data-state={stateOf(s.order)}
-                    onClick={() => go(pages.findIndex((p) => p.step?.order === s.order))}
-                    title={`Step ${s.order}: ${s.title}`}
-                  >
-                    <span className="dg-way-tab-n">{stateOf(s.order) === "done" ? "✓" : s.order}</span>
-                    <span className="dg-way-tab-t">{s.title}</span>
-                  </button>
-                </li>
-              ))}
-              {hasResults && (
-                <li key="results">
-                  <button type="button" className="dg-way-xtab" aria-current={pages[idx]?.key === "results" ? "step" : undefined}
-                    onClick={() => go(pages.length - 1)} title="What this run produced">
-                    <span className="dg-way-tab-t">Results{files.length ? ` · ${files.length}` : ""}</span>
-                  </button>
-                </li>
-              )}
-            </ol>
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step"><ChevronIcon dir="right" /></button>
-          </nav>
-        </section>
-      )}
-
-      {paused && view?.waiting && (
-        <section className="dg-way-pause" data-kind={view.waiting.kind || undefined}>
-          {view.waiting.kind === "question" ? (
-            /* A step asked something it cannot go on without; it runs again once this is answered. */
-            <>
-              <h2>Step {view.waiting.order} needs to know</h2>
-              <p className="dg-way-pause-title">{view.waiting.description}</p>
-            </>
-          ) : (
-            <>
-              <h2>Waiting on you — step {view.waiting.order}</h2>
-              <p className="dg-way-pause-title">{view.waiting.title}</p>
-              {view.waiting.description && <p className="dg-way-note">{view.waiting.description}</p>}
-            </>
-          )}
-          <form className="dg-way-pause-form" onSubmit={(e) => { e.preventDefault(); void resume() }}>
-            <label htmlFor="dg-way-note">{view.waiting.kind === "question" ? "Your answer" : "What you did or found"}</label>
-            <textarea id="dg-way-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2}
-              placeholder={view.waiting.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
-            <Attach id="dg-way-answer-files" files={answerFiles} onChange={setAnswerFiles} />
-            <button type="submit" className="dg-way-start" disabled={busy}>
-              {busy ? "Continuing…" : view.waiting.kind === "question" ? "Answer and continue" : "Continue"}
-            </button>
-          </form>
-        </section>
-      )}
-
-      {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet. */}
-      {(running || paused) && (
-        <section className="dg-way-block dg-way-add">
-          <h2>Add something to this run</h2>
-          <textarea
-            className="dg-way-task"
-            value={addText}
-            onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
-            rows={2}
-            maxLength={4000}
-            placeholder="A detail it should use, a correction, another file — the steps still to run will see it."
-          />
-          <div className="dg-way-add-row">
-            <Attach id="dg-way-add-files" files={addFiles} onChange={setAddFiles} />
-            <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void addToRun()}>
-              {busy ? "Adding…" : "Add"}
-            </button>
-          </div>
-          {added && <p className="dg-way-note" role="status">{added}</p>}
-        </section>
-      )}
-
-      {additions.length > 0 && (
-        <section className="dg-way-block">
-          <h2>What you gave this run</h2>
-          <ul className="dg-way-additions">
-            {additions.map((a, i) => (
-              <li key={`${a.at || i}-${i}`}>
-                <span className="dg-way-kind">
-                  {a.kind === "attachment" ? "at the start" : a.kind === "answer" ? `answer · step ${a.order}`
-                    : a.kind === "given" ? `with step ${a.order}` : "added"}
-                </span>
-                {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
-                {a.text && <span className="dg-way-addition-text">{a.text}</span>}
-                {(a.files || []).map((f) => <span key={f.name} className="dg-way-note">File: {f.name}</span>)}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+          </>
+        )
+      })()}
 
       {(showAgain || (!running && !paused && !finished)) && canRun && (
         <div className="dg-way-act">
