@@ -84,6 +84,8 @@ export type Submission = {
   thumb_source?: "generated" | "custom" | null;
   /** Present only for the Way's author: the state of their upload and the limits, for the controls. */
   thumbnail?: ThumbnailState;
+  /** How many steps a Way has; a stranger gets this instead of the steps themselves (2026-12-04). */
+  step_count?: number;
   /** Author's view only: the Way is off the catalogue while kell's team reviews an objection (way_objections.py). */
   hidden?: boolean;
   hidden_reason?: string;
@@ -544,7 +546,7 @@ export function WayCard({ way }: { way: Submission }) {
           </p>
           <ul className="wp-facts" aria-label="About this Way">
             <li>{way.mode_label || way.mode}</li>
-            {steps.length > 0 && <li>{steps.length} steps</li>}
+            {(way.step_count ?? steps.length) > 0 && <li>{way.step_count ?? steps.length} steps</li>}
             <li>{status.label}</li>
           </ul>
         </header>

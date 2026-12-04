@@ -212,3 +212,22 @@
 .way-card .route-lead { line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
   overflow: hidden; min-height: calc(3 * 1.5em); }
 .way-card .route-tool-meta { margin-top: auto; padding-top: 14px; }
+
+/* The Tasks page header (owner, 2026-12-04: "the search bar is just enormous, and suggestions below them are also just
+   too big"; the hero heading and its paragraph are gone). A normal-sized search field with the button inside it, and
+   small suggestion pills under it. Scoped here: the homepage keeps its large `.ask`. */
+.task-top { padding-top: clamp(96px, 9vw, 124px); }
+.task-search { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; max-width: 760px; width: 100%;
+  box-sizing: border-box; padding: 5px 5px 5px 14px; border: 1px solid var(--rule-strong); border-radius: 999px;
+  background: var(--surface); }
+.task-search:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--soft); }
+.task-search-ic { flex: none; color: var(--grey); }
+.task-search input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 16px; padding: 8px 0;
+  color: var(--ink); }
+.task-search input:focus-visible { outline: 0; }
+.task-search input::placeholder { color: var(--grey); }
+.task-search .btn-ink { flex: none; border-radius: 999px; padding: 8px 18px; font-size: 15px; }
+.task-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; max-width: 760px; }
+.task-chips button { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px;
+  background: none; color: var(--grey); cursor: pointer; }
+.task-chips button:hover, .task-chips button:focus-visible { color: var(--ink); border-color: var(--ink); }

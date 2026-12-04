@@ -73,7 +73,8 @@ async def test_a_stranger_can_read_a_published_way(fake_store):
     out = await api.get_public(None, None, "8f2c0000-0000-4000-8000-000000000001")
     assert out is not None
     assert out["goal_name"] == "Refund a captured payment"
-    assert out["steps"][0]["title"] == "Find the payment"
+    # The steps are what a buyer pays for: a stranger gets how many there are, not what they say (2026-12-04).
+    assert out["steps"] == [] and out["step_count"] >= 1
 
 
 @pytest.mark.asyncio
@@ -84,11 +85,7 @@ async def test_the_public_view_never_leaks_the_owner_or_internal_ids(fake_store)
     assert "goal_id" not in out
     assert "notified_at" not in out
     assert "goal_match" not in out
-    step = out["steps"][0]
-    assert "procedure_row_id" not in step
-    assert "goal_id" not in step
-    assert "reviewer" not in step
-    assert "goal_match" not in step
+    assert out["steps"] == [], "no step's content reaches a stranger at all"
 
 
 @pytest.mark.asyncio

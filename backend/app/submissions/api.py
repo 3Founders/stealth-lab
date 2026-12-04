@@ -280,10 +280,11 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         "status": row.get("status"),
         "created_at": row.get("created_at"),
         "parent_procedure_id": row.get("parent_procedure_id"),
-        "steps": [
-            {k: s.get(k) for k in _PUBLIC_STEP_FIELDS if k in s}
-            for s in (row.get("steps") or [])
-        ],
+        # The steps are what a buyer pays for, so a stranger gets only how many there are (owner, 2026-12-04: "we don't
+        # need to show the procedure here, why would people buy then"). The author sees them through the owned branch
+        # above; a run shows its own step titles from the run itself.
+        "steps": [],
+        "step_count": len(row.get("steps") or []),
         **billing,
         "inputs": billing.get("inputs", []),
         # What this Way will probably cost to run, before anyone has run it: a RANGE, with its assumptions
