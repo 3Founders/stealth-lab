@@ -10,7 +10,10 @@ Railway -> project -> service **kell-mcp** -> Variables. A change redeploys the 
 | Variable | Set it to | What it turns on | Added |
 | --- | --- | --- | --- |
 | `WAY_AUTO_REFUND` | `on` | A purchase whose run failed twice is refunded through Razorpay automatically. Unset: the refund is recorded as owed and an email goes to `KELL_MODERATION_EMAIL`, and someone refunds it in the Razorpay dashboard. | 2026-12-03 |
-| `KELL_MODERATORS` | comma-separated emails of moderators | Who can act on thumbnail objections. Unset: nobody can. | 2026-12-03 |
+| `KELL_MODERATORS` | comma-separated emails of moderators | Who can act on thumbnail objections, and (once built) start server-side sample runs. Unset: nobody can. | 2026-12-03 |
+| `RAZORPAYX_ACCOUNT_NUMBER` | the RazorpayX account payouts are paid from | Needed for creator payouts. | 2026-12-04 |
+| `RAZORPAYX_KEY_ID` / `RAZORPAYX_KEY_SECRET` | RazorpayX API keys (only if they differ from `RAZORPAY_KEY_ID`/`SECRET`) | Creator payouts and payout-account checks. | 2026-12-04 |
+| `CREATOR_PAYOUTS` | `on` | Pays creators' balances of Rs 500+ through RazorpayX after the 7-day hold, and lets creators register a bank account or UPI id. Unset: the ledger only records. **Only after a CA confirms the TDS on payouts.** | 2026-12-04 |
 | `KELL_MODERATION_EMAIL` | the inbox for moderation and refund notices | Where objection and "refund owed" emails go. | 2026-12-03 |
 | `OPENAI_API_KEY` + `THUMB_IMAGE_PROVIDER` | the key, and `openai` | Optional: Way thumbnails drawn by gpt-image-1. Or set only `THUMB_IMAGE_MODEL` to pick another model on the default provider. | 2026-12-03 |
 | `EXA_API_KEY` | top up the existing key's credit (or a new key) | Web search inside Ways. The key is out of credit, so research steps return nothing (seen on the market-research Way). | 2026-12-03 |

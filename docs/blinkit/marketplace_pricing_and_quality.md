@@ -13,7 +13,7 @@ Status marks: ✅ built, ⚠️ partly built, ❌ designed, not built.
 | # | Decision | Status |
 |---|---|---|
 | D1 | **One payment buys one run.** | ✅ built: `db/217_one_run_purchases.sql`, `procedure_billing.bind_purchase` / `consume_run` / `release_run` |
-| D2 | **Creator share 25% of net receipts** (payment minus tax collected, Razorpay fee and refunds). Recorded as owed; paid out of band until Razorpay Route eligibility (> ₹40 lakh domestic turnover, see `docs/procedure_billing.md` §2.3). Never show a withdrawable balance before a payout rail exists. | ❌ |
+| D2 | **Creator share 25% of net receipts** (payment minus tax collected, Razorpay fee and refunds). Recorded as owed; paid out of band until Razorpay Route eligibility (> ₹40 lakh domestic turnover, see `docs/procedure_billing.md` §2.3). Never show a withdrawable balance before a payout rail exists. | ✅ 2026-12-04 ledger built (`db/235_creator_earnings.sql`, `app/services/creator_earnings.py`): earned when a purchase is used up, 7-day hold, refunds reversed or debited, payouts through **RazorpayX Payouts** (not Route; no turnover threshold) behind `CREATOR_PAYOUTS=on`, Rs 500 minimum, idempotent. API: `GET /v1/creator/earnings`, `POST /v1/creator/payout-account`. Waiting on RazorpayX signup and a CA on TDS. |
 | D3 | **No hand-set prices.** Each Way gets a cost distribution; prices and tiers are derived from it (§2–3). | ✅ live 2026-12-04 (db/234; sample runs started on the 5 published Ways) |
 | D4 | **Desktop runs ("run on this computer") cost slightly less**: no sandbox, and the person's own lane pays the models (§6). | ❌ |
 | D5 | **kell pays for runs for now**, including the sample runs that measure a Way. Recovering it through a creator upload fee or ads is undecided. | — |

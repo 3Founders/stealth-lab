@@ -161,11 +161,15 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
     from app.services import search_projection as _sp
     _drain_task = _sp.start_background_drain(pool)      # keeps the global search projections fresh for retrieval
     _warm_task = asyncio.get_running_loop().create_task(_warm_up(), name="mcp-warm-up")
+    from app.services import creator_earnings as _ce
+    _ledger_task = _ce.start(pool)                      # creators' earnings, holds and payouts (db/235)
     try:
         yield {"pool": pool}
     finally:
         _health.mark_draining("lifespan shutdown")
         _warm_task.cancel()
+        if _ledger_task is not None:
+            _ledger_task.cancel()
         if _drain_task is not None:
             _drain_task.cancel()
         _LIFESPAN_STATE.pop("pool", None)

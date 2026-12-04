@@ -49,6 +49,54 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return None, _err(request, 401, "sign in to kell to buy this Way")
         return who, None
 
+    async def creator(request: Request):
+        """(who, None) or (None, an error response) for a creator's own earnings."""
+        who, refusal = await resolve_identity(verifier, pool_getter(), request, is_local)
+        if refusal is not None:
+            return None, _err(request, refusal[1], refusal[0])
+        if who is None or not getattr(who, "actor_id", None):
+            return None, _err(request, 401, "sign in to kell to see your earnings")
+        return who, None
+
+    @server.custom_route("/v1/creator/earnings", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def creator_earnings_view(request: Request) -> Response:
+        """A creator's ledger: held (in the 7-day hold), payable, in a payout, paid; their payout account; payouts."""
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        return _json(request, await creator_earnings.summary(pool_getter(), str(who.actor_id)))
+
+    @server.custom_route("/v1/creator/payout-account", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def creator_payout_account(request: Request) -> Response:
+        """Where a creator is paid: {"name", "vpa"} or {"name", "ifsc", "account_number"}. Verified by RazorpayX;
+        kell keeps only RazorpayX's ids and a masked label. 503 until CREATOR_PAYOUTS is on."""
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        if not BY_ADDRESS.allow(client_address(request)):
+            return _err(request, 429, "too many attempts; try again in a moment")
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(request, 400, "the request body must be JSON")
+        if not isinstance(body, dict):
+            return _err(request, 400, "the request body must be a JSON object")
+        try:
+            out = await creator_earnings.set_account(
+                pool_getter(), str(who.actor_id), name=str(body.get("name") or ""), vpa=str(body.get("vpa") or ""),
+                ifsc=str(body.get("ifsc") or ""), account_number=str(body.get("account_number") or ""))
+        except creator_earnings.PayoutError as exc:
+            return _err(request, exc.status_code, str(exc))
+        return _json(request, out)
+
     @server.custom_route("/v1/procedures/{procedure_id}/purchase", methods=["POST", "OPTIONS"], include_in_schema=False)
     async def purchase(request: Request) -> Response:
         if request.method == "OPTIONS":
