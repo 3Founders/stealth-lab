@@ -19,6 +19,7 @@ function AccountIndex() {
     ["/account/connections", "Connected apps", "Apps and agents you have allowed to act for you."],
     ["/account/profile", "Profile", "Your photo, username and a line about you."],
     ["/account/billing", "Billing", "Your plan, prepaid credit and what you have paid."],
+    ["/account/earnings", "Earnings", "What your published Ways have earned, and payouts to you."],
   ];
   return (
     <>
