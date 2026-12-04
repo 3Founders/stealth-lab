@@ -21,12 +21,18 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); host = null; root 
 
 /** Mount with one step that produced the given files, then open the first one. */
 async function openFile(file: Record<string, unknown>, body = "CONTENT") {
+  // jsdom has no object URLs; the reader hands images and PDFs to the page as one.
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:file", revokeObjectURL: () => undefined }));
   const out = { outputs: [{ order: 1, title: "Build the deck", output: "Built.", files: [file] }], artifacts: [file], artifacts_refused: [] };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const u = String(url);
     if (u.endsWith("/run")) return { ok: true, json: async () => RUN } as unknown as Response;
     if (u.includes("/steps/cost")) return { ok: true, json: async () => ({ steps: STEPS }) } as unknown as Response;
-    if (u.includes("mode=view")) return { ok: true, text: async () => body, json: async () => ({}) } as unknown as Response;
+    if (u.includes("mode=view")) return {
+      ok: true,
+      blob: async () => new Blob([body], { type: String(file.media_type || "text/plain") }),
+      text: async () => body, json: async () => ({}),
+    } as unknown as Response;
     return { ok: true, json: async () => out } as unknown as Response;
   }));
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -45,7 +51,8 @@ describe("a step's file is shown in place", () => {
     await openFile({ ...base, name: "chart.png", media_type: "image/png", text: false });
     const img = host!.querySelector("img.dg-way-viewimg") as HTMLImageElement;
     expect(img).not.toBeNull();
-    expect(img.getAttribute("src")).toContain("mode=view");
+    // A blob URL: the bytes were fetched with the session's token, not left to an <img> that cannot send one.
+    expect(img.getAttribute("src")).toBe("blob:file");
   });
 
   it("a PDF uses the browser's own viewer inside the fixed frame", async () => {
@@ -53,11 +60,12 @@ describe("a step's file is shown in place", () => {
     const embed = host!.querySelector("embed.dg-way-viewpdf");
     expect(embed).not.toBeNull();
     expect(embed!.getAttribute("type")).toBe("application/pdf");
+    expect(embed!.getAttribute("src")).toBe("blob:file");
   });
 
   it("an HTML page runs only inside the same sandbox the room uses", async () => {
     await openFile({ ...base, name: "deck.html", media_type: "text/html", text: true });
-    const frame = host!.querySelector("iframe.dg-way-viewframe") as HTMLIFrameElement;
+    const frame = host!.querySelector("iframe.dg-canvas-frame") as HTMLIFrameElement;
     expect(frame).not.toBeNull();
     // No allow-same-origin: it cannot read this page, the room or the account.
     expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");

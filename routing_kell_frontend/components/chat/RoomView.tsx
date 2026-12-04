@@ -15,6 +15,7 @@ import { docsApi, type DocInfo } from "@/lib/chat/docs-api";
 import ThemeToggle from "@/components/ThemeToggle";
 import { CanvasContext } from "@/components/chat/CanvasCard";
 import { captureFrom, extractCanvasBlocks, hideCanvasWhileStreaming, newCanvas, type Canvas } from "@/lib/chat/canvas";
+import type { ArtifactFile } from "@/lib/chat/run-files";
 import { FilesContext } from "@/components/chat/FileCard";
 import { FileError, filesApi, fileToken, pictureFile, splitFiles } from "@/lib/chat/files";
 import { CONNECTOR_PAGES, connectorInstructions, onboardName, onboardPrompt } from "@/lib/chat/onboard";
@@ -68,6 +69,7 @@ const DocPanel = dynamic(() => import("@/components/chat/DocPanel"), { ssr: fals
 const DesktopPanel = dynamic(() => import("@/components/chat/DesktopPanel"), { ssr: false });
 const SubmitPanel = dynamic(() => import("@/components/chat/SubmitPanel"), { ssr: false });
 const CanvasPanel = dynamic(() => import("@/components/chat/CanvasPanel"), { ssr: false });
+const RunFilePanel = dynamic(() => import("@/components/chat/RunFilePanel"), { ssr: false });
 
 const LABEL: Record<AgentActivity, string> = { idle: "Idle", processing: "Working", delivering: "Sending" };
 const handleOf = (a: { name: string; owner?: string; handle: string }): string => (a.owner ? `@${a.owner}/${a.name}` : a.handle);
@@ -1237,15 +1239,20 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const canvasesRef = useRef<Canvas[]>([]);
   canvasesRef.current = canvases;
   const [canvasOpen, setCanvasOpen] = useState(false);
+  // A run's output file in the same right-hand pane: read-only, and not a document (components/chat/RunFilePanel).
+  const [runFile, setRunFile] = useState<ArtifactFile | null>(null);
   // "Desktop sessions": the kell desktop app's sessions, driven from here (components/chat/DesktopPanel.tsx). It shares the right-hand
   // panel with the canvas, so opening one closes the other. The dot is what waits on you (approvals, permissions).
   const [desktopOpen, setDesktopOpen] = useState(false);
   const [desktopPending, setDesktopPending] = useState(0);
   // "Submit a Way" shares the same panel. ?panel=desktop or ?panel=submit opens one (the desktop app's Code pane links here that way).
   const [submitOpen, setSubmitOpen] = useState(false);
-  useEffect(() => { if (canvasOpen) { setDesktopOpen(false); setSubmitOpen(false); } }, [canvasOpen]);
-  useEffect(() => { if (desktopOpen) { setCanvasOpen(false); setSubmitOpen(false); } }, [desktopOpen]);
-  useEffect(() => { if (submitOpen) { setCanvasOpen(false); setDesktopOpen(false); } }, [submitOpen]);
+  useEffect(() => { if (canvasOpen) { setDesktopOpen(false); setSubmitOpen(false); setRunFile(null); } }, [canvasOpen]);
+  useEffect(() => { if (desktopOpen) { setCanvasOpen(false); setSubmitOpen(false); setRunFile(null); } }, [desktopOpen]);
+  useEffect(() => { if (submitOpen) { setCanvasOpen(false); setDesktopOpen(false); setRunFile(null); } }, [submitOpen]);
+  useEffect(() => { if (runFile) { setCanvasOpen(false); setDesktopOpen(false); setSubmitOpen(false); } }, [runFile]);
+  // A file belongs to the run it came from; leaving the room closes it rather than showing another room's output.
+  useEffect(() => { setRunFile(null); }, [room]);
   useEffect(() => {
     const want = new URLSearchParams(window.location.search).get("panel");
     if (want === "desktop") setDesktopOpen(true);
@@ -1829,6 +1836,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         <ProfileWidget subject={subject} status={sync.status === "syncing" ? "Syncing" : sync.status === "offline" ? "Offline" : sync.status === "error" ? "Not syncing" : sync.live ? "Live" : "Synced"} agents={count} onSignOut={() => void signOut().then(() => { window.location.assign("/"); })} />
       </aside>
 
+      {runFile && <RunFilePanel file={runFile} onClose={() => setRunFile(null)} />}
       {canvasOpen && (info[room]?.id && !tempRef.current.has(room)
         ? <DocPanel open={canvasOpen} onClose={() => setCanvasOpen(false)} api={dapi} roomId={info[room]!.id} socket={{ token: getAccessToken }} wantedTitle={docTitle} onContext={(c) => { canvasContextRef.current = c; }} onDocs={setDocList} onSeen={markSeen} onAsk={(t, sel) => { selectionRef.current = sel ?? ""; setDraft((d) => ({ text: t, n: d.n + 1 })); }} onQuick={(t) => void submit(t)} />
         : <CanvasPanel open={canvasOpen} onClose={() => setCanvasOpen(false)} canvases={canvases} room={room} selectedId={canvasId} onChange={storeCanvas} onSeen={(id, n) => markSeen(id, n)} />)}
@@ -1953,6 +1961,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             title={shownName(room)}
             onNothing={markNotAWay}
             onShowChat={() => setWayChatOpen(true)}
+            onOpenFile={setRunFile}
           />
         )}
 

@@ -154,6 +154,15 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > because signing N parts leaves the browser fetching N objects. Provider choice, with the latency and cost tables:
 > `docs/blinkit/storage_choice.md`.
 
+> **Reading an output in the app (2026-12-04).** The room's own "View" and the right-hand canvas fetch the bytes
+> through `?mode=view`, which answers inline with the file's media type and CORS headers after the same licence check
+> (`backend/app/submissions/api.py::download_artifact`). The reader sends the bearer token and hands the page a blob
+> URL — a presigned redirect cannot be read by `fetch()` (no CORS from the bucket) and an `<img>`/`<embed>` cannot send
+> a header. The site and the API are different hosts, so a relative artefact `url` is prefixed with the MCP origin
+> (`routing_kell_frontend/lib/chat/run-files.ts`). One renderer, `components/chat/ArtifactView.tsx`, is shared by the
+> deck and the canvas: Markdown and LaTeX are typeset, HTML runs in the sandboxed browser, a CSV becomes a table, and
+> images/PDFs use the browser's viewer.
+
 ---
 
 ## 5. Generating the thumbnail

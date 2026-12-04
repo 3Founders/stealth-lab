@@ -1332,6 +1332,17 @@ span.dg-replyq { cursor: default; }
    composer row and pushed the text bar sideways when @ was pressed. */
 .dg-page .dg-mentions.dg-slide { position: absolute; }
 .dg-canvas-doc { height: 100%; overflow: auto; padding: 12px 20px 24px; font-size: 15px; line-height: 1.6; overscroll-behavior: contain; }
+/* A run's output in the canvas (components/chat/RunFilePanel.tsx): the canvas head, one file below it. The renderer
+   (ArtifactView) is the deck's own, so a file looks the same in both places; only the measure and the padding differ. */
+.dg-cv-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-cv-kind { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey);
+  border: 1px solid var(--rule); border-radius: 999px; padding: 1px 7px; }
+.dg-canvas-file { height: 100%; overflow: auto; padding: 12px 20px 24px; overscroll-behavior: contain; }
+.dg-canvas-file .dg-canvas-doc { height: auto; overflow: visible; padding: 0; }
+.dg-canvas-file[data-kind="image"], .dg-canvas-file[data-kind="pdf"] { padding: 0; overflow: hidden; display: grid; place-items: center; }
+.dg-canvas-file[data-kind="image"] .dg-way-viewimg { max-height: 100%; max-width: 100%; margin: 0; border: 0; border-radius: 0; }
+.dg-canvas-file[data-kind="pdf"] .dg-way-viewpdf { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.dg-canvas-file[data-kind="html"] { padding: 0; overflow: hidden; }
 .dg-canvas-doc .dg-md { gap: 10px; }
 .dg-canvas-doc .dg-md p, .dg-canvas-doc .dg-md li { font-weight: 400; line-height: 1.6; }
 .dg-composer .dg-count { position: absolute; right: 96px; bottom: 4px; font-size: 11px; color: var(--grey); pointer-events: none; }

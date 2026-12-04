@@ -17,6 +17,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import ArtifactView from "@/components/chat/ArtifactView"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
@@ -131,113 +132,12 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   return body as T
 }
 
-/** A file's text, fetched through the same licence-checked route the download uses. */
-async function fetchText(url: string): Promise<string> {
-  const token = await getAccessToken()
-  const target = url.startsWith("http") ? url : `${MCP_ORIGIN}${url}`
-  let res: Response
-  try {
-    res = await fetch(target, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      redirect: "follow",
-      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-    })
-  } catch {
-    throw new Error(`could not reach ${MCP_ORIGIN} for ${url} — the request never got an answer`)
-  }
-  if (!res.ok) throw new Error(`the file could not be read (${res.status})`)
-  return await res.text()
-}
-
 /**
  * One file, shown in place, fixed and unpannable: an image, a PDF, an HTML page, or text laid out by its own kind.
- *
- * The bytes come from `/v1/goals/runs/<id>/artifacts/<name>?mode=view`, which answers with the file's real media type
- * and `Content-Disposition: inline`. Nothing here is fetched twice: text is fetched by `viewFile` (so it can be shown
- * as markdown or CSV), while images, PDFs and HTML are handed to the browser by URL, which lets it use its own viewer
- * and keeps a paid file out of this component's memory.
+ * Rendering lives in ArtifactView so the deck and the right-hand canvas show a file the same way; this only fetches it.
  */
-function FileViewer({ file, text, error }: { file: FileOut; text: string; error: string | null }) {
-  const src = `${file.url}${file.url.includes("?") ? "&" : "?"}mode=view`
-  const type = (file.media_type || "").toLowerCase()
-
-  if (error) return <p className="dg-way-viewerr" role="alert">This file could not be read: {error}</p>
-
-  if (type.startsWith("image/")) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img className="dg-way-viewimg" src={src} alt={file.name} />
-  }
-  if (type === "application/pdf") {
-    return <embed className="dg-way-viewpdf" src={src} type="application/pdf" title={file.name} />
-  }
-  if (type === "text/html") {
-    // The same sandbox the room uses for an agent's page: it cannot read this tab, the room or the account.
-    return (
-      <iframe className="dg-way-viewframe" title={file.name} src={src}
-              sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerPolicy="no-referrer" />
-    )
-  }
-  if (!file.text) {
-    return (
-      <p className="dg-way-note">
-        {file.name} cannot be shown in the page. Use Download to open it.
-      </p>
-    )
-  }
-  if (!text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>
-
-  if (type === "text/csv") return <CsvTable text={text} />
-  if (type === "application/json") {
-    try {
-      return <pre className="dg-way-viewsrc"><code>{JSON.stringify(JSON.parse(text), null, 2)}</code></pre>
-    } catch {
-      return <pre className="dg-way-viewsrc"><code>{text}</code></pre>   // not valid JSON: show it as it came
-    }
-  }
-  if (type === "text/markdown") return <div className="dg-way-slide-out"><Markdown text={text} /></div>
-  return <pre className="dg-way-viewsrc"><code>{text}</code></pre>
-}
-
-/**
- * A CSV as a table. Deliberately a small reader, not a CSV library: Way outputs are machine-written, so quoted commas
- * and doubled quotes are handled and anything stranger falls back to the raw text rather than guessing.
- */
-function CsvTable({ text }: { text: string }) {
-  const rows = parseCsv(text)
-  if (!rows.length) return <pre className="dg-way-viewsrc"><code>{text}</code></pre>
-  const [head, ...body] = rows
-  return (
-    <div className="dg-way-viewtable">
-      <table>
-        <thead><tr>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
-        <tbody>
-          {body.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = []
-  let row: string[] = []
-  let cell = ""
-  let quoted = false
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1 }
-      else if (ch === '"') quoted = false
-      else cell += ch
-      continue
-    }
-    if (ch === '"') { quoted = true; continue }
-    if (ch === ",") { row.push(cell); cell = ""; continue }
-    if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; continue }
-    if (ch !== "\r") cell += ch
-  }
-  if (cell.length || row.length) { row.push(cell); rows.push(row) }
-  return rows.filter((r) => r.some((c) => c.trim().length > 0))
+function FileViewer({ file }: { file: FileOut }) {
+  return <ArtifactView file={file} />
 }
 
 function kb(n?: number): string {
@@ -251,6 +151,7 @@ export default function WayRunPanel({
   title,
   onNothing,
   onShowChat,
+  onOpenFile,
 }: {
   roomId?: string
   wayId?: string
@@ -258,6 +159,8 @@ export default function WayRunPanel({
   onNothing?: () => void
   /** Back to the conversation in this same room. A Way room hides the chat, so it needs a way back. */
   onShowChat?: () => void
+  /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
+  onOpenFile?: (file: FileOut) => void
 }) {
   const [view, setView] = useState<RunState | null>(null)
   const [steps, setSteps] = useState<StepDef[]>([])
@@ -293,8 +196,6 @@ export default function WayRunPanel({
   const [outputsError, setOutputsError] = useState<string | null>(null)
   /** The file open for reading: its name, and its text once it has arrived. */
   const [openFile, setOpenFile] = useState<string | null>(null)
-  const [openText, setOpenText] = useState<string>("")
-  const [openErr, setOpenErr] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wayForRun = view?.submission_id || wayId || ""
 
@@ -442,21 +343,10 @@ export default function WayRunPanel({
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
-  async function viewFile(f: FileOut, where = "results") {
+  /** Show this file inside the step (ArtifactView fetches it). The same file can be opened in the right-hand canvas. */
+  function viewFile(f: FileOut, where = "results") {
     const k = `${where}:${f.name}`
-    if (openFile === k) { setOpenFile(null); return }
-    setOpenFile(k); setOpenText(""); setOpenErr(null)
-    // Images, PDFs and HTML are handed to the browser by URL, so only text-like files are read into memory here.
-    const type = (f.media_type || "").toLowerCase()
-    const byUrl = type.startsWith("image/") || type === "application/pdf" || type === "text/html" || !f.text
-    if (byUrl) return
-    try {
-      // `?mode=view` answers with the bytes inline. The download route redirects to a presigned storage URL, which
-      // fetch() cannot read cross-origin (no CORS headers from the bucket), so View would fail without this.
-      setOpenText(await fetchText(`${f.url}${f.url.includes("?") ? "&" : "?"}mode=view`))
-    } catch (e) {
-      setOpenErr(String((e as Error)?.message || e))
-    }
+    setOpenFile((cur) => (cur === k ? null : k))
   }
 
   async function downloadOne(f: FileOut) {
@@ -693,12 +583,13 @@ export default function WayRunPanel({
                 <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
                 {full.url && (
                   <span className="dg-way-facts">
-                    <button type="button" onClick={() => void viewFile(full, where)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
+                    {onOpenFile && <button type="button" onClick={() => onOpenFile(full)} title="Open in the canvas" aria-label={`Open ${f.name} in the canvas`}>Open</button>}
+                    <button type="button" onClick={() => viewFile(full, where)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
                     <button type="button" onClick={() => void downloadOne(full)}>Download</button>
                   </span>
                 )}
               </div>
-              {open && <FileViewer file={full} text={openText} error={openErr} />}
+              {open && <FileViewer file={full} />}
             </li>
           )
         }
