@@ -1,0 +1,49 @@
+name: Desktop Windows build
+
+# kell desktop for Windows, built on GitHub's runner and attached to the kell-desktop release from here. The installer is ~300 MB
+# and some networks cannot upload it to GitHub (2026-12-04: HTTP 408 "upload body timed out" six times in a row from a laptop),
+# so the release files are made where they are published, as the Linux ones are (desktop-linux.yml). Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the Windows files to this kell-desktop release (e.g. v0.1.40); empty = build only"
+        required: false
+        default: ""
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Build the installer
+        working-directory: desktop
+        run: npm run dist
+      # Needs the KELL_RELEASES_TOKEN secret (contents: write on AnujB05/kell-desktop only), the same one the Linux build uses.
+      - name: Attach to the kell-desktop release
+        if: ${{ success() && github.event.inputs.release_tag != '' }}
+        working-directory: desktop/release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.KELL_RELEASES_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "KELL_RELEASES_TOKEN is not set: nothing published"; exit 1; }
+          gh release upload "$TAG" kell-Setup-*.exe kell-Setup-*.exe.blockmap latest.yml --repo AnujB05/kell-desktop --clobber
+          gh release view "$TAG" --repo AnujB05/kell-desktop --json assets --jq '[.assets[].name]|join(", ")'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kell-windows
+          path: |
+            desktop/release/kell-Setup-*.exe
+            desktop/release/kell-Setup-*.exe.blockmap
+            desktop/release/latest.yml
+          if-no-files-found: warn
