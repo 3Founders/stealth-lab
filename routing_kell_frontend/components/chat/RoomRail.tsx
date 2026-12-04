@@ -6,87 +6,66 @@
  * right-panel components in the right sidebar in chats, not another endpoint"). The room is the one place a Way
  * runs, so its rail lives with it.
  *
- * Both lists are discovery only. "More like this" is the same-goal / same-author approximation the API returns
- * (`submissions/api.py::related_ways`); there is no succession edge in the schema, so nothing here claims to be the
- * next step. The ad slot is a labelled placeholder, not a fake sponsor: a page whose claim is evidence cannot afford
+ * The list is discovery only: the published catalogue, as on the Tasks page. The ad slot is a labelled placeholder, not a fake sponsor: a page whose claim is evidence cannot afford
  * an invented picture.
  */
 import Link from "next/link"
 import { useEffect, useState } from "react"
 
-import { MCP_ORIGIN } from "@/lib/connector"
-import { getAccessToken } from "@/lib/session"
-
-type Related = {
-  id: string
-  goal_name: string
-  description?: string
-  price_paise?: number | null
-  price_currency?: string | null
-  relation?: string
-}
-type FileOut = { name: string; size_bytes?: number; url: string }
+import WayThumb from "@/components/way/WayThumb"
+import { listPublicWaysPage, type PublicWay } from "@/lib/public-ways"
 
 function rupees(paise?: number | null): string {
-  if (paise == null || !Number.isFinite(paise)) return ""
+  if (paise == null || !Number.isFinite(paise) || paise <= 0) return "Free"
   const r = paise / 100
   return `₹${Number.isInteger(r) ? r.toLocaleString("en-IN") : r.toFixed(2)}`
 }
 
-export default function RoomRail({ wayId, roomId }: { wayId?: string; roomId?: string }) {
-  const [related, setRelated] = useState<Related[]>([])
+/**
+ * The same published Ways the Tasks page shows (owner, 2026-12-04: "in rooms, on the right side bar, show these same
+ * ways which are recommended on tasks page"), minus the Way this room runs. Every room gets them, not only a Way's.
+ */
+export default function RoomRail({ wayId }: { wayId?: string; roomId?: string }) {
+  const [ways, setWays] = useState<PublicWay[]>([])
   const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
-    if (!wayId) { setLoaded(true); return }
     let live = true
     void (async () => {
-      try {
-        const token = await getAccessToken()
-        const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/related`, {
-          headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          cache: "no-store",
-        })
-        if (res.ok) {
-          const body = await res.json()
-          if (live) setRelated([...(body?.similar || []), ...(body?.follows || [])])
-        }
-      } catch {
-        /* a rail that cannot read is empty, not broken */
-      } finally {
-        if (live) setLoaded(true)
-      }
+      const got = await listPublicWaysPage("", 13, 0)
+      if (!live) return
+      if (got.kind === "ok") setWays(got.data.ways)
+      setLoaded(true)
     })()
     return () => { live = false }
-  }, [wayId])
+  }, [])
 
+  const shown = ways.filter((w) => w.id !== wayId).slice(0, 12)
   return (
     <aside className="dg-rail" aria-label="More Ways">
       {/* The run is NOT here. It is the room's main pane when the room belongs to a Way (WayRunPanel in RoomView);
-          the rail keeps discovery only. It was here until 2026-11-23 and nobody could find Start. */}
+          the rail keeps discovery only. */}
       <section className="dg-rail-card">
-        <h2>More like this</h2>
+        <div className="dg-rail-head">
+          <h2>Ways</h2>
+          <Link className="dg-rail-ad-link" href="/task">See all</Link>
+        </div>
         {!loaded ? (
           <p className="dg-rail-muted" role="status">Loading…</p>
-        ) : related.length ? (
-          <ul>
-            {related.slice(0, 12).map((r) => (
-              <li key={r.id}>
-                <Link className="dg-rail-way" href={`/way/${encodeURIComponent(r.id)}`}>
-                  <span className="dg-rail-name">{r.goal_name}</span>
-                  {/* A published Way need not have a description (`goal_submissions.description` is empty for
-                      several), and an empty line left the card looking broken. The relation is always known, so
-                      it stands in rather than showing nothing. */}
-                  <span className="dg-rail-desc">{r.description?.trim() || r.relation || "A published Way"}</span>
+        ) : shown.length ? (
+          <ul className="dg-rail-ways">
+            {shown.map((w) => (
+              <li key={w.id}>
+                <Link className="dg-rail-way dg-rail-way-card" href={`/way/${encodeURIComponent(w.id)}`}>
+                  <WayThumb url={w.thumb_url ?? null} title={w.goal_name} className="dg-rail-thumb" />
+                  <span className="dg-rail-name">{w.goal_name}</span>
+                  <span className="dg-rail-price">{rupees(w.price_paise)}</span>
                 </Link>
-                {r.price_paise != null && <span className="dg-rail-price">{rupees(r.price_paise)}</span>}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="dg-rail-muted">
-            {wayId ? "No other Ways for this goal yet." : "Open a Way to see related ones."}
-          </p>
+          <p className="dg-rail-muted">No published Ways yet.</p>
         )}
       </section>
 
