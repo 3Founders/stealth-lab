@@ -13,7 +13,7 @@ Referer: a purchase made from /route used to return the buyer to /route.
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Optional, Any, Callable
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -155,6 +155,22 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return _err(request, exc.status_code, str(exc))
         return _json(request, result)
 
+    async def _scope(row: dict, inputs: Optional[dict]) -> dict:
+        """{"scope": {...}} when the buyer's task clearly does not fit the Way (a warning before paying), else {}."""
+        if not inputs:
+            return {}
+        from app.execution.run_additions import split_start
+        from app.services import way_scope
+
+        try:
+            _, text, files = split_start(dict(inputs))
+            way = await pool_getter().fetchrow("SELECT name, goal, steps FROM procedures WHERE id = $1::uuid", row["id"])
+            got = await way_scope.check(dict(way) if way else row, text,
+                                        file_names=[str(f.get("name") or "") for f in files if isinstance(f, dict)])
+        except Exception:  # noqa: BLE001 -- a broken check never blocks a price
+            return {}
+        return {"scope": {"fits": got["fits"], "reason": got["reason"], "suggest": got["suggest"]}}             if got["fits"] == "no" else {}
+
     @server.custom_route("/v1/procedures/{procedure_id}/quote", methods=["POST", "OPTIONS"], include_in_schema=False)
     async def quote(request: Request) -> Response:
         """Preflight before paying (docs/blinkit/marketplace_pricing_and_quality.md §4 steps 2-3): measure the inputs
@@ -190,11 +206,12 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return _err(request, exc.status_code, str(exc))
         except Exception:  # noqa: BLE001 -- an unreadable input is a refusal, not a 500
             return _err(request, 400, "kell could not read those inputs")
+        scope = await _scope(row, inputs)
         if t is None:
             from app.services import way_pricing
 
             return _json(request, {"price_paise": way_pricing.at_least_min(int(price)),
-                                   "currency": row.get("price_currency") or "INR"})
+                                   "currency": row.get("price_currency") or "INR", **scope})
         from app.services import way_tiers
 
         priced = await way_tiers.tiers_of(pool, row["id"]) or {"tiers": [], "measure": t["measure"]}
@@ -204,4 +221,4 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             "tiers": [{"covers": way_tiers.describe_limit(priced["measure"], x.get("size_max")),
                        "price_paise": int(x["price_paise"]),
                        "desktop_price_paise": int(x.get("desktop_price_paise") or x["price_paise"])}
-                      for x in priced["tiers"]]})
+                      for x in priced["tiers"]], **scope})

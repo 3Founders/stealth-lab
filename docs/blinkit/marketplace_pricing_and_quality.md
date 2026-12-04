@@ -33,6 +33,8 @@ Tests: `backend/tests/test_purchase_gaps_db.py` runs the real migrations on a sc
 
 ---
 
+**Judges for files (2026-12-04):** photos and charts by the design bench's vision judge, audio by Gemini listening (`app/execution/media_judge.py`), stored as `checks.media`; RUN_JUDGE applies as for text. No bench yet: measure false fails before `enforce`.
+
 **Minimum price (owner, 2026-12-04): ₹29** for every paid run, cloud and desktop (`way_pricing.MIN_PRICE_PAISE`, `at_least_min`); stored tiers priced lower are raised when read.
 
 ## 2. Cost distributions per Way
@@ -104,7 +106,7 @@ treated `llm_spend` dollars as rupees.
 | # | Step | Who pays | Status |
 |---|---|---|---|
 | 1 | Person adds inputs: files, fields, the task | free | ✅ (`0.task` / `0.fileN`, `app/execution/run_additions.py`) |
-| 2 | **Preflight:** code measures the input against the Way's measure; a cheap model call checks the task is in scope. Rate-limited per person | free to them, ~₹0.1 to kell | ⚠️ measuring ✅ (`POST /v1/procedures/{id}/quote`); scope check ❌ |
+| 2 | **Preflight:** code measures the input against the Way's measure; a cheap model call checks the task is in scope. Rate-limited per person | free to them, ~₹0.1 to kell | ✅ measuring (`POST /v1/procedures/{id}/quote`); scope check 2026-12-04 (`app/services/way_scope.py`): a warning in the quote, and a paid run whose request clearly does not fit refuses before any step (purchase not used). `RUN_SCOPE=off/warn/enforce` |
 | 3 | Tier and quote shown; too big → larger tier offered, or refused with the reason | — | ✅ the Way page lists each size and its price (2026-12-04); the buyer picks one and the purchase carries `tier`; inputs larger than the size bought are refused at run start with "buy the larger size" |
 | 4 | **Pay.** The price is locked to the tier, the Way version and **a hash of the inputs that passed preflight** | Razorpay Payment Link | ✅ purchase records tier, limit, cap, size and hash; with no inputs it is the smallest tier; a checkout for another size is cancelled at Razorpay first |
 | 5 | Run starts only on Razorpay's webhook; inputs must match the hash | — | ✅ the run's measured input must fit the paid tier's limit (size, not the exact hash, so a buyer may fix a typo) |
@@ -361,18 +363,18 @@ price field stays configurable). Run cost from the Way's distribution: mean ₹2
 | Buyer pays | **150.00** | the tier's price | `procedure_purchases.amount_paise` |
 | − GST (18%) | 22.88 | 150 − 150/1.18; passed to the government, never revenue | ❌ no tax line yet |
 | = Price excluding GST | 127.12 | | |
-| − Razorpay fee | 3.54 | 2% of 150 = 3.00, + 18% GST on the fee = 0.54 | ❌ fee not stored per purchase |
+| − Razorpay fee | 3.54 | 2% of 150 = 3.00, + 18% GST on the fee = 0.54 | ✅ 2026-12-04 actual fee read back from Razorpay (db/236) |
 | = **Net receipts** | **123.58** | the creator's share base (D2) | |
 | − Creator share (25%) | 30.90 | 0.25 × 123.58; owed, paid out of band | ❌ no payable ledger |
 | = kell's gross | 92.69 | | |
 | − Models | 20.00 | mean of the distribution | ✅ `llm_spend.run_id`, `way_runs.cost_usd` |
-| − Sandbox (Agent37) | 3.00 | *illustrative*; per-step instance minutes | ❌ not attributed per run |
+| − Sandbox (Agent37) | 3.00 | *illustrative*; per-step instance minutes | ⚠️ instance lifetime recorded; priced only once `AGENT37_USD_PER_HOUR` is set |
 | − Tool calls (search, locators) | 2.00 | *illustrative* | ⚠️ `tool_gateway_calls.run_id`; cost not populated for every tool |
-| − Quality judge | 1.00 | §5; ~₹0.4–0.8 for a 10-slide deck, more for long text | ❌ |
+| − Quality judge | 1.00 | §5; ~₹0.4–0.8 for a 10-slide deck, more for long text | ✅ 2026-12-04 `llm_spend` operation 'judge' (`judge_spend.py`) |
 | − Preflight | 0.10 | one cheap model call + code | ❌ |
 | − Storage + delivery | 0.20 | R2 storage of outputs; R2 has no egress fee | ⚠️ not attributed |
 | − Refund allowance | 3.00 | expected refunds and failed-run costs (§10.5) | ❌ |
-| = **Contribution** | **63.39** | 42% of what the buyer paid, 50% of the price excluding GST | ❌ never computed |
+| = **Contribution** | **63.39** | 42% of what the buyer paid, 50% of the price excluding GST | ✅ 2026-12-04 `way_margins.py`, `GET /v1/admin/margins`, website /moderation/margins |
 
 Contribution is not profit: fixed costs (§10.9) come after it.
 

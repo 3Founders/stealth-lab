@@ -13,6 +13,7 @@ Railway -> project -> service **kell-mcp** -> Variables. A change redeploys the 
 | `KELL_MODERATORS` | comma-separated emails of moderators | Who can act on thumbnail objections, and (once built) start server-side sample runs. Unset: nobody can. | 2026-12-03 |
 | `RAZORPAYX_ACCOUNT_NUMBER` | the RazorpayX account payouts are paid from | Needed for creator payouts. | 2026-12-04 |
 | `RAZORPAYX_KEY_ID` / `RAZORPAYX_KEY_SECRET` | RazorpayX API keys (only if they differ from `RAZORPAY_KEY_ID`/`SECRET`) | Creator payouts and payout-account checks. | 2026-12-04 |
+| `AGENT37_USD_PER_HOUR` | what one Agent37 instance costs per hour, in USD | Sandbox time counted in margins (/moderation/margins). Unset: shown as ₹0 and flagged. | 2026-12-04 |
 | `CREATOR_PAYOUTS` | `on` | Pays creators' balances of Rs 500+ through RazorpayX after the 7-day hold, and lets creators register a bank account or UPI id. Unset: the ledger only records. **Only after a CA confirms the TDS on payouts.** | 2026-12-04 |
 | `KELL_MODERATION_EMAIL` | the inbox for moderation and refund notices | Where objection and "refund owed" emails go. | 2026-12-03 |
 | `OPENAI_API_KEY` + `THUMB_IMAGE_PROVIDER` | the key, and `openai` | Optional: Way thumbnails drawn by gpt-image-1. Or set only `THUMB_IMAGE_MODEL` to pick another model on the default provider. | 2026-12-03 |
