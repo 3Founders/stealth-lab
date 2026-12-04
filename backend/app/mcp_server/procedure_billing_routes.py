@@ -58,6 +58,35 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return None, _err(request, 401, "sign in to kell to see your earnings")
         return who, None
 
+    @server.custom_route("/v1/admin/margins", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def margins(request: Request) -> Response:
+        """Moderators (KELL_MODERATORS): what kell keeps, per Way (?days=30), or per sale of one Way (?way=<row id>)."""
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import way_margins, way_objections
+
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        pool = pool_getter()
+        if not await way_objections.is_moderator(pool, str(who.actor_id)):
+            return _err(request, 403, "only kell's moderators can see margins")
+        try:
+            days = max(1, min(int(request.query_params.get("days") or 30), 365))
+        except ValueError:
+            days = 30
+        way = (request.query_params.get("way") or "").strip()
+        if way:
+            import uuid as _uuid
+
+            try:
+                way = str(_uuid.UUID(way))
+            except ValueError:
+                return _err(request, 400, "way must be a procedure row id")
+            return _json(request, {"days": days, "sales": await way_margins.sales(pool, procedure_row_id=way, days=days)})
+        return _json(request, {"days": days, "ways": await way_margins.by_way(pool, days=days),
+                               "sandbox_priced": way_margins.sandbox_usd_per_hour() is not None})
+
     @server.custom_route("/v1/creator/earnings", methods=["GET", "OPTIONS"], include_in_schema=False)
     async def creator_earnings_view(request: Request) -> Response:
         """A creator's ledger: held (in the 7-day hold), payable, in a payout, paid; their payout account; payouts."""

@@ -258,7 +258,7 @@ async def close(pool: Any, run: dict, a37: Optional[Agent37] = None) -> None:
     a37 = a37 or Agent37()
     try:
         await a37.delete(str(box["id"]))
-        box["deleted"] = True
+        box["deleted"], box["deleted_at"] = True, int(time.time())      # its lifetime is its cost (way_margins)
         run["sandbox"] = box
         await _store(pool, run)
     except Exception:  # noqa: BLE001

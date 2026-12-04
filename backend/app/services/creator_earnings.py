@@ -320,8 +320,10 @@ async def sweep(pool: Any, *, client: Any = None) -> Optional[dict[str, Any]]:
         if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", LOCK_KEY):
             return None
         try:
+            from app.services import way_margins
+
             out: dict[str, Any] = {"accrued": await accrue(conn), "reversed": await reverse_refunded(conn),
-                                   "released": await release(conn)}
+                                   "released": await release(conn), "fees": await way_margins.fill_fees(conn)}
             if payouts_on():
                 out["settled"] = await settle(conn, client=client)
                 out["paid"] = await pay(conn, client=client)
@@ -340,7 +342,7 @@ def start(pool: Any) -> Optional[asyncio.Task]:
         while True:
             try:
                 got = await sweep(pool)
-                if got and any(got.get(k) for k in ("accrued", "reversed", "released", "settled", "paid")):
+                if got and any(got.get(k) for k in ("accrued", "reversed", "released", "fees", "settled", "paid")):
                     log.info("creator ledger: %s", got)
             except Exception:  # noqa: BLE001 -- a bad sweep waits for the next one
                 log.warning("creator ledger sweep failed", exc_info=True)

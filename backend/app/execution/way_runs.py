@@ -965,13 +965,13 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             # The step's "done when" checks (app/execution/step_checks.py): one retry told what failed, then the step
             # fails. The person never sees a failed check unless the retry fails too.
             # Then the judge (app/execution/run_judge.py), whose reasons join the same single retry.
-            verdict = await _quality(step, output, run)
+            verdict = await _quality(step, output, run, pool=pool)
             if _fix_reasons(verdict):
                 await _emit(on_progress, {"event": "step", "status": "retrying", "order": step["order"], "of": len(plan),
                                           "title": step["title"], "kind": step["kind"], "why": _fix_reasons(verdict)})
                 step = step_checks.retry_prompt(step, _fix_reasons(verdict))
                 output = await _run_by_kell(step, run, pool)
-                verdict = {**await _quality(step, output, run), "retried": True}
+                verdict = {**await _quality(step, output, run, pool=pool), "retried": True}
                 if not verdict["passed"]:
                     raise RunError("did not pass its checks after a retry: " + "; ".join(verdict["failed"])[:400])
                 if _judge_blocks(verdict):
@@ -1161,9 +1161,19 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
     return result
 
 
-async def _quality(step: dict, output: str, run: dict, files: Optional[list] = None) -> dict:
+async def _quality(step: dict, output: str, run: dict, files: Optional[list] = None, *, pool: Any = None) -> dict:
     """The step's checks, then (only if they pass, and only for a model-written step) the judge. -> the checks'
-    verdict, with "judge" added when the judge ran."""
+    verdict, with "judge" added when the judge ran. The judges' own model calls are charged to the run (judge_spend)."""
+    from app.execution import judge_spend
+
+    token = judge_spend.start()
+    try:
+        return await _judge_step(step, output, run, files)
+    finally:
+        await judge_spend.record(pool, run.get("id"), step.get("order"), judge_spend.take(token))
+
+
+async def _judge_step(step: dict, output: str, run: dict, files: Optional[list]) -> dict:
     from app.execution import run_judge
 
     verdict = step_checks.evaluate(step, output, files)
@@ -1387,7 +1397,7 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
         elif _fix_reasons(verdict := await _quality(
                 step, str(output), run, [{"name": str(f[0] if isinstance(f, (tuple, list)) else
                                                        (f.get("name") or f.get("path") or ""))} for f in files
-                                          if isinstance(f, (tuple, list, dict))] if files else None)
+                                          if isinstance(f, (tuple, list, dict))] if files else None, pool=pool)
                 ) and not (run.get("waiting") or {}).get("check_retry"):
             # The session's answer failed the step's checks or the judge: give the step back once, told what failed.
             run["status"] = "waiting_session"

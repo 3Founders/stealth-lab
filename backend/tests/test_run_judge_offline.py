@@ -134,3 +134,35 @@ def test_a_passing_step_is_judged_once_and_not_retried(monkeypatch):
 def test_off_never_calls_the_judge(monkeypatch):
     run, prompts = _go(monkeypatch, "off", [])
     assert run["status"] == "done" and "judge" not in run["outputs"][0].get("checks", {})
+
+
+def test_the_judges_own_calls_are_charged_to_the_run(monkeypatch):
+    import asyncio as _a
+
+    from app.execution import judge_spend, run_judge
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": '{"verdict": "pass", "problems": []}'}}],
+                    "usage": {"prompt_tokens": 900, "completion_tokens": 40, "estimated_cost": 0.00031}}
+
+    class C:
+        async def post(self, *a, **k):
+            return R()
+
+    rows = []
+
+    class Pool:
+        async def execute(self, sql, *a):
+            rows.append(a)
+
+    async def go():
+        token = judge_spend.start()
+        v = await run_judge.judge({"title": "t", "prompt": "p", "kind": "prompt"}, "out", {"input": "x"}, client=C())
+        await judge_spend.record(Pool(), "11111111-1111-1111-1111-111111111111", 2, judge_spend.take(token))
+        return v
+    monkeypatch.setattr("app.tool_routing.providers.deepinfra_key", lambda: "k")
+    assert _a.run(go())["verdict"] == "pass"
+    assert len(rows) == len(run_judge.JUDGES) and all(abs(r[1] - 0.00031) < 1e-9 and r[2] == 900 for r in rows)

@@ -107,7 +107,11 @@ async def _ask(client: Any, key: str, model: str, messages: list[dict]) -> Optio
             continue
         if r.status_code != 200:
             return None
-        return _parse(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+        body = r.json()
+        from app.execution import judge_spend
+
+        judge_spend.note(model, body)
+        return _parse(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
     return None
 
 

@@ -245,7 +245,11 @@ async def vision_verdict(shots: list[bytes], task: str, *, ask=None) -> Optional
             return None
     if r.status_code != 200:
         return None
-    return _parse(((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+    body = r.json()
+    from app.execution import judge_spend
+
+    judge_spend.note(VISION_JUDGE, body)
+    return _parse(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
 
 
 def looks_like_html(text: str) -> bool:
