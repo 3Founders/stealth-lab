@@ -244,3 +244,112 @@
 .dg-way-additions li { display: grid; gap: 3px; padding: 8px 0; border-top: 1px solid var(--rule); }
 .dg-way-additions li:first-child { border-top: 0; }
 .dg-way-addition-text { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------------------------------------------------------------------------------------------------------------
+   The run as master-detail (owner, 2026-12-04: "too cluttered ... the results window is extremely small at the
+   corner"). Before, the page, the question form, the add box and the run's additions were stacked in one column of
+   fixed height, so the deck got what was left: ~150px. Now the steps are a rail on the left, the chosen page fills
+   the rest, a step's question is answered inside that step, and the add box is pinned under the page.
+   Measurements from Langfuse's trace view (2026-11 redesign): rail >= 260px, detail >= 360px, prose capped near
+   720px, and the two stack when both do not fit. Only layout is new: fonts, colours and the dg-way content styles
+   above are the site's own. */
+.dk-run { container-type: inline-size; flex: 1 1 auto; min-height: 0; min-width: 0; width: 100%; max-width: 1240px;
+  margin: 0 auto; box-sizing: border-box; padding: 0 24px 16px 0; display: grid; gap: 14px; text-align: left;
+  grid-template-rows: auto auto minmax(0, 1fr); }
+.dk-run[data-full] { max-width: 1400px; padding-right: 0; }
+.dk-run-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; }
+.dk-run-title { display: grid; gap: 2px; min-width: 0; }
+.dk-run-title h2 { margin: 0; font-size: 20px; font-weight: 500; line-height: 1.3; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-run-head .dg-way-bar { grid-column: 1 / -1; }
+.dk-run-head .dk-exec-actions { justify-content: flex-end; flex-wrap: nowrap; }
+.dk-run-notes { display: grid; gap: 8px; }
+.dk-run-notes:empty { display: none; }
+.dk-run-loading { padding: 8px 0; }
+.dk-run-banner { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  border: 1px solid var(--yellow); border-radius: 8px; background: var(--soft); color: var(--ink); font-size: 14px;
+  cursor: pointer; }
+.dk-run-banner:hover { border-color: var(--ink); }
+.dk-run-banner:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.dk-run-meta { font-size: 12.5px; color: var(--grey); }
+
+/* The frame: rail | page. One hairline border, the site's radius, nothing heavier. */
+.dk-run-body { display: grid; grid-template-columns: clamp(260px, 28%, 320px) minmax(360px, 1fr); min-height: 0;
+  border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; background: var(--surface); }
+.dk-run-rail { min-height: 0; min-width: 0; border-right: 1px solid var(--rule); background: var(--paper); display: flex; }
+.dk-run-rail ol { list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 2px;
+  overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; }
+.dk-run-rail li { flex: none; }
+.dk-run-item { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; line-height: 1.4;
+  color: var(--text-2, var(--grey)); cursor: pointer;
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dk-run-item:hover { background: var(--soft); color: var(--ink); }
+.dk-run-item:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.dk-run-item[aria-current="step"] { background: var(--soft); color: var(--ink); font-weight: 500; }
+.dk-run-item[data-state="done"] { color: var(--ink); }
+.dk-run-label { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.dk-run-mark { width: 22px; height: 22px; display: inline-grid; place-items: center; box-sizing: border-box; font-size: 11px;
+  font-weight: 400; line-height: 1; border: 1px solid var(--rule-strong); border-radius: 999px; color: var(--grey);
+  font-variant-numeric: tabular-nums; }
+.dk-run-item[data-state="done"] .dk-run-mark { color: var(--ink); }
+.dk-run-item[data-state="running"] .dk-run-mark { border-color: var(--cobalt); color: var(--cobalt);
+  animation: dg-way-pulse 1.4s var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) infinite; }
+.dk-run-item[data-state="review"] .dk-run-mark { background: var(--yellow); border-color: var(--yellow); color: var(--on-yellow, #171717); font-weight: 500; }
+.dk-run-item[data-extra] .dk-run-mark { border-style: dashed; }
+.dk-run-flag { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px;
+  background: var(--yellow); color: var(--on-yellow, #171717); font-weight: 500; }
+
+/* The page: it scrolls by itself, its prose stops at a readable measure, and the add box stays under it. */
+.dk-run-pane { min-height: 0; min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
+.dk-run-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px 28px 18px; scrollbar-gutter: stable; }
+.dk-run-page { display: grid; gap: 14px; align-content: start; max-width: 720px; min-width: 0;
+  animation: dg-way-used-in .32s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.dk-run-page .dg-way-slide-top { gap: 8px; flex-wrap: wrap; }
+.dk-run-page .dg-way-slide-title { font-size: 21px; }
+.dk-run-page .dg-way-slide-out { max-width: none; color: var(--text-2, var(--grey)); }
+.dk-run-page .dg-way-slide-out pre { max-height: none; }
+.dk-run-page .dg-way-viewpdf, .dk-run-page .dg-way-viewframe { height: 60vh; }
+.dk-run-page .dg-way-viewimg { max-height: 60vh; }
+.dk-run-page .dg-way-viewsrc, .dk-run-page .dg-way-viewtable { max-height: 60vh; }
+.dk-run-files { display: grid; gap: 6px; padding-top: 4px; }
+.dk-run-files h3 { margin: 0; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--ink); }
+.dk-run-files-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dk-run-files .dg-way-files > li { padding: 10px 0; }
+.dk-run .dg-way-facts { align-items: center; }
+.dk-run .dg-way-facts :is(button, a) { font: inherit; font-size: 13px; line-height: 1.4; padding: 4px 0; min-width: 96px;
+  box-sizing: border-box; text-align: center; border: 1px solid var(--rule-strong); border-radius: 999px;
+  background: none; color: var(--ink); cursor: pointer; text-decoration: none; }
+.dk-run .dg-way-facts :is(button, a):hover { background: var(--soft); }
+.dk-run .dg-way-all { text-decoration: none; font-size: 13px; padding: 5px 14px; }
+.dk-run-ask { margin: 2px 0 4px; border-color: var(--yellow); box-shadow: 0 0 0 3px var(--soft); }
+.dk-run-ask-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+.dk-run-ask-row .dg-way-start { margin-top: 0; }
+.dk-run-pager { display: flex; justify-content: space-between; max-width: 720px; margin-top: 28px; padding-top: 14px;
+  border-top: 1px solid var(--rule); }
+.dk-run-pager .dg-way-swap:disabled { opacity: .4; cursor: default; }
+.dk-run-compose { display: grid; gap: 4px; padding: 10px 28px; border-top: 1px solid var(--rule); background: var(--surface); }
+.dk-run-compose .dg-way-task { flex: 1 1 240px; min-width: 0; min-height: 36px; height: 36px; font-size: 14px;
+  padding: 7px 12px; resize: none; }
+.dk-run-compose .dg-way-task { overflow: hidden; }
+.dk-run-compose .dg-way-task:focus { height: 72px; overflow: auto; }
+.dk-run-compose-row { display: flex; align-items: center; gap: 10px; }
+.dk-run-compose-row .dg-way-attach { flex: none; }
+.dk-run-compose-row .dg-way-swap { flex: none; }
+
+/* Narrow: the rail becomes a row of steps above the page (Langfuse stacks below its two minimums). */
+@container (max-width: 660px) {
+  .dk-run-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .dk-run-rail { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .dk-run-rail ol { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 6px; }
+  .dk-run-item { width: auto; max-width: 220px; white-space: nowrap; }
+  .dk-run-label { display: block; white-space: nowrap; text-overflow: ellipsis; }
+  .dk-run-scroll { padding: 16px 16px 14px; }
+  .dk-run-compose { padding: 8px 16px 10px; }
+  .dk-run-head { grid-template-columns: minmax(0, 1fr); }
+  .dk-run-head .dk-exec-actions { justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dk-run-item, .dk-run-page { transition: none; animation: none; }
+  .dk-run-item[data-state="running"] .dk-run-mark { animation: none; }
+}

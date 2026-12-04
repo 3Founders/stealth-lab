@@ -1,13 +1,13 @@
 "use client"
-// An execution: a Way run on this computer (lib/executions.ts), shown as the website shows a run in a room
-// (routing_kell_frontend/components/chat/WayRunPanel.tsx): one page per step on a horizontal track, the steps along the
-// bottom, a page for what the run was given and one for what it produced. Same classes, same motion
-// (components/execution-deck.css, docs/ios_animation.md): only transform and opacity move, on the smooth spring, and
-// reduced motion turns it off.
+// An execution: a Way run on this computer (lib/executions.ts). Master-detail (owner, 2026-12-04: "too cluttered ... the
+// results window is extremely small"): the steps in a rail on the left, the chosen page filling the rest of the column,
+// a step's question answered inside that step, and a small pinned box to add to a running run. Measurements follow
+// Langfuse's trace view (rail >= 260px, detail >= 360px, text capped near 720px, stacked when both do not fit).
+// The site's fonts, colours and dg-way content styles are kept (components/execution-deck.css).
 //
 // The difference is underneath: the AI steps are done by this app's engine in the execution's own folder, and a step
 // waiting on the person is answered here.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 import Markdown from "@/components/chat/Markdown"
 import "./execution-deck.css"
@@ -177,7 +177,8 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
   const given = steps.flatMap((s) => Object.entries(s.supplied || {}).map(([k, v]) => ({
     step: s.n, label: s.inputs?.find((i) => i.key === k)?.label || k, value: v })))
   const answers = outputs.filter((o) => o.actor === "human")
-  const hasInputs = Boolean((run?.input || "").trim()) || given.length > 0
+  const additions = run?.additions || []
+  const hasInputs = Boolean((run?.input || "").trim()) || given.length > 0 || additions.length > 0
   const hasResults = Boolean(ex?.runId) && (finished || files.length > 0)
   const pages: Page[] = [
     ...(hasInputs ? [{ key: "inputs", kind: "inputs" as const }] : []),
@@ -185,13 +186,16 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     ...(hasResults ? [{ key: "results", kind: "results" as const }] : []),
   ]
 
-  // Where the deck stands follows the run until the person moves it (then it is theirs), as on the website.
+  // Where the run stands follows the run until the person picks a page (then it is theirs), as on the website.
   const [at, setAt] = useState<number | string | null>(null)
   const [driven, setDriven] = useState(false)
-  const settled = waiting ? run?.waiting_on?.order
+  const waitingOrder = waiting ? run?.waiting_on?.order : undefined
+  const settled = waiting ? waitingOrder
     : live ? (ex?.step || steps[done]?.n)
     : finished && hasResults ? "results" : outputs[outputs.length - 1]?.order
   useEffect(() => { if (!driven && settled != null) setAt(settled) }, [driven, settled])
+  // A new question always brings the person to it, even after they wandered off to read another step.
+  useEffect(() => { if (waitingOrder != null) { setAt(waitingOrder); setDriven(false) } }, [waitingOrder])
   const idx = at == null ? 0 : Math.max(0, pages.findIndex((p) => (typeof at === "number" ? p.step?.n === at : p.key === at)))
   const go = (n: number) => {
     if (!pages.length) return
@@ -199,98 +203,34 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     const p = pages[Math.min(pages.length - 1, Math.max(0, n))]
     setAt(p.step ? p.step.n : p.key)
   }
-  const stripRef = useRef<HTMLOListElement | null>(null)
-  // Keep the current tab in view by scrolling the strip itself. scrollIntoView would also scroll every scrollable
-  // ancestor, and here that moved the whole middle column sideways.
-  const keepTabInView = useCallback(() => {
-    const strip = stripRef.current
-    const tab = strip?.querySelector<HTMLElement>('[aria-current="step"]')
-    if (!strip || !tab) return
-    const left = tab.offsetLeft - strip.offsetLeft
-    if (left < strip.scrollLeft) strip.scrollLeft = left - 8
-    else if (left + tab.offsetWidth > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = left + tab.offsetWidth - strip.clientWidth + 8
-  }, [])
-  useEffect(() => { keepTabInView() }, [idx, full, keepTabInView])
-  // The deck takes the height the column leaves it (owner, 2026-11-29: "the size isn't adopting height and width
-  // available to it"). Until now only full screen ever gave it a height, so in the middle column the deck sat at
-  // whatever its content needed: a short step left a large blank space under it, and a long one scrolled inside a fixed
-  // 52vh window instead of using the room that was there.
-  //
-  // How it fills depends on what is available, so the deck is told which way with one attribute (`data-fill`; the rules
-  // are in execution-deck.css). Beside sidebars the deck is a ROW: the page on the left, the step strip in a fixed
-  // column on the right. A strip under the page spends a fixed 66px of every window on a row of tabs and leaves the
-  // page the rest of the height -- in a 640px window that is 139px, which is a page that cannot be read; beside the page
-  // the strip costs it only width. In full screen and on a phone the strip stays under the page, which is the
-  // website's arrangement and the one there is room for either way.
-  //
-  // The measurement is what decides between them, and whether there is a height to fill at all: the deck's head
-  // reflows with the column's width, so only the browser knows how much room is left under it.
-  const mainRef = useRef<HTMLElement | null>(null)
-  const [fillMode, setFillMode] = useState<"none" | "row" | "column">("none")
-  useLayoutEffect(() => {
-    const main = mainRef.current
-    const head = main?.querySelector<HTMLElement>(":scope > .dg-way-head")
-    if (!main || !head) return
-    let seen = ""
-    const measure = () => {
-      const s = getComputedStyle(main)
-      const pad = parseFloat(s.paddingTop) + parseFloat(s.paddingBottom)
-      const gap = s.rowGap === "normal" ? 0 : parseFloat(s.rowGap)
-      const rows = main.querySelectorAll(":scope > *").length
-      // Everything above the deck: the head, the deck's own padding, and the one gap between the two rows.
-      const above = head.offsetHeight + pad + (rows > 1 ? gap : 0)
-      // A parent that really has a height (the window's column, or the display in full screen) is a frame, and its
-      // inner height is the room the deck may use. On a page that scrolls, its `clientHeight` is the whole content,
-      // so the deck keeps its natural height by `fill=none`.
-      const frame = main.parentElement
-      const parentH = frame ? frame.clientHeight : 0
-      const framed = parentH > 80 && main.clientHeight > 80
-      // The frame's width (the deck's max-width is 920px, so its own width would settle for `column` on windows with
-      // room to spare). A page narrower than this is a column of broken lines, so the strip goes back under it first.
-      const strip = main.querySelector<HTMLElement>(".dg-way-strip")
-      const stripW = strip ? strip.offsetWidth : 0
-      const width = (frame ? frame.clientWidth : main.clientWidth)
-        - (frame ? parseFloat(getComputedStyle(frame).paddingLeft) + parseFloat(getComputedStyle(frame).paddingRight) : 0)
-        - (frame ? parseFloat(s.paddingLeft) + parseFloat(s.paddingRight) : 0)
-      const beside = width - stripW >= 420
-      // Set only on a change: this runs from a ResizeObserver, which reports the very resize its own setState causes,
-      // so an unconditional set would re-render (and re-measure) forever while a width sits on the threshold.
-      const next = (!framed ? "none" : beside ? "row" : "column") as typeof fillMode
-      if (next !== seen) { seen = next; setFillMode(next) }
-      // The one value CSS cannot work out: how tall the deck may be. A length, not a percentage, because the deck is
-      // sized by its content in one direction and by this cap in the other. It is a cap on a row, so it never shrinks
-      // the page; it only stops the deck from running past the bottom of the column.
-      main.style.setProperty("--deck-h", `${Math.max(120, Math.round(parentH - above))}px`)
-    }
-    measure()
-    if (typeof ResizeObserver === "undefined") return
-    const ro = new ResizeObserver(measure)
-    ro.observe(head) // its height changes with the column's width
-    ro.observe(main) // and its own size with the window, the sidebars and the strip
-    if (main.parentElement) ro.observe(main.parentElement) // the frame's height, which is what the deck is given
-    return () => { ro.disconnect(); main.style.removeProperty("--deck-h") }
-  }, [pages.length > 0])
-  const deckFill = fillMode !== "none" && pages.length > 0
-  // The strip changes width with the window, full screen and the sidebars; the current tab stays in view through all of it.
-  const hasStrip = pages.length > 0
-  // `pages` is not a dependency by value: it is a new array every render, so listing it would re-subscribe the
-  // observer on every keystroke. It is read through here, where it is current, rather than closed over (which once
-  // left the observer measuring a strip from before the run's steps had loaded).
-  const pagesRef = useRef(pages)
-  pagesRef.current = pages
+  const page = pages[idx]
+
+  // The selected row stays in view by scrolling the rail itself: scrollIntoView would also scroll the column.
+  const railRef = useRef<HTMLOListElement | null>(null)
   useEffect(() => {
-    const strip = stripRef.current
-    if (!strip || typeof ResizeObserver === "undefined" || !pagesRef.current.length) return
-    const ro = new ResizeObserver(() => keepTabInView())
-    ro.observe(strip)
-    return () => ro.disconnect()
-  }, [hasStrip, keepTabInView])
+    const rail = railRef.current
+    const row = rail?.querySelector<HTMLElement>('[aria-current="step"]')
+    if (!rail || !row) return
+    const vertical = rail.scrollHeight > rail.clientHeight + 1
+    if (vertical) {
+      const top = row.offsetTop - rail.offsetTop
+      if (top < rail.scrollTop) rail.scrollTop = top - 8
+      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = top + row.offsetHeight - rail.clientHeight + 8
+    } else {
+      const left = row.offsetLeft - rail.offsetLeft
+      if (left < rail.scrollLeft) rail.scrollLeft = left - 8
+      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = left + row.offsetWidth - rail.clientWidth + 8
+    }
+  }, [idx, pages.length])
+  // A new page starts at its top.
+  const paneRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { paneRef.current?.scrollTo?.({ top: 0 }) }, [idx])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
-      if (e.key === "ArrowRight") { go(idx + 1); e.preventDefault() }
-      if (e.key === "ArrowLeft") { go(idx - 1); e.preventDefault() }
+      if (e.key === "ArrowDown" || e.key === "ArrowRight") { go(idx + 1); e.preventDefault() }
+      if (e.key === "ArrowUp" || e.key === "ArrowLeft") { go(idx - 1); e.preventDefault() }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -322,54 +262,191 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     : ex.status === "running" ? `running on this computer${ex.step ? ` · step ${ex.step}` : ""}`
     : ex.status === "waiting_human" ? "waiting on you"
     : ex.status === "done" ? "finished" : ex.status === "cancelled" ? "cancelled" : "stopped"
+  // kell's instructions to the engine are never shown to the person as if they were the run's problem.
+  const shownError = ex?.error && /^report the step's result as output=/i.test(ex.error)
+    ? "A step finished without handing back its result." : ex?.error
+
+  // The answer box, inside the step that asked (owner, 2026-12-04: one place to look, not a form under the deck).
+  const pauseCard = waiting && run?.waiting_on ? (
+    <section className="dg-way-pause dk-run-ask" data-kind={run.waiting_on.kind || undefined} aria-label="This step needs you">
+      {run.waiting_on.kind === "question" ? (
+        <>
+          <h2>Step {run.waiting_on.order} needs to know</h2>
+          <p className="dg-way-pause-title">{run.waiting_on.description}</p>
+        </>
+      ) : (
+        <>
+          <h2>Waiting on you</h2>
+          <p className="dg-way-pause-title">{run.waiting_on.title}</p>
+          {run.waiting_on.description && <p className="dg-way-note">{run.waiting_on.description}</p>}
+        </>
+      )}
+      <form className="dg-way-pause-form" onSubmit={(e) => {
+        e.preventDefault()
+        if (run.waiting_on?.kind === "question" && !note.trim() && answerFiles.length === 0) {
+          setError("Answer the question, or attach a file."); return
+        }
+        void (async () => {
+          const given = answerFiles.length ? await asGiven(answerFiles) : undefined
+          await act("answer", { note, files: given })
+          setNote(""); setAnswerFiles([])
+        })()
+      }}>
+        <label htmlFor="dk-exec-note">{run.waiting_on.kind === "question" ? "Your answer" : "What you did or decided"}</label>
+        <textarea id="dk-exec-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3}
+          placeholder={run.waiting_on.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
+        <div className="dk-run-ask-row">
+          <Attach id="dk-exec-answer-files" files={answerFiles} onChange={setAnswerFiles} />
+          <button type="submit" className="dg-way-start" disabled={busy}>
+            {busy ? "Continuing…" : run.waiting_on.kind === "question" ? "Answer and continue" : "Continue"}
+          </button>
+        </div>
+      </form>
+    </section>
+  ) : null
+
+  const pageBody = (p: Page | undefined) => {
+    if (!p) return null
+    if (p.kind === "inputs") return (
+      <article className="dk-run-page" aria-label="What this run was given">
+        <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
+        <h2 className="dg-way-slide-title">What this run was given</h2>
+        {(run?.input || "").trim() && <div className="dg-way-slide-out"><Markdown text={run!.input!} /></div>}
+        {given.length > 0 && (
+          <dl className="dg-way-given">
+            {given.map((g) => (<div key={`${g.step}.${g.label}`}><dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt><dd>{g.value}</dd></div>))}
+          </dl>
+        )}
+        {additions.length > 0 && (
+          <section className="dg-way-used">
+            <h3>Given along the way</h3>
+            <ul className="dg-way-additions">
+              {additions.map((a, i) => (
+                <li key={i}>
+                  <span className="dk-run-meta">
+                    {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
+                      : a.kind === "given" ? `With step ${a.order}` : "Added"}
+                  </span>
+                  {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                  {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                  {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </article>
+    )
+    if (p.kind === "results") return (
+      <article className="dk-run-page" aria-label="What this run produced">
+        <div className="dg-way-slide-top">
+          <span className="dg-way-kind">{ex?.status === "done" ? "results" : "so far"}</span>
+          <span className="dg-way-slide-count">ran on this computer</span>
+        </div>
+        <h2 className="dg-way-slide-title">{ex?.status === "done" ? "What this run produced" : "What it produced before it stopped"}</h2>
+        {files.length > 0 ? (
+          <section className="dk-run-files">
+            <div className="dk-run-files-head">
+              <h3>Files ({files.length})</h3>
+              {files.length > 1 && ex?.runId && (
+                <a className="dg-way-all" href={`/api/way-artifact?run=${encodeURIComponent(ex.runId)}`} download="way-output.zip">Download all</a>
+              )}
+            </div>
+            <ul className="dg-way-files">{files.map((f) => fileRow(f, "results"))}</ul>
+          </section>
+        ) : <p className="dg-way-note">No files. Each step&apos;s own text is on its page.</p>}
+        {answers.length > 0 && (
+          <section className="dg-way-used">
+            <h3>Your answers</h3>
+            <dl className="dg-way-given">
+              {answers.map((a) => (<div key={a.order}><dt>{a.title}<span className="dg-way-stepof">step {a.order}</span></dt><dd>{a.output}</dd></div>))}
+            </dl>
+          </section>
+        )}
+        {refused.length > 0 && (
+          <section className="dg-way-used">
+            <h3>Not kept</h3>
+            <ul className="dg-way-refused">{refused.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}</ul>
+          </section>
+        )}
+      </article>
+    )
+    const s = p.step!
+    const i = steps.findIndex((x) => x.n === s.n)
+    const wrote = outputs.find((o) => o.order === s.n)
+    const st = stateOf(s.n)
+    const asks = s.kind === "human" || s.by === "you" || wrote?.actor === "human"
+    const question = asks && !(waiting && waitingOrder === s.n) ? (s.description || "") : ""
+    const gave = Object.entries(s.supplied || {})
+    const reads = (s.imports || []).filter(Boolean)
+    return (
+      <article className="dk-run-page" data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
+        <div className="dg-way-slide-top">
+          <span className="dk-run-meta">Step {i + 1} of {total}</span>
+          {asks ? <span className="dg-way-kind">you</span>
+            : s.by === "kell" ? <span className="dg-way-kind">kell</span>
+            : <span className="dg-way-kind">this computer</span>}
+          {st === "review" && <span className="dg-way-kind" data-tone="review">waiting on you</span>}
+          {st === "running" && <span className="dg-way-kind">running</span>}
+        </div>
+        <h2 className="dg-way-slide-title">{s.title}</h2>
+        {st === "review" && pauseCard}
+        {(question || gave.length > 0 || reads.length > 0) && (
+          <section className="dg-way-used" aria-label="What this step used">
+            {question && <p className="dg-way-ask"><span className="dg-way-kind">asks you</span>{question}</p>}
+            {gave.length > 0 && (
+              <dl className="dg-way-given">{gave.map(([k, v]) => (<div key={k}><dt>{s.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}</dl>
+            )}
+            {reads.length > 0 && <p className="dg-way-reads">Read {reads.map((r, ri) => (<span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>))} from earlier steps</p>}
+          </section>
+        )}
+        {asks && wrote?.output && <p className="dk-run-meta">Your answer</p>}
+        {wrote?.output
+          ? <div className="dg-way-slide-out dk-run-out"><Markdown text={wrote.output} /></div>
+          : st !== "review" && <p className="dg-way-note">
+              {st === "running" ? "Working on this step on this computer…" : "No output from this step yet."}
+            </p>}
+        {(wrote?.files?.length ?? 0) > 0 && (
+          <section className="dk-run-files">
+            <h3>Files from this step</h3>
+            <ul className="dg-way-files">{wrote!.files!.map((f) => fileRow(f, `s${s.n}`))}</ul>
+          </section>
+        )}
+        {(wrote?.files_refused?.length ?? 0) > 0 && (
+          <ul className="dg-way-refused">{wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}</ul>
+        )}
+      </article>
+    )
+  }
+
+  const onWaitingStep = page?.step && waitingOrder === page.step.n
 
   return (
-    <section ref={mainRef} className="dg-way-main dk-exec" data-full={full ? "on" : undefined}
-      data-fill={deckFill ? fillMode : undefined}
+    <section className="dk-run" data-full={full ? "on" : undefined}
       aria-label={ex ? `${ex.title}: execution` : "Execution"}>
-      <header className="dg-way-head">
-        {full && ex && <h2 className="dk-exec-fulltitle">{ex.title}</h2>}
-        <p className="dg-way-sub">
-          {total > 0 ? `${done} of ${total} steps done · ` : ""}{statusLine}
-        </p>
+      <header className="dk-run-head">
+        <div className="dk-run-title">
+          {ex && <h2>{ex.title}</h2>}
+          <p className="dg-way-sub">{total > 0 ? `${done} of ${total} steps done · ` : ""}{statusLine}</p>
+        </div>
         <span className="dk-exec-actions">
-          {/* Icons, each named by its tooltip and its accessible label (owner, 2026-11-28). */}
           {onBack && (
             <button type="button" className="dk-exec-ic" onClick={onBack} aria-label="Back to chats" title="Back to chats">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M15 18l-6-6 6-6" />
-              </svg>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
             </button>
           )}
           {ex && onOpenChat && (
             <button type="button" className="dk-exec-ic" onClick={() => onOpenChat(ex.directory)} aria-label="Open its folder" title="Open its folder">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-              </svg>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
             </button>
           )}
           {onToggleFull && (
             <button type="button" className="dk-exec-ic" aria-pressed={full} onClick={onToggleFull}
               aria-label={full ? "Exit full screen" : "Full screen"} title={full ? "Exit full screen (Esc)" : "Full screen"}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                {full
-                  ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
-                  : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
+                {full ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /> : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
               </svg>
             </button>
-          )}
-          {hasStrip && (
-            // The strip beside the page is far from the head, so the way through the steps is here too (owner,
-            // 2026-11-29). Same go(), same disabled ends; the arrows keep the strip's directions (down and up are
-            // forward and back) so the two never say different things about where "next" is.
-            <span className="dk-exec-nav">
-              <button type="button" className="dk-exec-ic" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step" title="Previous step">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
-              </button>
-              <button type="button" className="dk-exec-ic" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step" title="Next step">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
-              </button>
-            </span>
           )}
           {live && <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void act("cancel")}>Stop</button>}
         </span>
@@ -380,210 +457,80 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
         )}
       </header>
 
-      {runErr && <p className="dg-way-error" role="alert">kell could not be reached for this run: {runErr}</p>}
-      {ex?.error && <p className="dg-way-error" role="alert">{ex.error}</p>}
-      {!run && !runErr && <p className="dg-way-note">{ex?.status === "starting" ? "Asking kell for the Way's steps…" : "Reading this run…"}</p>}
+      {(runErr || shownError || error || (waiting && !onWaitingStep && waitingOrder != null)) && (
+        <div className="dk-run-notes">
+          {runErr && <p className="dg-way-error" role="alert">kell could not be reached for this run: {runErr}</p>}
+          {shownError && <p className="dg-way-error" role="alert">{shownError}</p>}
+          {error && <p className="dg-way-error" role="alert">{error}</p>}
+          {waiting && !onWaitingStep && waitingOrder != null && (
+            <button type="button" className="dk-run-banner" onClick={() => { setAt(waitingOrder); setDriven(false) }}>
+              <span className="dg-way-kind" data-tone="review">needs you</span>
+              Step {waitingOrder} is waiting for your answer. Go to it
+            </button>
+          )}
+        </div>
+      )}
+
+      {!run && !runErr && <p className="dg-way-note dk-run-loading">{ex?.status === "starting" ? "Asking kell for the Way's steps…" : "Reading this run…"}</p>}
 
       {pages.length > 0 && (
-        <section className="dg-way-deck" aria-roledescription="carousel" aria-label="The steps">
-          <div className="dg-way-track-frame">
-            <div className="dg-way-track" style={{ transform: `translate3d(-${idx * 100}%, 0, 0)` }}>
-              {pages.map((page, pi) => {
-                const current = pi === idx
-                if (page.kind === "inputs") return (
-                  <article key="inputs" className="dg-way-page" data-current={current ? "true" : undefined}
-                    aria-hidden={current ? undefined : true} aria-label="What this run was given">
-                    <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
-                    <h2 className="dg-way-slide-title">What this run was given</h2>
-                    {(run?.input || "").trim() && <div className="dg-way-slide-out"><Markdown text={run!.input!} /></div>}
-                    {given.length > 0 && (
-                      <dl className="dg-way-given">
-                        {given.map((g) => (<div key={`${g.step}.${g.label}`}><dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt><dd>{g.value}</dd></div>))}
-                      </dl>
-                    )}
-                  </article>
-                )
-                if (page.kind === "results") return (
-                  <article key="results" className="dg-way-page" data-current={current ? "true" : undefined}
-                    aria-hidden={current ? undefined : true} aria-label="What this run produced">
-                    <div className="dg-way-slide-top">
-                      <span className="dg-way-kind">{ex?.status === "done" ? "results" : "so far"}</span>
-                      <span className="dg-way-slide-count">ran on this computer</span>
-                    </div>
-                    <h2 className="dg-way-slide-title">{ex?.status === "done" ? "What this run produced" : "What it produced before it stopped"}</h2>
-                    {answers.length > 0 && (
-                      <section className="dg-way-used">
-                        <h3>Your answers</h3>
-                        <dl className="dg-way-given">
-                          {answers.map((a) => (<div key={a.order}><dt>{a.title}<span className="dg-way-stepof">step {a.order}</span></dt><dd>{a.output}</dd></div>))}
-                        </dl>
-                      </section>
-                    )}
-                    {files.length > 0 ? (
-                      <section className="dg-way-used">
-                        <h3>Files ({files.length})</h3>
-                        <ul className="dg-way-slide-files">{files.map((f) => fileRow(f, "results"))}</ul>
-                        {files.length > 1 && ex?.runId && (
-                          <p><a className="dg-way-all" href={`/api/way-artifact?run=${encodeURIComponent(ex.runId)}`} download="way-output.zip">Download all ({files.length})</a></p>
-                        )}
-                      </section>
-                    ) : <p className="dg-way-slide-out dg-way-note">No files. Each step&apos;s own text is on its page.</p>}
-                    {refused.length > 0 && (
-                      <section className="dg-way-used">
-                        <h3>Not kept</h3>
-                        <ul className="dg-way-refused">{refused.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}</ul>
-                      </section>
-                    )}
-                  </article>
-                )
-                const s = page.step!
-                const i = steps.findIndex((x) => x.n === s.n)
-                const wrote = outputs.find((o) => o.order === s.n)
-                const st = stateOf(s.n)
-                // A person's step: the run says so by kind, by who does it, or by who answered it (an older server sends only the latter two).
-                const asks = s.kind === "human" || s.by === "you" || wrote?.actor === "human"
-                const question = asks ? (s.description || (run?.waiting_on?.order === s.n ? run?.waiting_on?.description : "")) : ""
-                const gave = Object.entries(s.supplied || {})
-                const reads = (s.imports || []).filter(Boolean)
+        <div className="dk-run-body">
+          <nav className="dk-run-rail" aria-label="Steps">
+            <ol ref={railRef}>
+              {pages.map((p, pi) => {
+                const st = p.step ? stateOf(p.step.n) : undefined
                 return (
-                  <article key={s.n} className="dg-way-slide" data-state={st} data-human={asks ? "true" : "false"}
-                    data-current={current ? "true" : undefined} aria-hidden={current ? undefined : true}
-                    aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
-                    <div className="dg-way-slide-top">
-                      <span className="dg-way-n" aria-hidden="true">{st === "done" ? "✓" : s.n}</span>
-                      <span className="dg-way-slide-count">{i + 1} / {total}</span>
-                      {asks ? <span className="dg-way-kind">you</span>
-                        : s.by === "kell" ? <span className="dg-way-kind">kell</span>
-                        : <span className="dg-way-kind">this computer</span>}
-                      {st === "review" && <span className="dg-way-kind" data-tone="review">waiting</span>}
-                    </div>
-                    <h2 className="dg-way-slide-title">{s.title}</h2>
-                    {(question || gave.length > 0 || reads.length > 0) && (
-                      <section className="dg-way-used" aria-label="What this step used">
-                        {question && <p className="dg-way-ask"><span className="dg-way-kind" data-tone="review">asks you</span>{question}</p>}
-                        {gave.length > 0 && (
-                          <dl className="dg-way-given">{gave.map(([k, v]) => (<div key={k}><dt>{s.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}</dl>
-                        )}
-                        {reads.length > 0 && <p className="dg-way-reads">Read {reads.map((r, ri) => (<span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>))} from earlier steps</p>}
-                      </section>
-                    )}
-                    {asks && wrote?.output && <p className="dg-way-kind dg-way-answered">your answer</p>}
-                    {wrote?.output
-                      ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                      : <p className="dg-way-slide-out dg-way-note">
-                          {st === "running" ? "Working on this step on this computer…" : st === "review" ? "This step waits for you — answer it below." : "No output from this step yet."}
-                        </p>}
-                    {(wrote?.files?.length ?? 0) > 0 && <ul className="dg-way-slide-files">{wrote!.files!.map((f) => fileRow(f, `s${s.n}`))}</ul>}
-                    {(wrote?.files_refused?.length ?? 0) > 0 && (
-                      <ul className="dg-way-refused">{wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}</ul>
-                    )}
-                  </article>
+                  <li key={p.key}>
+                    <button type="button" className="dk-run-item" aria-current={pi === idx ? "step" : undefined}
+                      data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
+                      title={p.step ? `Step ${p.step.n}: ${p.step.title}` : undefined}>
+                      <span className="dk-run-mark" aria-hidden="true">
+                        {p.kind === "inputs" ? "↳" : p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.n}
+                      </span>
+                      <span className="dk-run-label">
+                        {p.kind === "inputs" ? "Inputs" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                      </span>
+                      {st === "review" && <span className="dk-run-flag">you</span>}
+                    </button>
+                  </li>
                 )
               })}
-            </div>
-          </div>
-
-          <nav className="dg-way-strip" aria-label="Steps">
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx - 1)} disabled={idx === 0} aria-label="Previous step">←</button>
-            <ol className="dg-way-strip-list" ref={stripRef}>
-              {pages.map((p, pi) => (
-                <li key={p.key}>
-                  {p.kind === "step" ? (
-                    <button type="button" className="dg-way-tab" aria-current={pi === idx ? "step" : undefined}
-                      data-state={stateOf(p.step!.n)} onClick={() => go(pi)} title={`Step ${p.step!.n}: ${p.step!.title}`}>
-                      <span className="dg-way-tab-n">{stateOf(p.step!.n) === "done" ? "✓" : p.step!.n}</span>
-                      <span className="dg-way-tab-t">{p.step!.title}</span>
-                    </button>
-                  ) : (
-                    <button type="button" className="dg-way-xtab" aria-current={pi === idx ? "step" : undefined} onClick={() => go(pi)}>
-                      <span className="dg-way-tab-t">{p.kind === "inputs" ? "Inputs" : `Results${files.length ? ` · ${files.length}` : ""}`}</span>
-                    </button>
-                  )}
-                </li>
-              ))}
             </ol>
-            <button type="button" className="dg-way-arrow" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1} aria-label="Next step">→</button>
           </nav>
-        </section>
-      )}
 
-      {waiting && run?.waiting_on && (
-        <section className="dg-way-pause" data-kind={run.waiting_on.kind || undefined}>
-          {run.waiting_on.kind === "question" ? (
-            /* A step asked something it cannot go on without; it runs again once this is answered. */
-            <>
-              <h2>Step {run.waiting_on.order} needs to know</h2>
-              <p className="dg-way-pause-title">{run.waiting_on.description}</p>
-            </>
-          ) : (
-            <>
-              <h2>Waiting on you — step {run.waiting_on.order}</h2>
-              <p className="dg-way-pause-title">{run.waiting_on.title}</p>
-              {run.waiting_on.description && <p className="dg-way-note">{run.waiting_on.description}</p>}
-            </>
-          )}
-          <form className="dg-way-pause-form" onSubmit={(e) => {
-            e.preventDefault()
-            if (run.waiting_on?.kind === "question" && !note.trim() && answerFiles.length === 0) {
-              setError("Answer the question, or attach a file."); return
-            }
-            void (async () => {
-              const files = answerFiles.length ? await asGiven(answerFiles) : undefined
-              await act("answer", { note, files })
-              setNote(""); setAnswerFiles([])
-            })()
-          }}>
-            <label htmlFor="dk-exec-note">{run.waiting_on.kind === "question" ? "Your answer" : "What you did or decided"}</label>
-            <textarea id="dk-exec-note" value={note} onChange={(e) => setNote(e.target.value)} rows={2}
-              placeholder={run.waiting_on.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
-            <Attach id="dk-exec-answer-files" files={answerFiles} onChange={setAnswerFiles} />
-            <button type="submit" className="dg-way-start" disabled={busy}>
-              {busy ? "Continuing…" : run.waiting_on.kind === "question" ? "Answer and continue" : "Continue"}
-            </button>
-          </form>
-        </section>
-      )}
+          <div className="dk-run-pane">
+            <div className="dk-run-scroll" ref={paneRef}>
+              {pageBody(page)}
+              <div className="dk-run-pager">
+                <button type="button" className="dg-way-swap" onClick={() => go(idx - 1)} disabled={idx === 0}>← Previous</button>
+                <button type="button" className="dg-way-swap" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1}>Next →</button>
+              </div>
+            </div>
 
-      {/* Anything, any time: copied into the run's folder (inputs/) and sent to kell, so the steps still to run use it. */}
-      {(live || waiting) && ex?.runId && (
-        <section className="dg-way-block dg-way-add">
-          <h2>Add something to this run</h2>
-          <textarea className="dg-way-task" value={addText} rows={2} maxLength={4000}
-            onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
-            placeholder="A detail it should use, a correction, another file — the steps still to run will see it." />
-          <div className="dg-way-add-row">
-            <Attach id="dk-exec-add-files" files={addFiles} onChange={setAddFiles} />
-            <button type="button" className="dg-way-swap" disabled={busy} onClick={() => void (async () => {
-              if (!addText.trim() && addFiles.length === 0) { setError("Write something or attach a file."); return }
-              const files = addFiles.length ? await asGiven(addFiles) : undefined
-              await act("add", { text: addText, files })
-              setAddText(""); setAddFiles([]); setAdded("Added. The next steps will use it.")
-            })()}>{busy ? "Adding…" : "Add"}</button>
+            {/* Anything, any time: copied into the run's folder (inputs/) and sent to kell, so the steps still to run use it. */}
+            {(live || waiting) && ex?.runId && (
+              <form className="dk-run-compose" onSubmit={(e) => {
+                e.preventDefault()
+                void (async () => {
+                  if (!addText.trim() && addFiles.length === 0) { setError("Write something or attach a file."); return }
+                  const given = addFiles.length ? await asGiven(addFiles) : undefined
+                  await act("add", { text: addText, files: given })
+                  setAddText(""); setAddFiles([]); setAdded("Added. The next steps will use it.")
+                })()
+              }}>
+                <div className="dk-run-compose-row">
+                  <textarea id="dk-exec-add" className="dg-way-task" value={addText} rows={1} maxLength={4000}
+                    aria-label="Add to this run" onChange={(e) => { setAddText(e.target.value); setAdded(null) }}
+                    placeholder="Add a detail, a correction or a file for the steps still to run" />
+                  <Attach id="dk-exec-add-files" files={addFiles} onChange={setAddFiles} />
+                  <button type="submit" className="dg-way-swap" disabled={busy}>{busy ? "Adding…" : "Add"}</button>
+                </div>
+                {added && <span className="dg-way-note" role="status">{added}</span>}
+              </form>
+            )}
           </div>
-          {added && <p className="dg-way-note" role="status">{added}</p>}
-        </section>
+        </div>
       )}
-
-      {(run?.additions?.length ?? 0) > 0 && (
-        <section className="dg-way-block">
-          <h2>What you gave this run</h2>
-          <ul className="dg-way-additions">
-            {run!.additions!.map((a, i) => (
-              <li key={i}>
-                <span className="dg-way-kind">
-                  {a.kind === "attachment" ? "at the start" : a.kind === "answer" ? `answer · step ${a.order}`
-                    : a.kind === "given" ? `with step ${a.order}` : "added"}
-                </span>
-                {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
-                {a.text && <span className="dg-way-addition-text">{a.text}</span>}
-                {(a.files || []).map((f) => <span key={f.name} className="dg-way-note">File: {f.name}</span>)}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {error && <p className="dg-way-error" role="alert">{error}</p>}
     </section>
   )
 }

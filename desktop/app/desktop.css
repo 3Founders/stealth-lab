@@ -1822,7 +1822,11 @@ button.dk-sess-group { cursor: pointer; }
    head, which the component measures because the head reflows with the column's width. Height is a layout property:
    nothing animates it (docs/ios_animation.md §6 rule 1). */
 .dk-page:has(.dk-exec) .dk-main,
-.dk-page:has(.dk-exec) .dg-scroll.dk-exec-scroll { overflow: hidden; }
+.dk-page:has(.dk-exec) .dg-scroll.dk-exec-scroll,
+.dk-page:has(.dk-run) .dk-main,
+.dk-page:has(.dk-run) .dg-scroll.dk-exec-scroll { overflow: hidden; }
+/* The master-detail run (components/execution-deck.css, .dk-run) brings its own frame; the column only gives it room. */
+.dg-scroll.dk-exec-scroll:has(> .dk-run) { padding: 16px 0 0 24px; display: flex; }
 .dg-scroll.dk-exec-scroll { flex-direction: column; }
 .dk-exec { flex: 1 1 auto; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
 .dk-exec > * { min-width: 0; }
