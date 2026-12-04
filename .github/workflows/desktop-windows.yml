@@ -23,9 +23,16 @@ jobs:
       - name: Install
         working-directory: desktop
         run: npm ci --no-audit --no-fund
+      # The runner's real home has "My Music"-style junctions that refuse listing (EPERM), and the Next build scans the home
+      # folder while tracing, so the build gets an empty home of its own.
       - name: Build the installer
         working-directory: desktop
-        run: npm run dist
+        shell: pwsh
+        run: |
+          $home2 = Join-Path $env:RUNNER_TEMP "home"
+          New-Item -ItemType Directory -Force $home2 | Out-Null
+          $env:USERPROFILE = $home2; $env:HOME = $home2
+          npm run dist
       # Needs the KELL_RELEASES_TOKEN secret (contents: write on AnujB05/kell-desktop only), the same one the Linux build uses.
       - name: Attach to the kell-desktop release
         if: ${{ success() && github.event.inputs.release_tag != '' }}
