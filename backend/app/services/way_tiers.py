@@ -177,6 +177,10 @@ async def tiers_of(pool: Any, row_id: str) -> Optional[dict]:
     tiers = row["tiers"]
     while isinstance(tiers, str):              # rows written before ::text::jsonb were a JSON string inside jsonb
         tiers = json.loads(tiers)
+    # Rows priced before the Rs 29 minimum are raised on the way out, so no stale tier sells below it.
+    tiers = [{**t, "price_paise": way_pricing.at_least_min(t.get("price_paise") or 0),
+              "desktop_price_paise": way_pricing.at_least_min(t.get("desktop_price_paise") or t.get("price_paise") or 0)}
+             for t in tiers if isinstance(t, dict)]
     return {"measure": row["measure"], "tiers": tiers, "samples": int(row["samples"]),
             "sample_runs": int(row["sample_runs"]),
             "estimate_high": float(row["estimate_high"]) if row["estimate_high"] is not None else None,

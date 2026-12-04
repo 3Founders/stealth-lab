@@ -19,6 +19,12 @@ from typing import Iterable, Optional, Sequence
 
 MIN_SAMPLES = 10            # below this a band is priced from the estimate ceiling (open_questions.md Q2)
 STEADY_SAMPLES = 30         # from here the loading drops to its steady value (§10.6)
+MIN_PRICE_PAISE = 2900      # no paid run sells for less than Rs 29, cloud or desktop (owner, 2026-12-04)
+
+
+def at_least_min(paise: int) -> int:
+    """A paid price, raised to the minimum. Free (0) stays free."""
+    return 0 if int(paise) <= 0 else max(MIN_PRICE_PAISE, int(paise))
 
 
 @dataclass(frozen=True)
@@ -99,8 +105,8 @@ def floor_rupees(d: Distribution, terms: Terms = Terms()) -> float:
 
 
 def floor_paise(d: Distribution, terms: Terms = Terms()) -> int:
-    """The floor rounded UP to the next whole rupee, in paise."""
-    return int(math.ceil(floor_rupees(d, terms))) * 100
+    """The floor rounded UP to the next whole rupee, in paise, and never below MIN_PRICE_PAISE."""
+    return at_least_min(int(math.ceil(floor_rupees(d, terms))) * 100)
 
 
 def spending_cap_rupees(d: Distribution, terms: Terms = Terms()) -> float:
@@ -131,9 +137,9 @@ def waterfall(price_rupees: float, costs: dict[str, float], terms: Terms = Terms
 
 def desktop_price_paise(cloud_paise: int, d_model_mean: float, sandbox_mean: float) -> int:
     """On the person's own computer kell saves the models and the sandbox: pass that through at cost, not grossed up
-    (§10.7). Never below 1 rupee."""
+    (§10.7). Never below MIN_PRICE_PAISE."""
     saved = int(round((d_model_mean + sandbox_mean) * 100))
-    return max(100, cloud_paise - saved)
+    return max(MIN_PRICE_PAISE, cloud_paise - saved)
 
 
 # --------------------------------------------------------------------------------------------------- tiers

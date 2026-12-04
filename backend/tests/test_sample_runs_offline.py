@@ -96,3 +96,11 @@ def test_a_person_step_is_answered_and_the_run_goes_on():
     out = asyncio.run(sr._drive(None, {"name": "Talk", "steps": []}, first, "Make a talk",
                                 complete=fake_complete, report=fake_report, get=fake_get))
     assert out["status"] == "done" and calls[0]["done"] is True and "20-minute" in calls[0]["note"]
+
+
+def test_every_paid_price_is_at_least_29_rupees():
+    from app.services import way_pricing as wp
+
+    assert wp.at_least_min(300) == 2900 and wp.at_least_min(15000) == 15000 and wp.at_least_min(0) == 0
+    assert wp.desktop_price_paise(3000, 5.0, 0.0) == 2900
+    assert wp.floor_paise(wp.Distribution.of([0.2, 0.3, 0.25])) == 2900

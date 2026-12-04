@@ -27,11 +27,13 @@ Razorpay's fee is about **2% + 18% GST on the fee ≈ 2.36%**, not the Stripe US
 |---|---|---|---|
 | Free retries never end | `release_run` freed the purchase on every failure, so a Way that kept failing was retried forever at kell's cost | each failure is counted (`procedure_purchases.failed_attempts`); the 2nd stops retrying and the payment is owed back (`refund_state = 'due'`). With `WAY_AUTO_REFUND=on` kell asks Razorpay to refund it (one request, guarded); otherwise, or if Razorpay refuses, the team is emailed. The webhook still marks it `refunded`. The buyer sees "being refunded" and can buy again | ✅ `db/232`, `procedure_billing.fail_run` / `request_refund`, `way_runs._settle_purchase` |
 | Cancel after output | a person could run to near the end, take the files, cancel, and get the purchase back | a cancel after the run made any file or finished half its steps uses the purchase (`consumed_reason = 'cancelled_after_output'`); a cancel before that gives it back | ✅ `procedure_billing.cancel_run`, `way_runs.produced_output` |
-| Used up before quality | `consume_run` fires when the run reaches `done` | used up only when the quality checks pass (§4 step 8) | ❌ waits for the judge |
+| Used up before quality | `consume_run` fires when the run reaches `done` | used up only when the quality checks pass (§4 step 8) | ✅ 2026-12-04: a done run the judge or design review still fails after its retry keeps its output but counts a failed attempt (`way_runs.quality_failures`, `_settle_purchase`); the second refunds. Applies under RUN_JUDGE=revise and enforce, not shadow |
 
 Tests: `backend/tests/test_purchase_gaps_db.py` runs the real migrations on a scratch Postgres (`PURCHASE_GAPS_DSN`).
 
 ---
+
+**Minimum price (owner, 2026-12-04): ₹29** for every paid run, cloud and desktop (`way_pricing.MIN_PRICE_PAISE`, `at_least_min`); stored tiers priced lower are raised when read.
 
 ## 2. Cost distributions per Way
 
@@ -108,7 +110,7 @@ treated `llm_spend` dollars as rupees.
 | 5 | Run starts only on Razorpay's webhook; inputs must match the hash | — | ✅ the run's measured input must fit the paid tier's limit (size, not the exact hash, so a buyer may fix a typo) |
 | 6 | **Mid-run additions and answers to `ASK:` questions count against the tier's limits.** One that would exceed the tier is refused with the reason, or offered as a separate run | — | ✅ (`way_runs._check_tier_room`) |
 | 7 | **Overrun:** a run that costs more than its tier predicted despite passing preflight is a kell error. kell absorbs it and the run recalibrates the distribution and the tier limits | kell | ✅ a run past its cap (1.5 × p99) stops before the next step and counts as a failed attempt (refunded on the second) |
-| 8 | **Quality:** step checks, then the judge. One revision on a fail. The purchase is used up **only on pass**; a second fail = automatic refund | — | ❌ (today: used up at `done`) |
+| 8 | **Quality:** step checks, then the judge. One revision on a fail. The purchase is used up **only on pass**; a second fail = automatic refund | — | ✅ 2026-12-04 (see §1.1) |
 | 9 | **Delivered.** 7-day review window ("did this do what it promised?", report a problem via the objection dialog); then the creator's 25% becomes payable | — | ❌ |
 
 Nobody pays for a tier their input does not fit, nobody is charged mid-run, and a payment is kept only for a run that

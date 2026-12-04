@@ -65,7 +65,7 @@ def test_the_cap_is_set_by_the_tail_not_the_price():
 
 def test_desktop_passes_the_saving_through_at_cost():
     assert wp.desktop_price_paise(15000, 20.0, 3.0) == 12700
-    assert wp.desktop_price_paise(500, 20.0, 3.0) == 100                 # never below a rupee
+    assert wp.desktop_price_paise(500, 20.0, 3.0) == 2900                # never below the Rs 29 minimum
 
 
 def test_tiers_break_where_cost_jumps():

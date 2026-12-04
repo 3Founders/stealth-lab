@@ -172,3 +172,59 @@ def test_produced_output_means_a_file_or_half_the_steps():
     with_file = out(1)
     with_file[0]["files"] = [{"name": "report.md", "object_key": "runs/x/report.md", "size": 3}]
     assert way_runs.produced_output({"plan": plan, "outputs": with_file}) is True
+
+
+def _judged_run(run_id: str, verdict: str) -> dict:
+    return {"id": run_id, "status": "done", "error": None,
+            "outputs": [{"order": 1, "output": "x", "checks": {"passed": True, "retried": True,
+                                                              "judge": {"verdict": verdict, "problems": ["invented figures"]}}}]}
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_judge_still_fails_does_not_use_up_the_purchase(pool, monkeypatch):
+    """Used up only on a pass (§4 step 8): a done run with a failed verdict counts a failed attempt, the second refunds."""
+    monkeypatch.setenv("RUN_JUDGE", "revise")
+    monkeypatch.delenv("WAY_AUTO_REFUND", raising=False)
+    saved = []
+
+    async def fake_save(pool_, run):
+        saved.append(dict(run))
+
+    async def fake_notify(info):
+        return True
+    monkeypatch.setattr(way_runs, "_save", fake_save)
+    monkeypatch.setattr(pb, "notify_refund_owed", fake_notify)
+    way, buyer, pid = await _paid(pool)
+
+    first = _judged_run(await _bound_run(pool, way, buyer), "fail")
+    await way_runs._settle_purchase(pool, first)
+    row = await pool.fetchrow("SELECT consumed_at, failed_attempts, refund_state FROM procedure_purchases "
+                              "WHERE id = $1::uuid", pid)
+    assert row["consumed_at"] is None and row["failed_attempts"] == 1 and row["refund_state"] is None
+    assert first["status"] == "done" and "run it again once at no charge" in first["error"]
+
+    second = _judged_run(await _bound_run(pool, way, buyer), "fail")
+    await way_runs._settle_purchase(pool, second)
+    assert await pool.fetchval("SELECT refund_state FROM procedure_purchases WHERE id = $1::uuid", pid) == "due"
+    assert "refunded" in second["error"] and len(saved) == 2
+
+
+@pytest.mark.asyncio
+async def test_shadow_judging_still_uses_up_a_done_run(pool, monkeypatch):
+    monkeypatch.setenv("RUN_JUDGE", "shadow")
+    way, buyer, pid = await _paid(pool)
+    run = _judged_run(await _bound_run(pool, way, buyer), "fail")
+    assert way_runs.quality_failures(run) == []
+    await pb.consume_run(pool, run["id"])          # what the done path does first
+    assert await pool.fetchval("SELECT consumed_at IS NOT NULL FROM procedure_purchases WHERE id = $1::uuid", pid)
+
+
+def test_quality_failures_reads_judge_and_design(monkeypatch):
+    monkeypatch.setenv("RUN_JUDGE", "revise")
+    ok = _judged_run("r", "pass")
+    assert way_runs.quality_failures(ok) == []
+    ok["outputs"][0]["checks"]["judge"]["verdict"] = "unjudged"
+    assert way_runs.quality_failures(ok) == []
+    bad = {"outputs": [{"order": 2, "checks": {"design": {"verdict": "fail", "problems": ["text overflows"]}}}]}
+    assert way_runs.quality_failures(bad) == ["step 2: text overflows"]
+

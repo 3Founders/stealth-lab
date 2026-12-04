@@ -207,3 +207,19 @@ async def test_tiers_round_trip_through_the_servers_json_codec(pool):
         assert (await way_tiers.quote(codec, way, files=[_doc(800)]))["tier"] == 0
     finally:
         await codec.close()
+
+
+@pytest.mark.asyncio
+async def test_no_purchase_sells_below_the_minimum(pool, monkeypatch):
+    links = []
+
+    async def fake_link(**kw):
+        links.append(kw)
+        return {"id": "plink_m", "short_url": "https://rzp/m", "order_id": None}
+    monkeypatch.setattr(pb, "create_payment_link", fake_link)
+    way = str(uuid.uuid4())
+    await pool.execute("INSERT INTO procedures (id, procedure_id, price_paise) VALUES ($1::uuid, $1::uuid, 300)", way)
+    await pool.execute("INSERT INTO way_price_tiers (procedure_row_id, measure, tiers) VALUES ($1::uuid, 'pages', "
+                       "'[{\"size_max\": null, \"price_paise\": 300, \"desktop_price_paise\": 239}]'::jsonb)", way)
+    got = await pb.create_purchase(pool, procedure_row_id=way, buyer_user_id=str(uuid.uuid4()))
+    assert got["price_paise"] == 2900 and links[0]["amount_paise"] == 2900

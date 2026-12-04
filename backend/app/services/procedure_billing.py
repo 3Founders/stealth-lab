@@ -534,6 +534,9 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
     tier = await tier_price(pool, row["id"], inputs=inputs, tier=tier)
     if tier is not None:
         price = tier["price_paise"]             # measured, never typed (docs/blinkit/marketplace_pricing_and_quality.md §3)
+    from app.services import way_pricing
+
+    price = way_pricing.at_least_min(int(price))   # Rs 29 minimum, a single typed price included
 
     active = await pool.fetchrow(
         "SELECT id::text AS id, status, payment_link_id, checkout_url, amount_paise, procedure_version "

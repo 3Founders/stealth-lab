@@ -1225,9 +1225,44 @@ def produced_output(run: dict) -> bool:
     return bool(plan) and finished * 2 >= len(plan)
 
 
+def quality_failures(run: dict) -> list[str]:
+    """The problems of every step the judge (or the design review) still failed after its retry. Empty when the run
+    passed, or the judge only records (RUN_JUDGE=shadow/off). An unjudged step counts as a pass."""
+    from app.execution import run_judge
+
+    if run_judge.mode() not in ("revise", "enforce"):
+        return []
+    out = []
+    for o in run.get("outputs") or []:
+        checks = (o.get("checks") or {}) if isinstance(o, dict) else {}
+        for key in ("judge", "design"):
+            j = checks.get(key) or {}
+            if j.get("verdict") == "fail":
+                why = "; ".join(str(p) for p in (j.get("problems") or [])[:3]) or "the quality review failed it"
+                out.append(f"step {o.get('order')}: {why}")
+    return out
+
+
 async def _settle_purchase(pool: Any, run: dict) -> None:
-    """A produced output spends the purchase; a failed/cancelled run gives it back."""
+    """A run that passed its quality review spends the purchase; a failed one, or a done one the judge still failed,
+    counts a failed attempt (the second refunds); a cancel gives it back unless output was made."""
     from app.services import procedure_billing
+    if run.get("status") == "done" and (bad := quality_failures(run)):
+        # Used up only on a pass (docs/blinkit/marketplace_pricing_and_quality.md §4 step 8): the buyer keeps what the
+        # run made, the purchase comes back for one more try, and a second fail refunds it. Not a measurement either:
+        # the cost of output nobody would pay for must not set the price.
+        reason = "the quality review failed it: " + " | ".join(bad)
+        counted = await procedure_billing.fail_run(pool, run["id"], reason=reason[:500])
+        if counted:
+            state = (await procedure_billing.request_refund(pool, counted["purchase_id"])) if counted["refund"] else None
+            # Kept in `error` (the run's one stored message; the status stays 'done', the output is theirs).
+            run["error"] = (
+                "kell's quality review was not satisfied with this output, so your purchase was not used up. "
+                + ("You can run it again once at no charge." if state is None else
+                   "It failed twice, so your payment is being refunded"
+                   + (" automatically." if state == "requested" else "; the kell team has been told and will refund it.")))
+            await _save(pool, run)
+        return
     if run.get("status") == "done":
         await procedure_billing.consume_run(pool, run["id"])
         from app.execution import step_checks

@@ -114,7 +114,10 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
         except Exception:  # noqa: BLE001 -- an unreadable input is a refusal, not a 500
             return _err(request, 400, "kell could not read those inputs")
         if t is None:
-            return _json(request, {"price_paise": int(price), "currency": row.get("price_currency") or "INR"})
+            from app.services import way_pricing
+
+            return _json(request, {"price_paise": way_pricing.at_least_min(int(price)),
+                                   "currency": row.get("price_currency") or "INR"})
         from app.services import way_tiers
 
         priced = await way_tiers.tiers_of(pool, row["id"]) or {"tiers": [], "measure": t["measure"]}
