@@ -218,3 +218,28 @@ async def quote(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict]
             "hash": run_hash(task=task, files=files, step_inputs=step_inputs),
             "tiers": [{"limit_text": describe_limit(measure, x.get("size_max")), "price_paise": int(x["price_paise"])}
                       for x in tiers]}
+
+
+async def shown_prices(pool: Any, items: list[dict], *, key: str = "parent_procedure_id") -> list[dict]:
+    """Set each item's `price_paise` to what a buyer pays from: the smallest tier's price, or the Way's own price raised to
+    the minimum. Free stays free. Pages showed the raw stored price (Rs 1 for the NeurIPS Way, 2026-12-04) while the
+    checkout charged the tier price; one rule for both. Never raises: an item it cannot read keeps the minimum rule."""
+    ids = [str(i[key]) for i in items if i.get(key) and (i.get("price_paise") or 0) > 0]
+    first: dict[str, int] = {}
+    if ids and pool is not None and hasattr(pool, "fetch"):
+        try:
+            for r in await pool.fetch("SELECT procedure_row_id::text AS id, tiers FROM way_price_tiers "
+                                      "WHERE procedure_row_id = ANY($1::uuid[])", ids):
+                tiers = r["tiers"]
+                while isinstance(tiers, str):
+                    tiers = json.loads(tiers)
+                if isinstance(tiers, list) and tiers and isinstance(tiers[0], dict) and tiers[0].get("price_paise"):
+                    first[r["id"]] = int(tiers[0]["price_paise"])
+        except Exception:  # noqa: BLE001
+            log.warning("could not read tier prices for a listing", exc_info=True)
+    for i in items:
+        price = i.get("price_paise")
+        if price is None or int(price) <= 0:
+            continue
+        i["price_paise"] = way_pricing.at_least_min(first.get(str(i.get(key) or ""), int(price)))
+    return items

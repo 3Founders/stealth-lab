@@ -218,22 +218,21 @@ export default function TaskPage() {
             </p>
           )}
           {publicWays.ways.length > 0 && (
-            <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "8px 24px", marginTop: 16 }}>
+            <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "28px 24px", marginTop: 16, alignItems: "stretch" }}>
               {publicWays.ways.map((way) => {
                 const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : null;
                 return (
                   <Link
                     key={way.id}
                     href={`/way/${encodeURIComponent(way.id)}`}
-                    className="route-goal"
-                    style={{ display: "block", textDecoration: "none", color: "inherit" }}
+                    className="route-goal way-card"
                   >
                     <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
                     <header>
                       <h2>{way.goal_name}</h2>
                       <span className="caption">{way.mode_label || way.mode}</span>
                     </header>
-                    <p className="route-lead" style={{ display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
+                    <p className="route-lead">
                       {way.description || "A published Way."}
                     </p>
                     <div className="route-tool-meta">

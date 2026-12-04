@@ -47,4 +47,6 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
     # A Way published before thumbnails existed (or whose picture failed) gets one drawn now, in the background;
     # this page shows its text tile meanwhile.
     thumbs.ensure_soon(pool, missing)
-    return out
+    from app.services import way_tiers
+
+    return await way_tiers.shown_prices(pool, out)     # what checkout charges, not the raw stored price

@@ -205,6 +205,10 @@ async def _price_and_licence(pool: Any, row: dict, viewer_id: Optional[str]) -> 
     if proc is None:
         return {"price_paise": None, "price_currency": "INR", "licence_status": "none"}
     price = proc["price_paise"]
+    if price is not None and int(price) > 0:
+        from app.services import way_tiers
+
+        price = (await way_tiers.shown_prices(pool, [{"parent_procedure_id": parent, "price_paise": price}]))[0]["price_paise"]
     currency = proc["price_currency"] or "INR"
     purchase = "none"
     if price is not None and int(price) > 0 and viewer_id:
@@ -513,6 +517,10 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                ORDER BY g.created_at DESC LIMIT $3""",
             str(submission_id), row["owner_id"], int(limit), relation="by the same author")
 
+    from app.services import way_tiers
+
+    await way_tiers.shown_prices(pool, similar, key="parent_procedure_id")
+    await way_tiers.shown_prices(pool, follows, key="parent_procedure_id")
     seen = {r["id"] for r in similar} | {f["id"] for f in follows}
     follows = [f for f in follows if f["id"] not in {r["id"] for r in similar}]
 
@@ -528,7 +536,7 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
                ORDER BY g.created_at DESC LIMIT $2""",
             str(submission_id), remaining, relation="another published Way")
-        similar.extend([d for d in discover if d["id"] not in seen])
+        similar.extend(await way_tiers.shown_prices(pool, [d for d in discover if d["id"] not in seen]))
 
     # Every tile's thumbnail in one query; a tile without one stays a text tile (the page draws it).
     ids = [w["id"] for w in (*similar, *follows)]

@@ -223,3 +223,16 @@ async def test_no_purchase_sells_below_the_minimum(pool, monkeypatch):
                        "'[{\"size_max\": null, \"price_paise\": 300, \"desktop_price_paise\": 239}]'::jsonb)", way)
     got = await pb.create_purchase(pool, procedure_row_id=way, buyer_user_id=str(uuid.uuid4()))
     assert got["price_paise"] == 2900 and links[0]["amount_paise"] == 2900
+
+
+@pytest.mark.asyncio
+async def test_pages_show_what_checkout_charges(pool):
+    """The NeurIPS Way showed Rs 1 on the catalogue while checkout charged Rs 29 (2026-12-04): one rule for both."""
+    tiered = await _way(pool, price=100)
+    await pool.execute("INSERT INTO way_price_tiers (procedure_row_id, measure, tiers) VALUES ($1::uuid, 'pages', "
+                       "$2::text::jsonb)", tiered, json.dumps([{"size_max": None, "price_paise": 4900}]))
+    plain = await _way(pool, price=100)
+    items = [{"parent_procedure_id": tiered, "price_paise": 100}, {"parent_procedure_id": plain, "price_paise": 100},
+             {"parent_procedure_id": plain, "price_paise": None}, {"parent_procedure_id": None, "price_paise": 0}]
+    got = [i["price_paise"] for i in await way_tiers.shown_prices(pool, items)]
+    assert got == [4900, 2900, None, 0]

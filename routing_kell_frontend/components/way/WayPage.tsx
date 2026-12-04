@@ -129,7 +129,6 @@ const STATUS_COPY: Record<string, { label: string; tone: string }> = {
 };
 
 /** The short id a reader can quote in a bug report, without the whole uuid. */
-const short = (id: string) => id.slice(0, 8);
 
 /**
  * A rate with its interval. Renders nothing numeric without `n` and a bound: this is the component that
@@ -524,16 +523,14 @@ export function WayCard({ way }: { way: Submission }) {
   const runnable = way.status === "approved" || way.status === "ai_approved";
   // A priced Way the reader has not bought: the page must not offer a run it cannot deliver.
   const needsPurchase = !!price && !(way.purchase_status === "paid" || way.licence_status === "purchased");
-  const version = way.parent_procedure_id ? `@${short(way.parent_procedure_id)}` : "";
 
   return (
     <section className="kwm frame grid">
-      {/* 1. Identity — the name and the version. The WAY marker, its rule and the short id are gone:
-          they were chrome above the thing a reader came for, and the id is reachable from the record. */}
+      {/* 1. Identity — the name. The version id ("@01a1f4b9") is gone too (owner, 2026-12-04): an internal code under
+          the title means nothing to a buyer. */}
       <header className="kwm-id">
         <h1 className="display">
           {way.goal_name}
-          {version && <span className="kwm-version">{version}</span>}
         </h1>
         <div className="kwm-meta">
           <span className="kwm-badge" data-tone={status.tone}>
@@ -702,7 +699,7 @@ export function WayCard({ way }: { way: Submission }) {
             <h2 id="kwm-hist-h">Version history</h2>
             <ul className="kwm-hist">
               <li>
-                <span className="kwm-chip">{version || "current"}</span>
+                <span className="kwm-chip">current</span>
                 <span>
                   {status.label}
                   {way.updated_at ? ` · last changed ${new Date(way.updated_at).toLocaleDateString()}` : ""}
