@@ -11,12 +11,14 @@
  * What it shows, in order: what the Way is, where it has got to, the steps (bold titles, state per step), what it
  * needs from a person when it pauses, and the files it produced -- each of which can be read in place or downloaded.
  */
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 
 import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
+import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
 type InputDef = {
   step: number; step_title: string; key: string; label: string; required: boolean; help: string
@@ -542,23 +544,40 @@ export default function WayRunPanel({
   // The selected step stays in view in the rail, by scrolling the rail itself (scrollIntoView would also scroll the
   // page around it). Vertical beside the page; a row above it on a narrow pane.
   const stripRef = useRef<HTMLOListElement | null>(null)
-  const paneRef = useRef<HTMLDivElement | null>(null)
+  // The page's entrance comes from the side the person moved towards, as a master-detail pane does on iOS. `prevIdx` is
+  // read during render, before the effect below writes it, so the direction is right on the very render that swaps pages.
+  const prevIdx = useRef<number | null>(null)
+  const dir: "next" | "prev" = prevIdx.current != null && idx < prevIdx.current ? "prev" : "next"
+  useEffect(() => { prevIdx.current = idx }, [idx])
+  // The rail's selection slides between rows instead of jumping (docs/ios_animation.md 4.2), through the same hook the
+  // site's menus use. It only measures the row; chat.css draws the shape and moves it on the Apple ease.
+  const highlight = useSlideHighlight()
+  const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
+  // Spring scrolling (docs/ios_animation.md 4.1) for both boxes: the wheel glides instead of jumping by lines, and the
+  // two moves the deck makes itself (a new page starts at its top, the selected step is kept in view) are springs too.
+  const railScroll = useSmoothScroll()
+  const paneScroll = useSmoothScroll()
+  // One stable ref for both jobs, so a poll (every 3 s) does not tear the highlight's listeners down and rewire them.
+  const railRef = useCallback((el: HTMLOListElement | null) => {
+    stripRef.current = el; slideRail(el); railScroll.attach(el)
+  }, [slideRail, railScroll.attach])
   useEffect(() => {
     const rail = stripRef.current
     const row = rail?.querySelector<HTMLElement>('[aria-current="step"]')
     if (!rail || !row) return
+    // The move is a spring, not `scrollTop = x`: the rail glides to the step the run reached instead of snapping.
     if (rail.scrollHeight > rail.clientHeight + 1) {
       const top = row.offsetTop - rail.offsetTop
-      if (top < rail.scrollTop) rail.scrollTop = top - 8
-      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = top + row.offsetHeight - rail.clientHeight + 8
+      if (top < rail.scrollTop) railScroll.scrollTo(top - 8, "y")
+      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) railScroll.scrollTo(top + row.offsetHeight - rail.clientHeight + 8, "y")
     } else {
       const left = row.offsetLeft - rail.offsetLeft
-      if (left < rail.scrollLeft) rail.scrollLeft = left - 8
-      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = left + row.offsetWidth - rail.clientWidth + 8
+      if (left < rail.scrollLeft) railScroll.scrollTo(left - 8, "x")
+      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) railScroll.scrollTo(left + row.offsetWidth - rail.clientWidth + 8, "x")
     }
   }, [idx])
-  // A new page starts at its top.
-  useEffect(() => { paneRef.current?.scrollTo?.({ top: 0 }) }, [idx])
+  // A new page starts at its top, gliding there rather than cutting.
+  useEffect(() => { paneScroll.scrollTo(0) }, [idx])
   // A new question always brings the person to it.
   const askedOrder = paused ? view?.waiting?.order : undefined
   useEffect(() => { if (askedOrder != null) { setAt(askedOrder); setDriven(false) } }, [askedOrder])
@@ -591,7 +610,7 @@ export default function WayRunPanel({
           waiting on you. */}
       {(paused || running) && (
         <header className="dg-way-head">
-          <p className="dg-way-sub">{paused ? "Waiting on you" : "Running"}</p>
+          <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
       )}
 
@@ -714,7 +733,7 @@ export default function WayRunPanel({
         const body = (() => {
           if (!page) return null
           if (page.kind === "inputs") return (
-            <article className="wr-page" aria-label="What this run was given">
+            <article key="inputs" className="wr-page" data-dir={dir} aria-label="What this run was given">
               <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
               <h2 className="dg-way-slide-title">What this run was given</h2>
               {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
@@ -744,7 +763,7 @@ export default function WayRunPanel({
             </article>
           )
           if (page.kind === "results") return (
-            <article className="wr-page" aria-label="What this run produced">
+            <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
               <div className="dg-way-slide-top">
                 <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
                 {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
@@ -795,7 +814,7 @@ export default function WayRunPanel({
           const st = stateOf(s.order)
           const question = asks && st !== "review" ? (info?.description || "") : ""
           return (
-            <article className="wr-page" data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
+            <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
                 <span className="wr-meta">Step {i + 1} of {total}</span>
                 {s.is_human && <span className="dg-way-kind">you</span>}
@@ -855,11 +874,11 @@ export default function WayRunPanel({
             )}
             <div className="wr-body">
               <nav className="wr-rail" aria-label="Steps">
-                <ol ref={stripRef}>
+                <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
                     return (
-                      <li key={p.key}>
+                      <li key={p.key} style={{ "--i": pi } as CSSProperties}>
                         <button type="button" className="wr-item" aria-current={pi === idx ? "step" : undefined}
                           data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
                           title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
@@ -877,7 +896,7 @@ export default function WayRunPanel({
                 </ol>
               </nav>
               <div className="wr-pane">
-                <div className="wr-scroll" ref={paneRef}>
+                <div className="wr-scroll" ref={paneScroll.attach}>
                   {body}
                   <div className="wr-pager">
                     <button type="button" className="dg-way-swap" onClick={() => go(idx - 1)} disabled={idx === 0}>← Previous</button>

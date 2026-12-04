@@ -283,7 +283,9 @@
 .dk-run-item { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; line-height: 1.4;
   color: var(--text-2, var(--grey)); cursor: pointer;
-  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    transform var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dk-run-item:active { transform: scale(.99); }
 .dk-run-item:hover { background: var(--soft); color: var(--ink); }
 .dk-run-item:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .dk-run-item[aria-current="step"] { background: var(--soft); color: var(--ink); font-weight: 500; }
@@ -304,7 +306,13 @@
 .dk-run-pane { min-height: 0; min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
 .dk-run-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px 28px 18px; scrollbar-gutter: stable; }
 .dk-run-page { display: grid; gap: 14px; align-content: start; max-width: 720px; min-width: 0;
-  animation: dg-way-used-in .32s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+  animation: dk-run-page-next .34s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+/* A page arrives from the side the person moved towards, the way a master-detail pane does on iOS (docs/ios_animation.md
+   sections 3 and 9): a one-shot entrance, so the Apple ease rather than a spring, and transform plus opacity only. The
+   article is keyed by page, so a poll that refreshes the same page does not replay it. */
+.dk-run-page[data-dir="prev"] { animation-name: dk-run-page-prev; }
+@keyframes dk-run-page-next { from { opacity: 0; transform: translate3d(14px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes dk-run-page-prev { from { opacity: 0; transform: translate3d(-14px, 0, 0); } to { opacity: 1; transform: none; } }
 .dk-run-page .dg-way-slide-top { gap: 8px; flex-wrap: wrap; }
 .dk-run-page .dg-way-slide-title { font-size: 21px; }
 .dk-run-page .dg-way-slide-out { max-width: none; color: var(--text-2, var(--grey)); }
@@ -337,6 +345,41 @@
 .dk-run-compose-row .dg-way-attach { flex: none; }
 .dk-run-compose-row .dg-way-swap { flex: none; }
 
+/* ---- Motion (docs/ios_animation.md) ---------------------------------------------------------------------------
+   The same kit the rest of the desktop uses, not new numbers: the rail's selection slides between rows (4.2), entrances
+   are one-shot keyframes on the Apple ease (3), press feedback is the micro spring (4.7), and a step turning to "you"
+   pops on the bouncy spring. Transform and opacity only, with one deliberate exception a moving edge needs: the compose
+   box grows on focus, as the sidebar collapse changes its column. */
+.dk-run-rail .dg-slide::before { border-radius: 8px; background: var(--soft); }      /* the row's own radius; the rail's selection tint, not the menus' yellow */
+.dk-run-rail .dg-slide > li > .dk-run-item:hover,
+.dk-run-rail .dg-slide > li > .dk-run-item[aria-current="step"] { background: transparent; color: var(--ink); }
+/* Rows arrive one just after the other when the step list lands. Opacity only, not a rise: the rail's highlight is
+   measured from the row's box, and a transformed row would place it a few pixels off until the next pointer move.
+   `backwards` hands the property back afterwards (the bug in docs/ios_animation.md section 10). */
+.dk-run-rail li { animation: dg-fade var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards;
+  animation-delay: calc(var(--i, 0) * 18ms); }
+.dk-run-item .dk-run-mark { transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  border-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dk-run-flag { animation: dg-pop var(--dg-bouncy-d, .36s) var(--dg-bouncy, cubic-bezier(.34, 1.4, .64, 1)) backwards; }
+.dk-run-banner { animation: dg-rise var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.dk-run-ask { animation: dg-glass-in var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.dk-run-files .dg-way-files > li { animation: dg-rise var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.dk-run-pager .dg-way-swap, .dk-run-compose .dg-way-swap { transition: transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  border-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dk-run-pager .dg-way-swap:not(:disabled):active, .dk-run-compose .dg-way-swap:not(:disabled):active { transform: scale(.96); }
+/* Continue and the per-file View/Download buttons get the same press (4.7). */
+.dk-run .dg-way-start, .dk-run .dg-way-facts :is(button, a) { transition: transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), border-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dk-run .dg-way-start:not(:disabled):active, .dk-run .dg-way-facts :is(button, a):active { transform: scale(.97); }
+.dk-run-compose .dg-way-task { transition: height .28s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+/* "running on this computer" gets the app's breathing dot; "waiting on you" does not, because nothing is moving. */
+.dk-run .dg-way-sub[data-live]::before { content: ""; display: inline-block; width: 6px; height: 6px;
+  margin-right: 8px; border-radius: 999px; background: var(--cobalt, #3b5bdb); vertical-align: middle;
+  animation: dg-blink 1.4s ease-in-out infinite; }
+/* The attachment chips pop in when a file is added (docs/ios_animation.md section 10, dk-att-in). */
+.dk-run .dg-way-attached li { animation: dk-att-in var(--dg-bouncy-d, .36s) var(--dg-bouncy, cubic-bezier(.34, 1.4, .64, 1)) backwards; }
+
 /* Narrow: the rail becomes a row of steps above the page (Langfuse stacks below its two minimums). */
 @container (max-width: 660px) {
   .dk-run-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -350,6 +393,10 @@
   .dk-run-head .dk-exec-actions { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dk-run-item, .dk-run-page { transition: none; animation: none; }
+  .dk-run-item, .dk-run-page, .dk-run-banner, .dk-run-ask, .dk-run-flag, .dk-run-rail li,
+  .dk-run-files .dg-way-files > li, .dk-run .dg-way-attached li,
+  .dk-run .dg-way-start, .dk-run .dg-way-facts :is(button, a) { transition: none; animation: none; }
   .dk-run-item[data-state="running"] .dk-run-mark { animation: none; }
+  .dk-run .dg-way-sub[data-live]::before { animation: none; }
+  .dk-run-compose .dg-way-task { transition: none; }
 }

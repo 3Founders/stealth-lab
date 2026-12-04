@@ -7,9 +7,11 @@
 //
 // The difference is underneath: the AI steps are done by this app's engine in the execution's own folder, and a step
 // waiting on the person is answered here.
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 
 import Markdown from "@/components/chat/Markdown"
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
+import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 import "./execution-deck.css"
 
 type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url?: string }
@@ -207,24 +209,42 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
 
   // The selected row stays in view by scrolling the rail itself: scrollIntoView would also scroll the column.
   const railRef = useRef<HTMLOListElement | null>(null)
+  // The page enters from the side the person moved towards, as a master-detail pane does on iOS. `prevIdx` is read during
+  // render, before the effect writes it, so the direction is right on the render that swaps the page.
+  const prevIdx = useRef<number | null>(null)
+  const dir: "next" | "prev" = prevIdx.current != null && idx < prevIdx.current ? "prev" : "next"
+  useEffect(() => { prevIdx.current = idx }, [idx])
+  // The rail's selection slides between rows instead of jumping (docs/ios_animation.md 4.2), through the same hook the
+  // website's menus use. It only measures; chat.css draws the shape and moves it on the Apple ease.
+  const highlight = useSlideHighlight()
+  const slideRail = highlight("li > .dk-run-item", '[aria-current="step"]')
+  // Spring scrolling (docs/ios_animation.md 4.1) for both boxes: the wheel glides instead of jumping by lines, and the
+  // two moves the deck makes itself (a new page starts at its top, the selected step is kept in view) are springs too.
+  const railScroll = useSmoothScroll()
+  const paneScroll = useSmoothScroll()
+  // One stable ref for both jobs, so the 2.5 s poll does not tear the highlight's listeners down and rewire them.
+  const railEl = useCallback((el: HTMLOListElement | null) => {
+    railRef.current = el; slideRail(el); railScroll.attach(el)
+  }, [slideRail, railScroll.attach])
   useEffect(() => {
     const rail = railRef.current
     const row = rail?.querySelector<HTMLElement>('[aria-current="step"]')
     if (!rail || !row) return
     const vertical = rail.scrollHeight > rail.clientHeight + 1
+    // The move is a spring, not `scrollTop = x`: the rail glides to the step the run reached instead of snapping.
     if (vertical) {
       const top = row.offsetTop - rail.offsetTop
-      if (top < rail.scrollTop) rail.scrollTop = top - 8
-      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = top + row.offsetHeight - rail.clientHeight + 8
+      if (top < rail.scrollTop) railScroll.scrollTo(top - 8, "y")
+      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) railScroll.scrollTo(top + row.offsetHeight - rail.clientHeight + 8, "y")
     } else {
       const left = row.offsetLeft - rail.offsetLeft
-      if (left < rail.scrollLeft) rail.scrollLeft = left - 8
-      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = left + row.offsetWidth - rail.clientWidth + 8
+      if (left < rail.scrollLeft) railScroll.scrollTo(left - 8, "x")
+      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) railScroll.scrollTo(left + row.offsetWidth - rail.clientWidth + 8, "x")
     }
   }, [idx, pages.length])
-  // A new page starts at its top.
-  const paneRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => { paneRef.current?.scrollTo?.({ top: 0 }) }, [idx])
+  // A new page starts at its top, gliding there rather than cutting.
+  const paneEl = paneScroll.attach
+  useEffect(() => { paneScroll.scrollTo(0) }, [idx])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
@@ -308,7 +328,7 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
   const pageBody = (p: Page | undefined) => {
     if (!p) return null
     if (p.kind === "inputs") return (
-      <article className="dk-run-page" aria-label="What this run was given">
+      <article key="inputs" className="dk-run-page" data-dir={dir} aria-label="What this run was given">
         <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
         <h2 className="dg-way-slide-title">What this run was given</h2>
         {(run?.input || "").trim() && <div className="dg-way-slide-out"><Markdown text={run!.input!} /></div>}
@@ -338,7 +358,7 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
       </article>
     )
     if (p.kind === "results") return (
-      <article className="dk-run-page" aria-label="What this run produced">
+      <article key="results" className="dk-run-page" data-dir={dir} aria-label="What this run produced">
         <div className="dg-way-slide-top">
           <span className="dg-way-kind">{ex?.status === "done" ? "results" : "so far"}</span>
           <span className="dg-way-slide-count">ran on this computer</span>
@@ -380,7 +400,7 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
     const gave = Object.entries(s.supplied || {})
     const reads = (s.imports || []).filter(Boolean)
     return (
-      <article className="dk-run-page" data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
+      <article key={`s${s.n}`} className="dk-run-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
         <div className="dg-way-slide-top">
           <span className="dk-run-meta">Step {i + 1} of {total}</span>
           {asks ? <span className="dg-way-kind">you</span>
@@ -427,7 +447,7 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
       <header className="dk-run-head">
         <div className="dk-run-title">
           {ex && <h2>{ex.title}</h2>}
-          <p className="dg-way-sub">{total > 0 ? `${done} of ${total} steps done · ` : ""}{statusLine}</p>
+          <p className="dg-way-sub" data-live={ex && (ex.status === "running" || ex.status === "starting") ? "on" : undefined}>{total > 0 ? `${done} of ${total} steps done · ` : ""}{statusLine}</p>
         </div>
         <span className="dk-exec-actions">
           {onBack && (
@@ -476,11 +496,11 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
       {pages.length > 0 && (
         <div className="dk-run-body">
           <nav className="dk-run-rail" aria-label="Steps">
-            <ol ref={railRef}>
+            <ol ref={railEl}>
               {pages.map((p, pi) => {
                 const st = p.step ? stateOf(p.step.n) : undefined
                 return (
-                  <li key={p.key}>
+                  <li key={p.key} style={{ "--i": pi } as CSSProperties}>
                     <button type="button" className="dk-run-item" aria-current={pi === idx ? "step" : undefined}
                       data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
                       title={p.step ? `Step ${p.step.n}: ${p.step.title}` : undefined}>
@@ -499,7 +519,7 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
           </nav>
 
           <div className="dk-run-pane">
-            <div className="dk-run-scroll" ref={paneRef}>
+            <div className="dk-run-scroll" ref={paneEl}>
               {pageBody(page)}
               <div className="dk-run-pager">
                 <button type="button" className="dg-way-swap" onClick={() => go(idx - 1)} disabled={idx === 0}>← Previous</button>
