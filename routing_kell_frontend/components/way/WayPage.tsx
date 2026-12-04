@@ -27,7 +27,7 @@ import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
 import { WayChat, type Artifact, type CostEstimate, type Turn, type WayInputDef, type WayQuestion } from "@/components/way/WayChat";
-import WayThumb, { thumbSrc } from "@/components/way/WayThumb";
+import WayThumb from "@/components/way/WayThumb";
 import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
 import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
 import "@/app/way/way.css";
@@ -185,19 +185,29 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, 
   // Failed twice on a purchase (backend db/232): it can never run again and the money is on its way back.
   const refundPending = way.purchase_status === "refund_pending";
 
+  // One price, one button, two promises (owner, 2026-12-04: "make the price card look professional, too much
+  // redundant info"). A note appears only when this buyer's own purchase needs one.
+  const note = used ? "You already have this output. Buying again makes a new one."
+    : refundPending ? "Your last purchase failed twice and is being refunded."
+    : refunded ? "Your earlier purchase was refunded."
+    : null;
+  const many = !!tiers && tiers.length > 1;
   return (
-    <section className="kwm-card kwm-price" aria-labelledby={purchased ? "kwm-run-h" : "kwm-price-h"}>
-      <h2 id={purchased ? "kwm-run-h" : "kwm-price-h"}>
-        {purchased ? "Run this" : used ? "Output delivered" : "Buy one output"}
-      </h2>
+    <section className="kwm-price wp-pricebox" aria-labelledby={purchased ? "kwm-run-h" : "kwm-price-h"}>
       {purchased ? (
-        run ?? null
+        <>
+          <h2 id="kwm-run-h" className="wp-box-h">Ready to run</h2>
+          <p className="kwm-small kwm-muted">You have paid for one run.</p>
+          {run ?? null}
+        </>
       ) : (
         <>
-          {tiers && tiers.length > 1 ? (
+          <h2 id="kwm-price-h" className="visually-hidden">Price</h2>
+          <p className="wp-price"><b>{price}</b><span className="kwm-muted"> per run</span></p>
+          {many && (
             <fieldset className="kwm-tiers">
-              <legend className="kwm-small kwm-muted">Priced by the size of what you give it</legend>
-              {tiers.map((t, i) => (
+              <legend className="kwm-small kwm-muted">Size of what you give it</legend>
+              {tiers!.map((t, i) => (
                 <label key={i} className="kwm-tier" data-on={i === tier || undefined}>
                   <input type="radio" name="kwm-tier" checked={i === tier} onChange={() => onTier?.(i)} disabled={busy} />
                   <span>{t.covers}</span>
@@ -205,55 +215,26 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, 
                 </label>
               ))}
             </fieldset>
-          ) : (
-            <p className="kwm-price-figure">
-              <b>{price}</b>
-              <span className="kwm-muted"> for one output</span>
-            </p>
           )}
-          {tiers && tiers.length === 1 && tiers[0].covers && (
-            <p className="kwm-small kwm-muted">Covers {tiers[0].covers}.</p>
-          )}
-          {tiers && tiers.length > 1 && (
-            <p className="kwm-small kwm-muted">
-              You give the inputs after paying. If they are larger than the size you bought, kell asks you to buy the
-              larger size before it runs.
-            </p>
-          )}
-          {used && (
-            <p className="kwm-small kwm-muted">
-              You already received this Way&apos;s output. Buy another output to produce it again.
-            </p>
-          )}
-          {refundPending && (
-            <p className="kwm-small kwm-muted">
-              This Way failed twice on your purchase, so your payment is being refunded. You can buy it again meanwhile.
-            </p>
-          )}
-          {refunded && (
-            <p className="kwm-small kwm-muted">
-              A previous purchase of this version was refunded, so it needs buying again.
-            </p>
-          )}
-          <p>
-            <button
-              type="button"
-              className="kwm-cta"
-              onClick={onBuy}
-              onMouseEnter={onWarm}
-              onFocus={onWarm}
-              onTouchStart={onWarm}
-              disabled={busy}
-              aria-busy={busy || undefined}
-            >
-              {busy ? "Opening payment…" : used || refunded || refundPending ? `Buy another output for ${price}` : `Buy one output for ${price}`}
-            </button>
-          </p>
-          {error && (
-            <p className="kwm-small kwm-reject">
-              <span className="kwm-k">not charged</span> {error}
-            </p>
-          )}
+          {note && <p className="kwm-small kwm-muted">{note}</p>}
+          <button
+            type="button"
+            className="kwm-cta wp-cta"
+            onClick={onBuy}
+            onMouseEnter={onWarm}
+            onFocus={onWarm}
+            onTouchStart={onWarm}
+            disabled={busy}
+            aria-busy={busy || undefined}
+          >
+            {busy ? "Opening payment…" : used || refunded || refundPending ? "Buy again" : "Buy now"}
+          </button>
+          {error && <p className="kwm-small kwm-reject"><span className="kwm-k">not charged</span> {error}</p>}
+          <ul className="wp-promises">
+            <li>Charged only if the result passes kell&apos;s quality check</li>
+            <li>Free retry, and a refund if it fails twice</li>
+            <li>Secure payment by Razorpay</li>
+          </ul>
         </>
       )}
     </section>
@@ -403,6 +384,8 @@ export function WayCard({ way }: { way: Submission }) {
   const [thumb, setThumb] = useState({ url: way.thumb_url ?? null, state: way.thumbnail ?? null });
   // "Raise an objection": one dialog, opened about the Way or about its thumbnail.
   const [objecting, setObjecting] = useState<ObjectionTarget | null>(null);
+  // The review summary, read once by the Reviews section and shown under the title.
+  const [rating, setRating] = useState<{ average: number | null; count: number } | null>(null);
   // Sizes and their prices come from the backend's quote (measured costs, db/234); until it answers, or for a Way
   // without tiers, the Way's own single price stands.
   const [tiers, setTiers] = useState<PriceTier[] | null>(null);
@@ -517,37 +500,12 @@ export function WayCard({ way }: { way: Submission }) {
   }
   const status = STATUS_COPY[way.status] ?? { label: way.status, tone: "quiet" };
   const steps = [...(way.steps || [])].sort((a, b) => a.order - b.order);
-  const automated = steps.filter((s) => s.kind === "automated").length;
-  const rejected = steps.filter((s) => s.status === "rejected").length;
-  const human = steps.length - automated;
   const runnable = way.status === "approved" || way.status === "ai_approved";
   // A priced Way the reader has not bought: the page must not offer a run it cannot deliver.
   const needsPurchase = !!price && !(way.purchase_status === "paid" || way.licence_status === "purchased");
 
   return (
-    <section className="kwm frame grid">
-      {/* 1. Identity — the name. The version id ("@01a1f4b9") is gone too (owner, 2026-12-04): an internal code under
-          the title means nothing to a buyer. */}
-      <header className="kwm-id">
-        <h1 className="display">
-          {way.goal_name}
-        </h1>
-        <div className="kwm-meta">
-          <span className="kwm-badge" data-tone={status.tone}>
-            {status.label}
-          </span>
-          <span className="kwm-chip">{way.mode_label || way.mode}</span>
-          <span className="kwm-chip">
-            {steps.length} step{steps.length === 1 ? "" : "s"} · {automated} automated · {human} human
-          </span>
-          {way.created_at && (
-            <span className="kwm-chip" title={way.created_at}>
-              created {new Date(way.created_at).toLocaleDateString()}
-            </span>
-          )}
-        </div>
-      </header>
-
+    <section className="kwm wp frame grid">
       {way.hidden && (
         <div className="kwm-notice way-hidden-note" data-tone="bad" role="status">
           <p>{way.hidden_reason || "Hidden while our team reviews an objection."}</p>
@@ -557,78 +515,42 @@ export function WayCard({ way }: { way: Submission }) {
         </div>
       )}
 
-      {/* The Way's picture: drawn from its own title and description, or its author's upload once it is checked. */}
-      <div className="way-hero">
-        <WayThumb url={thumb.url} title={way.goal_name} className="way-hero-thumb" eager sizes="(max-width: 900px) 100vw, 880px" />
-        {thumb.state ? (
-          <WayThumbTools
-            wayId={way.id}
-            state={thumb.state}
-            onChange={(next) => setThumb({ url: next.thumb_url, state: next.thumbnail })}
-          />
-        ) : (
-          <div className="way-objection-links">
-            {thumb.url && (
-              <button type="button" className="obj-open" onClick={() => setObjecting("thumbnail")}>
-                Report this thumbnail
-              </button>
-            )}
-            <button type="button" className="obj-open" onClick={() => setObjecting("way")}>
-              Raise an objection about this Way
-            </button>
-          </div>
-        )}
-      </div>
-      <ObjectionDialog
-        wayId={way.id}
-        wayName={way.goal_name}
-        open={objecting !== null}
-        initialTarget={objecting ?? "way"}
-        hasThumbnail={!!thumb.url}
-        onClose={() => setObjecting(null)}
-      />
-
-      <div className="kwm-cols">
-        <div className="kwm-main">
-          {/* 2. Output — shown only when there is one. The bytes never live in Postgres
-              (docs/procedure_outputs.md). */}
-          {output && (
-            <section className="kwm-card kwm-output" aria-labelledby="kwm-output-h">
-              <h2 id="kwm-output-h">Output</h2>
-              <div className="kwm-output-body">
-                <a className="kwm-output-preview" href={output.url} target="_blank" rel="noopener noreferrer">
-                  {output.thumb_url ? (
-                    <img src={output.thumb_url} alt={`${output.title || "Output"} — first page`} loading="lazy" width={320} height={226} />
-                  ) : (
-                    <span className="kwm-output-fallback" aria-hidden="true">
-                      {output.kind === "pdf" ? "PDF" : (output.kind || "FILE").toUpperCase()}
-                    </span>
-                  )}
-                </a>
-                <div className="kwm-output-meta">
-                  <b>{output.title || way.goal_name}</b>
-                  <span className="kwm-small kwm-muted">
-                    {(output.kind || "file").toUpperCase()}
-                    {output.page_count ? ` · ${output.page_count} page${output.page_count === 1 ? "" : "s"}` : ""}
-                    {typeof output.size_bytes === "number" ? ` · ${formatBytes(output.size_bytes)}` : ""}
-                  </span>
-                  <p>
-                    <a className="kwm-cta" href={output.url} target="_blank" rel="noopener noreferrer">
-                      {output.kind === "pdf" ? "Open the PDF" : "Open the output"}
-                    </a>
-                  </p>
-                  <p className="kwm-small kwm-muted">
-                    A sample produced by this version — not a description of what it would produce.
-                  </p>
-                </div>
-              </div>
-            </section>
+      {/* The product block, as a store lays it out (owner, 2026-12-04: "a layout like amazon"): the picture, what it is,
+          and the buy box side by side on a desktop; on a phone the name first, then the picture, the price, the rest.
+          The Way's steps are not shown: they are what the buyer pays for. */}
+      <div className="wp-top">
+        <div className="wp-gallery">
+          <WayThumb url={thumb.url} title={way.goal_name} className="way-hero-thumb" eager sizes="(max-width: 900px) 100vw, 480px" />
+          {thumb.state && (
+            <WayThumbTools
+              wayId={way.id}
+              state={thumb.state}
+              onChange={(next) => setThumb({ url: next.thumb_url, state: next.thumbnail })}
+            />
           )}
+        </div>
 
-          {/* 2b. Price and one-run purchase (docs/procedure_billing.md §7). Absent price = free = no
-              block at all. It sits after Output because the price is only meaningful once the reader
-              knows what it produces. */}
-          {price && (
+        <header className="wp-head">
+          <h1 className="wp-title">{way.goal_name}</h1>
+          <p className="wp-sub">
+            {rating && rating.count > 0 ? (
+              <a href="#kwm-reviews-h" className="wp-rating">
+                <Stars value={rating.average ?? 0} /> <b>{(rating.average ?? 0).toFixed(1)}</b>
+                <span className="kwm-muted"> · {rating.count} review{rating.count === 1 ? "" : "s"}</span>
+              </a>
+            ) : (
+              <span className="kwm-muted">No reviews yet</span>
+            )}
+          </p>
+          <ul className="wp-facts" aria-label="About this Way">
+            <li>{way.mode_label || way.mode}</li>
+            {steps.length > 0 && <li>{steps.length} steps</li>}
+            <li>{status.label}</li>
+          </ul>
+        </header>
+
+        <aside className="wp-buy" aria-label="Buy">
+          {price ? (
             <PriceBlock
               way={way}
               price={price}
@@ -642,149 +564,224 @@ export function WayCard({ way }: { way: Submission }) {
               currency={way.price_currency ?? "INR"}
               run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} /> : null}
             />
-          )}
-
-          {/* 3. Description - what this Way does, in the author's words. */}
-          <section className="kwm-card" aria-labelledby="kwm-what-h">
-            <h2 id="kwm-what-h">Description</h2>
-            <p>{way.description || way.goal_name}</p>
-          </section>
-
-          {/* 4. The decomposition — versions on the nodes, one atom per step. */}
-          <section className="kwm-card" aria-labelledby="kwm-steps-h">
-            <h2 id="kwm-steps-h">The decomposition</h2>
-            {steps.length === 0 ? (
-              <p className="kwm-muted">This Way records no steps.</p>
-            ) : (
-              <ol className="kwm-steps">
-                {steps.map((s) => (
-                  <li key={s.order} className="kwm-step" data-kind={s.kind} data-status={s.status}>
-                    <span className="kwm-dot" aria-hidden="true" />
-                    <div className="kwm-step-body">
-                      <div className="kwm-step-head">
-                        <span className="kwm-order">{s.order}</span>
-                        <b>{s.title || `Step ${s.order}`}</b>
-                        <i className="kwm-kind">{s.kind === "human" ? "person" : "automated"}</i>
-                      </div>
-                      {s.description && <p>{s.description}</p>}
-                      {s.prompt && (
-                        <p className="kwm-prompt">
-                          <span className="kwm-k">does</span> {s.prompt}
-                        </p>
-                      )}
-                      {s.locator?.value && (
-                        <p className="kwm-loc kwm-mono" title={s.locator.value}>
-                          <span className="kwm-k">{s.locator.type}</span> {s.locator.value}
-                        </p>
-                      )}
-                      {s.status === "rejected" && s.reason && (
-                        <p className="kwm-reject">
-                          <span className="kwm-k">rejected</span> {s.reason}
-                        </p>
-                      )}
-                      {s.revision > 0 && (
-                        <p className="kwm-small kwm-muted">
-                          revised {s.revision} time{s.revision === 1 ? "" : "s"}
-                        </p>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-
-          {/* 5. Version history — an honest single entry when nothing has changed yet. */}
-          <section className="kwm-card" aria-labelledby="kwm-hist-h">
-            <h2 id="kwm-hist-h">Version history</h2>
-            <ul className="kwm-hist">
-              <li>
-                <span className="kwm-chip">current</span>
-                <span>
-                  {status.label}
-                  {way.updated_at ? ` · last changed ${new Date(way.updated_at).toLocaleDateString()}` : ""}
-                </span>
-              </li>
-            </ul>
-            <p className="kwm-small kwm-muted">
-              A change that breaks a consumer of this Way is marked <b>Breaking</b> and says what breaks.
-            </p>
-          </section>
-
-          {/* 6. A free Way still needs a place to run: when there is a price, the purchased section is
-              the run section. Declared inputs, then one question at a time. */}
-          {!price && runnable && (
-            <section className="kwm-card" aria-labelledby="kwm-run-h">
-              <h2 id="kwm-run-h">Run this</h2>
-              <WayRun way={way} />
+          ) : (
+            <section className="kwm-price wp-free">
+              <p className="wp-price"><b>Free</b></p>
+              {runnable ? (
+                <a className="kwm-cta wp-cta" href="#kwm-run-h">Run it</a>
+              ) : (
+                <p className="kwm-small kwm-muted">Not open for runs yet.</p>
+              )}
             </section>
           )}
+        </aside>
 
-          {/* 7. Provenance — kept as a heading only. */}
-          <section className="kwm-card" aria-labelledby="kwm-prov-h">
-            <h2 id="kwm-prov-h">Provenance</h2>
-          </section>
-
-          {/* 8. Reviews. Opinion, kept apart from the evidence: a rating never changes a success rate. */}
-          <Reviews submissionId={way.id} />
-
-          {/* 9. Sideways navigation — the two doors that are not a comment box. */}
-          <footer className="kwm-next">
-            <Link href="/submit">Browse Ways</Link>
-            <Link href={`/submit?parent=${encodeURIComponent(way.id)}`}>Propose an improvement</Link>
-            {way.parent_procedure_id && (
-              <Link href={`/way/${encodeURIComponent(way.parent_procedure_id)}`}>See the procedure</Link>
-            )}
-          </footer>
-        </div>
-
-        {/* The right rail: related Ways first, then honest links out. On a narrow screen it drops below
-            the page rather than squeezing the reading column. */}
-        <WayRail items={way.similar ?? []} />
+        <section className="wp-about" aria-labelledby="wp-about-h">
+          <h2 id="wp-about-h">About this Way</h2>
+          <p>{way.description || way.goal_name}</p>
+          {!thumb.state && (
+            <div className="wp-actions">
+              <ReportMenu hasThumbnail={!!thumb.url} onPick={(t) => setObjecting(t)} />
+              <Suggest wayId={way.id} />
+            </div>
+          )}
+        </section>
       </div>
+
+      <ObjectionDialog
+        wayId={way.id}
+        wayName={way.goal_name}
+        open={objecting !== null}
+        initialTarget={objecting ?? "way"}
+        hasThumbnail={!!thumb.url}
+        onClose={() => setObjecting(null)}
+      />
+
+      {/* A sample produced by this version, when there is one. */}
+      {output && (
+        <section className="kwm-card kwm-output" aria-labelledby="kwm-output-h">
+          <h2 id="kwm-output-h">Sample output</h2>
+          <div className="kwm-output-body">
+            <a className="kwm-output-preview" href={output.url} target="_blank" rel="noopener noreferrer">
+              {output.thumb_url ? (
+                <img src={output.thumb_url} alt={`${output.title || "Output"} — first page`} loading="lazy" width={320} height={226} />
+              ) : (
+                <span className="kwm-output-fallback" aria-hidden="true">
+                  {output.kind === "pdf" ? "PDF" : (output.kind || "FILE").toUpperCase()}
+                </span>
+              )}
+            </a>
+            <div className="kwm-output-meta">
+              <b>{output.title || way.goal_name}</b>
+              <span className="kwm-small kwm-muted">
+                {(output.kind || "file").toUpperCase()}
+                {output.page_count ? ` · ${output.page_count} page${output.page_count === 1 ? "" : "s"}` : ""}
+                {typeof output.size_bytes === "number" ? ` · ${formatBytes(output.size_bytes)}` : ""}
+              </span>
+              <p>
+                <a className="kwm-cta" href={output.url} target="_blank" rel="noopener noreferrer">
+                  {output.kind === "pdf" ? "Open the PDF" : "Open the sample"}
+                </a>
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* A free Way runs here; a paid one runs from its buy box once bought. */}
+      {!price && runnable && (
+        <section className="kwm-card" aria-labelledby="kwm-run-h">
+          <h2 id="kwm-run-h">Run this</h2>
+          <WayRun way={way} />
+        </section>
+      )}
+
+      {/* The creator's own view: what buyers suggested (never shown to anyone else). */}
+      {thumb.state && <CreatorSuggestions wayId={way.id} />}
+
+      <Reviews submissionId={way.id} onSummary={setRating} />
+
+      <WayRail items={way.similar ?? []} />
 
       {way.message && <p className="kwm-small kwm-muted">Note from kell: {way.message}</p>}
     </section>
   );
 }
 
-/** The right rail: related Ways, the column a video site puts beside the thing you are watching. */
+/** One "Report" button; inside it, what is being reported (owner, 2026-12-04). */
+function ReportMenu({ hasThumbnail, onPick }: { hasThumbnail: boolean; onPick: (t: ObjectionTarget) => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, [open]);
+  const pick = (t: ObjectionTarget) => { setOpen(false); onPick(t); };
+  return (
+    <div className="wp-menu" ref={ref}>
+      <button type="button" className="wp-link" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        Report
+      </button>
+      {open && (
+        <div className="wp-menu-list" role="menu">
+          {hasThumbnail && <button type="button" role="menuitem" onClick={() => pick("thumbnail")}>The thumbnail</button>}
+          <button type="button" role="menuitem" onClick={() => pick("way")}>This Way</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "Propose an improvement": a private note to the Way's creator, emailed to them (backend db/237). */
+function Suggest({ wayId }: { wayId: string }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
+  const [error, setError] = useState<string | null>(null);
+  async function send(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    const token = await getAccessToken();
+    if (!token) { window.location.assign(`/sign-in?redirect=${encodeURIComponent(`/way/${wayId}`)}`); return; }
+    setState("sending");
+    try {
+      const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/suggestions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ body: text }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(String(body?.error?.message || body?.error || `The server answered ${res.status}.`)); setState("idle"); return; }
+      setText(""); setState("sent");
+    } catch { setError("Could not reach the server."); setState("idle"); }
+  }
+  if (!open) {
+    return <button type="button" className="wp-link" onClick={() => { setOpen(true); setState("idle"); }}>Propose an improvement</button>;
+  }
+  return (
+    <form className="wp-suggest" onSubmit={send}>
+      <label htmlFor={`wp-suggest-${wayId}`}>What would make this Way better? It goes to its creator.</label>
+      <textarea id={`wp-suggest-${wayId}`} value={text} onChange={(e) => setText(e.target.value)} rows={3} maxLength={2000}
+        placeholder="For example: let me choose the citation style." />
+      {error && <p className="kwm-small kwm-reject">{error}</p>}
+      {state === "sent" && <p className="kwm-small kwm-muted" role="status">Sent to the creator. Thank you.</p>}
+      <div className="wp-suggest-row">
+        <button type="submit" className="kwm-cta" disabled={state === "sending" || text.trim().length < 10}>
+          {state === "sending" ? "Sending…" : "Send to the creator"}
+        </button>
+        <button type="button" className="wp-link" onClick={() => setOpen(false)}>Close</button>
+      </div>
+    </form>
+  );
+}
+
+/** The creator's suggestions from buyers, on their own Way page. Hidden when there are none or it is not theirs. */
+function CreatorSuggestions({ wayId }: { wayId: string }) {
+  const [items, setItems] = useState<{ id: string; body: string; created_at: string; new: boolean }[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const token = await getAccessToken();
+      if (!token) return;
+      try {
+        const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/suggestions`, {
+          headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const body = await res.json();
+        if (live) setItems(Array.isArray(body?.suggestions) ? body.suggestions : []);
+      } catch { /* nothing to show */ }
+    })();
+    return () => { live = false; };
+  }, [wayId]);
+  if (!items || items.length === 0) return null;
+  return (
+    <section className="kwm-card" aria-labelledby="wp-sugg-h">
+      <h2 id="wp-sugg-h">Suggestions from buyers</h2>
+      <ul className="kwm-review-list">
+        {items.map((s) => (
+          <li key={s.id} className="kwm-review">
+            <div className="kwm-review-head">
+              {s.new && <span className="kwm-badge" data-tone="good">new</span>}
+              <span className="kwm-small kwm-muted">{new Date(s.created_at).toLocaleDateString()}</span>
+            </div>
+            <p>{s.body}</p>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** More Ways, as a row of cards under the product (a store's "customers also viewed"). */
 function WayRail({ items }: { items: WaySibling[] }) {
   if (items.length === 0) return null;
   return (
-    <aside className="kwm-rail" aria-label="Related">
-      <section className="kwm-card kwm-rail-card" aria-labelledby="kwm-similar-h">
-        <h2 id="kwm-similar-h">More like this</h2>
-        <ul className="kwm-rail-list">
-          {items.map((s) => {
-            const p = priceLabel(s.price_paise, s.price_currency ?? "INR");
-            return (
-              <li key={s.id}>
-                <a
-                  href={`/way/${encodeURIComponent(s.id)}`}
-                  className="kwm-rail-link"
-                  data-text={s.thumb_url ? undefined : "true"}
-                >
-                  {s.thumb_url && (
-                    <span className="kwm-rail-thumb">
-                      <img src={thumbSrc(s.thumb_url) ?? ""} alt="" loading="lazy" width={120} height={68} />
-                    </span>
-                  )}
-                  <span className="kwm-rail-body">
-                    <b>{s.goal_name}</b>
-                    {s.description && <span className="kwm-rail-desc">{s.description}</span>}
-                    <span className="kwm-small kwm-muted">
-                      {p ?? "Free"}
-                      {s.relation ? ` · ${s.relation}` : ""}
-                    </span>
-                  </span>
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-    </aside>
+    <section className="kwm-card wp-more" aria-labelledby="kwm-similar-h">
+      <div className="wp-more-head">
+        <h2 id="kwm-similar-h">More Ways</h2>
+        <Link href="/task">Browse all</Link>
+      </div>
+      <ul className="wp-more-list">
+        {items.slice(0, 8).map((s) => {
+          const p = priceLabel(s.price_paise, s.price_currency ?? "INR");
+          return (
+            <li key={s.id}>
+              <a href={`/way/${encodeURIComponent(s.id)}`} className="wp-more-card">
+                <WayThumb url={s.thumb_url ?? null} title={s.goal_name} className="wp-more-thumb" />
+                <b>{s.goal_name}</b>
+                <span className="kwm-small kwm-muted">{p ?? "Free"}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }
 
@@ -810,7 +807,8 @@ function Stars({ value }: { value: number }) {
  * rate. The list is public; writing one needs a kell account, because an anonymous review is not a
  * review. Posting again edits your earlier review rather than adding a second.
  */
-function Reviews({ submissionId }: { submissionId: string }) {
+function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?: (s: { average: number | null; count: number }) => void }) {
+  const [hover, setHover] = useState(0);
   const [data, setData] = useState<{ reviews: Review[]; count: number; average: number | null } | null>(null);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [rating, setRating] = useState(0);
@@ -827,11 +825,13 @@ function Reviews({ submissionId }: { submissionId: string }) {
       );
       if (!res.ok) return;
       const body = await res.json();
-      setData({
+      const next = {
         reviews: Array.isArray(body?.reviews) ? body.reviews : [],
         count: Number(body?.count || 0),
         average: typeof body?.average === "number" ? body.average : null,
-      });
+      };
+      setData(next);
+      onSummary?.({ average: next.average, count: next.count });
     } catch { /* the section stays on "loading", which is honest: it could not read them */ }
   }
 
@@ -890,7 +890,7 @@ function Reviews({ submissionId }: { submissionId: string }) {
   const bodyId = `kwm-review-body-${submissionId}`;
 
   return (
-    <section className="kwm-card kwm-reviews" aria-labelledby="kwm-reviews-h">
+    <section className="kwm-card kwm-reviews" aria-labelledby="kwm-reviews-h" id="reviews">
       <h2 id="kwm-reviews-h">Reviews</h2>
       {average !== null ? (
         <p className="kwm-review-summary">
@@ -928,7 +928,9 @@ function Reviews({ submissionId }: { submissionId: string }) {
         <form className="kwm-review-form" onSubmit={submit}>
           <fieldset className="kwm-rating">
             <legend className="kwm-k">Your rating</legend>
-            <div className="kwm-rating-row">
+            {/* Every star up to the chosen one lights, and hovering previews it (owner, 2026-12-04: clicking the 5th lit only
+                the 5th). */}
+            <div className="kwm-rating-row" onMouseLeave={() => setHover(0)}>
               {[1, 2, 3, 4, 5].map((n) => (
                 <button
                   key={n}
@@ -936,6 +938,10 @@ function Reviews({ submissionId }: { submissionId: string }) {
                   className="kwm-star"
                   aria-label={`${n} star${n === 1 ? "" : "s"}`}
                   aria-pressed={rating === n}
+                  data-on={n <= (hover || rating) || undefined}
+                  onMouseEnter={() => setHover(n)}
+                  onFocus={() => setHover(n)}
+                  onBlur={() => setHover(0)}
                   onClick={() => setRating(n)}
                 >
                   ★

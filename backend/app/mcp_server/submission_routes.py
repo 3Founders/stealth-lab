@@ -19,6 +19,8 @@
     GET  /v1/goals/thumbnails/{id}/image        -> moderators: a held upload
     POST /v1/goals/thumbnails/{id}              {approve, reason}  -> moderators: decide on a held upload
     POST /v1/goals/submissions/{id}/reviews     {rating, body}  -> your review (edits your earlier one)
+    POST /v1/goals/submissions/{id}/suggestions {body}  -> an improvement suggestion, emailed to the Way's creator
+    GET  /v1/goals/submissions/{id}/suggestions -> the creator's own suggestions
     POST /v1/goals/submissions/{id}/steps/{n}   {kind, description | prompt, locator}  -> fix step n, reviewed again
     POST /v1/goals/submissions/{id}/steps       {steps: [{order, ...}]}  -> fix several steps, reviewed together
     POST /v1/goals/submissions/{id}/rewrite     {instruction}  -> kell's rewrite of the steps, a proposal (nothing stored)
@@ -425,6 +427,33 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         except way_reviews.ReviewError as exc:
             return _error(request, str(exc), 400)
         return _json(request, {"review": review}, 201)
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/suggestions", methods=["GET", "POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_suggestions(request: Request) -> Response:
+        """"Propose an improvement" (db/237). POST {body}: a signed-in person's suggestion, emailed to the creator.
+        GET: the creator's own suggestions (anyone else gets 404)."""
+        from app.services import way_suggestions
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        submission_id = request.path_params["submission_id"]
+        if request.method == "GET":
+            try:
+                return _json(request, {"suggestions": await way_suggestions.for_creator(
+                    pool, submission_id=submission_id, owner_id=subject)})
+            except LookupError:
+                return _error(request, "no such Way", 404)
+        body = await _body(request)
+        try:
+            out = await way_suggestions.add(pool, submission_id=submission_id, author_user_id=subject,
+                                            body=body.get("body"))
+        except LookupError:
+            return _error(request, "no such Way", 404)
+        except way_suggestions.SuggestionError as exc:
+            return _error(request, str(exc), 400)
+        return _json(request, out, 201)
 
     @server.custom_route("/v1/goals/submissions/{submission_id}/steps/{order:int}", methods=["POST", "DELETE", "OPTIONS"],
                          include_in_schema=False)

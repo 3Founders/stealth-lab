@@ -161,3 +161,73 @@
 .kwm-paid-card { border: 1px solid var(--rule-strong); border-radius: 10px; padding: 26px; display: grid; gap: 12px; align-content: start; background: var(--surface); }
 .kwm-paid-card h2 { font-size: clamp(20px, 2vw, 26px); font-weight: 500; }
 .kwm-paid-card p { max-width: 34em; line-height: 1.6; color: var(--text-2); }
+
+/* ---------------------------------------------------------------------------------------------------------------
+   The Way page as a product page (owner, 2026-12-04: "a layout like amazon desktop and mobile too; the current one
+   takes too much space for just a thumbnail"). Desktop: picture | name, rating, facts, about | buy box (sticky).
+   Phone: name, picture, buy box, about. The site's own type, colours and controls; only the arrangement is new. */
+.wp { gap: 28px; padding-top: clamp(88px, 9vw, 120px); }
+.wp-top { grid-column: 1 / -1; display: grid; gap: 18px 36px; align-items: start;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr) minmax(260px, 300px);
+  grid-template-areas: "gallery head buy" "gallery about buy"; }
+.wp-gallery { grid-area: gallery; display: grid; gap: 12px; position: sticky; top: 96px; }
+.wp-gallery .way-hero-thumb { border-radius: 10px; }
+.wp-head { grid-area: head; display: grid; gap: 10px; }
+.wp-title { margin: 0; font-size: clamp(26px, 2.6vw, 36px); line-height: 1.15; font-weight: 400; letter-spacing: -0.01em; }
+.wp-sub { margin: 0; font-size: 14px; }
+.wp-rating { color: inherit; text-decoration: none; display: inline-flex; align-items: baseline; gap: 6px; }
+.wp-rating:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.wp-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--grey); }
+.wp-facts li { border: 1px solid var(--rule); border-radius: 999px; padding: 2px 10px; }
+.wp-about { grid-area: about; display: grid; gap: 10px; border-top: 1px solid var(--rule); padding-top: 16px; }
+.wp-about h2 { margin: 0; font-size: 15px; font-weight: 500; }
+.wp-about p { margin: 0; line-height: 1.6; max-width: 62ch; }
+.wp-buy { grid-area: buy; position: sticky; top: 96px; }
+.wp-pricebox, .wp-free { display: grid; gap: 12px; }
+.wp-price { margin: 0; display: flex; align-items: baseline; gap: 6px; }
+.wp-price b { font-size: clamp(30px, 3vw, 38px); font-weight: 500; letter-spacing: -0.01em; }
+.wp-box-h { margin: 0; font-size: 18px; font-weight: 500; }
+.wp-cta { width: 100%; justify-content: center; text-align: center; box-sizing: border-box; }
+.wp-promises { list-style: none; margin: 2px 0 0; padding: 12px 0 0; border-top: 1px solid var(--rule); display: grid; gap: 6px;
+  font-size: 13px; color: var(--grey); }
+.wp-promises li { display: grid; grid-template-columns: 16px 1fr; gap: 6px; }
+.wp-promises li::before { content: "✓"; color: var(--ink); }
+.wp-actions { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: flex-start; margin-top: 4px; }
+.wp-link { all: unset; cursor: pointer; font-size: 13.5px; color: var(--grey); text-decoration: underline; text-underline-offset: 3px; }
+.wp-link:hover, .wp-link:focus-visible { color: var(--ink); }
+.wp-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
+.wp-menu { position: relative; }
+.wp-menu-list { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 170px; display: grid; padding: 6px;
+  background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 8px; box-shadow: 0 10px 28px rgba(0, 0, 0, .12); }
+.wp-menu-list button { all: unset; cursor: pointer; padding: 8px 10px; border-radius: 6px; font-size: 14px; }
+.wp-menu-list button:hover, .wp-menu-list button:focus-visible { background: var(--soft); }
+.wp-suggest { width: 100%; display: grid; gap: 8px; }
+.wp-suggest label { font-size: 13.5px; color: var(--grey); }
+.wp-suggest textarea { font: inherit; font-size: 15px; line-height: 1.5; padding: 10px 12px; border: 1px solid var(--rule-strong);
+  border-radius: 6px; background: var(--paper); color: var(--ink); resize: vertical; }
+.wp-suggest-row { display: flex; align-items: center; gap: 16px; }
+.wp .kwm-card { max-width: none; }
+.wp-more-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.wp-more-head a { font-size: 14px; color: var(--grey); }
+.wp-more-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.wp-more-card { display: grid; gap: 6px; text-decoration: none; color: var(--ink); align-content: start; }
+.wp-more-card b { font-size: 15px; font-weight: 500; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; min-height: calc(2 * 1.35em); }
+.wp-more-card:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.wp-more-thumb { border-radius: 8px; }
+/* The rating: every star up to the chosen (or hovered) one is lit. */
+.kwm-star[data-on] { background: var(--yellow); border-color: var(--yellow); color: #171717; }
+
+@media (max-width: 1080px) {
+  .wp-top { grid-template-columns: minmax(0, 1fr) minmax(260px, 300px); grid-template-areas: "head head" "gallery buy" "about about"; }
+}
+@media (max-width: 760px) {
+  .wp { padding-top: 140px; }
+  .wp-top { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "gallery" "buy" "about"; gap: 16px; }
+  .wp-gallery, .wp-buy { position: static; }
+  .wp-pricebox, .wp-free { border: 1px solid var(--rule-strong); border-radius: 10px; padding: 16px; background: var(--surface); }
+}
+/* The one action in the buy box is the filled button. */
+.wp-cta.kwm-cta { background: var(--ink); color: var(--paper); border-color: var(--ink); padding: 11px 16px; font-weight: 500; }
+.wp-cta.kwm-cta:hover:not(:disabled) { background: var(--ink); opacity: .9; }
