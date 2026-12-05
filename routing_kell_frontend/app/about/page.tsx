@@ -96,6 +96,9 @@ export default function About() {
         <InteractiveLogo />
       </section>
 
+      {/* The Ways film (2026-12-05): from too many tabs to a checked, finished result. */}
+      <FilmPlayer src="/films/kell-ways.mp4" poster="/films/kell-ways.jpg" label="The kell Ways film" />
+
       {/* 01 HOW IT WORKS */}
       <section id="how" className="section frame grid" aria-labelledby="h-how">
         <Marker n="01" label="HOW IT WORKS" />
@@ -171,7 +174,7 @@ export default function About() {
         <Compare rows={toolRows} />
       </section>
 
-      <FilmPlayer />
+      <FilmPlayer label="The kell coding-agent film" />
 
       <section className="section frame grid" aria-labelledby="h-action">
         <Reveal className="statement">

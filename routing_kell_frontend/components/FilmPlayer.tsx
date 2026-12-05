@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 
 // The film, centred under the hero. It plays (muted, as browsers require for autoplay) while at least half of it is on
 // screen and pauses when scrolled away. Once the person pauses it themselves, scrolling no longer restarts it.
-export default function FilmPlayer() {
+export default function FilmPlayer({ src = "/films/kel-film-2.mp4", poster = "/films/kel-film-2.jpg", label = "The keळ film" }: {
+  src?: string; poster?: string; label?: string;
+} = {}) {
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const userPaused = useRef(false);
@@ -57,10 +59,10 @@ export default function FilmPlayer() {
   };
 
   return (
-    <section className="film-wrap frame" aria-label="The keळ film">
+    <section className="film-wrap frame" aria-label={label}>
       <div className="film-box" ref={box}>
         <video
-          ref={video} src="/films/kel-film-2.mp4" poster="/films/kel-film-2.jpg" muted playsInline preload="metadata"
+          ref={video} src={src} poster={poster} muted playsInline preload="metadata"
           onClick={toggle} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
           onTimeUpdate={(e) => setProgress(e.currentTarget.currentTime / (e.currentTarget.duration || 1))}
         />
