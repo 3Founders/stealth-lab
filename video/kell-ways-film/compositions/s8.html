@@ -1,0 +1,28 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s8-a { left: 150px; top: 330px; width: 1620px; font-size: 150px; }
+#s8-b { left: 156px; top: 560px; width: 1620px; font-size: 48px; }
+</style>
+  <div id="root" data-composition-id="s8" data-width="1920" data-height="1080">
+    <h1 class="t-title clip" id="s8-a" data-start="0" data-duration="3.5">Not right? <span class="hl">You don&rsquo;t pay.</span></h1>
+    <p class="t-sub clip" id="s8-b" data-start="0" data-duration="3.5">Free retry. Refund if it fails twice.</p>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s8-a", { y: 50, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.1);
+    tl.fromTo("#s8-b", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.8);
+
+    window.__timelines["s8"] = tl;
+  </script>
+</template>

@@ -1,0 +1,53 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s5-box { left: 1010px; top: 150px; width: 820px; height: 800px; padding: 60px 64px; display: grid; gap: 34px; align-content: start; }
+#s5-price { display: flex; align-items: baseline; gap: 16px; }
+#s5-price b { font-size: 120px; font-weight: 500; letter-spacing: -0.01em; }
+#s5-price span { font-size: 40px; color: #777773; }
+#s5-illus { font-size: 28px; color: #777773; border: 1px solid rgba(23,23,23,.25); border-radius: 999px; padding: 4px 14px; justify-self: start; }
+#s5-buy { background: #171717; color: #F8F6EF; border-radius: 999px; font-size: 46px; font-weight: 500; text-align: center; padding: 30px 0; }
+#s5-prom { display: grid; gap: 22px; border-top: 1px solid rgba(23,23,23,.13); padding-top: 32px; font-size: 34px; color: #4a4a46; }
+#s5-prom div { display: grid; grid-template-columns: 44px 1fr; }
+#s5-prom div::before { content: "\2713"; color: #171717; font-weight: 600; }
+#s5-p0 { position: relative; }
+#s5-mark { position: absolute; left: 44px; bottom: -6px; height: 10px; width: 620px; background: #FFD21F; transform-origin: left center; border-radius: 5px; }
+#s5-title { left: 90px; top: 380px; width: 860px; }
+</style>
+  <div id="root" data-composition-id="s5" data-width="1920" data-height="1080">
+    <h1 class="t-title clip" id="s5-title" data-start="0" data-duration="4.5">Checked before you pay</h1>
+    <div class="panel clip" id="s5-box" data-start="0" data-duration="4.5">
+      <div id="s5-price"><b>&#8377;29</b><span>per run</span></div>
+      <span id="s5-illus">illustrative price</span>
+      <div id="s5-buy">Buy now</div>
+      <div id="s5-prom">
+        <div id="s5-p0">Charged only if the result passes kell&rsquo;s quality check<i id="s5-mark"></i></div>
+        <div>Free retry, and a refund if it fails twice</div>
+        <div>Secure payment by Razorpay</div>
+      </div>
+    </div>
+    <svg class="cursor clip" data-start="0" data-duration="4.5" id="s5-cur" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z" fill="#171717" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s5-box", { x: 160, opacity: 0, scale: 0.94 }, { x: 0, opacity: 1, scale: 1, duration: 0.6, ease: "expo.inOut" }, 0);
+    tl.fromTo("#s5-title", { x: -60, opacity: 0 }, { x: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.3);
+    tl.to("#s5-box", { scale: 1.16, transformOrigin: "50% 75%", duration: 0.6, ease: "expo.inOut" }, 1.2);
+    tl.fromTo("#s5-mark", { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: "power2.inOut" }, 1.6);
+    tl.to("#s5-box", { scale: 1, duration: 0.5, ease: "expo.inOut" }, 2.7);
+    tl.fromTo("#s5-cur", { x: 1900, y: 1060 }, { x: 1420, y: 520, duration: 0.6, ease: "power2.inOut" }, 3.1);
+    tl.fromTo("#s5-buy", { scale: 1 }, { scale: 0.95, duration: 0.08, yoyo: true, repeat: 1 }, 3.8);
+
+    window.__timelines["s5"] = tl;
+  </script>
+</template>

@@ -1,0 +1,32 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s10-word { position: absolute; left: 610px; top: 250px; width: 700px; height: 385px; }
+#s10-url { position: absolute; left: 0; width: 1920px; top: 680px; text-align: center; font-size: 46px; color: #4a4a46; }
+#s10-btn { position: absolute; left: 790px; top: 780px; width: 340px; text-align: center; background: #171717; color: #F8F6EF; border-radius: 999px;
+  font-size: 44px; font-weight: 500; padding: 24px 0; }
+</style>
+  <div id="root" data-composition-id="s10" data-width="1920" data-height="1080">
+    <img class="clip" id="s10-word" data-start="0" data-duration="4" src="assets/img/kel-wordmark.png" alt="kell">
+    <p class="clip" id="s10-url" data-start="0" data-duration="4">kell.org.in</p>
+    <div class="clip" id="s10-btn" data-start="0" data-duration="4">Find a Way</div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s10-word", { scale: 0.4, rotation: -6, opacity: 0 }, { scale: 1, rotation: 0, opacity: 1, duration: 0.6, ease: "back.out(1.6)" }, 0.1);
+    tl.fromTo("#s10-url", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: 0.4, ease: "power3.out" }, 0.8);
+    tl.fromTo("#s10-btn", { opacity: 0, scale: 0.9 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 1.05);
+
+    window.__timelines["s10"] = tl;
+  </script>
+</template>

@@ -1,0 +1,7 @@
+# Generated: snapshots, the media ledger's copies, renders (the published film is routing_kell_frontend/public/films/kell-ways.mp4)
+.hyperframes/
+.media/
+renders/
+node_modules/
+# The WSL bridge for heygen is per-machine
+.bin/

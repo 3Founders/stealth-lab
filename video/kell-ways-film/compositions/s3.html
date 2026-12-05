@@ -1,0 +1,42 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s3-pill { position: absolute; left: 260px; top: 470px; width: 1400px; height: 140px; background: #fff; border: 2px solid #171717; border-radius: 999px;
+  display: flex; align-items: center; gap: 28px; padding: 0 16px 0 48px; box-shadow: 0 0 0 10px #FFF1A8; }
+#s3-pill svg { width: 52px; height: 52px; flex: none; }
+#s3-text { flex: 1; font-size: 56px; white-space: nowrap; }
+#s3-ph { position: absolute; left: 140px; font-size: 52px; color: #9a978e; }
+#s3-btn { background: #171717; color: #F8F6EF; border-radius: 999px; font-size: 44px; font-weight: 500; padding: 22px 52px; }
+#s3-title { left: 260px; top: 250px; width: 1400px; font-size: 96px; }
+.ch { opacity: 0; }
+</style>
+  <div id="root" data-composition-id="s3" data-width="1920" data-height="1080">
+    <h1 class="t-title clip" id="s3-title" data-start="0" data-duration="3.5">One place to get it done</h1>
+    <div class="clip" id="s3-pill" data-start="0" data-duration="3.5">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#777773" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <span id="s3-ph">Search Ways, e.g. a market research report</span>
+      <span id="s3-text"><span class="ch" id="s3-c0">m</span><span class="ch" id="s3-c1">a</span><span class="ch" id="s3-c2">r</span><span class="ch" id="s3-c3">k</span><span class="ch" id="s3-c4">e</span><span class="ch" id="s3-c5">t</span><span class="ch" id="s3-c6">&nbsp;</span><span class="ch" id="s3-c7">r</span><span class="ch" id="s3-c8">e</span><span class="ch" id="s3-c9">s</span><span class="ch" id="s3-c10">e</span><span class="ch" id="s3-c11">a</span><span class="ch" id="s3-c12">r</span><span class="ch" id="s3-c13">c</span><span class="ch" id="s3-c14">h</span><span class="ch" id="s3-c15">&nbsp;</span><span class="ch" id="s3-c16">r</span><span class="ch" id="s3-c17">e</span><span class="ch" id="s3-c18">p</span><span class="ch" id="s3-c19">o</span><span class="ch" id="s3-c20">r</span><span class="ch" id="s3-c21">t</span></span>
+      <span id="s3-btn">Search</span>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s3-pill", { scale: 0.55, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.6, ease: "expo.inOut" }, 0);
+    tl.fromTo("#s3-title", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.35);
+    tl.fromTo("#s3-ph", { opacity: 1 }, { opacity: 0, duration: 0.1 }, 1.0);
+    for (let i = 0; i < 22; i++) tl.fromTo("#s3-c" + i, { opacity: 0 }, { opacity: 1, duration: 0.01 }, 1.0 + i * 0.04);
+    tl.fromTo("#s3-btn", { scale: 1 }, { scale: 0.92, duration: 0.08, yoyo: true, repeat: 1, ease: "power2.inOut" }, 2.75);
+
+    window.__timelines["s3"] = tl;
+  </script>
+</template>

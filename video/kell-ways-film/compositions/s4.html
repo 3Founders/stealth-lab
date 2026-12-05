@@ -1,0 +1,48 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s4-bar { position: absolute; left: 260px; top: 60px; width: 1400px; height: 96px; background: #fff; border: 1px solid rgba(23,23,23,.4); border-radius: 999px;
+  display: flex; align-items: center; padding: 0 40px; font-size: 40px; gap: 20px; }
+#s4-card { left: 420px; top: 210px; width: 1080px; height: 800px; overflow: hidden; }
+#s4-thumb { height: 420px; background: linear-gradient(135deg, #e9a978, #d97a56); position: relative; }
+#s4-thumb i { position: absolute; border-radius: 26px; background: rgba(255,255,255,.35); }
+#s4-body { padding: 40px 50px; display: grid; gap: 18px; }
+#s4-body h2 { margin: 0; font-size: 50px; font-weight: 500; line-height: 1.15; }
+#s4-body .facts { font-size: 32px; color: #777773; display: flex; gap: 28px; }
+.ghost { position: absolute; top: 260px; width: 300px; height: 700px; background: #fff; border-radius: 22px; opacity: .55; border: 1px solid rgba(23,23,23,.13); }
+</style>
+  <div id="root" data-composition-id="s4" data-width="1920" data-height="1080">
+    <div class="clip" id="s4-bar" data-start="0" data-duration="3.5">
+      <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="#777773" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>market research report</div>
+    <div class="ghost clip" id="s4-g0" data-start="0" data-duration="3.5" style="left:60px"></div>
+    <div class="ghost clip" id="s4-g1" data-start="0" data-duration="3.5" style="left:1560px"></div>
+    <div class="panel clip" id="s4-card" data-start="0" data-duration="3.5">
+      <div id="s4-thumb"><i style="left:80px;top:90px;width:300px;height:150px"></i><i style="left:640px;top:200px;width:200px;height:200px;border-radius:50%"></i></div>
+      <div id="s4-body">
+        <h2>Market research: size a market, map competitors and recommend an entry</h2>
+        <div class="facts"><span>Fully AI</span><span>10 steps</span><span>AI approved</span></div>
+      </div>
+    </div>
+    <svg class="cursor clip" data-start="0" data-duration="3.5" id="s4-cur" viewBox="0 0 24 24"><path d="M4 2l15 11-7 1-4 7z" fill="#171717" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s4-bar", { y: 380, scale: 1.05 }, { y: 0, scale: 1, duration: 0.6, ease: "expo.inOut" }, 0);
+    tl.fromTo("#s4-card", { y: 200, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, ease: "power3.out" }, 0.3);
+    tl.fromTo("#s4-cur", { x: 1900, y: 1000 }, { x: 960, y: 520, duration: 0.8, ease: "power2.inOut" }, 1.4);
+    tl.to("#s4-card", { scale: 0.98, duration: 0.08, yoyo: true, repeat: 1 }, 2.3);
+    tl.to("#s4-card", { scale: 1.06, duration: 0.6, ease: "expo.inOut" }, 2.6);
+
+    window.__timelines["s4"] = tl;
+  </script>
+</template>

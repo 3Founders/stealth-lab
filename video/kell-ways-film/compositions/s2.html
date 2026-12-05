@@ -1,0 +1,45 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s2-chat { left: 90px; top: 150px; width: 1050px; height: 780px; padding: 56px; display: grid; gap: 34px; align-content: start; font-size: 34px; line-height: 1.45; }
+.me { justify-self: end; background: #F8F6EF; border-radius: 22px; padding: 22px 28px; max-width: 760px; }
+.ai { display: grid; gap: 14px; }
+.ai p { margin: 0; overflow: hidden; white-space: nowrap; }
+.cite { color: #b42318; font-weight: 600; }
+#s2-q { position: absolute; left: 1010px; top: 640px; width: 120px; height: 120px; border-radius: 50%; background: #171717; color: #F8F6EF;
+  font-size: 84px; font-weight: 600; display: grid; place-items: center; }
+#s2-title { left: 1200px; top: 420px; width: 680px; }
+</style>
+  <div id="root" data-composition-id="s2" data-width="1920" data-height="1080">
+    <div class="panel clip" id="s2-chat" data-start="0" data-duration="3.5">
+      <div class="me">Write a market research report on AI code review in India.</div>
+      <div class="ai">
+        <p id="s2-l0">Here is a draft of your report.</p>
+        <p id="s2-l1">The market is growing quickly, driven by</p>
+        <p id="s2-l2">adoption across engineering teams.</p>
+        <p id="s2-l3">Market size: <span class="cite">[citation needed]</span></p>
+      </div>
+    </div>
+    <div class="clip" id="s2-q" data-start="0" data-duration="3.5">?</div>
+    <h1 class="t-title clip" id="s2-title" data-start="0" data-duration="3.5">And is it even right?</h1>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s2-chat", { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45, ease: "power3.out" }, 0);
+    for (let i = 0; i < 4; i++) tl.fromTo("#s2-l" + i, { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.4, ease: "none" }, 0.35 + i * 0.4);
+    tl.fromTo("#s2-q", { scale: 0, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.4, ease: "back.out(1.6)" }, 2.1);
+    tl.fromTo("#s2-title", { x: 60, opacity: 0 }, { x: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 1.2);
+
+    window.__timelines["s2"] = tl;
+  </script>
+</template>

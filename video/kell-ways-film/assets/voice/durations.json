@@ -1,0 +1,685 @@
+{
+ "v1": {
+  "duration": 6.1387755102040815,
+  "text": "You've started the report. Ten tabs, a half-written draft, and an AI answer you can't trust.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.469,
+    "start": 0.256,
+    "word": "You've"
+   },
+   {
+    "end": 0.6827,
+    "start": 0.512,
+    "word": "started"
+   },
+   {
+    "end": 0.896,
+    "start": 0.811,
+    "word": "the"
+   },
+   {
+    "end": 1.387,
+    "start": 0.939,
+    "word": "report."
+   },
+   {
+    "end": 1.9627,
+    "start": 1.749,
+    "word": "Ten"
+   },
+   {
+    "end": 2.517,
+    "start": 2.048,
+    "word": "tabs,"
+   },
+   {
+    "end": 2.7307,
+    "start": 2.645,
+    "word": "a"
+   },
+   {
+    "end": 3.2,
+    "start": 2.773,
+    "word": "half-written"
+   },
+   {
+    "end": 3.669,
+    "start": 3.285,
+    "word": "draft,"
+   },
+   {
+    "end": 4.096,
+    "start": 3.797,
+    "word": "and"
+   },
+   {
+    "end": 4.181,
+    "start": 4.139,
+    "word": "an"
+   },
+   {
+    "end": 4.565,
+    "start": 4.224,
+    "word": "AI"
+   },
+   {
+    "end": 4.7787,
+    "start": 4.608,
+    "word": "answer"
+   },
+   {
+    "end": 5.077,
+    "start": 4.992,
+    "word": "you"
+   },
+   {
+    "end": 5.376,
+    "start": 5.12,
+    "word": "can't"
+   },
+   {
+    "end": 5.9039002267573695,
+    "start": 5.461,
+    "word": "trust."
+   },
+   {
+    "end": 6.1387755102040815,
+    "start": 6.1387755102040815,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v2": {
+  "duration": 5.851428571428571,
+  "text": "On kell, you search for what you need and pick a Way: a tested procedure that finishes the job.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.4267,
+    "start": 0.256,
+    "word": "On"
+   },
+   {
+    "end": 0.917,
+    "start": 0.469,
+    "word": "kell,"
+   },
+   {
+    "end": 1.365,
+    "start": 1.109,
+    "word": "you"
+   },
+   {
+    "end": 1.5787,
+    "start": 1.408,
+    "word": "search"
+   },
+   {
+    "end": 1.792,
+    "start": 1.664,
+    "word": "for"
+   },
+   {
+    "end": 1.92,
+    "start": 1.835,
+    "word": "what"
+   },
+   {
+    "end": 2.048,
+    "start": 1.963,
+    "word": "you"
+   },
+   {
+    "end": 2.304,
+    "start": 2.091,
+    "word": "need"
+   },
+   {
+    "end": 2.56,
+    "start": 2.432,
+    "word": "and"
+   },
+   {
+    "end": 2.7307,
+    "start": 2.603,
+    "word": "pick"
+   },
+   {
+    "end": 2.8587,
+    "start": 2.773,
+    "word": "a"
+   },
+   {
+    "end": 3.264,
+    "start": 2.901,
+    "word": "Way:"
+   },
+   {
+    "end": 3.6267,
+    "start": 3.499,
+    "word": "a"
+   },
+   {
+    "end": 3.968,
+    "start": 3.669,
+    "word": "tested"
+   },
+   {
+    "end": 4.48,
+    "start": 4.053,
+    "word": "procedure"
+   },
+   {
+    "end": 4.6507,
+    "start": 4.565,
+    "word": "that"
+   },
+   {
+    "end": 5.077,
+    "start": 4.693,
+    "word": "finishes"
+   },
+   {
+    "end": 5.205,
+    "start": 5.12,
+    "word": "the"
+   },
+   {
+    "end": 5.602,
+    "start": 5.248,
+    "word": "job."
+   },
+   {
+    "end": 5.851428571428571,
+    "start": 5.851428571428571,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v3": {
+  "duration": 4.806530612244898,
+  "text": "You pay once, and you're charged only if the result passes kell's quality check.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.384,
+    "start": 0.256,
+    "word": "You"
+   },
+   {
+    "end": 0.597,
+    "start": 0.427,
+    "word": "pay"
+   },
+   {
+    "end": 0.981,
+    "start": 0.64,
+    "word": "once,"
+   },
+   {
+    "end": 1.493,
+    "start": 1.152,
+    "word": "and"
+   },
+   {
+    "end": 1.664,
+    "start": 1.536,
+    "word": "you're"
+   },
+   {
+    "end": 1.92,
+    "start": 1.707,
+    "word": "charged"
+   },
+   {
+    "end": 2.3467,
+    "start": 2.091,
+    "word": "only"
+   },
+   {
+    "end": 2.645,
+    "start": 2.56,
+    "word": "if"
+   },
+   {
+    "end": 2.773,
+    "start": 2.688,
+    "word": "the"
+   },
+   {
+    "end": 2.944,
+    "start": 2.816,
+    "word": "result"
+   },
+   {
+    "end": 3.413,
+    "start": 3.115,
+    "word": "passes"
+   },
+   {
+    "end": 3.84,
+    "start": 3.541,
+    "word": "kell's"
+   },
+   {
+    "end": 4.1387,
+    "start": 3.883,
+    "word": "quality"
+   },
+   {
+    "end": 4.58,
+    "start": 4.267,
+    "word": "check."
+   },
+   {
+    "end": 4.806530612244898,
+    "start": 4.806530612244898,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v4": {
+  "duration": 5.642448979591837,
+  "text": "Two independent reviewers check every step. If something's missing, it's redone before you see it.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.469,
+    "start": 0.256,
+    "word": "Two"
+   },
+   {
+    "end": 0.981,
+    "start": 0.512,
+    "word": "independent"
+   },
+   {
+    "end": 1.3227,
+    "start": 1.024,
+    "word": "reviewers"
+   },
+   {
+    "end": 1.749,
+    "start": 1.536,
+    "word": "check"
+   },
+   {
+    "end": 2.048,
+    "start": 1.835,
+    "word": "every"
+   },
+   {
+    "end": 2.667,
+    "start": 2.176,
+    "word": "step."
+   },
+   {
+    "end": 2.9867,
+    "start": 2.901,
+    "word": "If"
+   },
+   {
+    "end": 3.3707,
+    "start": 3.029,
+    "word": "something's"
+   },
+   {
+    "end": 3.755,
+    "start": 3.413,
+    "word": "missing,"
+   },
+   {
+    "end": 4.1387,
+    "start": 3.968,
+    "word": "it's"
+   },
+   {
+    "end": 4.565,
+    "start": 4.181,
+    "word": "redone"
+   },
+   {
+    "end": 4.736,
+    "start": 4.651,
+    "word": "before"
+   },
+   {
+    "end": 4.992,
+    "start": 4.907,
+    "word": "you"
+   },
+   {
+    "end": 5.205,
+    "start": 5.035,
+    "word": "see"
+   },
+   {
+    "end": 5.393514739229025,
+    "start": 5.248,
+    "word": "it."
+   },
+   {
+    "end": 5.642448979591837,
+    "start": 5.642448979591837,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v5": {
+  "duration": 3.082448979591837,
+  "text": "Then the finished files are yours.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.469,
+    "start": 0.256,
+    "word": "Then"
+   },
+   {
+    "end": 1.0667,
+    "start": 0.725,
+    "word": "the"
+   },
+   {
+    "end": 1.3227,
+    "start": 1.109,
+    "word": "finished"
+   },
+   {
+    "end": 1.664,
+    "start": 1.451,
+    "word": "files"
+   },
+   {
+    "end": 2.3467,
+    "start": 1.92,
+    "word": "are"
+   },
+   {
+    "end": 2.839,
+    "start": 2.389,
+    "word": "yours."
+   },
+   {
+    "end": 3.082448979591837,
+    "start": 3.082448979591837,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v6": {
+  "duration": 4.440816326530612,
+  "text": "And if it still isn't right, you get a free retry, or your money back.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.384,
+    "start": 0.256,
+    "word": "And"
+   },
+   {
+    "end": 0.469,
+    "start": 0.427,
+    "word": "if"
+   },
+   {
+    "end": 0.597,
+    "start": 0.555,
+    "word": "it"
+   },
+   {
+    "end": 0.981,
+    "start": 0.683,
+    "word": "still"
+   },
+   {
+    "end": 1.237,
+    "start": 1.024,
+    "word": "isn't"
+   },
+   {
+    "end": 1.728,
+    "start": 1.28,
+    "word": "right,"
+   },
+   {
+    "end": 2.0907,
+    "start": 2.005,
+    "word": "you"
+   },
+   {
+    "end": 2.261,
+    "start": 2.133,
+    "word": "get"
+   },
+   {
+    "end": 2.3467,
+    "start": 2.304,
+    "word": "a"
+   },
+   {
+    "end": 2.56,
+    "start": 2.389,
+    "word": "free"
+   },
+   {
+    "end": 3.179,
+    "start": 2.645,
+    "word": "retry,"
+   },
+   {
+    "end": 3.541,
+    "start": 3.328,
+    "word": "or"
+   },
+   {
+    "end": 3.6267,
+    "start": 3.584,
+    "word": "your"
+   },
+   {
+    "end": 3.797,
+    "start": 3.669,
+    "word": "money"
+   },
+   {
+    "end": 4.2076643990929705,
+    "start": 3.925,
+    "word": "back."
+   },
+   {
+    "end": 4.440816326530612,
+    "start": 4.440816326530612,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v7": {
+  "duration": 6.217142857142857,
+  "text": "Run Ways on your own computer, work with your team in rooms, or publish your own Way and earn from every run.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.469,
+    "start": 0.256,
+    "word": "Run"
+   },
+   {
+    "end": 0.725,
+    "start": 0.555,
+    "word": "Ways"
+   },
+   {
+    "end": 0.853,
+    "start": 0.768,
+    "word": "on"
+   },
+   {
+    "end": 1.024,
+    "start": 0.896,
+    "word": "your"
+   },
+   {
+    "end": 1.152,
+    "start": 1.067,
+    "word": "own"
+   },
+   {
+    "end": 1.728,
+    "start": 1.195,
+    "word": "computer,"
+   },
+   {
+    "end": 2.133,
+    "start": 1.963,
+    "word": "work"
+   },
+   {
+    "end": 2.261,
+    "start": 2.176,
+    "word": "with"
+   },
+   {
+    "end": 2.389,
+    "start": 2.304,
+    "word": "your"
+   },
+   {
+    "end": 2.645,
+    "start": 2.432,
+    "word": "team"
+   },
+   {
+    "end": 2.7307,
+    "start": 2.688,
+    "word": "in"
+   },
+   {
+    "end": 3.221,
+    "start": 2.773,
+    "word": "rooms,"
+   },
+   {
+    "end": 3.669,
+    "start": 3.371,
+    "word": "or"
+   },
+   {
+    "end": 4.0107,
+    "start": 3.712,
+    "word": "publish"
+   },
+   {
+    "end": 4.181,
+    "start": 4.096,
+    "word": "your"
+   },
+   {
+    "end": 4.3947,
+    "start": 4.224,
+    "word": "own"
+   },
+   {
+    "end": 4.693,
+    "start": 4.48,
+    "word": "Way"
+   },
+   {
+    "end": 4.949,
+    "start": 4.821,
+    "word": "and"
+   },
+   {
+    "end": 5.1627,
+    "start": 4.992,
+    "word": "earn"
+   },
+   {
+    "end": 5.376,
+    "start": 5.248,
+    "word": "from"
+   },
+   {
+    "end": 5.5467,
+    "start": 5.419,
+    "word": "every"
+   },
+   {
+    "end": 5.985,
+    "start": 5.675,
+    "word": "run."
+   },
+   {
+    "end": 6.217142857142857,
+    "start": 6.217142857142857,
+    "word": "<end>"
+   }
+  ]
+ },
+ "v8": {
+  "duration": 1.9853061224489796,
+  "text": "kell. Find a Way.",
+  "words": [
+   {
+    "end": 0.0,
+    "start": 0.0,
+    "word": "<start>"
+   },
+   {
+    "end": 0.768,
+    "start": 0.256,
+    "word": "kell."
+   },
+   {
+    "end": 1.28,
+    "start": 1.024,
+    "word": "Find"
+   },
+   {
+    "end": 1.451,
+    "start": 1.365,
+    "word": "a"
+   },
+   {
+    "end": 1.95,
+    "start": 1.493,
+    "word": "Way."
+   },
+   {
+    "end": 1.9853061224489796,
+    "start": 1.9853061224489796,
+    "word": "<end>"
+   }
+  ]
+ }
+}

@@ -1,0 +1,46 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s7-frame { left: 90px; top: 210px; width: 1740px; height: 820px; padding: 60px 80px; display: grid; gap: 30px; align-content: start; }
+#s7-frame .meta { font-size: 28px; color: #777773; letter-spacing: .06em; text-transform: uppercase; }
+#s7-frame h2 { margin: 0; font-size: 60px; font-weight: 500; }
+.fhead { display: flex; justify-content: space-between; align-items: center; font-size: 34px; font-weight: 500; }
+.dl { font-size: 30px; font-weight: 500; border: 2px solid #171717; border-radius: 999px; padding: 12px 30px; }
+.fr { display: flex; align-items: center; gap: 24px; font-size: 36px; border-top: 1px solid rgba(23,23,23,.13); padding: 24px 0; }
+.fr .nm { font-family: 'JetBrains Mono', monospace; font-size: 34px; }
+.fr .sz { color: #777773; flex: 1; }
+.fr .b { font-size: 28px; border: 1.5px solid rgba(23,23,23,.8); border-radius: 999px; padding: 8px 26px; }
+#s7-more { font-size: 32px; color: #777773; }
+#s7-title { left: 90px; top: 50px; width: 1740px; font-size: 96px; }
+</style>
+  <div id="root" data-composition-id="s7" data-width="1920" data-height="1080">
+    <h1 class="t-title clip" id="s7-title" data-start="0" data-duration="4.5">Done. Not just started.</h1>
+    <div class="panel clip" id="s7-frame" data-start="0" data-duration="4.5">
+      <span class="meta">Results &middot; ran on this computer</span>
+      <h2>What this run produced</h2>
+      <div class="fhead"><span>Files (9)</span><span class="dl" id="s7-all">Download all</span></div>
+      <div class="fr" id="s7-r0"><span class="nm">research-brief.md</span><span class="sz">5 KB</span><span class="b">View</span><span class="b">Download</span></div>
+      <div id="s7-more">and 8 more files from the run&rsquo;s steps</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s7-frame", { scale: 0.9, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.6, ease: "expo.inOut" }, 0);
+    tl.fromTo("#s7-title", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.5);
+    tl.fromTo("#s7-r0", { x: -80, opacity: 0 }, { x: 0, opacity: 1, duration: 0.45, ease: "power3.out" }, 0.9);
+    tl.fromTo("#s7-more", { opacity: 0 }, { opacity: 1, duration: 0.4 }, 1.4);
+    tl.fromTo("#s7-all", { backgroundColor: "rgba(255,210,31,0)" }, { backgroundColor: "#FFD21F", duration: 0.3 }, 2.2);
+
+    window.__timelines["s7"] = tl;
+  </script>
+</template>

@@ -1,0 +1,65 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+#s6-frame { left: 90px; top: 210px; width: 1740px; height: 820px; display: grid; grid-template-columns: 560px 1fr; overflow: hidden; }
+#s6-rail { background: #F8F6EF; border-right: 1px solid rgba(23,23,23,.13); padding: 28px 22px; display: grid; gap: 10px; align-content: start; }
+.ri { display: grid; grid-template-columns: 52px 1fr; gap: 16px; align-items: center; font-size: 28px; line-height: 1.3; padding: 14px 16px; border-radius: 14px; color: #4a4a46; }
+.ri[data-k="r"] { background: #FFF1A8; color: #171717; font-weight: 500; }
+.mk { width: 46px; height: 46px; border-radius: 50%; border: 2px solid rgba(23,23,23,.7); display: grid; place-items: center; font-size: 28px; }
+#s6-page { padding: 50px 60px; display: grid; gap: 26px; align-content: start; position: relative; }
+#s6-page h2 { margin: 0; font-size: 46px; font-weight: 500; line-height: 1.2; }
+#s6-page .meta { font-size: 28px; color: #777773; }
+.ln { height: 20px; border-radius: 10px; background: #e7e4dc; }
+#s6-badge { position: absolute; left: 60px; top: 560px; display: flex; align-items: center; gap: 18px; font-size: 34px; padding: 22px 30px; border-radius: 18px;
+  border: 2px solid #171717; background: #fff; }
+#s6-badge2 { position: absolute; left: 60px; top: 560px; display: flex; align-items: center; gap: 18px; font-size: 34px; padding: 22px 30px; border-radius: 18px;
+  background: #FFD21F; font-weight: 500; }
+#s6-redo { position: absolute; left: 60px; top: 680px; font-size: 30px; color: #193A70; }
+#s6-title { left: 90px; top: 50px; width: 1740px; font-size: 96px; }
+</style>
+  <div id="root" data-composition-id="s6" data-width="1920" data-height="1080">
+    <h1 class="t-title clip" id="s6-title" data-start="0" data-duration="8">Every step checked. Redone if not.</h1>
+    <div class="panel clip" id="s6-frame" data-start="0" data-duration="8">
+      <div id="s6-rail">
+        <div class="ri" id="s6-ri0" data-k="x"><span class="mk" id="s6-mk0">&#8627;</span><span>Inputs</span></div>
+        <div class="ri" id="s6-ri1" data-k="d"><span class="mk" id="s6-mk1">1</span><span>Research brief: market boundary, questions and decision</span></div>
+        <div class="ri" id="s6-ri2" data-k="d"><span class="mk" id="s6-mk2">2</span><span>Source map: authoritative sources and what each covers</span></div>
+        <div class="ri" id="s6-ri3" data-k="r"><span class="mk" id="s6-mk3">3</span><span>Source evidence: market-size figures, definitions and dates</span></div>
+        <div class="ri" id="s6-ri4" data-k="w"><span class="mk" id="s6-mk4">+</span><span>7 more steps</span></div>
+      </div>
+      <div id="s6-page">
+        <span class="meta">Step 3 of 10</span>
+        <h2>Source evidence: market-size figures, definitions and dates</h2>
+        <div class="ln" style="width:92%"></div><div class="ln" style="width:84%"></div><div class="ln" style="width:88%"></div><div class="ln" style="width:60%"></div>
+        <div id="s6-badge">2 reviewers: not yet &middot; two figures have no source</div>
+        <div id="s6-badge2">&#10003; 2 reviewers: passed</div>
+        <div id="s6-redo">Redone with the reviewers&rsquo; reasons&hellip;</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s6-frame", { y: 120, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, ease: "power3.out" }, 0);
+    tl.fromTo("#s6-title", { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, ease: "power3.out" }, 0.3);
+    tl.fromTo("#s6-mk1", { backgroundColor: "#ffffff" }, { backgroundColor: "#171717", color: "#F8F6EF", duration: 0.2 }, 0.8);
+    tl.fromTo("#s6-mk2", { backgroundColor: "#ffffff" }, { backgroundColor: "#171717", color: "#F8F6EF", duration: 0.2 }, 1.2);
+    tl.fromTo("#s6-badge", { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.4, ease: "back.out(1.6)" }, 2.0);
+    tl.fromTo("#s6-redo", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 2.8);
+    tl.to("#s6-badge", { opacity: 0, duration: 0.25, ease: "power2.in" }, 4.8);
+    tl.to("#s6-redo", { opacity: 0, duration: 0.25 }, 4.8);
+    tl.fromTo("#s6-badge2", { scale: 0.6, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.45, ease: "back.out(1.6)" }, 5.0);
+    tl.fromTo("#s6-mk3", { backgroundColor: "#ffffff" }, { backgroundColor: "#171717", color: "#F8F6EF", duration: 0.2 }, 5.4);
+
+    window.__timelines["s6"] = tl;
+  </script>
+</template>

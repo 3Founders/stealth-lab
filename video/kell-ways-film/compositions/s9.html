@@ -1,0 +1,36 @@
+<template>
+  <style>
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-400-normal.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-500-normal.woff2') format('woff2'); font-weight: 500; }
+@font-face { font-family: 'Barlow'; src: url('assets/fonts/barlow-latin-600-normal.woff2') format('woff2'); font-weight: 600; }
+#root { position: absolute; inset: 0; background: #F8F6EF; color: #171717; font-family: 'Barlow', sans-serif; overflow: hidden; }
+.t-title { position: absolute; font-size: 112px; font-weight: 500; letter-spacing: -0.015em; line-height: 1.02; }
+.t-sub { position: absolute; font-size: 40px; font-weight: 400; color: #777773; }
+.panel { position: absolute; background: #FFFFFF; border-radius: 22px; box-shadow: 0 24px 60px rgba(0,0,0,.12); border: 1px solid rgba(23,23,23,.13); }
+.cursor { position: absolute; width: 64px; height: 64px; z-index: 50; }
+.hl { background: #FFD21F; padding: 0 10px; border-radius: 6px; }
+
+.slot { position: absolute; left: 150px; top: 360px; width: 1620px; }
+.slot h2 { margin: 0; font-size: 104px; font-weight: 500; letter-spacing: -0.015em; }
+.slot p { margin: 18px 0 0; font-size: 50px; color: #777773; }
+#s9-tag { position: absolute; left: 154px; top: 290px; font-size: 32px; color: #777773; }
+</style>
+  <div id="root" data-composition-id="s9" data-width="1920" data-height="1080">
+    <span class="clip" id="s9-tag" data-start="0" data-duration="7">Also from kell</span>
+    <div class="slot clip" id="s9-i0" data-start="0" data-duration="7"><h2>Run Ways on your computer</h2><p>kell for Windows</p></div>
+    <div class="slot clip" id="s9-i1" data-start="0" data-duration="7"><h2>Work with your team and agents</h2><p>Rooms</p></div>
+    <div class="slot clip" id="s9-i2" data-start="0" data-duration="7"><h2>Know how to get something done?</h2><p>Publish a Way and earn from every run</p></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    tl.fromTo("#s9-tag", { opacity: 0 }, { opacity: 1, duration: 0.3 }, 0);
+    const T = [0.1, 2.4, 4.7];
+    for (let i = 0; i < 3; i++) {
+      tl.fromTo("#s9-i" + i, { opacity: 0, y: 70 }, { opacity: 1, y: 0, duration: 0.45, ease: "power3.out" }, T[i]);
+      if (i < 2) tl.to("#s9-i" + i, { opacity: 0, y: -70, duration: 0.3, ease: "power2.in" }, T[i + 1] - 0.32);
+    }
+
+    window.__timelines["s9"] = tl;
+  </script>
+</template>
