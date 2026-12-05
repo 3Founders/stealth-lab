@@ -3,6 +3,18 @@
  * Spring scrolling for a pane, from docs/ios_animation.md 4.1: a wheel notch retargets one `SpringValue` instead of
  * jumping the box by whole lines, so the pane glides and the next notch bends the motion instead of restarting it.
  *
+ * Two things decide how fast it feels, and both are deliberately not one fixed number:
+ *
+ *  - **The notch** (`lib/chat/wheel.ts`). `deltaMode` is normalised, so one notch travels the same distance in Firefox
+ *    (which counts lines) as in Chrome and Edge (which count pixels) instead of crawling at 3 px a line.
+ *  - **The gesture.** The first notch moves one notch; a run of notches in the same direction grows up to three, and a
+ *    pause or a change of direction starts again at one. That is the "slow at the beginning, fast if you keep going"
+ *    curve Windows has built in, and it is what makes a long page crossable without spinning the wheel. A trackpad's
+ *    stream of small deltas never ramps: the OS already gives it momentum.
+ *
+ * The spring itself is `SPRINGS.scroll` (0.3 s response), not `smooth` (0.5 s): following the person's own hand with a
+ * half-second spring reads as lag.
+ *
  * The rules the doc keeps are kept here too:
  *  - the user taking over (touch, a pointer press such as a scrollbar drag, a key) cancels the spring at once;
  *  - the top and bottom ends are left to the browser (`overscroll-behavior: contain` stays on the pane), so a trackpad's
@@ -14,9 +26,9 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import { SPRINGS, SpringValue } from "@/lib/chat/spring";
+import { GESTURE, LINE_PX, WHEEL, wheelStep, type WheelGesture } from "@/lib/chat/wheel";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-const LINE_PX = 16; // a wheel event that counts lines (Firefox) rather than pixels
 
 type Axis = "x" | "y";
 
@@ -30,11 +42,13 @@ const maxOf = (el: HTMLElement, axis: Axis) =>
 const put = (el: HTMLElement, axis: Axis, v: number) => {
   if (axis === "y") el.scrollTop = v; else el.scrollLeft = v;
 };
+const sizeOf = (el: HTMLElement, axis: Axis) => (axis === "y" ? el.clientHeight : el.clientWidth);
 
 export function useSmoothScroll() {
   const spring = useRef<SpringValue | null>(null);
   const axis = useRef<Axis>("y");
   const bound = useRef<HTMLElement | null>(null);
+  const gesture = useRef<WheelGesture>({ ...GESTURE });
   const detach = useRef<() => void>(() => {});
   // Set on attach: one spring for whichever element is bound, writing straight to the DOM (no React render per frame).
   const ensure = useRef<() => SpringValue | null>(() => null);
@@ -46,28 +60,34 @@ export function useSmoothScroll() {
     spring.current?.cancel();
     spring.current = null;
     bound.current = el;
+    gesture.current = { ...GESTURE };
     if (!el) return;
 
     const write = (v: number) => { const node = bound.current; if (node) put(node, axis.current, v); };
     ensure.current = () => {
-      if (!spring.current) spring.current = new SpringValue(posOf(el, axis.current), SPRINGS.smooth, write);
+      if (!spring.current) spring.current = new SpringValue(posOf(el, axis.current), SPRINGS.scroll, write);
       else if (!spring.current.running) spring.current.set(posOf(el, axis.current));
       return spring.current;
     };
-    const stop = () => spring.current?.cancel();
+    const stop = () => { gesture.current = { ...GESTURE }; spring.current?.cancel(); };
 
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || reduced()) return;                       // pinch-zoom and reduced motion stay native
       const a = axisOf(el);
-      const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? (a === "y" ? el.clientHeight : el.clientWidth) : 1;
+      const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? sizeOf(el, a) : 1;
       const d = (a === "y" ? e.deltaY : (e.deltaX || e.deltaY)) * unit;
       if (!d) return;
       const cur = posOf(el, a);
       const hi = Math.max(0, maxOf(el, a));
       if ((cur <= 0 && d < 0) || (cur >= hi - 1 && d > 0)) return;   // at an end: let the browser chain
       e.preventDefault();
+      // A run of notches in one direction grows (lib/chat/wheel.ts); one notch never jumps more than most of a pane.
+      const { step, gesture: next } = wheelStep(d, gesture.current, performance.now());
+      gesture.current = next;
+      const room = Math.max(1, sizeOf(el, a) * WHEEL.jump);
+      const move = Math.sign(step) * Math.min(Math.abs(step), room);
       axis.current = a;
-      ensure.current()?.retarget(Math.min(hi, Math.max(0, cur + d)));
+      ensure.current()?.retarget(Math.min(hi, Math.max(0, cur + move)));
     };
     const onTouch = () => stop();
     const onKey = (e: KeyboardEvent) => {

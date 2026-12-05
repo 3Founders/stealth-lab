@@ -26,7 +26,8 @@ A spring is a damped harmonic oscillator: `m x'' = -k (x - target) - b x'`, with
 | Name | response (s) | damping | Use |
 |---|---|---|---|
 | `micro` | 0.2 | 0.85 | hovers and presses |
-| `smooth` | 0.5 | 1 (critically damped, no overshoot) | entrances, scrolling |
+| `scroll` | 0.3 | 1 (critically damped, no overshoot) | following the wheel — a 0.5 s response reads as lag behind the person's hand |
+| `smooth` | 0.5 | 1 (critically damped, no overshoot) | entrances |
 | `snappy` | 0.5 | 0.85 | quick settle with slight overshoot |
 | `bouncy` | 0.5 | 0.7 | pop-ins |
 
@@ -61,7 +62,27 @@ Replaces `scroll-behavior: smooth` for the message viewport. Used in `RoomView.t
 - The top and bottom ends are left to the browser (`overscroll-behavior: contain`). A custom wheel rubber-band used to be there and was removed because it fought trackpad momentum and made both ends jitter. `rubberBand` still exists in `spring.ts` and is tested, but this hook does not use it.
 - Reduced motion: instant.
 
-**The execution room's wheel** (2026-12-04): `components/chat/useSmoothScroll.ts`, in both apps, applies the same spring to the two boxes of a Way run — the page pane and the step rail. A wheel notch retargets the spring instead of jumping the box by whole lines, so a mouse wheel glides and the next notch bends the motion; a rail laid out as a row (the narrow layout) is scrolled sideways by the same wheel. The ends are left to the browser, and touch, a pointer press (a scrollbar drag) or a key cancels the spring at once. The two moves the deck makes itself — a new page starts at its top, the selected step is kept in view — go through the same spring instead of `scrollTop = x`. This is the one place a wheel is intercepted: the chat deliberately does not, because a custom wheel there fought trackpad momentum.
+**The execution room's wheel** (2026-12-04, speed reworked 2026-12-05): `components/chat/useSmoothScroll.ts` and
+`lib/chat/wheel.ts`, in both apps, apply the same spring to the boxes of a Way run — the page pane, the step rail, and
+the room list. A wheel notch retargets the spring instead of jumping the box by whole lines, so a mouse wheel glides and
+the next notch bends the motion; a rail laid out as a row (the narrow layout) is scrolled sideways by the same wheel.
+Speed is two things, because one fixed step is either too slow for a long page or too fast for a nudge:
+
+- **The notch.** `deltaMode` is normalised: Firefox reports *lines* (3 a notch), Chrome and Edge report pixels (~100 a
+  notch). A line is worth `LINE_PX` (40 px), so one notch travels the same distance in every browser instead of crawling
+  at 3 px a line.
+- **The gesture.** A run of notches in one direction grows — the first is one notch, each following one adds
+  `WHEEL.step` up to `WHEEL.max` (3), and a pause longer than `WHEEL.gapMs` (250 ms) or a change of direction starts
+  again at one. This is the curve Windows has built in (Firefox exposes it as `mousewheel.acceleration.start`/`.factor`);
+  it is what makes "slow at the beginning, then fast if you keep going" work. A trackpad's stream of small deltas never
+  ramps, because the OS already gives it momentum and amplifying it would make the pane run away.
+
+The spring is `SPRINGS.scroll` (0.3 s), not `smooth` (0.5 s): a half-second spring behind the person's own hand reads as
+lag. One notch never asks for more than `WHEEL.jump` (90%) of the pane, however fast it comes. The ends are left to the
+browser, and touch, a pointer press (a scrollbar drag) or a key cancels the spring and resets the gesture at once. The
+moves the deck makes itself — a new page starts at its top, the selected step is kept in view — go through the same
+spring instead of `scrollTop = x`. This is the one place a wheel is intercepted: the chat deliberately does not, because
+a custom wheel there fought trackpad momentum.
 
 ### 4.2 Sliding menu highlight (`components/chat/useSlideHighlight.ts`, website only)
 One soft yellow shape slides from the old row to the new one instead of jumping, as menus on iOS and macOS do. The hook only measures: it sets `--hl-x`, `--hl-y`, `--hl-w`, `--hl-h`, `--hl-on` on the menu. CSS draws it (`.dg-slide::before` in chat.css) and the move is a `transform` transition of 240 ms on the Apple ease, plus a 140 ms opacity fade.
@@ -127,7 +148,7 @@ Fallbacks, all in chat.css:
 
 ## 7. Tests
 
-`routing_kell_frontend/tests/chat.test.ts` (spring motion): a critically damped spring never overshoots and a bouncy one does; results are frame-rate independent (same position at different frame rates); `SpringValue` retargeting; `springCss` output; `rubberBand` values (`rubberBand(0, 844) = 0`, slope about 0.55 at 1, never passes the view size, monotonic). `tests/chat-smooth.test.ts`: calm pace when little is waiting and never passes the received text; faster with a bigger backlog; a pause or stalled tab does not make the text jump; a backlog drains in under a second; never cuts an emoji in half. No tests were found for `useSpringScroll`, `useSlideHighlight` or `PanelShell`, and the desktop app has none for its copies. I did not run the suite.
+`routing_kell_frontend/tests/chat.test.ts` (spring motion): a critically damped spring never overshoots and a bouncy one does; results are frame-rate independent (same position at different frame rates); `SpringValue` retargeting; `springCss` output; `rubberBand` values (`rubberBand(0, 844) = 0`, slope about 0.55 at 1, never passes the view size, monotonic). `tests/wheel.test.ts` (the wheel's speed curve, 2026-12-05): the first notch is exactly one notch; keeping going grows monotonically and stops at 3×; a pause longer than `WHEEL.gapMs` or a turn starts again at one; a trackpad's 6 px deltas are never amplified; 3 lines ≈ the browser's own 100 px notch; a clock that goes backwards invents no gesture. `tests/chat-smooth.test.ts`: calm pace when little is waiting and never passes the received text; faster with a bigger backlog; a pause or stalled tab does not make the text jump; a backlog drains in under a second; never cuts an emoji in half. No tests were found for `useSpringScroll`, `useSmoothScroll`, `useSlideHighlight` or `PanelShell`, and the desktop app has none for its copies. I did not run the suite.
 
 ## 8. Gaps and things to check
 
@@ -168,7 +189,7 @@ Fallbacks, all in chat.css:
 | Account card | pops in | `dg-pop` on `--dg-bouncy`, `transform-origin: bottom left` |
 | Import chats (top bar and sidebar) | the picker rises in over a blurred scrim; the source tabs use the Code / Rooms segmented recipe | scrim `dg-fade`, panel `dg-glass-in` on `--dg-smooth`; tabs, buttons and list rows on `--dg-micro`; the import block carries its own reduced-motion rule |
 | Sidebar drag handles | hairline appears on hover | `background-color` .15 s (the only timing left that is neither a spring nor the sidebar's `--dk-sheet`, and it is a 1 px line) |
-| Execution room (steps rail + page; `components/ExecutionDeck.tsx`, website `WayRunPanel.tsx`) | the rail's selection slides between rows; a page arrives from the side the person moved towards; rows fade in one after another; the question card and the "needs you" banner rise; files and attachment chips pop in; arrows, Start/Continue and View/Download press in; the wheel glides rather than jumping by lines, and a page change or a rail reveal glides too | `useSlideHighlight` on a `--soft` shape (240 ms Apple ease); `dk-run-page-next` / `wr-page-next` 340 ms `--dg-apple`, flipped to `-prev` by `data-dir`; `dg-fade` staggered 18 ms per row; `dg-glass-in` / `dg-rise` on `--dg-smooth`; `dg-pop` / `dk-att-in` on `--dg-bouncy`; `--dg-micro` for press; `useSmoothScroll` on `SPRINGS.smooth`. The row stagger is opacity only: a transformed row would misplace the measured highlight. |
+| Execution room (steps rail + page; `components/ExecutionDeck.tsx`, website `WayRunPanel.tsx`) | the rail's selection slides between rows; a page arrives from the side the person moved towards; rows fade in one after another; the question card and the "needs you" banner rise; files and attachment chips pop in; arrows, Start/Continue and Open/Download press in; the wheel glides rather than jumping by lines, a run of notches speeds up to 3×, and a page change or a rail reveal glides too | `useSlideHighlight` on a `--soft` shape (240 ms Apple ease); `dk-run-page-next` / `wr-page-next` 340 ms `--dg-apple`, flipped to `-prev` by `data-dir`; `dg-fade` staggered 18 ms per row; `dg-glass-in` / `dg-rise` on `--dg-smooth`; `dg-pop` / `dk-att-in` on `--dg-bouncy`; `--dg-micro` for press; `useSmoothScroll` on `SPRINGS.scroll`, with the notch/gesture curve in `lib/chat/wheel.ts`. The row stagger is opacity only: a transformed row would misplace the measured highlight. |
 
 Two bugs found while writing this (both fixed 2026-11-08):
 
