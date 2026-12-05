@@ -7,9 +7,12 @@
  */
 export interface SpringSpec { response: number; damping: number }
 
-/** `micro` for hovers and presses, `smooth` for entrances (critically damped, no overshoot), `bouncy` for pop-ins. */
+/** `micro` for hovers and presses, `scroll` for following the wheel, `smooth` for entrances (critically damped, no
+ *  overshoot), `bouncy` for pop-ins. `scroll` is quicker than `smooth` on purpose: a 0.5 s response reads as lag when
+ *  the thing it is following is the person's own hand (2026-12-05, "scrolling is too slow"). */
 export const SPRINGS = {
   micro: { response: 0.2, damping: 0.85 },
+  scroll: { response: 0.3, damping: 1 },
   smooth: { response: 0.5, damping: 1 },
   snappy: { response: 0.5, damping: 0.85 },
   bouncy: { response: 0.5, damping: 0.7 },
@@ -54,6 +57,7 @@ export function settleTime(spec: SpringSpec): number {
  */
 export const PERCEPTUAL_MS = {
   micro: 160,
+  scroll: 200,
   smooth: 300,
   snappy: 280,
   bouncy: 360,
