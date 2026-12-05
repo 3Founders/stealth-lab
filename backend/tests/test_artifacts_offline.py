@@ -202,6 +202,58 @@ def test_a_prose_document_captured_is_unchanged():
     assert art.document_bytes(body.encode("utf-8"), "review.md") == body.encode("utf-8")
 
 
+# --- the deck Way's gate report: a fenced JSON block *and* prose under it -----------------------------------------
+#
+# Measured 2026-12-05 on the stored runs: 7 of the 8 documents that still opened as JSON were
+# `final_gate_report.md`, which the model writes as a ```json block followed by a recommendation. Neither the
+# whole-text rule nor `strip_fence` (which refuses a reply that is not *only* a file) touched it.
+
+FENCED_REPLY = """```json
+{"cohesivity": {"pass": false, "evidence": "Slide 3 has no bridge"}, "slides": 14}
+```
+
+Re-run steps 10 and 14, then this gate again."""
+
+
+def test_a_fenced_json_block_with_prose_under_it_becomes_a_document():
+    out = art.as_document(FENCED_REPLY, "final_gate_report.md")
+    assert "## Cohesivity" in out
+    assert "**Pass:** no" in out
+    assert not out.lstrip().startswith("```")
+    # The prose under the block is kept, exactly.
+    assert out.rstrip().endswith("Re-run steps 10 and 14, then this gate again.")
+
+
+def test_a_fenced_json_block_with_nothing_after_it_is_a_document():
+    out = art.as_document('```json\n{"a": 1}\n```', "gate.md")
+    assert out == "## A\n\n1\n"
+
+
+def test_a_fenced_code_block_that_is_not_json_is_left_alone():
+    src = "```python\nprint(1)\n```\n\nA note."
+    assert art.as_document(src, "notes.md") == src
+
+
+def test_a_fenced_block_is_never_rewritten_in_a_json_target():
+    assert art.as_document(FENCED_REPLY, "gate.json") == FENCED_REPLY
+
+
+def test_a_fenced_json_captured_from_the_sandbox_is_stored_as_a_document(monkeypatch):
+    from app.execution import way_runs
+
+    store = _store()
+    monkeypatch.setattr("app.services.object_storage.get_store", lambda: store)
+    entry: dict = {}
+    step = {"order": 15, "produces": "final_gate_report.md"}
+    run = {"_captured": [("final_gate_report.md", FENCED_REPLY.encode("utf-8"))]}
+    asyncio.run(way_runs._collect_artifacts(step, run, FENCED_REPLY, entry))
+
+    stored = asyncio.run(store.get(entry["files"][0]["object_key"])).decode()
+    assert "## Cohesivity" in stored and "```json" not in stored
+    assert "Re-run steps 10 and 14" in stored
+
+
+
 
 def test_a_long_script_is_sections_not_one_giant_table_row():
     """The deck Way's speaker_script.md is a list of slides whose `script` is a paragraph each."""

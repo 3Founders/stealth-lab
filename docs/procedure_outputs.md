@@ -178,6 +178,13 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > now applies the same rule to captured bytes (write path), and `download_artifact` applies it on `?mode=view` as well,
 > so runs stored before the fix read as documents without a backfill (fresh-start: legacy rows stay as they are). The
 > stored object and a download keep their exact bytes; only the canvas view is humanised.
+>
+> Two shapes the whole-text rule missed, both found by re-measuring after that: a ```json block with **prose under it**
+> (the deck Way's `final_gate_report.md` — 7 of the 8 files still opening as JSON) and a fenced block with nothing after
+> it. `as_document` now converts a leading fenced block whose body is JSON and keeps the prose after it; a fenced block
+> that is not JSON, and every non-prose target, is untouched. After both rules, 61 of 62 stored files read as documents
+> — the one left is a genuinely truncated JSON (`terminology_ledger.md`, run `5ffd8685`), which cannot be structured
+> without inventing the missing tail.
 
 ---
 

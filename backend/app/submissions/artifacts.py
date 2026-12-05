@@ -139,6 +139,10 @@ def strip_fence(text: str) -> str:
 # Extensions where a JSON reply is a document someone will read, rather than the file they asked for.
 PROSE_EXTS = (".md", ".markdown", ".txt")
 
+# A fenced block at the very start of a document: ```lang \n body \n ``` -- the language tag is not used, only the
+# body's shape decides whether it becomes a document.
+_FIRST_FENCE = re.compile(r"^```[^\n]*\n(.*?)\n[ \t]*```[ \t]*(?:\n+|$)", re.DOTALL)
+
 
 def _humanise(key: object) -> str:
     return re.sub(r"[_-]+", " ", str(key)).strip().capitalize()
@@ -199,21 +203,14 @@ def _block(value: object, md: bool) -> list[str]:
     return [_cell(value)]
 
 
-def as_document(text: str, name: str) -> str:
-    """A step's reply that is a JSON object, written as the prose file the step declared.
-
-    Everything the model said is kept; only the shape changes. Anything that is not JSON, not an object or a list, or
-    headed for a `.json` file comes back exactly as it went in -- this is a reading aid, never a rewrite.
-    """
-    ext = posixpath.splitext(name.lower())[1]
-    if ext not in PROSE_EXTS:
-        return text
+def _as_markdown(text: str, ext: str) -> Optional[str]:
+    """The JSON in `text` as prose, or None when it is not a non-empty JSON object or list."""
     import json
 
     try:
         body = json.loads(text.strip())
     except (TypeError, ValueError):
-        return text
+        return None
     if isinstance(body, dict) and body:
         md = ext != ".txt"
         lines: list[str] = []
@@ -225,6 +222,31 @@ def as_document(text: str, name: str) -> str:
         return "\n".join(lines).strip() + "\n"
     if isinstance(body, list) and body:
         return "\n".join(_block(body, ext != ".txt")).strip() + "\n"
+    return None
+
+
+def as_document(text: str, name: str) -> str:
+    """A step's reply that is a JSON object, written as the prose file the step declared.
+
+    Everything the model said is kept; only the shape changes. Anything that is not JSON, not an object or a list, or
+    headed for a `.json` file comes back exactly as it went in -- this is a reading aid, never a rewrite.
+    """
+    ext = posixpath.splitext(name.lower())[1]
+    if ext not in PROSE_EXTS:
+        return text
+    out = _as_markdown(text, ext)
+    if out is not None:
+        return out
+    # A fenced JSON block followed by prose is the other shape the deck Way produces (its `final_gate_report.md`):
+    # the model answers in a ```json block and then writes a recommendation under it. `strip_fence` refuses that
+    # (correctly -- the reply is not *only* a file), so the block is converted here and the prose after it is kept.
+    stripped = text.lstrip()
+    m = _FIRST_FENCE.match(stripped)
+    if m:
+        out = _as_markdown(m.group(1), ext)
+        if out is not None:
+            rest = stripped[m.end():].strip()
+            return (out.rstrip() + ("\n\n" + rest if rest else "")).strip() + "\n"
     return text
 
 
