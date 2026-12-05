@@ -1,4 +1,4 @@
-// Reading a run's output file in the page (the right-hand canvas, and the deck's own "View").
+// Reading a run's output file in the page (the right-hand canvas).
 //
 // The bytes come from `/v1/goals/runs/<id>/artifacts/<name>?mode=view`, which answers inline with the file's real media
 // type and `Content-Disposition: inline` (backend/app/submissions/api.py). It needs the bearer token, so every reader

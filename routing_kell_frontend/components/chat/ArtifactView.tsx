@@ -1,7 +1,7 @@
 "use client";
 // One output file, rendered as what it is: a picture, a PDF, a page in the sandboxed browser, Markdown, LaTeX, a table,
-// JSON, or plain text. Shared by the run's own "View" (in the deck) and the right-hand canvas, so a file looks the same
-// in both places and is fetched once, with the session's token (lib/chat/artifacts.ts).
+// JSON, or plain text. Used by the right-hand canvas (RunFilePanel) and by anything else that shows a run's file, so a
+// file looks the same wherever it is opened and is fetched once, with the session's token (lib/chat/run-files.ts).
 import { useEffect, useState } from "react";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";

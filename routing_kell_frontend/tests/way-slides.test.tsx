@@ -222,22 +222,23 @@ describe("a Way run is a step rail beside the chosen page", () => {
     expect(current()!.querySelector(".dg-way-reads")!.textContent).toContain("outline.md");
   });
 
-  it("a step's own file opens on that step's page", async () => {
+  it("a step's own file is handed to the right-hand canvas", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const u = String(url);
-      if (u.includes("/f/outline")) return { ok: true, text: async () => "# The outline" } as unknown as Response;
       const body = u.includes("/steps/cost") ? { steps: STEPS } : u.endsWith("/run") ? RUN : RICH;
       return { ok: true, json: async () => body } as unknown as Response;
     }));
+    const opened = vi.fn();
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" />); });
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" onOpenFile={opened} />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
     await act(async () => { tabs()[1].click(); });
-    const view = [...current()!.querySelectorAll("button")].find((b) => b.textContent === "View") as HTMLButtonElement;
-    await act(async () => { view.click(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-    expect(current()!.querySelector("li[data-open='true'] .dg-way-fname")!.textContent).toBe("outline.md");
-    expect(current()!.textContent).toContain("The outline");
+    const open = [...current()!.querySelectorAll("button")].find((b) => b.textContent === "Open") as HTMLButtonElement;
+    await act(async () => { open.click(); });
+    // The file row names the file; the canvas (not the step) is where it is read.
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0][0].name).toBe("outline.md");
+    expect(current()!.textContent).not.toContain("The outline");
   });
 
   it("the results page lists every file and says the run ran in a sandbox", async () => {

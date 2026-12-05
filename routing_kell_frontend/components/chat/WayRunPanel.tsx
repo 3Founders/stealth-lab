@@ -9,7 +9,9 @@
  * built ... use the same font").
  *
  * What it shows, in order: what the Way is, where it has got to, the steps (bold titles, state per step), what it
- * needs from a person when it pauses, and the files it produced -- each of which can be read in place or downloaded.
+ * needs from a person when it pauses, and the files it produced -- each of which opens in the room's right-hand canvas
+ * or downloads. There is no second, inline viewer: one place to read a file is the whole point of the canvas (owner,
+ * 2026-12-05: "there are 2 options view and open, remove view altogether").
  */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 
@@ -17,7 +19,6 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
-import ArtifactView from "@/components/chat/ArtifactView"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
@@ -132,14 +133,6 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   return body as T
 }
 
-/**
- * One file, shown in place, fixed and unpannable: an image, a PDF, an HTML page, or text laid out by its own kind.
- * Rendering lives in ArtifactView so the deck and the right-hand canvas show a file the same way; this only fetches it.
- */
-function FileViewer({ file }: { file: FileOut }) {
-  return <ArtifactView file={file} />
-}
-
 function kb(n?: number): string {
   if (n == null) return ""
   return n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`
@@ -194,8 +187,6 @@ export default function WayRunPanel({
   const [showAgain, setShowAgain] = useState(false)
   /** Why the run's outputs could not be read, when they could not. Kept apart from `error` so it is not lost. */
   const [outputsError, setOutputsError] = useState<string | null>(null)
-  /** The file open for reading: its name, and its text once it has arrived. */
-  const [openFile, setOpenFile] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wayForRun = view?.submission_id || wayId || ""
 
@@ -341,12 +332,6 @@ export default function WayRunPanel({
       setAdded("Added. The next steps will use it.")
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
-  }
-
-  /** Show this file inside the step (ArtifactView fetches it). The same file can be opened in the right-hand canvas. */
-  function viewFile(f: FileOut, where = "results") {
-    const k = `${where}:${f.name}`
-    setOpenFile((cur) => (cur === k ? null : k))
   }
 
   async function downloadOne(f: FileOut) {
@@ -575,21 +560,19 @@ export default function WayRunPanel({
         const fileItem = (f: FileOut, where: string) => {
           const full = files.find((x) => x.name === f.name) || f
           const k = `${where}:${f.name}`
-          const open = openFile === k
           return (
-            <li key={k} data-open={open ? "true" : "false"}>
+            <li key={k}>
               <div className="dg-way-filerow">
                 <span className="dg-way-fname">{f.name}</span>
                 <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
                 {full.url && (
                   <span className="dg-way-facts">
+                    {/* One way to read a file: the right-hand canvas (RunFilePanel). No inline "View" beside it. */}
                     {onOpenFile && <button type="button" onClick={() => onOpenFile(full)} title="Open in the canvas" aria-label={`Open ${f.name} in the canvas`}>Open</button>}
-                    <button type="button" onClick={() => viewFile(full, where)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
                     <button type="button" onClick={() => void downloadOne(full)}>Download</button>
                   </span>
                 )}
               </div>
-              {open && <FileViewer file={full} />}
             </li>
           )
         }

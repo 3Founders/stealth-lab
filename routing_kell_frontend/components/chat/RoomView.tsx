@@ -24,6 +24,7 @@ import type { OnboardResult, OnboardTarget } from "@/components/chat/OnboardButt
 import { cap, nameOf, roomName } from "@/components/chat/bare";
 import SmoothText, { Thinking } from "@/components/chat/SmoothText";
 import { useSpringScroll } from "@/components/chat/useSpringScroll";
+import { useSmoothScroll } from "@/components/chat/useSmoothScroll";
 import type { KeyValue } from "@/lib/byok/spend";
 import { Vault, idbStore } from "@/lib/byok/vault";
 import { HUMAN, MAX_AGENTS, newAgentHandle } from "@/lib/chat/agents";
@@ -197,8 +198,12 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   // has content hidden behind it: data-top once it has scrolled away from the start, data-bottom while more is below. Written straight
   // to the element (not state), so scrolling never re-renders this component.
   const edgeCleanup = useRef<(() => void) | null>(null);
+  // The same spring the execution room's rail and page use (docs/ios_animation.md 4.1): the room list glides instead of
+  // jumping a few lines per notch. It is composed with the edge-shadow ref below, because a node has one ref.
+  const sideScroll = useSmoothScroll();
   const sideScrollRef = useCallback((el: HTMLDivElement | null) => {
     edgeCleanup.current?.(); edgeCleanup.current = null;
+    sideScroll.attach(el);
     const side = el?.closest<HTMLElement>(".dg-side");
     if (!el || !side) return;
     const calc = () => {
@@ -210,7 +215,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     const ro = new ResizeObserver(calc); ro.observe(el);
     const mo = new MutationObserver(calc); mo.observe(el, { childList: true, subtree: true });
     edgeCleanup.current = () => { el.removeEventListener("scroll", calc); ro.disconnect(); mo.disconnect(); };
-  }, []);
+  }, [sideScroll.attach]);
 
   // relay state
   const [relayAgents, setRelayAgents] = useState<RelayAgent[]>([]);

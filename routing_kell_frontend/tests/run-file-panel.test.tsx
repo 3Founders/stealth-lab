@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A run's output in the right-hand canvas: Markdown, LaTeX and a page are typeset / run in the browser rather than shown
 // as raw text; a PDF or an image is handed to the browser's own viewer; a file that cannot be shown says so.
-// components/chat/RunFilePanel.tsx, on the same renderer the deck's "View" uses.
+// components/chat/RunFilePanel.tsx, on the same renderer the deck's file rows open.
 import React, { act } from "react";
 // @ts-ignore this app does not install @types/react-dom
 import { createRoot } from "react-dom/client";
