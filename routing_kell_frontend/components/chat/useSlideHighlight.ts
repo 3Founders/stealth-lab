@@ -36,9 +36,10 @@ function makeRef(itemSel: string, active: string): RefFn {
     el.addEventListener("pointerover", onOver);
     el.addEventListener("pointerleave", onLeave);
     el.addEventListener("focusin", onFocus);
-    // A row chosen with the keyboard in a list that marks it with data-active: follow it.
+    // A row chosen without the pointer (keyboard, or the run moving on) is marked active by the list: follow it.
+    // `aria-current` is what the step rails use; the menus use data-active, settings data-active/aria-selected.
     const mo = new MutationObserver(() => { if (!hovered()) place(el.querySelector<HTMLElement>(active)); });
-    mo.observe(el, { attributes: true, attributeFilter: ["data-active"], subtree: true });
+    mo.observe(el, { attributes: true, attributeFilter: ["data-active", "aria-current", "aria-selected"], subtree: true });
     place(current());
 
     undo = () => {

@@ -154,6 +154,23 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > because signing N parts leaves the browser fetching N objects. Provider choice, with the latency and cost tables:
 > `docs/blinkit/storage_choice.md`.
 
+> **Reading an output in the app (2026-12-04, updated 2026-12-05).** The right-hand canvas fetches the bytes through
+> `?mode=view`, which answers inline with the file's media type and CORS headers after the same licence check
+> (`backend/app/submissions/api.py::download_artifact`). The reader sends the bearer token and hands the page a blob
+> URL — a presigned redirect cannot be read by `fetch()` (no CORS from the bucket) and an `<img>`/`<embed>` cannot send
+> a header. The site and the API are different hosts, so a relative artefact `url` is prefixed with the MCP origin
+> (`routing_kell_frontend/lib/chat/run-files.ts`). One renderer, `components/chat/ArtifactView.tsx`, is used by every
+> place a run's file is read: Markdown and LaTeX are typeset, HTML runs in the sandboxed browser, a CSV becomes a
+> table, and images/PDFs use the browser's viewer. A file row offers **Open** (the canvas) and **Download** only — the
+> deck's inline "View" was removed (owner, 2026-12-05: "there are 2 options view and open, remove view altogether").
+>
+> **A JSON reply written into a document (2026-12-05).** A Way's step often asks for both at once: `Output JSON: {...}`
+> *and* a prose deliverable (`produces: evidence_ledger.md`). Storing the reply verbatim made the `.md` a wall of JSON,
+> which is what the canvas then showed. `artifacts.as_document()` now renders a JSON reply as the document the step
+> declared: keys become headings, a list of objects a table (or one block per item when a value is a paragraph), a list
+> of scalars bullets, in a `.md`/`.txt` target only. Every value is kept exactly; a `.json` target is byte-for-byte
+> untouched, and so is any `.tex` or non-JSON reply.
+
 ---
 
 ## 5. Generating the thumbnail

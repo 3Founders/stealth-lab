@@ -83,6 +83,89 @@ def test_a_fenced_reply_stores_the_body_without_the_fence():
     assert stored.startswith("\\documentclass")
 
 
+# --- a JSON reply into a document: the canvas must not open as a wall of JSON --------------------------------------
+#
+# Measured 2026-12-05 on the deck Way's own runs: steps ask for `Output JSON: {...}` and declare a `.md` deliverable,
+# so evidence_ledger.md, terminology_ledger.md, speaker_script.md and final_gate_report.md were JSON in a .md and the
+# right-hand canvas rendered the envelope (owner: "canvas is rendering some json").
+
+JSON_REPLY = """{
+  "research_question": "Does a natural-language HTN survive a renamed input field?",
+  "entries": [
+    {"id": "E1", "claim_or_value": "Preconditions read user_name", "verified": true},
+    {"id": "E2", "claim_or_value": "The web app posts email", "verified": false}
+  ],
+  "gaps": ["No public baseline for the renamed case"]
+}"""
+
+
+def test_a_json_reply_into_markdown_is_written_as_a_document():
+    store = _store()
+    made, refusal = asyncio.run(art.artifacts_from_step_output(
+        text=JSON_REPLY, step={"order": 4, "produces": "evidence_ledger.md"}, order=4, store=store))
+    assert refusal is None and [a.name for a in made] == ["evidence_ledger.md"]
+    stored = asyncio.run(store.get(made[0].object_key)).decode()
+    # Keys are headings, a list of objects is a table, a list of strings a bullet list.
+    assert "## Research question" in stored
+    assert "## Entries" in stored
+    assert "| Id | Claim or value | Verified |" in stored
+    assert "- No public baseline for the renamed case" in stored
+    # Not the envelope: no braces, no quoted keys, no JSON punctuation.
+    assert not stored.lstrip().startswith("{")
+    assert '"research_question"' not in stored
+    # Every value survives, exactly.
+    for value in ("E1", "Preconditions read user_name", "yes", "no"):
+        assert value in stored
+
+
+def test_a_json_reply_into_a_json_file_is_left_alone():
+    """A `.json` deliverable IS the JSON: it must round-trip byte for byte."""
+    store = _store()
+    made, _ = asyncio.run(art.artifacts_from_step_output(
+        text=JSON_REPLY, step={"order": 1, "produces": "ledger.json"}, order=1, store=store))
+    stored = asyncio.run(store.get(made[0].object_key)).decode()
+    assert stored == JSON_REPLY
+
+
+def test_a_latex_deliverable_is_never_rewritten():
+    """A `.tex` is LaTeX, not Markdown: a JSON reply there stays exactly as it came (and is not made worse)."""
+    store = _store()
+    made, _ = asyncio.run(art.artifacts_from_step_output(
+        text=JSON_REPLY, step={"order": 1, "produces": "main.tex"}, order=1, store=store))
+    assert asyncio.run(store.get(made[0].object_key)).decode() == JSON_REPLY
+
+
+def test_prose_is_unchanged_by_the_document_rule():
+    """The common case -- a step that writes prose -- keeps its bytes."""
+    store = _store()
+    body = "# Review\n\nSome prose that is not JSON."
+    made, _ = asyncio.run(art.artifacts_from_step_output(
+        text=body, step={"order": 1, "produces": "review.md"}, order=1, store=store))
+    assert asyncio.run(store.get(made[0].object_key)) == body.encode()
+
+
+def test_a_plain_text_deliverable_gets_the_same_values_without_markdown():
+    store = _store()
+    made, _ = asyncio.run(art.artifacts_from_step_output(
+        text=JSON_REPLY, step={"order": 1, "produces": "ledger.txt"}, order=1, store=store))
+    stored = asyncio.run(store.get(made[0].object_key)).decode()
+    assert "## " not in stored and "|" not in stored
+    assert "Research question" in stored and "E2" in stored
+
+
+def test_a_long_script_is_sections_not_one_giant_table_row():
+    """The deck Way's speaker_script.md is a list of slides whose `script` is a paragraph each."""
+    store = _store()
+    reply = ('{"slides": [{"n": 1, "script": "' + ("word " * 60).strip() + '", "words": 120},'
+             ' {"n": 2, "script": "' + ("more " * 60).strip() + '", "words": 110}]}')
+    made, _ = asyncio.run(art.artifacts_from_step_output(
+        text=reply, step={"order": 14, "produces": "speaker_script.md"}, order=14, store=store))
+    stored = asyncio.run(store.get(made[0].object_key)).decode()
+    assert "### 1" in stored and "### 2" in stored        # one block per slide
+    assert "| ---" not in stored                          # not a table with a paragraph in a cell
+    assert "**Script:** word word" in stored
+
+
 def test_a_reply_that_is_prose_around_a_fence_is_not_stripped():
     """Only a reply that IS a file gets unwrapped; prose with an example must not lose its example."""
     prose = "Here is the file:\n```\nx\n```\nHope that helps."

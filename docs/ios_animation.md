@@ -12,10 +12,10 @@ Two apps carry the same chat motion, as copies, not a shared package.
 
 | App | Files |
 |---|---|
-| Website `routing_kell_frontend/` (the reference) | `lib/chat/spring.ts`, `lib/chat/smooth.ts`, `components/chat/useSpringScroll.ts`, `components/chat/useSlideHighlight.ts`, `components/chat/SmoothText.tsx`, `components/chat/PanelShell.tsx`, `components/chat/SettingsDialog.tsx`, `components/PhotoPrompt.tsx`, `app/chat/chat.css`, `app/globals.css`, `app/chat/page.tsx` |
-| Desktop `desktop/` | `lib/chat/spring.ts`, `lib/chat/smooth.ts`, `components/chat/useSpringScroll.ts`, `components/chat/SmoothText.tsx`, `app/chat.css`, `app/desktop.css`, `app/page.tsx`, `app/api/files/route.ts` (the file tree's data) |
+| Website `routing_kell_frontend/` (the reference) | `lib/chat/spring.ts`, `lib/chat/smooth.ts`, `components/chat/useSpringScroll.ts`, `components/chat/useSmoothScroll.ts`, `components/chat/useSlideHighlight.ts`, `components/chat/SmoothText.tsx`, `components/chat/PanelShell.tsx`, `components/chat/SettingsDialog.tsx`, `components/PhotoPrompt.tsx`, `app/chat/chat.css`, `app/globals.css`, `app/chat/page.tsx` |
+| Desktop `desktop/` | `lib/chat/spring.ts`, `lib/chat/smooth.ts`, `components/chat/useSpringScroll.ts`, `components/chat/useSmoothScroll.ts`, `components/chat/useSlideHighlight.ts`, `components/chat/SmoothText.tsx`, `app/chat.css`, `app/desktop.css`, `app/page.tsx`, `app/api/files/route.ts` (the file tree's data) |
 
-Compared with line endings ignored: `spring.ts` and `SmoothText.tsx` are identical in both apps. `useSpringScroll.ts` differs only in comments and in how the wheel handler is written (the desktop copy was brought in line with the website's on 2026-11-08). The desktop has **no** `useSlideHighlight.ts`, `PanelShell.tsx` or dialogs, so the sliding menu highlight and the sheet panel exist only on the website. The desktop instead has its own sidebars, file tree and file view (section 10). `console/app/chat` is an older, smaller chat without most of this (see the parity doc).
+Compared with line endings ignored: `spring.ts` and `SmoothText.tsx` are identical in both apps. `useSpringScroll.ts` differs only in comments and in how the wheel handler is written (the desktop copy was brought in line with the website's on 2026-11-08). `useSlideHighlight.ts` was copied to the desktop on 2026-12-04 for the execution rail, with the observer widened to `aria-current`/`aria-selected` in both copies. The desktop still has **no** `PanelShell.tsx` or dialogs, so the sheet panel exists only on the website. The desktop instead has its own sidebars, file tree and file view (section 10). `console/app/chat` is an older, smaller chat without most of this (see the parity doc).
 
 ## 2. Spring physics (`lib/chat/spring.ts`)
 
@@ -61,12 +61,14 @@ Replaces `scroll-behavior: smooth` for the message viewport. Used in `RoomView.t
 - The top and bottom ends are left to the browser (`overscroll-behavior: contain`). A custom wheel rubber-band used to be there and was removed because it fought trackpad momentum and made both ends jitter. `rubberBand` still exists in `spring.ts` and is tested, but this hook does not use it.
 - Reduced motion: instant.
 
+**The execution room's wheel** (2026-12-04): `components/chat/useSmoothScroll.ts`, in both apps, applies the same spring to the two boxes of a Way run — the page pane and the step rail. A wheel notch retargets the spring instead of jumping the box by whole lines, so a mouse wheel glides and the next notch bends the motion; a rail laid out as a row (the narrow layout) is scrolled sideways by the same wheel. The ends are left to the browser, and touch, a pointer press (a scrollbar drag) or a key cancels the spring at once. The two moves the deck makes itself — a new page starts at its top, the selected step is kept in view — go through the same spring instead of `scrollTop = x`. This is the one place a wheel is intercepted: the chat deliberately does not, because a custom wheel there fought trackpad momentum.
+
 ### 4.2 Sliding menu highlight (`components/chat/useSlideHighlight.ts`, website only)
 One soft yellow shape slides from the old row to the new one instead of jumping, as menus on iOS and macOS do. The hook only measures: it sets `--hl-x`, `--hl-y`, `--hl-w`, `--hl-h`, `--hl-on` on the menu. CSS draws it (`.dg-slide::before` in chat.css) and the move is a `transform` transition of 240 ms on the Apple ease, plus a 140 ms opacity fade.
 - First appearance snaps into place (`data-snap` for two frames) so it does not slide in from elsewhere.
 - Follows the pointer (`pointerover`), focus (`focusin`), and the keyboard's row (`data-active="true"`, watched with a `MutationObserver`); leaving returns it to the keyboard's row or hides it.
 - Usage: `<ul ref={slide('li[role="option"]')}>`. The same selector pair returns the same ref function each render so a re-render does not re-wire the menu.
-- Used by: `Composer.tsx` (slash commands, @mentions), `HamburgerMenu.tsx`, `OnboardButton.tsx`, `SearchPalette.tsx`, `SettingsDialog.tsx`.
+- Used by: `Composer.tsx` (slash commands, @mentions), `HamburgerMenu.tsx`, `OnboardButton.tsx`, `SearchPalette.tsx`, `SettingsDialog.tsx`, and the step rail of a Way run (`WayRunPanel.tsx` on the website, `ExecutionDeck.tsx` on the desktop) since 2026-12-04. In the rails the shape is `--soft`, not yellow, because yellow there already means "needs you".
 
 ### 4.3 Streaming text (`lib/chat/smooth.ts`, `components/chat/SmoothText.tsx`)
 Providers send text in bursts; showing each burst on arrival looks jerky. A "shown" position chases the received text at a steady reading pace.
@@ -131,7 +133,7 @@ Fallbacks, all in chat.css:
 
 - **No visual check done.** None of the timings above was watched in a browser or the packaged app; they come from the source.
 - **Two copies drift.** The website and desktop copies are manual; the desktop already lagged the website once (the rubber-band). Parity doc option 3 ("one source") would remove this.
-- **Desktop lacks the sliding highlight and sheet panel**, since it has no menus or dialogs of that kind yet; it has its own sidebars, file tree and file view instead (section 10).
+- **Desktop lacks the sheet panel**, since it has no dialogs of that kind yet; it has its own sidebars, file tree and file view instead (section 10). It gained `useSlideHighlight` on 2026-12-04 for the execution rail.
 - **`SPRINGS.snappy`** is defined and has CSS variables but I found no use of `--dg-snappy` beyond the fallback block; check before relying on it.
 - **Doc-only decisions still open** in `docs/blureffects.md`: whether to build a progressive-blur sticky header and BlurHash placeholders for attachments. Neither is built per the files I read.
 - **`rubberBand`** is exported and tested but unused by the scroll hook; either use it again (carefully, trackpad momentum was the problem) or delete it.
@@ -166,6 +168,7 @@ Fallbacks, all in chat.css:
 | Account card | pops in | `dg-pop` on `--dg-bouncy`, `transform-origin: bottom left` |
 | Import chats (top bar and sidebar) | the picker rises in over a blurred scrim; the source tabs use the Code / Rooms segmented recipe | scrim `dg-fade`, panel `dg-glass-in` on `--dg-smooth`; tabs, buttons and list rows on `--dg-micro`; the import block carries its own reduced-motion rule |
 | Sidebar drag handles | hairline appears on hover | `background-color` .15 s (the only timing left that is neither a spring nor the sidebar's `--dk-sheet`, and it is a 1 px line) |
+| Execution room (steps rail + page; `components/ExecutionDeck.tsx`, website `WayRunPanel.tsx`) | the rail's selection slides between rows; a page arrives from the side the person moved towards; rows fade in one after another; the question card and the "needs you" banner rise; files and attachment chips pop in; arrows, Start/Continue and View/Download press in; the wheel glides rather than jumping by lines, and a page change or a rail reveal glides too | `useSlideHighlight` on a `--soft` shape (240 ms Apple ease); `dk-run-page-next` / `wr-page-next` 340 ms `--dg-apple`, flipped to `-prev` by `data-dir`; `dg-fade` staggered 18 ms per row; `dg-glass-in` / `dg-rise` on `--dg-smooth`; `dg-pop` / `dk-att-in` on `--dg-bouncy`; `--dg-micro` for press; `useSmoothScroll` on `SPRINGS.smooth`. The row stagger is opacity only: a transformed row would misplace the measured highlight. |
 
 Two bugs found while writing this (both fixed 2026-11-08):
 

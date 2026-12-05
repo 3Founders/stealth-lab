@@ -9,14 +9,18 @@
  * built ... use the same font").
  *
  * What it shows, in order: what the Way is, where it has got to, the steps (bold titles, state per step), what it
- * needs from a person when it pauses, and the files it produced -- each of which can be read in place or downloaded.
+ * needs from a person when it pauses, and the files it produced -- each of which opens in the room's right-hand canvas
+ * or downloads. There is no second, inline viewer: one place to read a file is the whole point of the canvas (owner,
+ * 2026-12-05: "there are 2 options view and open, remove view altogether").
  */
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 
 import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
+import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
 type InputDef = {
   step: number; step_title: string; key: string; label: string; required: boolean; help: string
@@ -129,115 +133,6 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   return body as T
 }
 
-/** A file's text, fetched through the same licence-checked route the download uses. */
-async function fetchText(url: string): Promise<string> {
-  const token = await getAccessToken()
-  const target = url.startsWith("http") ? url : `${MCP_ORIGIN}${url}`
-  let res: Response
-  try {
-    res = await fetch(target, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      redirect: "follow",
-      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-    })
-  } catch {
-    throw new Error(`could not reach ${MCP_ORIGIN} for ${url} — the request never got an answer`)
-  }
-  if (!res.ok) throw new Error(`the file could not be read (${res.status})`)
-  return await res.text()
-}
-
-/**
- * One file, shown in place, fixed and unpannable: an image, a PDF, an HTML page, or text laid out by its own kind.
- *
- * The bytes come from `/v1/goals/runs/<id>/artifacts/<name>?mode=view`, which answers with the file's real media type
- * and `Content-Disposition: inline`. Nothing here is fetched twice: text is fetched by `viewFile` (so it can be shown
- * as markdown or CSV), while images, PDFs and HTML are handed to the browser by URL, which lets it use its own viewer
- * and keeps a paid file out of this component's memory.
- */
-function FileViewer({ file, text, error }: { file: FileOut; text: string; error: string | null }) {
-  const src = `${file.url}${file.url.includes("?") ? "&" : "?"}mode=view`
-  const type = (file.media_type || "").toLowerCase()
-
-  if (error) return <p className="dg-way-viewerr" role="alert">This file could not be read: {error}</p>
-
-  if (type.startsWith("image/")) {
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img className="dg-way-viewimg" src={src} alt={file.name} />
-  }
-  if (type === "application/pdf") {
-    return <embed className="dg-way-viewpdf" src={src} type="application/pdf" title={file.name} />
-  }
-  if (type === "text/html") {
-    // The same sandbox the room uses for an agent's page: it cannot read this tab, the room or the account.
-    return (
-      <iframe className="dg-way-viewframe" title={file.name} src={src}
-              sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerPolicy="no-referrer" />
-    )
-  }
-  if (!file.text) {
-    return (
-      <p className="dg-way-note">
-        {file.name} cannot be shown in the page. Use Download to open it.
-      </p>
-    )
-  }
-  if (!text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>
-
-  if (type === "text/csv") return <CsvTable text={text} />
-  if (type === "application/json") {
-    try {
-      return <pre className="dg-way-viewsrc"><code>{JSON.stringify(JSON.parse(text), null, 2)}</code></pre>
-    } catch {
-      return <pre className="dg-way-viewsrc"><code>{text}</code></pre>   // not valid JSON: show it as it came
-    }
-  }
-  if (type === "text/markdown") return <div className="dg-way-slide-out"><Markdown text={text} /></div>
-  return <pre className="dg-way-viewsrc"><code>{text}</code></pre>
-}
-
-/**
- * A CSV as a table. Deliberately a small reader, not a CSV library: Way outputs are machine-written, so quoted commas
- * and doubled quotes are handled and anything stranger falls back to the raw text rather than guessing.
- */
-function CsvTable({ text }: { text: string }) {
-  const rows = parseCsv(text)
-  if (!rows.length) return <pre className="dg-way-viewsrc"><code>{text}</code></pre>
-  const [head, ...body] = rows
-  return (
-    <div className="dg-way-viewtable">
-      <table>
-        <thead><tr>{head.map((h, i) => <th key={i}>{h}</th>)}</tr></thead>
-        <tbody>
-          {body.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}
-        </tbody>
-      </table>
-    </div>
-  )
-}
-
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = []
-  let row: string[] = []
-  let cell = ""
-  let quoted = false
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1 }
-      else if (ch === '"') quoted = false
-      else cell += ch
-      continue
-    }
-    if (ch === '"') { quoted = true; continue }
-    if (ch === ",") { row.push(cell); cell = ""; continue }
-    if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; continue }
-    if (ch !== "\r") cell += ch
-  }
-  if (cell.length || row.length) { row.push(cell); rows.push(row) }
-  return rows.filter((r) => r.some((c) => c.trim().length > 0))
-}
-
 function kb(n?: number): string {
   if (n == null) return ""
   return n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`
@@ -249,6 +144,7 @@ export default function WayRunPanel({
   title,
   onNothing,
   onShowChat,
+  onOpenFile,
 }: {
   roomId?: string
   wayId?: string
@@ -256,6 +152,8 @@ export default function WayRunPanel({
   onNothing?: () => void
   /** Back to the conversation in this same room. A Way room hides the chat, so it needs a way back. */
   onShowChat?: () => void
+  /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
+  onOpenFile?: (file: FileOut) => void
 }) {
   const [view, setView] = useState<RunState | null>(null)
   const [steps, setSteps] = useState<StepDef[]>([])
@@ -289,10 +187,6 @@ export default function WayRunPanel({
   const [showAgain, setShowAgain] = useState(false)
   /** Why the run's outputs could not be read, when they could not. Kept apart from `error` so it is not lost. */
   const [outputsError, setOutputsError] = useState<string | null>(null)
-  /** The file open for reading: its name, and its text once it has arrived. */
-  const [openFile, setOpenFile] = useState<string | null>(null)
-  const [openText, setOpenText] = useState<string>("")
-  const [openErr, setOpenErr] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wayForRun = view?.submission_id || wayId || ""
 
@@ -440,23 +334,6 @@ export default function WayRunPanel({
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
-  async function viewFile(f: FileOut, where = "results") {
-    const k = `${where}:${f.name}`
-    if (openFile === k) { setOpenFile(null); return }
-    setOpenFile(k); setOpenText(""); setOpenErr(null)
-    // Images, PDFs and HTML are handed to the browser by URL, so only text-like files are read into memory here.
-    const type = (f.media_type || "").toLowerCase()
-    const byUrl = type.startsWith("image/") || type === "application/pdf" || type === "text/html" || !f.text
-    if (byUrl) return
-    try {
-      // `?mode=view` answers with the bytes inline. The download route redirects to a presigned storage URL, which
-      // fetch() cannot read cross-origin (no CORS headers from the bucket), so View would fail without this.
-      setOpenText(await fetchText(`${f.url}${f.url.includes("?") ? "&" : "?"}mode=view`))
-    } catch (e) {
-      setOpenErr(String((e as Error)?.message || e))
-    }
-  }
-
   async function downloadOne(f: FileOut) {
     setError(null)
     try { await downloadArtifact(f.url, f.name) } catch (e) { setError(String((e as Error)?.message || e)) }
@@ -542,23 +419,40 @@ export default function WayRunPanel({
   // The selected step stays in view in the rail, by scrolling the rail itself (scrollIntoView would also scroll the
   // page around it). Vertical beside the page; a row above it on a narrow pane.
   const stripRef = useRef<HTMLOListElement | null>(null)
-  const paneRef = useRef<HTMLDivElement | null>(null)
+  // The page's entrance comes from the side the person moved towards, as a master-detail pane does on iOS. `prevIdx` is
+  // read during render, before the effect below writes it, so the direction is right on the very render that swaps pages.
+  const prevIdx = useRef<number | null>(null)
+  const dir: "next" | "prev" = prevIdx.current != null && idx < prevIdx.current ? "prev" : "next"
+  useEffect(() => { prevIdx.current = idx }, [idx])
+  // The rail's selection slides between rows instead of jumping (docs/ios_animation.md 4.2), through the same hook the
+  // site's menus use. It only measures the row; chat.css draws the shape and moves it on the Apple ease.
+  const highlight = useSlideHighlight()
+  const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
+  // Spring scrolling (docs/ios_animation.md 4.1) for both boxes: the wheel glides instead of jumping by lines, and the
+  // two moves the deck makes itself (a new page starts at its top, the selected step is kept in view) are springs too.
+  const railScroll = useSmoothScroll()
+  const paneScroll = useSmoothScroll()
+  // One stable ref for both jobs, so a poll (every 3 s) does not tear the highlight's listeners down and rewire them.
+  const railRef = useCallback((el: HTMLOListElement | null) => {
+    stripRef.current = el; slideRail(el); railScroll.attach(el)
+  }, [slideRail, railScroll.attach])
   useEffect(() => {
     const rail = stripRef.current
     const row = rail?.querySelector<HTMLElement>('[aria-current="step"]')
     if (!rail || !row) return
+    // The move is a spring, not `scrollTop = x`: the rail glides to the step the run reached instead of snapping.
     if (rail.scrollHeight > rail.clientHeight + 1) {
       const top = row.offsetTop - rail.offsetTop
-      if (top < rail.scrollTop) rail.scrollTop = top - 8
-      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) rail.scrollTop = top + row.offsetHeight - rail.clientHeight + 8
+      if (top < rail.scrollTop) railScroll.scrollTo(top - 8, "y")
+      else if (top + row.offsetHeight > rail.scrollTop + rail.clientHeight) railScroll.scrollTo(top + row.offsetHeight - rail.clientHeight + 8, "y")
     } else {
       const left = row.offsetLeft - rail.offsetLeft
-      if (left < rail.scrollLeft) rail.scrollLeft = left - 8
-      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) rail.scrollLeft = left + row.offsetWidth - rail.clientWidth + 8
+      if (left < rail.scrollLeft) railScroll.scrollTo(left - 8, "x")
+      else if (left + row.offsetWidth > rail.scrollLeft + rail.clientWidth) railScroll.scrollTo(left + row.offsetWidth - rail.clientWidth + 8, "x")
     }
   }, [idx])
-  // A new page starts at its top.
-  useEffect(() => { paneRef.current?.scrollTo?.({ top: 0 }) }, [idx])
+  // A new page starts at its top, gliding there rather than cutting.
+  useEffect(() => { paneScroll.scrollTo(0) }, [idx])
   // A new question always brings the person to it.
   const askedOrder = paused ? view?.waiting?.order : undefined
   useEffect(() => { if (askedOrder != null) { setAt(askedOrder); setDriven(false) } }, [askedOrder])
@@ -591,7 +485,7 @@ export default function WayRunPanel({
           waiting on you. */}
       {(paused || running) && (
         <header className="dg-way-head">
-          <p className="dg-way-sub">{paused ? "Waiting on you" : "Running"}</p>
+          <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
       )}
 
@@ -666,20 +560,19 @@ export default function WayRunPanel({
         const fileItem = (f: FileOut, where: string) => {
           const full = files.find((x) => x.name === f.name) || f
           const k = `${where}:${f.name}`
-          const open = openFile === k
           return (
-            <li key={k} data-open={open ? "true" : "false"}>
+            <li key={k}>
               <div className="dg-way-filerow">
                 <span className="dg-way-fname">{f.name}</span>
                 <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
                 {full.url && (
                   <span className="dg-way-facts">
-                    <button type="button" onClick={() => void viewFile(full, where)} aria-expanded={open}>{open ? "Hide" : "View"}</button>
+                    {/* One way to read a file: the right-hand canvas (RunFilePanel). No inline "View" beside it. */}
+                    {onOpenFile && <button type="button" onClick={() => onOpenFile(full)} title="Open in the canvas" aria-label={`Open ${f.name} in the canvas`}>Open</button>}
                     <button type="button" onClick={() => void downloadOne(full)}>Download</button>
                   </span>
                 )}
               </div>
-              {open && <FileViewer file={full} text={openText} error={openErr} />}
             </li>
           )
         }
@@ -714,7 +607,7 @@ export default function WayRunPanel({
         const body = (() => {
           if (!page) return null
           if (page.kind === "inputs") return (
-            <article className="wr-page" aria-label="What this run was given">
+            <article key="inputs" className="wr-page" data-dir={dir} aria-label="What this run was given">
               <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
               <h2 className="dg-way-slide-title">What this run was given</h2>
               {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
@@ -744,7 +637,7 @@ export default function WayRunPanel({
             </article>
           )
           if (page.kind === "results") return (
-            <article className="wr-page" aria-label="What this run produced">
+            <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
               <div className="dg-way-slide-top">
                 <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
                 {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
@@ -795,7 +688,7 @@ export default function WayRunPanel({
           const st = stateOf(s.order)
           const question = asks && st !== "review" ? (info?.description || "") : ""
           return (
-            <article className="wr-page" data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
+            <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
                 <span className="wr-meta">Step {i + 1} of {total}</span>
                 {s.is_human && <span className="dg-way-kind">you</span>}
@@ -855,11 +748,11 @@ export default function WayRunPanel({
             )}
             <div className="wr-body">
               <nav className="wr-rail" aria-label="Steps">
-                <ol ref={stripRef}>
+                <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
                     return (
-                      <li key={p.key}>
+                      <li key={p.key} style={{ "--i": pi } as CSSProperties}>
                         <button type="button" className="wr-item" aria-current={pi === idx ? "step" : undefined}
                           data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
                           title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
@@ -877,7 +770,7 @@ export default function WayRunPanel({
                 </ol>
               </nav>
               <div className="wr-pane">
-                <div className="wr-scroll" ref={paneRef}>
+                <div className="wr-scroll" ref={paneScroll.attach}>
                   {body}
                   <div className="wr-pager">
                     <button type="button" className="dg-way-swap" onClick={() => go(idx - 1)} disabled={idx === 0}>← Previous</button>

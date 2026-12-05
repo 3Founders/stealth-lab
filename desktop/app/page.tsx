@@ -13,6 +13,7 @@ import { ConnectorsPanel, InboxPanel, SchedulesPanel, type InboxItem } from "@/c
 import MessageActions from "@/components/chat/MessageActions"
 import ThemeToggle, { ThemeWatcher } from "@/components/ThemeToggle"
 import { useSpringScroll } from "@/components/chat/useSpringScroll"
+import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 import { KellMark } from "@/components/chat/brand"
 import { springVars } from "@/lib/chat/spring"
 import ExecutionDeck from "@/components/ExecutionDeck"
@@ -326,8 +327,12 @@ export default function Home() {
   // soft shadow while the list has content hidden behind it; it is written to the element, not to state, so scrolling
   // never re-renders this component.
   const sideEdgeCleanup = useRef<(() => void) | null>(null)
+  // The same spring the execution deck's rail and page use (docs/ios_animation.md 4.1): the project list glides instead
+  // of jumping a few lines per notch. Composed with the edge-shadow ref below, because a node has one ref.
+  const sideScroll = useSmoothScroll()
   const sideScrollRef = useCallback((el: HTMLDivElement | null) => {
     sideEdgeCleanup.current?.(); sideEdgeCleanup.current = null
+    sideScroll.attach(el)
     const side = el?.closest<HTMLElement>(".dg-side")
     if (!el || !side) return
     const calc = () => {
@@ -339,7 +344,7 @@ export default function Home() {
     const ro = new ResizeObserver(calc); ro.observe(el)
     const mo = new MutationObserver(calc); mo.observe(el, { childList: true, subtree: true })
     sideEdgeCleanup.current = () => { el.removeEventListener("scroll", calc); ro.disconnect(); mo.disconnect() }
-  }, [])
+  }, [sideScroll.attach])
   // The project row's ⋮ menu: a fixed sheet at the pointer, so the sidebar's scroll area can never clip it, plus the
   // one-line note that says what an action did. Copy path, export the chats as Markdown, copy a summary, or remove the
   // folder from the list (a red item; the files are never touched).

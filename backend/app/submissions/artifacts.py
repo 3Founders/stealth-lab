@@ -124,6 +124,110 @@ def strip_fence(text: str) -> str:
     return stripped[first_end + 1:last]
 
 
+# --- a JSON reply written into a document ---------------------------------------------------------
+#
+# A Way's step often asks for both at once: "Output JSON: {research_question, entries:[...]}" *and* a prose
+# deliverable (`produces: evidence_ledger.md`). The step's reply is then the envelope, and storing it verbatim gave the
+# buyer a `.md` that opens as a wall of JSON -- which is exactly what the right-hand canvas showed (owner, 2026-12-05:
+# "canvas is rendering some json"). Measured on the deck Way's own runs: evidence_ledger.md, terminology_ledger.md,
+# speaker_script.md and final_gate_report.md were all JSON in a .md.
+#
+# The conversion keeps every value exactly as it arrived and only makes the punctuation readable: keys become headings,
+# a list of objects becomes a table, a list of scalars a bullet list. A `.json` target is untouched -- there the JSON
+# *is* the file -- and so is any reply that is not JSON at all.
+
+# Extensions where a JSON reply is a document someone will read, rather than the file they asked for.
+PROSE_EXTS = (".md", ".markdown", ".txt")
+
+
+def _humanise(key: object) -> str:
+    return re.sub(r"[_-]+", " ", str(key)).strip().capitalize()
+
+
+def _cell(value: object) -> str:
+    """One value inside a table cell or a bullet: never a Python repr, never a newline that breaks the row."""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        import json
+
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value).replace("|", "\\|").replace("\r", "").replace("\n", " ")
+
+
+def _table(rows: list[dict], md: bool) -> list[str]:
+    keys: list[str] = []
+    for row in rows:
+        for k in row:
+            if k not in keys:
+                keys.append(k)
+    if not keys:
+        return []
+    if not md:
+        return ["- " + ", ".join(f"{_humanise(k)}: {_cell(row.get(k))}" for k in keys) for row in rows]
+    head = "| " + " | ".join(_humanise(k) for k in keys) + " |"
+    rule = "|" + "|".join(" --- " for _ in keys) + "|"
+    return [head, rule] + ["| " + " | ".join(_cell(row.get(k)) for k in keys) + " |" for row in rows]
+
+
+def _sections(rows: list[dict], md: bool) -> list[str]:
+    """A list of objects whose values are too long for a table: one short block per item, every value kept."""
+    out: list[str] = []
+    for i, row in enumerate(rows, start=1):
+        label = next((_cell(v) for v in row.values() if not isinstance(v, (dict, list)) and _cell(v)), f"Item {i}")
+        out.append(f"### {label}" if md else f"{label}")
+        out.append("")
+        out.extend(_block(row, md))
+        out.append("")
+    return out
+
+
+def _block(value: object, md: bool) -> list[str]:
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, dict):
+        mark = "- **{}:** {}" if md else "- {}: {}"
+        return [mark.format(_humanise(k), _cell(v)) for k, v in value.items()]
+    if isinstance(value, list):
+        if value and all(isinstance(x, dict) for x in value):
+            # A speaker script's `script` is a paragraph: a table would put it in one cell and lose it.
+            wide = any(isinstance(v, str) and len(v) > 120 for row in value for v in row.values())
+            return _sections(value, md) if wide else _table(value, md)  # type: ignore[arg-type]
+        return [f"- {_cell(x)}" for x in value]
+    return [_cell(value)]
+
+
+def as_document(text: str, name: str) -> str:
+    """A step's reply that is a JSON object, written as the prose file the step declared.
+
+    Everything the model said is kept; only the shape changes. Anything that is not JSON, not an object or a list, or
+    headed for a `.json` file comes back exactly as it went in -- this is a reading aid, never a rewrite.
+    """
+    ext = posixpath.splitext(name.lower())[1]
+    if ext not in PROSE_EXTS:
+        return text
+    import json
+
+    try:
+        body = json.loads(text.strip())
+    except (TypeError, ValueError):
+        return text
+    if isinstance(body, dict) and body:
+        md = ext != ".txt"
+        lines: list[str] = []
+        for key, value in body.items():
+            lines.append(f"## {_humanise(key)}" if md else _humanise(key))
+            lines.append("")
+            lines.extend(_block(value, md))
+            lines.append("")
+        return "\n".join(lines).strip() + "\n"
+    if isinstance(body, list) and body:
+        return "\n".join(_block(body, ext != ".txt")).strip() + "\n"
+    return text
+
+
 async def put_artifact(data: bytes, *, name: str, order: int, store: Any) -> Artifact:
     """Write one file to the object store (never to Postgres) and return its pointer."""
     if len(data) > MAX_ARTIFACT_BYTES:
@@ -178,7 +282,10 @@ async def artifacts_from_step_output(
     made: list[Artifact] = []
     for name in names:
         try:
-            made.append(await put_artifact(body.encode("utf-8"), name=name, order=order, store=store))
+            # A JSON reply written into a `.md`/`.txt` deliverable becomes a readable document (as_document); a
+            # `.json`, a `.tex` or anything else keeps the bytes the step produced.
+            data = as_document(body, name).encode("utf-8")
+            made.append(await put_artifact(data, name=name, order=order, store=store))
         except Exception as exc:  # noqa: BLE001 -- a storage fault must not lose the step's text
             return made, f"{name} could not be stored: {exc}"
     return made, None

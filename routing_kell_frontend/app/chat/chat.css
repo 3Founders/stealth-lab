@@ -1332,6 +1332,17 @@ span.dg-replyq { cursor: default; }
    composer row and pushed the text bar sideways when @ was pressed. */
 .dg-page .dg-mentions.dg-slide { position: absolute; }
 .dg-canvas-doc { height: 100%; overflow: auto; padding: 12px 20px 24px; font-size: 15px; line-height: 1.6; overscroll-behavior: contain; }
+/* A run's output in the canvas (components/chat/RunFilePanel.tsx): the canvas head, one file below it. The renderer
+   (ArtifactView) is the deck's own, so a file looks the same in both places; only the measure and the padding differ. */
+.dg-cv-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-cv-kind { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey);
+  border: 1px solid var(--rule); border-radius: 999px; padding: 1px 7px; }
+.dg-canvas-file { height: 100%; overflow: auto; padding: 12px 20px 24px; overscroll-behavior: contain; }
+.dg-canvas-file .dg-canvas-doc { height: auto; overflow: visible; padding: 0; }
+.dg-canvas-file[data-kind="image"], .dg-canvas-file[data-kind="pdf"] { padding: 0; overflow: hidden; display: grid; place-items: center; }
+.dg-canvas-file[data-kind="image"] .dg-way-viewimg { max-height: 100%; max-width: 100%; margin: 0; border: 0; border-radius: 0; }
+.dg-canvas-file[data-kind="pdf"] .dg-way-viewpdf { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.dg-canvas-file[data-kind="html"] { padding: 0; overflow: hidden; }
 .dg-canvas-doc .dg-md { gap: 10px; }
 .dg-canvas-doc .dg-md p, .dg-canvas-doc .dg-md li { font-weight: 400; line-height: 1.6; }
 .dg-composer .dg-count { position: absolute; right: 96px; bottom: 4px; font-size: 11px; color: var(--grey); pointer-events: none; }
@@ -2228,7 +2239,9 @@ span.dg-replyq { cursor: default; }
 .wr-item { all: unset; box-sizing: border-box; width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 13.5px; line-height: 1.4;
   color: var(--text-2, var(--grey)); cursor: pointer;
-  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+  transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+    transform var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.wr-item:active { transform: scale(.99); }
 .wr-item:hover { background: var(--soft); color: var(--ink); }
 .wr-item:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 .wr-item[aria-current="step"] { background: var(--soft); color: var(--ink); font-weight: 500; }
@@ -2244,9 +2257,16 @@ span.dg-replyq { cursor: default; }
 .wr-flag { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px;
   background: var(--yellow); color: var(--on-yellow, #171717); font-weight: 500; }
 .wr-pane { min-height: 0; min-width: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; }
-.wr-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px 28px 18px; }
+.wr-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 22px 28px 18px;
+  scrollbar-gutter: stable; }
 .wr-page { display: grid; gap: 14px; align-content: start; max-width: 720px; min-width: 0;
-  animation: dg-way-used-in .32s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+  animation: wr-page-next .34s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+/* A page arrives from the side the person moved towards, the way a master-detail pane does on iOS (docs/ios_animation.md
+   sections 3 and 9): a one-shot entrance, so the Apple ease rather than a spring, and transform plus opacity only. The
+   article is keyed by page, so a poll that refreshes the same page does not replay it. */
+.wr-page[data-dir="prev"] { animation-name: wr-page-prev; }
+@keyframes wr-page-next { from { opacity: 0; transform: translate3d(14px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes wr-page-prev { from { opacity: 0; transform: translate3d(-14px, 0, 0); } to { opacity: 1; transform: none; } }
 .wr-page .dg-way-slide-top { gap: 8px; flex-wrap: wrap; }
 .wr-page .dg-way-slide-title { font-size: 21px; }
 .wr-page .dg-way-slide-out { max-width: none; }
@@ -2268,6 +2288,43 @@ span.dg-replyq { cursor: default; }
   resize: none; overflow: hidden; }
 .wr-compose .dg-way-task:focus { height: 72px; overflow: auto; }
 .wr-compose-row :is(.dg-way-attach, .dg-way-swap) { flex: none; }
+
+/* ---- Motion (docs/ios_animation.md) ---------------------------------------------------------------------------
+   The run's master-detail uses the site's existing motion kit rather than new numbers: the rail's selection slides
+   between rows (4.2), entrances are one-shot keyframes on the Apple ease (3), press feedback is the micro spring
+   (4.7), and a state change (a step turning to "you") pops on the bouncy spring. Transform and opacity only, with two
+   deliberate exceptions a moving edge needs: the compose box grows on focus, as the canvas panel eases its margin. */
+.wr-rail .dg-slide::before { border-radius: 8px; background: var(--soft); }   /* the row's own radius; the rail's selection tint, not the menus' yellow */
+.wr-rail .dg-slide > li > .wr-item:hover,
+.wr-rail .dg-slide > li > .wr-item[aria-current="step"] { background: transparent; color: var(--ink); }
+/* Rows arrive one just after the other when the step list lands. Opacity only, not a rise: the rail's highlight is
+   measured from the row's box, and a transformed row would place it a few pixels off until the next pointer move.
+   `backwards` hands the property back afterwards (the bug in docs/ios_animation.md section 10). */
+.wr-rail li { animation: dg-fade var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards;
+  animation-delay: calc(var(--i, 0) * 18ms); }
+.wr-item .wr-mark { transition: background-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  border-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.wr-flag { animation: dg-pop var(--dg-bouncy-d, .36s) var(--dg-bouncy, cubic-bezier(.34, 1.4, .64, 1)) backwards; }
+.wr-banner { animation: dg-rise var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.wr-ask { animation: dg-glass-in var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.wr-files .dg-way-files > li { animation: dg-rise var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.wr-pager .dg-way-swap, .wr-compose .dg-way-swap { transition: transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  border-color var(--dg-micro-d, .16s) var(--dg-micro, ease), color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.wr-pager .dg-way-swap:not(:disabled):active, .wr-compose .dg-way-swap:not(:disabled):active { transform: scale(.96); }
+/* Start and the per-file View/Download buttons get the same press (4.7). */
+.dg-way-main .dg-way-start, .wr-page .dg-way-facts button { transition: transform var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  background-color var(--dg-micro-d, .16s) var(--dg-micro, ease), border-color var(--dg-micro-d, .16s) var(--dg-micro, ease),
+  color var(--dg-micro-d, .16s) var(--dg-micro, ease); }
+.dg-way-main .dg-way-start:not(:disabled):active, .wr-page .dg-way-facts button:active { transform: scale(.97); }
+.wr-compose .dg-way-task { transition: height .28s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+/* "Running" gets the site's breathing dot; "Waiting on you" does not, because nothing is moving. */
+.dg-way-main[data-run] .dg-way-sub[data-live]::before { content: ""; display: inline-block; width: 6px; height: 6px;
+  margin-right: 8px; border-radius: 999px; background: var(--cobalt, #3b5bdb); vertical-align: middle;
+  animation: dg-blink 1.4s ease-in-out infinite; }
+/* The blocks around the deck (the task box, the declared inputs, Start) and the attachment chips (docs/ios_animation.md
+   4.7 / section 10: a chip pops in when a file is added). */
+.dg-way-main[data-run] > :is(.dg-way-block, .dg-way-act) { animation: dg-rise var(--dg-smooth-d, .3s) var(--dg-smooth, ease) backwards; }
+.dg-way-main .dg-way-attached li { animation: dg-pop var(--dg-bouncy-d, .36s) var(--dg-bouncy, cubic-bezier(.34, 1.4, .64, 1)) backwards; }
 @container (max-width: 660px) {
   .wr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .wr-rail { border-right: 0; border-bottom: 1px solid var(--rule); }
@@ -2278,8 +2335,12 @@ span.dg-replyq { cursor: default; }
   .wr-compose { padding: 8px 16px 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .wr-item, .wr-page { transition: none; animation: none; }
+  .wr-item, .wr-page, .wr-banner, .wr-ask, .wr-flag, .wr-rail li, .wr-files .dg-way-files > li,
+  .dg-way-main[data-run] > :is(.dg-way-block, .dg-way-act), .dg-way-main .dg-way-attached li,
+  .dg-way-main .dg-way-start, .wr-page .dg-way-facts button { transition: none; animation: none; }
   .wr-item[data-state="running"] .wr-mark { animation: none; }
+  .dg-way-main[data-run] .dg-way-sub[data-live]::before { animation: none; }
+  .wr-compose .dg-way-task { transition: none; }
 }
 
 /* The room's rail lists the published Ways as on the Tasks page (owner, 2026-12-04): a small picture, the name, the price. */
