@@ -819,11 +819,7 @@ export default function WayRunPanel({
         <div className="dg-way-act">
           <p className="dg-way-note">
             {view?.state === "done"
-              ? view?.can_start_again
-                /* The person bought another output and came back to this same room (one room per owner and Way):
-                   the files below are the previous output, and a new run is ready. */
-                ? "Finished. This is the output you already have — the run below will produce a new one."
-                : "Finished."
+              ? "Finished."
               : "Stopped with a failure — the steps above show how far it got."}
           </p>
           {canRun ? (
