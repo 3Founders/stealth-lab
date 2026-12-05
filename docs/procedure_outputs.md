@@ -185,6 +185,10 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > that is not JSON, and every non-prose target, is untouched. After both rules, 61 of 62 stored files read as documents
 > — the one left is a genuinely truncated JSON (`terminology_ledger.md`, run `5ffd8685`), which cannot be structured
 > without inventing the missing tail.
+>
+> The desktop deck reads a file through its own `/api/way-artifact` route. It now asks for `view=1` when it shows one
+> inline, which the route forwards as `?mode=view` (and answers `inline`); the **Download** link still asks for the
+> stored bytes, so an old run is readable in the deck without changing what a download contains.
 
 ---
 

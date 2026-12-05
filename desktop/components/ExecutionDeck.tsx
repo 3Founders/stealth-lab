@@ -85,7 +85,9 @@ function FileViewer({ runId, file }: { runId: string; file: FileOut }) {
     let gone = false
     void (async () => {
       try {
-        const r = await fetch(fileUrl(runId, file.name))
+        // `view=1`: the backend's reading view, so a `.md` holding a JSON reply is shown as the document the step
+        // declared rather than a wall of JSON (the download link keeps the stored bytes).
+        const r = await fetch(`${fileUrl(runId, file.name)}&view=1`)
         if (!r.ok) throw new Error(`the file could not be read (${r.status})`)
         if (type.startsWith("image/") || type === "application/pdf") {
           url = URL.createObjectURL(await r.blob())
