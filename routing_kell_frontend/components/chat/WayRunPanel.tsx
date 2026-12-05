@@ -36,7 +36,7 @@ type RunState = {
     | "failed"
     | "no_way"
     | "cancelled"
-  run: { run_id: string; status: string } | null
+  run: { run_id: string; status: string; error?: string | null } | null
   inputs: InputDef[]
   submission_id?: string
   waiting?: { kind?: string; order?: number; title?: string; description?: string } | null
@@ -914,6 +914,14 @@ export default function WayRunPanel({
         </div>
       )}
 
+      {/* What happened to the purchase (backend way_runs._settle_purchase): a finished run the quality review was not
+          satisfied with says it was not charged and can run again, or that a refund is on its way; a failed run says
+          why it stopped (owner, 2026-12-04). */}
+      {finished && view?.run?.error && (
+        <p className="wr-outcome" role="status" data-tone={view.state === "done" ? "info" : "bad"}>
+          {view.run.error}
+        </p>
+      )}
       {finished && (
         <div className="dg-way-act">
           <p className="dg-way-note">

@@ -2292,3 +2292,7 @@ span.dg-replyq { cursor: default; }
 .dg-rail-way-card .dg-rail-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .dg-rail-card li a.dg-rail-way-card:hover .dg-rail-name { text-decoration: underline; }
 .dg-rail-card li a.dg-rail-way-card:hover { text-decoration: none; }
+/* What happened to the purchase after a run: not charged / refunded / why it stopped. */
+.wr-outcome { margin: 0; flex: none; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; color: var(--ink);
+  background: var(--soft); }
+.wr-outcome[data-tone="bad"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--ink); }

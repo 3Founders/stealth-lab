@@ -121,3 +121,11 @@ describe("give a run anything", () => {
     expect(page).toContain("Asked: Which city?");
   });
 });
+
+describe("what happened to the purchase", () => {
+  it("says a finished run was not charged when the quality review was not satisfied", async () => {
+    const note = "kell's quality review was not satisfied with this output, so your purchase was not used up. You can run it again once at no charge.";
+    await mount({ state: "done", run: { run_id: "run-1", status: "done", error: note }, can_run: true, submission_id: "way-1", inputs: [] });
+    expect(host!.querySelector(".wr-outcome")!.textContent).toBe(note);
+  });
+});

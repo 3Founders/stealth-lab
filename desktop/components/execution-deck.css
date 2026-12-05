@@ -353,3 +353,5 @@
   .dk-run-item, .dk-run-page { transition: none; animation: none; }
   .dk-run-item[data-state="running"] .dk-run-mark { animation: none; }
 }
+/* What happened to the purchase after a run: not charged / refunded. */
+.dk-run-outcome { margin: 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; color: var(--ink); background: var(--soft); }

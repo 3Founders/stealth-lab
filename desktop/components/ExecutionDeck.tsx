@@ -265,6 +265,9 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
   // kell's instructions to the engine are never shown to the person as if they were the run's problem.
   const shownError = ex?.error && /^report the step's result as output=/i.test(ex.error)
     ? "A step finished without handing back its result." : ex?.error
+  // What kell said about the purchase once the run ended (backend way_runs._settle_purchase): not charged and can run
+  // again, or a refund on its way (owner, 2026-12-04). Shown once, not twice when it is also the local error.
+  const outcome = finished && run?.error && run.error !== ex?.error ? run.error : null
 
   // The answer box, inside the step that asked (owner, 2026-12-04: one place to look, not a form under the deck).
   const pauseCard = waiting && run?.waiting_on ? (
@@ -457,10 +460,11 @@ export default function ExecutionDeck({ id, onBack, onOpenChat, full = false, on
         )}
       </header>
 
-      {(runErr || shownError || error || (waiting && !onWaitingStep && waitingOrder != null)) && (
+      {(runErr || shownError || outcome || error || (waiting && !onWaitingStep && waitingOrder != null)) && (
         <div className="dk-run-notes">
           {runErr && <p className="dg-way-error" role="alert">kell could not be reached for this run: {runErr}</p>}
           {shownError && <p className="dg-way-error" role="alert">{shownError}</p>}
+          {outcome && <p className="dk-run-outcome" role="status">{outcome}</p>}
           {error && <p className="dg-way-error" role="alert">{error}</p>}
           {waiting && !onWaitingStep && waitingOrder != null && (
             <button type="button" className="dk-run-banner" onClick={() => { setAt(waitingOrder); setDriven(false) }}>

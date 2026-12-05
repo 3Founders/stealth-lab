@@ -94,7 +94,7 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     without it), and `owner_id` is what `resume` checks before letting anyone continue it.
     """
     row = await pool.fetchrow(
-        """SELECT id::text AS id, status, next_step, owner_id, waiting FROM way_runs WHERE room_id = $1::uuid
+        """SELECT id::text AS id, status, next_step, owner_id, waiting, error FROM way_runs WHERE room_id = $1::uuid
            ORDER BY started_at DESC LIMIT 1""", str(room_id))
     if row is None:
         return None
@@ -110,7 +110,10 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     return {"id": row["id"], "run_id": row["id"], "status": row["status"],
             "next_step": row["next_step"] if "next_step" in keys else None,
             "owner_id": row["owner_id"] if "owner_id" in keys else None,
-            "waiting": waiting}
+            "waiting": waiting,
+            # The run's one stored message: why it failed, or on a finished run whether the purchase was used
+            # (way_runs._settle_purchase: "not used up, run it again" / "being refunded").
+            "error": (row["error"] or None) if "error" in keys else None}
 
 
 async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]]:
