@@ -8,14 +8,14 @@ import { companyLinks } from "@/lib/social-links";
 
 // Only routes and anchors that exist in this build.
 const cols: Array<{ h: string; items: string[][] }> = [
-  { h: "Product", items: [["kell for Windows", "/desktop"], ["See it work", "/#action"], ["Docs", "/docs"], ["Pricing", "/pricing"]] },
+  { h: "Product", items: [["Ways", "/"], ["Publish a Way", "/submit"], ["kell for Windows", "/desktop"], ["Connect a coding agent", "/connect"], ["Docs", "/docs"], ["Pricing", "/pricing"]] },
   {
     h: "How to use",
     items: [
       ["For teams", "/docs#teams"],
     ],
   },
-  { h: "About", items: [["About keळ", "/#about"]] },
+  { h: "About", items: [["About keळ", "/about"], ["See it work", "/about#coding"]] },
 ];
 
 /** Outside addresses open in a new tab and never hand the new page a reference to this one. */

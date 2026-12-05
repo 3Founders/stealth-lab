@@ -11,7 +11,7 @@ export default function Docs() {
       <section className="page-hero frame grid">
         <div className="marker caption" style={{ gridColumn: "1 / -1" }}><b>DOCS</b></div>
         <h1 className="display"><AnimatedHeading>Docs</AnimatedHeading></h1>
-        <p className="lead">Rolling Kell out to a team, and the legal documents.</p>
+        <p className="lead">Finding, running and publishing Ways; the desktop app, rooms and coding agents; teams and the legal documents.</p>
       </section>
 
       <div className="frame docs">

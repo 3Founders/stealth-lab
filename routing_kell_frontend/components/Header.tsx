@@ -12,15 +12,14 @@ import { adminSignInUrl } from "@/lib/admin-link";
 import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 
 const links = [
-  { href: "/", label: "Home" },
-  { href: "/docs", label: "Docs" },
-  { href: "/task", label: "Tasks" },
+  // The front door is the Ways catalogue (owner, 2026-12-05); what kell is, and its other products, are on /about.
+  { href: "/", label: "Ways" },
+  { href: "/submit", label: "Publish" },
   { href: "/desktop", label: "Download" },
   { href: "/connect", label: "Connect" },
+  { href: "/docs", label: "Docs" },
   { href: "/pricing", label: "Pricing" },
-  // "Submit" replaces "About": a Way is the thing a visitor comes to contribute, and the About section is still
-  // reachable by scrolling the home page. The `#about` scroll-highlight effect below stays as a no-op, guarded.
-  { href: "/submit", label: "Submit" },
+  { href: "/about", label: "About" },
 ];
 
 const Arrow = () => (
