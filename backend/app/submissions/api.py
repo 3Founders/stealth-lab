@@ -725,6 +725,10 @@ async def download_artifact(pool: Any, owner_id: str, run_id: str, name: str, re
     viewing = (request.query_params.get("mode") or "") == "view" if hasattr(request, "query_params") else False
     if viewing:
         data = await _artifact_bytes(match)
+        # Files stored before the sandbox path applied the document rule are still JSON inside a `.md` (no backfill:
+        # legacy rows stay as they are). The view is a reading aid, so the same rule is applied when the bytes are
+        # read: the canvas shows the document, while the stored file and a download keep their exact bytes.
+        data = art.document_bytes(data, match.get("name") or wanted)
         return Response(data, media_type=match.get("media_type") or "text/plain", headers={
             **cors_headers(request), "Cache-Control": "private, no-store",
             "Content-Disposition": "inline",   # read in place, not saved

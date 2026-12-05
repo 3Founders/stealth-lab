@@ -223,6 +223,16 @@ class _Request:
     url = "https://api.kell.example/v1/goals/runs/run-1/artifacts/report.md"
 
 
+class _ViewRequest(_Request):
+    """`?mode=view`: the canvas's reader, answered inline with the bytes rather than a signed redirect."""
+
+    query_params = {"mode": "view"}
+
+
+JSON_IN_MD = b'{"research_question": "Does it survive?", "entries": [{"id": "E1", "verified": true}]}'
+
+
+
 @pytest.mark.asyncio
 async def test_a_paid_artifact_download_redirects_to_a_signed_url_rather_than_proxying(monkeypatch):
     """The licence check happens first; the bytes never pass through the API (`procedure_outputs.md` §4)."""
@@ -279,3 +289,52 @@ async def test_a_backend_that_cannot_sign_still_serves_the_file(monkeypatch):
     resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "report.md", _Request())
 
     assert resp.status_code == 200 and resp.body == b"# body"
+
+
+# --- the canvas reader: a stored JSON-in-a-document is read as the document ---------------------------------------
+#
+# The write path now applies `artifacts.document_bytes` (way_runs._collect_artifacts), but runs stored before that
+# still hold the JSON envelope and there is no backfill (fresh-start rule). `?mode=view` is a reading aid, so the
+# same rule is applied on the way out: the canvas shows a document, while the stored object keeps its exact bytes.
+
+@pytest.mark.asyncio
+async def test_viewing_a_stored_json_document_renders_it_as_a_document(monkeypatch):
+    from app.submissions import api as sub_api
+
+    async def licensed(*a, **k):
+        return True
+
+    monkeypatch.setattr("app.services.procedure_billing.may_download", licensed)
+    monkeypatch.setattr("app.services.procedure_billing._uuid", lambda x: x == "u-1")
+    store = MemoryStore()
+    set_store(store)
+    _sha, locator = await store.put(JSON_IN_MD, content_type="text/markdown")
+    files = [{"name": "evidence_ledger.md", "media_type": "text/markdown", "object_key": locator}]
+
+    resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "evidence_ledger.md", _ViewRequest())
+
+    body = resp.body.decode()
+    assert resp.status_code == 200
+    assert "## Research question" in body and "## Entries" in body
+    assert not body.lstrip().startswith("{")
+    assert await store.get(locator) == JSON_IN_MD          # the stored file is untouched
+
+
+@pytest.mark.asyncio
+async def test_viewing_a_stored_json_file_still_serves_the_json(monkeypatch):
+    """A `.json` deliverable IS the JSON: the reader must not turn it into Markdown."""
+    from app.submissions import api as sub_api
+
+    async def licensed(*a, **k):
+        return True
+
+    monkeypatch.setattr("app.services.procedure_billing.may_download", licensed)
+    monkeypatch.setattr("app.services.procedure_billing._uuid", lambda x: x == "u-1")
+    store = MemoryStore()
+    set_store(store)
+    _sha, locator = await store.put(JSON_IN_MD, content_type="application/json")
+    files = [{"name": "ledger.json", "media_type": "application/json", "object_key": locator}]
+
+    resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "ledger.json", _ViewRequest())
+
+    assert resp.status_code == 200 and resp.body == JSON_IN_MD

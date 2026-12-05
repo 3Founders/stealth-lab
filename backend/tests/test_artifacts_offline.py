@@ -153,6 +153,56 @@ def test_a_plain_text_deliverable_gets_the_same_values_without_markdown():
     assert "Research question" in stored and "E2" in stored
 
 
+# --- the same rule for bytes a step wrote itself (the sandbox path) ------------------------------------------------
+#
+# A headless run's AI step works in Agent37 and hands back the files it wrote; `way_runs._collect_artifacts` stores
+# those verbatim. Measured 2026-12-05: 32 of 62 stored files across 13 runs were JSON inside a `.md` (the deck Way's
+# evidence_ledger.md, terminology_ledger.md, speaker_script.md, final_gate_report.md), and the canvas rendered the
+# envelope. The sandbox path has to apply the same reading aid.
+
+def test_a_json_document_captured_from_the_sandbox_is_stored_as_a_document(monkeypatch):
+    from app.execution import way_runs
+
+    store = _store()
+    monkeypatch.setattr("app.services.object_storage.get_store", lambda: store)
+    entry: dict = {}
+    step = {"order": 4, "produces": "evidence_ledger.md"}
+    run = {"_captured": [("evidence_ledger.md", JSON_REPLY.encode("utf-8"))]}
+    asyncio.run(way_runs._collect_artifacts(step, run, JSON_REPLY, entry))
+
+    assert [f["name"] for f in entry["files"]] == ["evidence_ledger.md"]
+    stored = asyncio.run(store.get(entry["files"][0]["object_key"])).decode()
+    assert "## Research question" in stored and "## Entries" in stored
+    assert not stored.lstrip().startswith("{")
+    assert '"research_question"' not in stored
+
+
+def test_a_json_file_captured_from_the_sandbox_keeps_its_bytes(monkeypatch):
+    from app.execution import way_runs
+
+    store = _store()
+    monkeypatch.setattr("app.services.object_storage.get_store", lambda: store)
+    entry: dict = {}
+    step = {"order": 1, "produces": "ledger.json"}
+    run = {"_captured": [("ledger.json", JSON_REPLY.encode("utf-8"))]}
+    asyncio.run(way_runs._collect_artifacts(step, run, JSON_REPLY, entry))
+
+    assert asyncio.run(store.get(entry["files"][0]["object_key"])) == JSON_REPLY.encode("utf-8")
+
+
+def test_a_captured_image_is_never_decoded_or_rewritten():
+    """Binary files must survive the document rule byte for byte: a PNG that starts with `{` is still a PNG."""
+    png = b"\x89PNG\r\n\x1a\n" + b"{\"not\": \"json\"}"
+    assert art.document_bytes(png, "chart.png") == png
+    assert art.document_bytes(b"\xff\xfe\x00bad", "notes.md") == b"\xff\xfe\x00bad"
+
+
+def test_a_prose_document_captured_is_unchanged():
+    body = "# Review\n\nSome prose that is not JSON."
+    assert art.document_bytes(body.encode("utf-8"), "review.md") == body.encode("utf-8")
+
+
+
 def test_a_long_script_is_sections_not_one_giant_table_row():
     """The deck Way's speaker_script.md is a list of slides whose `script` is a paragraph each."""
     store = _store()

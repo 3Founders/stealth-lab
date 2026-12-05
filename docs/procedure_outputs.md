@@ -170,6 +170,14 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > declared: keys become headings, a list of objects a table (or one block per item when a value is a paragraph), a list
 > of scalars bullets, in a `.md`/`.txt` target only. Every value is kept exactly; a `.json` target is byte-for-byte
 > untouched, and so is any `.tex` or non-JSON reply.
+>
+> The first cut applied that only in `artifacts_from_step_output`, which is the *model-reply* path. A headless run's AI
+> step works in the Agent37 sandbox and hands its files back as bytes (`way_runs._collect_artifacts`), so those skipped
+> the rule entirely: measured 2026-12-05, **32 of 62 stored files across 13 runs were JSON inside a `.md`** — the deck
+> Way's `evidence_ledger.md`, `terminology_ledger.md`, `speaker_script.md`, `final_gate_report.md`. `document_bytes()`
+> now applies the same rule to captured bytes (write path), and `download_artifact` applies it on `?mode=view` as well,
+> so runs stored before the fix read as documents without a backfill (fresh-start: legacy rows stay as they are). The
+> stored object and a download keep their exact bytes; only the canvas view is humanised.
 
 ---
 

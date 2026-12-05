@@ -228,6 +228,26 @@ def as_document(text: str, name: str) -> str:
     return text
 
 
+def document_bytes(data: bytes, name: str) -> bytes:
+    """The same rule as `as_document`, for bytes a step wrote itself rather than text we derived.
+
+    A headless run's AI step works in the sandbox and hands back the files it wrote, which are stored verbatim
+    (`way_runs._collect_artifacts`). Those files never pass through `artifacts_from_step_output`, so a step that asks
+    for `Output JSON: {...}` and declares `produces: evidence_ledger.md` left the JSON envelope in a `.md` -- measured
+    2026-12-05: 32 of 62 stored files across 13 runs were JSON inside a document, and the right-hand canvas rendered
+    exactly that. Applying the reading aid here covers both the sandbox and the script path without touching a byte of
+    anything that is not a UTF-8 document: a `.json`, a `.tex`, an image or a binary keeps its exact bytes.
+    """
+    if posixpath.splitext(name.lower())[1] not in PROSE_EXTS:
+        return data
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    out = as_document(text, name)
+    return data if out == text else out.encode("utf-8")
+
+
 async def put_artifact(data: bytes, *, name: str, order: int, store: Any) -> Artifact:
     """Write one file to the object store (never to Postgres) and return its pointer."""
     if len(data) > MAX_ARTIFACT_BYTES:
@@ -284,7 +304,7 @@ async def artifacts_from_step_output(
         try:
             # A JSON reply written into a `.md`/`.txt` deliverable becomes a readable document (as_document); a
             # `.json`, a `.tex` or anything else keeps the bytes the step produced.
-            data = as_document(body, name).encode("utf-8")
+            data = document_bytes(body.encode("utf-8"), name)
             made.append(await put_artifact(data, name=name, order=order, store=store))
         except Exception as exc:  # noqa: BLE001 -- a storage fault must not lose the step's text
             return made, f"{name} could not be stored: {exc}"

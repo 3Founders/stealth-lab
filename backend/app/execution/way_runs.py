@@ -404,7 +404,11 @@ async def _collect_artifacts(step: dict, run: dict, output: str, entry: dict) ->
         kept: list[dict] = []
         for name, data in captured[:art.MAX_ARTIFACTS_PER_STEP]:
             try:
-                kept.append((await art.put_artifact(data, name=name, order=step["order"], store=store)).as_dict())
+                # The sandbox wrote these bytes itself, so they skipped `artifacts_from_step_output`. Same rule here:
+                # a JSON reply saved under a prose name is stored as the document the step declared, not as the
+                # envelope the canvas would otherwise render (measured 2026-12-05).
+                kept.append((await art.put_artifact(art.document_bytes(data, name), name=name,
+                                                   order=step["order"], store=store)).as_dict())
             except Exception as exc:  # noqa: BLE001
                 entry.setdefault("files_refused", []).append({"name": name, "why": str(exc)[:300]})
         if kept:
