@@ -1,0 +1,43 @@
+[package]
+name = "htn-wasm-worker"
+description = "Open Polsia in a browser tab or phone WebView: the kernel compiled to wasm32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "htn_wasm_worker"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+htn-core = { path = "../htn-core" }
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+async-trait.workspace = true
+
+# Browser-only. Gating them by target keeps `cargo test --workspace` on a desktop host from
+# pulling web-sys at all; the crate itself is `#![cfg(target_arch = "wasm32")]`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+serde-wasm-bindgen = "0.6"
+web-sys = { version = "0.3", features = [
+    "console",
+    "Window",
+    "Navigator",
+    "Worker",
+    "WorkerGlobalScope",
+    "MessageEvent",
+    "MessagePort",
+    "Request",
+    "RequestInit",
+    "RequestMode",
+    "Response",
+    "Headers",
+    "Blob",
+    "Url",
+] }

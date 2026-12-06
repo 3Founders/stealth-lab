@@ -1,21 +1,26 @@
 //! # `htn-runtime-native` — the native Open Polsia host
 //!
-//! Two things live here, and only two:
+//! Three things live here, and only three:
 //!
 //! * [`wasm_sandbox`] runs a capability-zero `.wasm` module — zero imports, a memory cap, fuel and
 //!   a wall-clock deadline — and returns its JSON plus what it cost.
-//! * [`native_hal`] implements [`htn_core::PlatformHal`] for a desktop or server process: the
-//!   sandbox for `.wasm`, a workspace store, and scripted stand-ins for the network.
+//! * [`adapters`] speaks the wire protocols a step's URL can name: REST, LangServe, Streamable
+//!   HTTP MCP, local stdio MCP, A2A, WebMCP, `htn://human`, and recursive `.procedure.md`.
+//! * [`native_hal`] implements [`htn_core::PlatformHal`] and routes a step to the right one.
 //!
 //! The kernel is not modified by any of this. `htn-core` still compiles to `wasm32-unknown-unknown`
 //! with no runtime; this crate is what a host that *does* have a runtime looks like.
 
 #![forbid(unsafe_code)]
 
+pub mod adapters;
+pub mod manifest;
 pub mod native_hal;
 pub mod wasm_sandbox;
 
-pub use native_hal::{MeterReading, NativeHal, INR_PER_MILLION_FUEL};
+pub use adapters::AdapterOutcome;
+pub use manifest::{sign_jws, verify_jws, HtnManifest};
+pub use native_hal::{HybridTask, MeterReading, NativeHal, INR_PER_MILLION_FUEL};
 pub use wasm_sandbox::{
     SandboxLimits, SandboxOutcome, WasmSandbox, DEFAULT_MAX_FUEL, DEFAULT_MAX_MEMORY_BYTES,
     DEFAULT_TIMEOUT_MS,
@@ -24,8 +29,9 @@ pub use wasm_sandbox::{
 /// Every way a host call can refuse.
 ///
 /// The variants are separated because a caller treats them differently: a digest mismatch is a
-/// supply-chain alarm, a capability violation is a policy refusal, and an exhausted guest is a
-/// budget outcome. Collapsing them into one string would lose that.
+/// supply-chain alarm, a capability violation is a policy refusal, an exhausted guest is a budget
+/// outcome, and a protocol error is the far side's fault. Collapsing them into one string would
+/// lose that.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum HalError {
     #[error("digest mismatch: pinned {expected}, got {actual}")]
@@ -51,6 +57,27 @@ pub enum HalError {
 
     #[error("sandbox setup failed: {0}")]
     Setup(String),
+
+    #[error("transport: {0}")]
+    Transport(String),
+
+    #[error("protocol: {0}")]
+    Protocol(String),
+
+    #[error("manifest: {0}")]
+    Manifest(String),
+
+    #[error("bad URL: {0}")]
+    Url(String),
+
+    #[error("timed out: {0}")]
+    Timeout(String),
+
+    #[error("workflow: {0}")]
+    Workflow(String),
+
+    #[error("recursion depth {0} is over the cap")]
+    RecursionDepth(u32),
 
     #[error("{0}")]
     Other(String),

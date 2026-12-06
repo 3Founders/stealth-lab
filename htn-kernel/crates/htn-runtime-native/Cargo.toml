@@ -1,6 +1,6 @@
 [package]
 name = "htn-runtime-native"
-description = "The native Open Polsia host: a capability-zero wasm sandbox and a PlatformHal implementation"
+description = "The native Open Polsia host: a capability-zero wasm sandbox, real protocol adapters, and a PlatformHal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,19 @@ name = "htn_runtime_native"
 
 [dependencies]
 htn-core = { path = "../htn-core" }
+serde.workspace = true
 serde_json.workspace = true
+indexmap.workspace = true
 sha2.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true
 wasmtime = "51"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ed25519-dalek = "2"
+base64 = "0.22"
+url = "2"
+tokio = { version = "1", features = ["process", "time", "io-util", "rt", "macros"] }
 
 [dev-dependencies]
 wat = "1"
@@ -25,3 +32,4 @@ serde_json.workspace = true
 indexmap.workspace = true
 sha2.workspace = true
 hex.workspace = true
+tokio = { version = "1", features = ["full"] }

@@ -1,30 +1,37 @@
-# htn-kernel — the Open Polsia core
+# htn-kernel — Open Polsia
 
 A pure-Rust kernel that parses a hypertext workflow, keeps its state in a document a person can
-edit, and drives it with a synchronous state machine — plus a native host that runs the workflow's
-`.wasm` sanitizers and verifiers in a sandbox with no imports at all.
+edit, and drives it with a synchronous state machine — plus a native host that speaks every
+protocol a step can name, a Cloud Canvas server, and a browser runtime built from the same kernel.
 
 The kernel compiles for `wasm32-unknown-unknown` and for a native host from the same source,
-because it has no runtime, no filesystem and no clock. The native host is where those things live.
+because it has no runtime, no filesystem and no clock. The hosts are where those things live.
 
 ```
 htn-kernel/
 ├── crates/
 │   ├── htn-core/                 # the kernel: pure, no I/O, wasm32-clean
-│   │   ├── src/
-│   │   │   ├── parser.rs         # .procedure.md / .goal.md -> steps -> fork-join DAG
-│   │   │   ├── blackboard.rs     # BlackboardDoc <-> workspace.html, revisions, pinning, lineage
-│   │   │   ├── projection.rs     # the bounded expression evaluator, with its read set
-│   │   │   ├── ifc.rs            # confidentiality lattice, taint, sanitizers, rule of two
-│   │   │   ├── escrow.rs         # locked budget, sub-budgets, holds, settlement, refunds
-│   │   │   ├── engine.rs         # Engine::step() -> KernelAction
-│   │   │   └── hal.rs            # PlatformHal (the host's side effects) + MockHal
-│   │   └── tests/conformance.rs
-│   └── htn-runtime-native/       # the native host: wasmtime sandbox + NativeHal
-│       ├── src/wasm_sandbox.rs   # capability-zero runner: digest, memory, fuel, epoch
-│       ├── src/native_hal.rs     # PlatformHal for a desktop or server process
-│       ├── build.rs              # compiles the verifiers to wasm32 and copies them to OUT_DIR
-│       └── tests/wasm_integration.rs
+│   │   ├── src/parser.rs         # .procedure.md / .goal.md -> steps -> fork-join DAG
+│   │   ├── src/blackboard.rs     # BlackboardDoc <-> workspace.html, revisions, pinning, lineage
+│   │   ├── src/projection.rs     # the bounded expression evaluator, with its read set
+│   │   ├── src/ifc.rs            # confidentiality lattice, taint, sanitizers, rule of two
+│   │   ├── src/escrow.rs         # locked budget, sub-budgets, holds, settlement, refunds
+│   │   ├── src/engine.rs         # Engine::step() -> KernelAction
+│   │   └── src/hal.rs            # PlatformHal + MockHal
+│   ├── htn-runtime-native/       # the native host
+│   │   ├── src/wasm_sandbox.rs   # capability-zero runner: digest, memory, fuel, epoch
+│   │   ├── src/manifest.rs       # Ed25519 JWS /.well-known/htn.json + asset digests
+│   │   ├── src/adapters/         # http, langserve, mcp_http, mcp_stdio, a2a, webmcp, human
+│   │   └── src/native_hal.rs     # dispatch(url) -> AdapterOutcome; hybrid queue; metering
+│   ├── htn-server/               # Cloud Canvas, hybrid coordinator, clearinghouse
+│   │   ├── src/db.rs             # SQLite: the workflow text and the latest workspace.html
+│   │   ├── src/runner.rs         # one actor per run; the only writer of its document
+│   │   ├── src/routes.rs         # API, live canvas, SSE, edits, callbacks, hybrid results
+│   │   └── src/settlement.rs     # dispute window + causal-DAG royalties
+│   └── htn-wasm-worker/          # browser / mobile runtime (wasm-bindgen)
+│       ├── src/browser_hal.rs    # PlatformHal over fetch, WebMCP and a worker bridge
+│       ├── src/lib.rs            # the JS API: create_run, tick, complete, render_workspace_html
+│       └── src/worker_shim.js    # untrusted .wasm in a sub-Worker, {} imports, 500 ms watchdog
 └── verifiers/
     ├── pii-tokenizer/            # wasm sanitizer: PII -> numbered tokens
     └── tds-gst-math-lint/        # wasm verifier: Indian GST + TDS arithmetic
@@ -34,86 +41,88 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 45 tests (34 + 11)
-cargo check -p htn-core --target wasm32-unknown-unknown             # no OS, no network
+cargo test --workspace                                              # 54 tests (34 + 11 + 9)
+cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
+cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo tree -p htn-core -e normal --depth 1                          # the kernel's whole dependency set
-
-# The two verifiers, as real wasm:
-cargo build --manifest-path verifiers/pii-tokenizer/Cargo.toml      --target wasm32-unknown-unknown --release
-cargo build --manifest-path verifiers/tds-gst-math-lint/Cargo.toml  --target wasm32-unknown-unknown --release
 ```
 
-`htn-runtime-native`'s `build.rs` runs those two builds itself, so `cargo test --workspace` always
-tests the bytes the verifiers currently compile to.
+## One URL, every protocol
+
+A step's URL decides how it runs. There is no wrapper server in front of any of this: the host
+speaks the protocol the URL names, and the kernel only sees an outcome.
+
+| URL | what happens |
+|---|---|
+| `https://…/x.wasm` | fetch, pin by digest, run in the capability-zero sandbox |
+| `https://…/x.procedure.md`, `x.goal.md` | fetch, parse, run as a child run with a `ParentLink` |
+| `https://…` | POST the projected inputs as JSON; `202` makes the step async |
+| `langserve+https://…/invoke` | POST `{"input": …}`, unwrap `{"output": …}` |
+| `mcp+https://…/mcp#tool` | stateless Streamable HTTP JSON-RPC `tools/call` |
+| `mcp+stdio://server#tool` | JSON-RPC `tools/call` on a child process, by allowlisted id |
+| `a2a+https://…` | agent card, `message/send`, then `tasks/get` while it works |
+| `webmcp://origin/tool` | delegated to a browser tab (hybrid), or called directly in the page |
+| `htn://human` | suspended, with an HMAC-signed callback and an SLA fallback |
+
+`## Steps` and `## Verify` accept any of these, alongside inline `assert:` and `.wasm` modules.
 
 ## The three shapes worth knowing
 
 **Steps are coordinates, not a list.** `1.`, `1.1.`, `2a.`, `2a.1.`, `2b.` compile into a
 fork-join DAG: a child waits for its ancestor, a later sibling waits for an earlier one, lettered
 siblings run in parallel, and the next numbered step joins only the terminal leaves of the group
-before it. `after: [2a.1, 2b]` is the author's explicit override.
+before it.
 
 **The blackboard is the file.** `BlackboardDoc::to_html()` writes `workspace.html`; `from_html()`
-reads it back losslessly, including JSON number types. A person edits a value in the document,
-`sync_from_edited_html` pins that field, bumps the revision, and marks exactly the steps
-downstream of it stale — not the whole run. A child run also carries `htn-parent-run-id` and
-`htn-parent-budget-frame`, so a settlement service can rebuild a multi-hop royalty tree from the
-documents alone.
+reads it back losslessly. A person edits a value, `apply_human_edit` pins it, bumps the revision,
+and marks exactly the downstream steps stale. A child run carries `htn-parent-run-id` and
+`htn-parent-budget-frame`, so the royalty tree is reconstructible from the documents alone.
 
-**The engine is pull-based.** `Engine::step(&mut doc, now_ms)` inspects the document and returns a
-`KernelAction`: invoke this step, poll that one, spawn a sub-workflow, wait for a person, flush the
-commits, or roll back. It never awaits. The host does the I/O through `PlatformHal`.
+**The engine is pull-based.** `Engine::step(&mut doc, now_ms)` returns a `KernelAction`: invoke,
+poll, spawn, suspend, flush, or roll back. It never awaits. `Engine::restore` binds an engine to an
+existing document, which is what makes a server restart cost nothing: a step that was `Running` is
+polled, not re-sent.
 
-## The `.wasm` ABI
+## The server
 
-Every sanitizer and verifier is a module with **zero imports** and three exports:
+`POST /api/runs` starts a run and returns a canvas URL. `GET /runs/:id` is the live document with a
+small client script; `GET /runs/:id/events` is the SSE stream behind it. `PATCH …/fields` edits a
+field, `POST …/human-callback` answers a person, `GET …/hybrid-tasks` and `POST …/hybrid-result`
+move a local step to a connected device, and `GET …/escrow` reports the ledger, the dispute window
+and the causal tree.
 
-```text
-memory                            the guest's linear memory
-alloc(len: u32) -> u32            a buffer of `len` bytes, or 0 on failure
-run(ptr: u32, len: u32) -> u64    ((out_ptr << 32) | out_len)
-```
+Each run is an actor: HTTP handlers send it commands and wait for the reply, so a document has one
+writer and an edit cannot land between a step completing and its persist.
 
-Zero imports is the security model: there is no capability to grant, because the linker is empty.
-The sandbox checks that on the compiled module before instantiation, and refuses a module that
-imports anything. On top of that it pins the module by SHA-256, caps linear memory at 32 MiB,
-bounds work with fuel, and bounds wall time with an epoch deadline and a watchdog thread.
-
-The compiled module is cached by digest — it is immutable code identified by its hash. The store,
-the memory and every bit of state are fresh on every call.
+The dispute window is a function of *how* the run was verified — 24 hours when `## Verify` is a
+`.wasm` module and inline asserts, 72 when it is a model, an agent or a person, or when the run is
+above ₹25,000.
 
 ## What it refuses, on purpose
 
 * A URL containing `{{`, `}}` or `$.` — a templated URL is a covert exfiltration channel.
-* A step whose budget pushes the document over its `max_cost_inr`.
-* A `Private` field reaching a non-sandbox step with no declared sanitizer.
-* A sanitizer whose output does not match its `allowed_output_schema`, key by key and type by type.
-* A step that reads private data, runs outside the sandbox, and commits an external write — the
-  rule of two.
-* Two parallel branches writing the same field: the batch fails before either write lands.
-* A workflow nested more than 16 deep.
+* A step over the document's `max_cost_inr`; a `Private` field reaching a non-sandbox step without
+  a sanitizer; a sanitizer output outside its `allowed_output_schema`; private + external + external
+  write (the rule of two); two parallel branches writing one field; a workflow nested past 16.
 * A `.wasm` module that imports anything, whose digest does not match, that returns a pointer
   outside its memory, that exhausts its fuel, or that outlives its deadline.
+* A pinned secret attached to anything but a `PinnedDomain` step on the host it was registered for.
+* A local `stdio` command named directly: a step names a server id, and the id resolves against a
+  table the operator configured.
 
 ## Honest scope
 
 The kernel parses, validates, records and drives. It does not call a model, sign a payment or move
-money. The IFC pass is static analysis over declarations plus a schema check on the way out — it
-cannot prove a pinned domain honoured its contract. `settle_step` records a claim and refuses
-anything above the hold.
+money. `settle_step` records a claim and refuses anything above the hold; `settlement` computes
+shares and does not transfer them.
 
-A step's `actual_cost_inr` is the host's measurement — fuel burned in the sandbox, at one published
-rate — never a number a worker returned. A worker that could name its own price could name zero.
+A step's `actual_cost_inr` is the host's measurement — fuel burned in the sandbox, or a gateway's
+`X-HTN-Metered-Cost-INR` clamped to the bid — never a number a worker returned.
 
 The two verifiers are pattern matches and arithmetic, not an entity recogniser and not tax advice.
-`pii-tokenizer` finds well-formed Indian identifiers and says nothing about names or addresses;
-`tds-gst-math-lint` checks that an invoice's numbers agree with each other and with the section it
-claims.
+The manifest authenticates *what* runs, not *that it is safe*. `mcp+stdio` is the single-shot shape
+of the protocol: one request, one response line, no `initialize` handshake. The browser runtime
+cannot enforce fuel or memory the way the native sandbox can; it enforces the deadline by
+terminating a Worker, and a run that must be auditable is verified on the server.
 
-`fetch_url`, `invoke_local_mcp` and `invoke_webmcp` in `NativeHal` are scripted stand-ins. The real
-protocol adapters are Milestone 3; returning a scripted value or a named error is honest about
-that, and pretending to reach the network would not be.
-
-`serde_yaml` is unmaintained upstream (`0.9.34+deprecated`). It is used in `htn-core` because it is
-the pure-Rust YAML reader with the widest behaviour match; replacing it is a contained change
-inside `parser.rs`.
+`serde_yaml` is unmaintained upstream (`0.9.34+deprecated`). It is contained to `parser.rs`.

@@ -144,6 +144,8 @@ pub struct Engine {
     pub creators: Vec<(String, f64)>,
     pub sanitizers: Vec<Sanitizer>,
     pub trust_ceiling: TrustLevel,
+    /// How long a `htn://human` step stays open before the runner may take its fallback.
+    pub human_ttl_ms: u64,
 }
 
 impl Engine {
@@ -192,22 +194,7 @@ impl Engine {
         now_ms: u64,
     ) -> Result<(Engine, BlackboardDoc)> {
         ifc::validate_workflow(procedure, goal)?;
-
-        let mut steps: Vec<Step> = procedure.steps.clone();
-        if let Some(goal) = goal {
-            let mut previous: Vec<StepCoord> = procedure.terminal_steps();
-            for (index, verify) in goal.steps.iter().enumerate() {
-                let coord = StepCoord::from_segments(
-                    Some("verify".to_string()),
-                    vec![CoordSegment::new(index as u32 + 1, None)],
-                );
-                let mut step = verify.clone();
-                step.coord = coord.clone();
-                step.depends_on = previous.clone();
-                previous = vec![coord];
-                steps.push(step);
-            }
-        }
+        let steps = Self::build_steps(procedure, goal);
 
         let mut doc = BlackboardDoc::new(
             run_id,
@@ -284,8 +271,116 @@ impl Engine {
             creators: Vec::new(),
             sanitizers,
             trust_ceiling: procedure.trust_ceiling,
+            human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
         };
         Ok((engine, doc))
+    }
+
+    /// The procedure's steps followed by the goal's, renumbered `verify.1`, `verify.2`, …
+    fn build_steps(procedure: &Workflow, goal: Option<&Workflow>) -> Vec<Step> {
+        let mut steps: Vec<Step> = procedure.steps.clone();
+        if let Some(goal) = goal {
+            let mut previous: Vec<StepCoord> = procedure.terminal_steps();
+            for (index, verify) in goal.steps.iter().enumerate() {
+                let coord = StepCoord::from_segments(
+                    Some("verify".to_string()),
+                    vec![CoordSegment::new(index as u32 + 1, None)],
+                );
+                let mut step = verify.clone();
+                step.coord = coord.clone();
+                step.depends_on = previous.clone();
+                previous = vec![coord];
+                steps.push(step);
+            }
+        }
+        steps
+    }
+
+    /// Rebuild an engine bound to a document that already exists.
+    ///
+    /// This is the restart path: a server that persisted `workspace.html` and then crashed must
+    /// resume without resetting the run, re-locking escrow, or re-invoking a step that was already
+    /// running. The document is the state; this only reconstructs the immutable side (the step
+    /// list, the sanitizers, the trust ceiling) and checks the two agree.
+    pub fn restore(
+        procedure: &Workflow,
+        goal: Option<&Workflow>,
+        doc: &BlackboardDoc,
+        depth: u32,
+        frame_id: &str,
+    ) -> Result<Engine> {
+        ifc::validate_workflow(procedure, goal)?;
+        let mut steps = Self::build_steps(procedure, goal);
+
+        // A step that was rerouted to its fallback comes back rerouted.
+        for step in steps.iter_mut() {
+            let rerouted = doc
+                .steps
+                .get(&step.coord)
+                .map(|record| record.fallback_used)
+                .unwrap_or(false);
+            if rerouted {
+                if let Some(fallback) = step.fallback.clone() {
+                    step.url = fallback;
+                }
+            }
+        }
+        for step in &steps {
+            if !doc.steps.contains_key(&step.coord) {
+                return Err(KernelError::InvalidDocument(format!(
+                    "the document has no step `{}`",
+                    step.coord.raw_id
+                )));
+            }
+        }
+
+        let mut sanitizers = procedure.sanitizers.clone();
+        if let Some(goal) = goal {
+            sanitizers.extend(goal.sanitizers.clone());
+        }
+
+        Ok(Engine {
+            run_id: doc.run_id.clone(),
+            steps,
+            procedure_ref: doc.procedure_ref.clone(),
+            goal_ref: doc.goal_ref.clone(),
+            max_cost_inr: escrow::locked_inr(doc),
+            depth,
+            max_depth: MAX_DEPTH,
+            frame_id: frame_id.to_string(),
+            creators: Vec::new(),
+            sanitizers,
+            trust_ceiling: procedure.trust_ceiling,
+            human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
+        })
+    }
+
+    /// Park a step on something outside this host — a browser tab, a desktop CLI.
+    ///
+    /// `htn://human` is suspended by the engine itself; every other remote waiter (a hybrid
+    /// device, an out-of-band approval channel) is suspended by the host through here.
+    pub fn suspend_step(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        callback_id: String,
+        expires_at_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Result<()> {
+        let record = doc
+            .steps
+            .get_mut(coord)
+            .ok_or_else(|| KernelError::UnknownStep(coord.raw_id.clone()))?;
+        record.status = StepStatus::Suspended {
+            callback_id,
+            expires_at_ms,
+        };
+        doc.revision += 1;
+        doc.push_snapshot(
+            format!("step {} waits for a device", coord.raw_id),
+            now_ms,
+        );
+        Ok(())
     }
 
     pub fn step_def(&self, coord: &StepCoord) -> Option<&Step> {
@@ -318,7 +413,7 @@ impl Engine {
 
         if first.is_human() {
             let callback_id = signature(&self.run_id, &first.coord, doc.revision);
-            let expires_at_ms = now_ms + HUMAN_CALLBACK_TTL_MS;
+            let expires_at_ms = now_ms + self.human_ttl_ms;
             doc.steps.get_mut(&first.coord).expect("ready step exists").status =
                 StepStatus::Suspended {
                     callback_id: callback_id.clone(),
@@ -522,8 +617,22 @@ impl Engine {
         doc.status = "READY_FOR_COMMIT".to_string();
         let commits = doc.pending_commits.clone();
         let has_human_step = self.steps.iter().any(|step| step.is_human());
-        let (net_margin_inr, dispute_window_hours) =
-            escrow::release_run(doc, has_human_step, &self.creators, now_ms)?;
+
+        // A run can be re-opened by an edit after it finished. Releasing escrow twice would be a
+        // double payment, so a second finish reuses the release that already happened.
+        let already_released = doc.escrow_events.iter().rev().find_map(|event| match event {
+            escrow::EscrowEvent::RunReleased {
+                net_margin_inr,
+                dispute_window_hours,
+                ..
+            } => Some((*net_margin_inr, *dispute_window_hours)),
+            _ => None,
+        });
+        let (net_margin_inr, dispute_window_hours) = match already_released {
+            Some(values) => values,
+            None => escrow::release_run(doc, has_human_step, &self.creators, now_ms)?,
+        };
+
         doc.pending_commits.clear();
         doc.status = "VERIFIED".to_string();
         doc.revision += 1;

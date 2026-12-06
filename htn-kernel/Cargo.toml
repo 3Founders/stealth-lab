@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/htn-core", "crates/htn-runtime-native"]
+members = ["crates/htn-core", "crates/htn-runtime-native", "crates/htn-server", "crates/htn-wasm-worker"]
 # The verifiers are their own workspace roots: they are built for wasm32-unknown-unknown with a
 # size profile, and must not inherit the host crates' settings.
 exclude = ["verifiers/pii-tokenizer", "verifiers/tds-gst-math-lint"]
