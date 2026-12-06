@@ -76,9 +76,8 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
     }
     if let Some(goal) = goal {
         for (key, input) in &goal.inputs {
-            declared
-                .entry(key.clone())
-                .or_insert(input.sensitivity);
+            let entry = declared.entry(key.clone()).or_insert(input.sensitivity);
+            *entry = (*entry).max(input.sensitivity);
         }
     }
 
@@ -88,7 +87,12 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
             .iter()
             .filter_map(|key| declared.get(key).copied())
             .max();
-        let sanitizer = procedure.sanitizer_for(&step.url);
+        // A goal may declare the sanitizer that declassifies a procedure step — that is what makes
+        // the goal the contract rather than a comment. Both documents are consulted, the same way
+        // the engine merges them at run time.
+        let sanitizer = procedure
+            .sanitizer_for(&step.url)
+            .or_else(|| goal.and_then(|goal| goal.sanitizer_for(&step.url)));
 
         if read_sensitivity == Some(Sensitivity::Private) {
             match sanitizer {

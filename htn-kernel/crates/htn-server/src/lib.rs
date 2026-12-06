@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clearinghouse;
 pub mod db;
 pub mod routes;
 pub mod runner;
@@ -52,6 +53,8 @@ pub struct AppState {
     /// `run_id -> coord -> the token issued when that step was suspended`.
     pub issued: Mutex<HashMap<String, HashMap<String, String>>>,
     pub hybrid_runs: Mutex<HashSet<String>>,
+    /// Discovery, the canary cascade and `TaskRank`.
+    pub clearinghouse: Arc<clearinghouse::Clearinghouse>,
     pub callback_secret: Vec<u8>,
     /// How long a `htn://human` step stays open before its fallback may run.
     pub human_ttl_ms: u64,
@@ -135,6 +138,7 @@ pub struct Server {
     pub state: Arc<AppState>,
     pub addr: SocketAddr,
     join: JoinHandle<()>,
+    prober: JoinHandle<()>,
 }
 
 impl Server {
@@ -152,6 +156,7 @@ impl Server {
             runners: Mutex::new(HashMap::new()),
             issued: Mutex::new(HashMap::new()),
             hybrid_runs: Mutex::new(HashSet::new()),
+            clearinghouse: Arc::new(clearinghouse::Clearinghouse::new()),
             callback_secret: config.callback_secret,
             human_ttl_ms: config.human_ttl_ms,
         });
@@ -175,15 +180,16 @@ impl Server {
         let join = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
+        let prober = spawn_liveness_prober(state.clone());
 
-        Ok(Server { state, addr, join })
+        Ok(Server { state, addr, join, prober })
     }
 
     pub fn base_url(&self) -> String {
         format!("http://{}", self.addr)
     }
 
-    /// Stop serving and abort every runner. The documents are already persisted.
+    /// Stop serving, abort every runner, and stop probing. The documents are already persisted.
     pub async fn stop(self) {
         let handles: Vec<_> = self
             .state
@@ -196,8 +202,32 @@ impl Server {
         for handle in handles {
             handle.join.abort();
         }
+        self.prober.abort();
         self.join.abort();
     }
+}
+
+/// Probe every registered endpoint on [`clearinghouse::LIVENESS_INTERVAL`].
+///
+/// The first tick is a full interval away, not immediate: a server that has just started should
+/// not open a dozen outbound connections before it has answered a single request.
+pub fn spawn_liveness_prober(state: Arc<AppState>) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval_at(
+            tokio::time::Instant::now() + clearinghouse::LIVENESS_INTERVAL,
+            clearinghouse::LIVENESS_INTERVAL,
+        );
+        loop {
+            ticker.tick().await;
+            for (procedure_id, url) in state.clearinghouse.probe_targets() {
+                let (answered, latency_ms) =
+                    clearinghouse::probe(state.hal.client(), &url).await;
+                state
+                    .clearinghouse
+                    .observe_probe(&procedure_id, answered, latency_ms);
+            }
+        }
+    })
 }
 
 /// Constant-time comparison for the callback token.

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use htn_core::parser::{parse_document, parse_goal, TrustLevel, Workflow};
+use htn_core::parser::{parse_document, parse_for_path, TrustLevel, Workflow};
 use htn_core::{Engine, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -162,6 +162,20 @@ impl NativeHal {
 
     pub fn script_tool(&self, name: &str, response: Value) {
         self.script_url(&format!("tool:{name}"), response);
+    }
+
+    /// The recorded response for a URL, when the host has one.
+    ///
+    /// A shadow replay uses this to re-run a step against what the far side *did* say, without
+    /// calling it again. `None` means "unrecorded", which a replay treats as a failure rather than
+    /// as an invitation to use the network.
+    pub fn recorded_response(&self, url: &str) -> Option<Value> {
+        self.scripted(url)
+    }
+
+    /// True when the host already holds the module for a `.wasm` URL.
+    pub fn has_local_module(&self, url: &str) -> bool {
+        self.local_module(url).is_some()
     }
 
     pub fn last_reading(&self) -> MeterReading {
@@ -559,6 +573,12 @@ impl NativeHal {
     }
 
     /// Fetch, parse and run another workflow as a child run.
+    ///
+    /// The step's URL may name a procedure in any of the three spellings (`x.procedure.md`,
+    /// `procedure.md`, `x.proce`) or a goal in any of the other three (`x.goal.md`, `goal.md`,
+    /// `x.goal`). A procedure is run with the goal its `implements:` names, if any. A goal has no
+    /// `## Steps` of its own, so a step that names one runs the goal's verification steps — which
+    /// is the only thing a goal can mean when it is executed.
     async fn run_child(
         &self,
         invocation: &StepInvocation,
@@ -570,22 +590,30 @@ impl NativeHal {
         }
 
         let text = http::get_text(&self.client, &invocation.url).await?;
-        let child = parse_document(&text).map_err(|e| HalError::Workflow(e.to_string()))?;
-        if child.htn_type == HtnType::Goal {
-            return Err(HalError::Workflow(format!(
-                "{} is a goal; a step needs a procedure to run",
-                invocation.url
-            )));
-        }
+        let fetched = parse_for_path(&text, &invocation.url)
+            .map_err(|e| HalError::Workflow(e.to_string()))?;
         self.note(format!("child:{}", invocation.url));
 
-        let goal = match &child.implements {
-            Some(reference) => {
-                let url = resolve_sibling(&invocation.url, reference)?;
-                let goal_text = http::get_text(&self.client, &url).await?;
-                Some(parse_goal(&goal_text).map_err(|e| HalError::Workflow(e.to_string()))?)
-            }
-            None => None,
+        let (child, goal) = if fetched.htn_type == HtnType::Goal {
+            (fetched, None)
+        } else {
+            let goal = match &fetched.implements {
+                Some(reference) => {
+                    let url = resolve_sibling(&invocation.url, reference)?;
+                    let goal_text = http::get_text(&self.client, &url).await?;
+                    let goal = parse_for_path(&goal_text, &url)
+                        .map_err(|e| HalError::Workflow(e.to_string()))?;
+                    if goal.htn_type != HtnType::Goal {
+                        return Err(HalError::Workflow(format!(
+                            "{} implements `{reference}`, but {url} is a procedure",
+                            invocation.url
+                        )));
+                    }
+                    Some(goal)
+                }
+                None => None,
+            };
+            (fetched, goal)
         };
 
         let child_run_id = format!("{parent_run_id}/{}", invocation.coord.raw_id);

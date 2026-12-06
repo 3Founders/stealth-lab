@@ -2,8 +2,8 @@
 //!
 //! One pure-Rust library that turns a *hypertext workflow* into a running, auditable job:
 //!
-//! * [`parser`] reads a `.procedure.md` (or a `.goal.md`) and compiles its hierarchical step
-//!   coordinates (`1.`, `1.1.`, `2a.`, `2a.1.`) into a fork-join DAG.
+//! * [`parser`] reads a `.procedure.md` (or a `.goal.md`, or the `.proce` / `.goal` shorthand) and
+//!   compiles its hierarchical step coordinates (`1.`, `1.1.`, `2a.`, `2a.1.`) into a fork-join DAG.
 //! * [`blackboard`] is the run state: a `BlackboardDoc` that serialises to `workspace.html`, a
 //!   document a person can open, read and edit, and that parses back losslessly.
 //! * [`projection`] is the bounded expression evaluator behind `inputs:`, `outputs:`, `when:`
@@ -48,7 +48,8 @@ pub use escrow::{EscrowEvent, RoyaltySplit};
 pub use hal::{MockHal, PlatformHal};
 pub use ifc::validate_workflow;
 pub use parser::{
-    CoordSegment, ExecutionMode, HtnType, InputDecl, OnError, Sanitizer, Sensitivity, Settlement,
+    classify_path, parse_document, parse_for_path, parse_goal, parse_procedure, CoordSegment,
+    ExecutionMode, HtnType, HypertextKind, InputDecl, OnError, Sanitizer, Sensitivity, Settlement,
     Step, StepCoord, TrustLevel, Workflow,
 };
 
@@ -119,6 +120,9 @@ pub enum KernelError {
 
     #[error("step {coord}: illegal transition — {detail}")]
     IllegalTransition { coord: String, detail: String },
+
+    #[error("stale edit: the document is at revision {expected}, the edit was made at {actual}")]
+    StaleEdit { expected: u32, actual: u32 },
 
     #[error("frame {frame} cannot reserve {requested}; only {available} is available")]
     BudgetExhausted {

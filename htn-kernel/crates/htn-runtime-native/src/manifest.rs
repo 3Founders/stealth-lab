@@ -51,9 +51,56 @@ pub struct HtnManifest {
     pub assets: BTreeMap<String, String>,
 }
 
+/// What a manifest asset is. The registry indexes these three kinds and nothing else.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetKind {
+    Procedure,
+    Goal,
+    Wasm,
+}
+
+impl AssetKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            AssetKind::Procedure => "procedure",
+            AssetKind::Goal => "goal",
+            AssetKind::Wasm => "wasm",
+        }
+    }
+}
+
+/// Classify a path as an asset a manifest may pin, or `None`.
+///
+/// All six hypertext spellings are recognised — the classifier lives in
+/// [`htn_core::parser::classify_path`], so the publisher CLI, the registry crawler and the step
+/// router agree — plus `.wasm`.
+pub fn asset_kind(path: &str) -> Option<AssetKind> {
+    if let Some(kind) = htn_core::parser::classify_path(path) {
+        return Some(match kind {
+            htn_core::parser::HypertextKind::Procedure => AssetKind::Procedure,
+            htn_core::parser::HypertextKind::Goal => AssetKind::Goal,
+        });
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if path.to_ascii_lowercase().ends_with(".wasm") {
+        return Some(AssetKind::Wasm);
+    }
+    None
+}
+
 impl HtnManifest {
     pub fn digest_for(&self, url: &str) -> Option<&str> {
         self.assets.get(url).map(|digest| digest.as_str())
+    }
+
+    /// The assets of one kind, in a stable order.
+    pub fn of_kind(&self, kind: AssetKind) -> Vec<(&str, &str)> {
+        self.assets
+            .iter()
+            .filter(|(url, _)| asset_kind(url) == Some(kind))
+            .map(|(url, digest)| (url.as_str(), digest.as_str()))
+            .collect()
     }
 }
 
@@ -135,6 +182,17 @@ pub async fn fetch_and_verify(
     origin: &str,
     public_key_b64: &str,
 ) -> Result<HtnManifest, HalError> {
+    fetch_verified_with_jws(client, origin, public_key_b64)
+        .await
+        .map(|(manifest, _)| manifest)
+}
+
+/// The same, plus the compact JWS itself, so a registry can store what it verified.
+pub async fn fetch_verified_with_jws(
+    client: &reqwest::Client,
+    origin: &str,
+    public_key_b64: &str,
+) -> Result<(HtnManifest, String), HalError> {
     let url = format!("{}/.well-known/htn.json", origin.trim_end_matches('/'));
     let response = client
         .get(&url)
@@ -161,5 +219,6 @@ pub async fn fetch_and_verify(
             .unwrap_or(text.trim().to_string()),
         Err(_) => text.trim().to_string(),
     };
-    verify_jws(&jws, public_key_b64)
+    let manifest = verify_jws(&jws, public_key_b64)?;
+    Ok((manifest, jws))
 }

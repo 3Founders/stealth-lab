@@ -214,7 +214,34 @@ pub fn apply_human_edit(
     run.doc
         .apply_human_edit(key, value, editor)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    if run.doc.status == "VERIFIED" {
+        run.doc.status = "RUNNING".to_string();
+    }
     Ok(run.doc.revision)
+}
+
+/// Fold a whole edited `workspace.html` back into the run.
+///
+/// This is the connection between the document a person edits and the state the engine reads: the
+/// page renders `render_workspace_html(run)`, the person changes a value, and this hands the file
+/// back. A document from a revision the run has left is refused with a stale-edit error rather
+/// than applied, so a slow edit cannot re-pin a value the run already replaced.
+#[wasm_bindgen]
+pub fn sync_workspace_html(run: &mut RunHandle, html: &str) -> Result<JsValue, JsValue> {
+    let changed = run
+        .doc
+        .sync_from_workspace_html(html)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    if run.doc.status == "VERIFIED" {
+        run.doc.status = "RUNNING".to_string();
+    }
+    serde_wasm_bindgen::to_value(&changed).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// The blackboard as data, for a page that patches its DOM instead of reloading it.
+#[wasm_bindgen]
+pub fn document_json(run: &RunHandle) -> JsValue {
+    serde_wasm_bindgen::to_value(&run.doc.snapshot_json()).unwrap_or(JsValue::NULL)
 }
 
 /// The run as a document, ready for `document.body.innerHTML` or an IndexedDB blob.

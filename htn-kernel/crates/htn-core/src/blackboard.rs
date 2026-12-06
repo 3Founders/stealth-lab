@@ -299,6 +299,32 @@ impl BlackboardDoc {
         Ok(())
     }
 
+    /// Apply an edit made against a known revision, refusing it if the run has moved on.
+    ///
+    /// This is the connection between the document and the blackboard: a canvas shows revision
+    /// *n*, a step finishes and the run reaches *n+1*, and the person then saves their edit. The
+    /// edit was made against a state that no longer exists — one of its fields may be a value the
+    /// run has already replaced — so applying it blind would silently re-pin a stale number. It is
+    /// refused instead, and the caller can show the person the current document.
+    pub fn apply_human_edit_checked(
+        &mut self,
+        key: &str,
+        new_value: Value,
+        editor: &str,
+        base_revision: Option<u32>,
+        at_ms: u64,
+    ) -> Result<()> {
+        if let Some(base) = base_revision {
+            if base != self.revision {
+                return Err(KernelError::StaleEdit {
+                    expected: self.revision,
+                    actual: base,
+                });
+            }
+        }
+        self.apply_human_edit_at(key, new_value, editor, at_ms)
+    }
+
     /// Mark every `Done` step that read `key` — or read a field such a step wrote — stale.
     ///
     /// Transitive on purpose: editing the invoice id invalidates the totals *and* the summary
@@ -343,6 +369,33 @@ impl BlackboardDoc {
     /// the run's own record and is not trusted from the paste.
     pub fn sync_from_edited_html(&mut self, edited_html: &str) -> Result<Vec<String>> {
         let edited = Self::from_html(edited_html)?;
+        self.apply_edited_document(&edited)
+    }
+
+    /// Fold an edited `workspace.html` back in, but only if it is still the same run at the same
+    /// revision.
+    ///
+    /// This is the other half of [`Self::apply_human_edit_checked`], for the case where the whole
+    /// document came back rather than one field: the canvas is the blackboard, and a document from
+    /// a revision the run has left behind is not an edit — it is a copy of history.
+    pub fn sync_from_workspace_html(&mut self, edited_html: &str) -> Result<Vec<String>> {
+        let edited = Self::from_html(edited_html)?;
+        if edited.run_id != self.run_id {
+            return Err(KernelError::InvalidDocument(format!(
+                "that document belongs to run `{}`, not `{}`",
+                edited.run_id, self.run_id
+            )));
+        }
+        if edited.revision != self.revision {
+            return Err(KernelError::StaleEdit {
+                expected: self.revision,
+                actual: edited.revision,
+            });
+        }
+        self.apply_edited_document(&edited)
+    }
+
+    fn apply_edited_document(&mut self, edited: &BlackboardDoc) -> Result<Vec<String>> {
         let mut changed = Vec::new();
         for (key, field) in &edited.fields {
             let differs = self
@@ -361,6 +414,67 @@ impl BlackboardDoc {
         Ok(changed)
     }
 
+    /// The blackboard as data, for a client that renders it rather than reloads it.
+    ///
+    /// `workspace.html` is the document a person edits; this is the same state in the shape a
+    /// canvas script can diff. Both come from this struct, so a page that patches its DOM from
+    /// here and a page that reloads the HTML cannot disagree.
+    pub fn snapshot_json(&self) -> Value {
+        let steps: Vec<Value> = self
+            .steps
+            .values()
+            .map(|record| {
+                serde_json::json!({
+                    "coord": record.coord.raw_id,
+                    "label": record.label,
+                    "status": record.status.tag(),
+                    "depends_on": record.depends_on.iter().map(|c| c.raw_id.clone()).collect::<Vec<_>>(),
+                    "reads": record.reads,
+                    "writes": record.writes,
+                    "fallback_used": record.fallback_used,
+                    "detail": step_detail(&record.status),
+                })
+            })
+            .collect();
+        let fields: serde_json::Map<String, Value> = self
+            .fields
+            .iter()
+            .map(|(key, field)| {
+                (
+                    key.clone(),
+                    serde_json::json!({
+                        "value": field.value,
+                        "display": display_value(&field.value),
+                        "label": field.label,
+                        "section": field.section,
+                        "sensitivity": field.sensitivity.label(),
+                        "author": field.author,
+                        "pinned": field.pinned,
+                    }),
+                )
+            })
+            .collect();
+        serde_json::json!({
+            "run_id": self.run_id,
+            "title": self.title,
+            "procedure_ref": self.procedure_ref,
+            "goal_ref": self.goal_ref,
+            "parent_run_id": self.parent_run_id,
+            "parent_budget_frame": self.parent_budget_frame,
+            "revision": self.revision,
+            "status": self.status,
+            "steps": steps,
+            "fields": Value::Object(fields),
+            "pending_commits": self.pending_commits.len(),
+            "escrow": {
+                "locked_inr": crate::escrow::locked_inr(self),
+                "settled_inr": crate::escrow::settled_inr(self),
+                "refunded_inr": crate::escrow::refunded_inr(self),
+                "available_inr": crate::escrow::available_inr(self, crate::escrow::ROOT_FRAME),
+            },
+        })
+    }
+
     /// The document a reader is allowed to see: an allowlist of keys, with `Private` masked.
     pub fn render_scoped_view(&self, allowlist_keys: &[String], mask_private: bool) -> Self {
         let mut view = self.clone();
@@ -373,6 +487,35 @@ impl BlackboardDoc {
             }
         }
         view
+    }
+
+    /// A copy that is safe to attach to a bug report, a fixture or a shadow-replay suite.
+    ///
+    /// Three things leak a private value out of a `workspace.html`, and all three are handled here:
+    ///
+    /// * the `<data>` fields themselves — replaced with a placeholder of the same JSON type, so the
+    ///   document still parses and still shows that the field was `PRIVATE`;
+    /// * the revision snapshots in the ledger, which hold whole copies of the field table;
+    /// * the pending-commit queue, whose payloads are the projected step outputs — the exact bytes a
+    ///   commit was about to send. It is cleared rather than redacted, because a half-redacted
+    ///   commit is not something a host should ever replay.
+    ///
+    /// Operator notes are cleared too: they are free text, so there is no way to know whether one
+    /// quotes an invoice. The pin flag is dropped from a redacted field so a repro cannot silently
+    /// pin a placeholder over a real value.
+    pub fn redacted_for_repro(&self) -> Self {
+        let mut out = self.clone();
+        for field in out.fields.values_mut() {
+            redact_field(field);
+        }
+        for snapshot in out.revisions.iter_mut() {
+            for (_, field) in snapshot.fields.iter_mut() {
+                redact_field(field);
+            }
+        }
+        out.pending_commits.clear();
+        out.notes_html.clear();
+        out
     }
 
     // ------------------------------------------------------------------ codec
@@ -701,6 +844,44 @@ fn join_coords(coords: &[StepCoord]) -> String {
         .join(",")
 }
 
+/// The fields of a status that are worth showing next to it, as data.
+fn step_detail(status: &StepStatus) -> Value {
+    match status {
+        StepStatus::Pending | StepStatus::RolledBack => Value::Object(Default::default()),
+        StepStatus::Running {
+            task_handle,
+            poll_url,
+            started_at_ms,
+        } => serde_json::json!({
+            "task_handle": task_handle,
+            "poll_url": poll_url,
+            "started_at_ms": started_at_ms,
+        }),
+        StepStatus::Suspended {
+            callback_id,
+            expires_at_ms,
+        } => serde_json::json!({
+            "callback_id": callback_id,
+            "expires_at_ms": expires_at_ms,
+        }),
+        StepStatus::Done {
+            completed_at_ms,
+            actual_cost_inr,
+        } => serde_json::json!({
+            "completed_at_ms": completed_at_ms,
+            "actual_cost_inr": actual_cost_inr,
+        }),
+        StepStatus::Stale {
+            invalidated_by_revision,
+        } => serde_json::json!({ "invalidated_by_revision": invalidated_by_revision }),
+        StepStatus::Skipped { reason } => serde_json::json!({ "reason": reason }),
+        StepStatus::Failed {
+            error_code,
+            message,
+        } => serde_json::json!({ "error_code": error_code, "message": message }),
+    }
+}
+
 fn attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
     for attribute in event.attributes() {
@@ -848,4 +1029,25 @@ pub fn humanise_key(key: &str) -> String {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
         None => String::new(),
     }
+}
+
+/// Replace a `Private` field's value with a placeholder that keeps its JSON type.
+///
+/// A type-preserving placeholder matters: the exported document has to survive `from_html`, and a
+/// string where the workflow expects a number would turn a repro into a parse error instead of a
+/// reproduction.
+fn redact_field(field: &mut FieldEntry) {
+    if field.sensitivity != Sensitivity::Private {
+        return;
+    }
+    field.value = match &field.value {
+        Value::Null => Value::Null,
+        Value::Bool(_) => Value::Bool(false),
+        Value::Number(_) => Value::Number(serde_json::Number::from(0)),
+        Value::String(_) => Value::String("[REDACTED]".to_string()),
+        Value::Array(_) => Value::Array(Vec::new()),
+        Value::Object(_) => Value::Object(serde_json::Map::new()),
+    };
+    field.pinned = false;
+    field.author = "redacted".to_string();
 }

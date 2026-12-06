@@ -6,6 +6,14 @@
 //! or whose URL is a `.wasm` sanitizer or `htn://human`. A `.goal.md` keeps its verification
 //! steps under `## Verify`; a standalone `.procedure.md` keeps them at the end of `## Steps`.
 //!
+//! ## Six filenames, two kinds
+//!
+//! A procedure may be published as `x.procedure.md`, as the bare `procedure.md`, or as `x.proce`;
+//! a goal as `x.goal.md`, `goal.md`, or `x.goal`. [`classify_path`] is the one function that
+//! decides, and [`parse_for_path`] is the entry point that uses it. The grammar is identical, so
+//! the only thing a filename can change is which list of steps the document must have — and a
+//! filename that contradicts `htn_type:` is refused rather than silently preferred.
+//!
 //! ## Coordinates and the fork-join DAG
 //!
 //! Steps are numbered hierarchically: `1.`, `1.1.`, `2a.`, `2a.1.`, `2b.`. Listing order is the
@@ -276,6 +284,94 @@ impl HtnType {
             _ => None,
         }
     }
+
+    pub fn kind(self) -> HypertextKind {
+        match self {
+            HtnType::Procedure => HypertextKind::Procedure,
+            HtnType::Goal => HypertextKind::Goal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HtnType::Procedure => "procedure",
+            HtnType::Goal => "goal",
+        }
+    }
+}
+
+/// Which of the two hypertext documents a path names.
+///
+/// The same two document kinds have two spellings. The explicit form — `x.procedure.md`,
+/// `x.goal.md`, and the bare `procedure.md` / `goal.md` a directory index can serve — is what a
+/// repository publishes. The shorthand — `x.proce`, `x.goal` — is what fits a static host that
+/// would rather not have a double extension. Both spellings are the *same* grammar and the same
+/// [`Workflow`]; only the filename differs.
+///
+/// This enum is the single place that decides which spelling is which, because four consumers have
+/// to agree: the parser, the recursive step router in [`crate::engine`], the manifest asset scanner
+/// and the publisher CLI. A disagreement between them would mean a step the engine calls a child
+/// run and the host treats as a REST call.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HypertextKind {
+    Procedure,
+    Goal,
+}
+
+impl HypertextKind {
+    /// The word a publisher writes in `htn_type:`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match normalize(text).as_str() {
+            "PROCEDURE" | "PROCE" => Some(HypertextKind::Procedure),
+            "GOAL" => Some(HypertextKind::Goal),
+            _ => None,
+        }
+    }
+
+    pub fn htn_type(self) -> HtnType {
+        match self {
+            HypertextKind::Procedure => HtnType::Procedure,
+            HypertextKind::Goal => HtnType::Goal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HypertextKind::Procedure => "procedure",
+            HypertextKind::Goal => "goal",
+        }
+    }
+}
+
+/// The kind a path or URL names, or `None` when it names neither.
+///
+/// `?query` and `#fragment` are ignored, matching is case-insensitive, and only the last path
+/// segment matters — so `https://cdn.example/Audit.PROCE?v=3#x`, `./procedure.md` and
+/// `vendor-invoice-payout.goal` all classify. A URL whose *query* happens to contain a workflow
+/// filename does not: the extension has to be the path's.
+pub fn classify_path(path: &str) -> Option<HypertextKind> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = trimmed.split(['?', '#']).next().unwrap_or("");
+    let lower = path.to_ascii_lowercase();
+    let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    if basename.is_empty() {
+        return None;
+    }
+
+    if basename == "procedure.md"
+        || basename.ends_with(".procedure.md")
+        || basename.ends_with(".proce")
+    {
+        return Some(HypertextKind::Procedure);
+    }
+    if basename == "goal.md" || basename.ends_with(".goal.md") || basename.ends_with(".goal") {
+        return Some(HypertextKind::Goal);
+    }
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Debug, Default)]
@@ -403,9 +499,17 @@ impl Step {
     }
 
     /// True when this step runs another workflow rather than calling a tool.
+    ///
+    /// Both spellings count: `*.procedure.md` / `procedure.md` / `*.proce` and `*.goal.md` /
+    /// `goal.md` / `*.goal`. A goal has no `## Steps`, so running one means running its
+    /// verification steps — which is exactly what a step that names a goal is asking for.
     pub fn is_sub_workflow(&self) -> bool {
-        let path = self.url.split(['?', '#']).next().unwrap_or("");
-        path.ends_with(".procedure.md") || path.ends_with(".goal.md")
+        classify_path(&self.url).is_some()
+    }
+
+    /// Which kind of hypertext this step points at, when it points at one.
+    pub fn sub_workflow_kind(&self) -> Option<HypertextKind> {
+        classify_path(&self.url)
     }
 
     /// Every blackboard field key this step's expressions read. Used for taint and staleness.
@@ -448,6 +552,11 @@ impl Workflow {
         self.steps.iter().find(|s| &s.coord == coord)
     }
 
+    /// Which spelling of the two document kinds this is.
+    pub fn kind(&self) -> HypertextKind {
+        self.htn_type.kind()
+    }
+
     pub fn total_step_cost(&self) -> f64 {
         self.steps.iter().map(|s| s.max_cost_inr).sum()
     }
@@ -472,20 +581,40 @@ impl Workflow {
 // ---------------------------------------------------------------------- entry
 
 pub fn parse_procedure(src: &str) -> Result<Workflow> {
-    parse(src, Some(HtnType::Procedure))
+    parse(src, Some(HtnType::Procedure), None)
 }
 
 pub fn parse_goal(src: &str) -> Result<Workflow> {
-    parse(src, Some(HtnType::Goal))
+    parse(src, Some(HtnType::Goal), None)
 }
 
 /// Parse without being told which kind it is: `htn_type` in the frontmatter decides, and a
 /// document with `## Verify` but no `## Steps` is a goal.
 pub fn parse_document(src: &str) -> Result<Workflow> {
-    parse(src, None)
+    parse(src, None, None)
 }
 
-fn parse(src: &str, forced: Option<HtnType>) -> Result<Workflow> {
+/// Parse a document whose path is known, so the filename decides the kind.
+///
+/// A path that names neither spelling falls back to `htn_type`, which is what a caller with an
+/// in-memory document needs. When the path *does* name a kind and the frontmatter says otherwise,
+/// that is a `Parse` error rather than a silent preference: a `vendor-invoice.goal` that claims
+/// `htn_type: procedure` is a publishing mistake, and guessing which half to believe is how a
+/// verification step ends up in the wrong list.
+pub fn parse_for_path(src: &str, path: &str) -> Result<Workflow> {
+    let declared = classify_path(path).map(|kind| (path, kind));
+    parse(
+        src,
+        declared.map(|(_, kind)| kind.htn_type()),
+        declared,
+    )
+}
+
+fn parse(
+    src: &str,
+    forced: Option<HtnType>,
+    declared: Option<(&str, HypertextKind)>,
+) -> Result<Workflow> {
     let (frontmatter, body) = split_frontmatter(src);
     let meta = match &frontmatter {
         Some(text) if !text.trim().is_empty() => serde_yaml::from_str::<serde_yaml::Value>(text)
@@ -495,18 +624,26 @@ fn parse(src: &str, forced: Option<HtnType>) -> Result<Workflow> {
 
     let (title, sections) = split_sections(&body);
 
-    let htn_type = match forced {
+    let stated = fm_str(&meta, "htn_type").as_deref().and_then(HtnType::parse);
+    if let (Some((path, declared)), Some(stated)) = (declared, stated) {
+        if declared.htn_type() != stated {
+            return Err(KernelError::Parse(format!(
+                "`{path}` is a {} path but its frontmatter says `htn_type: {}`",
+                declared.label(),
+                stated.label()
+            )));
+        }
+    }
+
+    let htn_type = match forced.or(stated) {
         Some(kind) => kind,
-        None => match fm_str(&meta, "htn_type").as_deref().and_then(HtnType::parse) {
-            Some(kind) => kind,
-            None => {
-                if sections.contains_key("verify") && !sections.contains_key("steps") {
-                    HtnType::Goal
-                } else {
-                    HtnType::Procedure
-                }
+        None => {
+            if sections.contains_key("verify") && !sections.contains_key("steps") {
+                HtnType::Goal
+            } else {
+                HtnType::Procedure
             }
-        },
+        }
     };
 
     let step_lines = match htn_type {
@@ -966,8 +1103,8 @@ fn parse_inputs(lines: &[String]) -> IndexMap<String, InputDecl> {
             .unwrap_or("")
             .trim()
             .to_string();
-        let sensitivity = marker_value(after, "sensitivity:")
-            .and_then(|v| Sensitivity::parse(&v))
+        let sensitivity = marker_token(after, "sensitivity:")
+            .and_then(|value| Sensitivity::parse(&value))
             .unwrap_or_default();
 
         out.insert(
@@ -1013,7 +1150,7 @@ fn parse_sanitizers(lines: &[String]) -> Vec<Sanitizer> {
             continue;
         }
 
-        let url = marker_value(&body, "url").unwrap_or_default();
+        let url = marker_token(&body, "url").unwrap_or_default();
         let (from, to) = marker_value(&body, "downgrades")
             .and_then(|text| {
                 let mut halves = text.split("->");
@@ -1056,6 +1193,27 @@ fn marker_value(text: &str, marker: &str) -> Option<String> {
         None
     } else {
         Some(value.to_string())
+    }
+}
+
+/// The single token after `marker`.
+///
+/// `marker_value` is right for a list (`downgrades PRIVATE -> INTERNAL`), but an input declaration
+/// is prose: `- `invoice_text`: string (sensitivity: PRIVATE) — the invoice as text`. A value read
+/// up to the next comma would swallow the em-dash and the explanation, so a single-valued marker
+/// stops at the first space instead. That is what makes a documented declaration parse.
+fn marker_token(text: &str, marker: &str) -> Option<String> {
+    let at = text.find(marker)?;
+    let tail = text[at + marker.len()..].trim_start();
+    let tail = tail.strip_prefix(':').unwrap_or(tail).trim_start();
+    let token = tail
+        .split_whitespace()
+        .next()?
+        .trim_end_matches([',', ')', ';', '.']);
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
     }
 }
 

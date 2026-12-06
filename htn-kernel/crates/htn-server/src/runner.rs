@@ -41,11 +41,23 @@ pub enum RunCommand {
         key: String,
         value: Value,
         editor: String,
-        reply: oneshot::Sender<Result<u32, String>>,
+        /// The revision the editor was looking at. `None` means "apply it anyway".
+        base_revision: Option<u32>,
+        reply: oneshot::Sender<Result<u32, EditFailure>>,
+    },
+    /// A whole `workspace.html` came back from a person. Folded in by the actor, so the
+    /// revision check and the write cannot be separated by a completing step.
+    SyncWorkspace {
+        html: String,
+        reply: oneshot::Sender<Result<Vec<String>, EditFailure>>,
     },
     HybridResult {
         coord: String,
         output: Value,
+        /// `false` when the device could not do the work. A device that fails must fail the step,
+        /// not complete it with an error object the workflow would treat as a result.
+        ok: bool,
+        detail: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
     /// A note on the document, not on a field: a dispute, an operator remark.
@@ -54,6 +66,28 @@ pub enum RunCommand {
         value: Value,
         reply: oneshot::Sender<Result<(), String>>,
     },
+}
+
+/// Why an edit did not land.
+///
+/// `Stale` is separated from `Rejected` because the two need different answers: a stale edit means
+/// "look at the current document and try again" (HTTP 409), while a rejected one is the caller's
+/// mistake (400/422).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditFailure {
+    Stale { current: u32 },
+    Rejected(String),
+}
+
+impl EditFailure {
+    pub fn message(&self) -> String {
+        match self {
+            EditFailure::Stale { current } => format!(
+                "the run is at revision {current}; reload the document and edit it again"
+            ),
+            EditFailure::Rejected(detail) => detail.clone(),
+        }
+    }
 }
 
 pub struct RunnerHandle {
@@ -76,8 +110,14 @@ pub fn spawn(state: &Arc<AppState>, row: RunRow) -> RunnerHandle {
     let state = Arc::clone(state);
     let (tx, mut rx) = mpsc::channel(32);
     let run_id = row.run_id.clone();
+    let procedure_id = row.procedure_id.clone();
     let join = tokio::spawn(async move {
         if let Err(error) = drive(Arc::clone(&state), row, &mut rx).await {
+            if let Some(procedure_id) = &procedure_id {
+                state
+                    .clearinghouse
+                    .record_outcome(procedure_id, crate::clearinghouse::Outcome::Failed, 0.0);
+            }
             state.broadcast(RunEvent {
                 kind: "run_failed".to_string(),
                 run_id,
@@ -108,12 +148,16 @@ async fn drive(
         Engine::restore(&procedure, goal.as_ref(), &doc, 0, "0").map_err(|e| e.to_string())?;
     engine.human_ttl_ms = state.human_ttl_ms;
     let hybrid = row.hybrid;
+    let procedure_id = row.procedure_id.clone();
+    // A person editing a value the procedure produced is the signal the canary breaker compares
+    // against the incumbent, so it is tracked here rather than inferred from the document.
+    let mut overridden = false;
 
     loop {
         // 1. commands first, so an edit is applied before the next step is chosen
         while let Ok(command) = rx.try_recv() {
-            apply(command, &mut engine, &mut doc, &state)?;
-            persist(&state, &run_id, &doc).await;
+            overridden |=
+                apply_and_persist(command, &mut engine, &mut doc, &state).await?;
             state.broadcast(event(&run_id, &doc, "revision_updated", json!({})));
         }
 
@@ -141,7 +185,10 @@ async fn drive(
                             json!({ "coord": invocation.coord.raw_id, "callback_id": callback_id }),
                         ));
                         match rx.recv().await {
-                            Some(command) => apply(command, &mut engine, &mut doc, &state)?,
+                            Some(command) => {
+                        overridden |= apply_and_persist(command, &mut engine, &mut doc, &state)
+                            .await?
+                    }
                             None => return Ok(()),
                         }
                     }
@@ -294,7 +341,10 @@ async fn drive(
                 };
 
                 match waited {
-                    Ok(Some(command)) => apply(command, &mut engine, &mut doc, &state)?,
+                    Ok(Some(command)) => {
+                        overridden |= apply_and_persist(command, &mut engine, &mut doc, &state)
+                            .await?
+                    }
                     Ok(None) => return Ok(()),
                     Err(()) => {
                         let ended = engine
@@ -328,6 +378,18 @@ async fn drive(
                 dispute_window_hours,
             } => {
                 persist(&state, &run_id, &doc).await;
+                if let Some(procedure_id) = &procedure_id {
+                    let outcome = if overridden {
+                        crate::clearinghouse::Outcome::HumanOverride
+                    } else {
+                        crate::clearinghouse::Outcome::Verified
+                    };
+                    state.clearinghouse.record_outcome(
+                        procedure_id,
+                        outcome,
+                        htn_core::escrow::settled_inr(&doc),
+                    );
+                }
                 state.broadcast(event(
                     &run_id,
                     &doc,
@@ -341,7 +403,10 @@ async fn drive(
                 // Stay alive: an edit can re-open the run, and a runner that exited would leave
                 // the canvas unable to do anything about a finished document.
                 match rx.recv().await {
-                    Some(command) => apply(command, &mut engine, &mut doc, &state)?,
+                    Some(command) => {
+                        overridden |= apply_and_persist(command, &mut engine, &mut doc, &state)
+                            .await?
+                    }
                     None => return Ok(()),
                 }
                 persist(&state, &run_id, &doc).await;
@@ -349,6 +414,13 @@ async fn drive(
 
             KernelAction::RollbackAndFail { message, .. } => {
                 persist(&state, &run_id, &doc).await;
+                if let Some(procedure_id) = &procedure_id {
+                    state.clearinghouse.record_outcome(
+                        procedure_id,
+                        crate::clearinghouse::Outcome::RolledBack,
+                        htn_core::escrow::settled_inr(&doc),
+                    );
+                }
                 state.broadcast(event(
                     &run_id,
                     &doc,
@@ -361,7 +433,10 @@ async fn drive(
             KernelAction::Idle => {
                 persist(&state, &run_id, &doc).await;
                 match rx.recv().await {
-                    Some(command) => apply(command, &mut engine, &mut doc, &state)?,
+                    Some(command) => {
+                        overridden |= apply_and_persist(command, &mut engine, &mut doc, &state)
+                            .await?
+                    }
                     None => return Ok(()),
                 }
             }
@@ -450,12 +525,20 @@ fn settle_outcome(
     }
 }
 
+/// Apply one command. Returns whether it was a human edit, and the reply to send **after** the
+/// document has been persisted.
+///
+/// The reply is deferred on purpose: a client that patches a field and immediately reads the
+/// document must not be able to observe the state before the edit. Sending the reply inside `apply`
+/// made exactly that race possible.
+type DeferredReply = Option<Box<dyn FnOnce() + Send>>;
+
 fn apply(
     command: RunCommand,
     engine: &mut Engine,
     doc: &mut BlackboardDoc,
     state: &AppState,
-) -> Result<(), String> {
+) -> Result<(bool, DeferredReply), String> {
     match command {
         RunCommand::HumanCallback {
             coord,
@@ -477,41 +560,83 @@ fn apply(
                 state.forget_callback(&doc.run_id, &coord.raw_id);
                 Ok(())
             })();
-            let _ = reply.send(result);
-            Ok(())
+            Ok((
+                false,
+                Some(Box::new(move || {
+                    let _ = reply.send(result);
+                })),
+            ))
         }
         RunCommand::EditField {
             key,
             value,
             editor,
+            base_revision,
             reply,
         } => {
             let result = doc
-                .apply_human_edit(&key, value, &editor)
+                .apply_human_edit_checked(&key, value, &editor, base_revision, state.now())
                 .map(|_| doc.revision)
-                .map_err(|e| e.to_string());
+                .map_err(edit_failure);
+            let accepted = result.is_ok();
             // An edit to a finished run re-opens it: the stale steps have to run again.
-            if result.is_ok() && doc.status == "VERIFIED" {
+            if accepted && doc.status == "VERIFIED" {
                 doc.status = "RUNNING".to_string();
             }
-            let _ = reply.send(result);
-            Ok(())
+            Ok((
+                accepted,
+                Some(Box::new(move || {
+                    let _ = reply.send(result);
+                })),
+            ))
+        }
+        RunCommand::SyncWorkspace { html, reply } => {
+            let result = doc
+                .sync_from_workspace_html(&html)
+                .map_err(edit_failure);
+            let accepted = result
+                .as_ref()
+                .map(|changed| !changed.is_empty())
+                .unwrap_or(false);
+            if accepted && doc.status == "VERIFIED" {
+                doc.status = "RUNNING".to_string();
+            }
+            Ok((
+                accepted,
+                Some(Box::new(move || {
+                    let _ = reply.send(result);
+                })),
+            ))
         }
         RunCommand::HybridResult {
             coord,
             output,
+            ok,
+            detail,
             reply,
         } => {
             let result = (|| -> Result<(), String> {
                 let coord = StepCoord::parse(&coord).map_err(|e| e.to_string())?;
-                engine
-                    .complete_step(doc, &coord, output, 0.0, state.now())
-                    .map_err(|e| e.to_string())?;
+                // Retire the task whichever way it ended, or the next poll claims it again.
+                state.hal.take_hybrid_result(&doc.run_id, &coord.raw_id);
+                if ok {
+                    engine
+                        .complete_step(doc, &coord, output, 0.0, state.now())
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    engine
+                        .fail_step(doc, &coord, "DEVICE_ERROR", &detail, state.now())
+                        .map_err(|e| e.to_string())?;
+                }
                 state.forget_callback(&doc.run_id, &coord.raw_id);
                 Ok(())
             })();
-            let _ = reply.send(result);
-            Ok(())
+            Ok((
+                false,
+                Some(Box::new(move || {
+                    let _ = reply.send(result);
+                })),
+            ))
         }
         RunCommand::Note { key, value, reply } => {
             let text = match value {
@@ -520,8 +645,12 @@ fn apply(
             };
             doc.notes_html.insert(key, text);
             doc.revision += 1;
-            let _ = reply.send(Ok(()));
-            Ok(())
+            Ok((
+                false,
+                Some(Box::new(move || {
+                    let _ = reply.send(Ok(()));
+                })),
+            ))
         }
     }
 }
@@ -534,6 +663,22 @@ async fn persist(state: &AppState, run_id: &str, doc: &BlackboardDoc) {
         .await;
 }
 
+/// Apply a command, persist the document, and only then answer the caller.
+async fn apply_and_persist(
+    command: RunCommand,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    state: &AppState,
+) -> Result<bool, String> {
+    let (edited, reply) = apply(command, engine, doc, state)?;
+    let run_id = doc.run_id.clone();
+    persist(state, &run_id, doc).await;
+    if let Some(reply) = reply {
+        reply();
+    }
+    Ok(edited)
+}
+
 fn event(run_id: &str, doc: &BlackboardDoc, kind: &str, detail: Value) -> RunEvent {
     RunEvent {
         kind: kind.to_string(),
@@ -541,5 +686,13 @@ fn event(run_id: &str, doc: &BlackboardDoc, kind: &str, detail: Value) -> RunEve
         revision: doc.revision,
         status: doc.status.clone(),
         detail,
+    }
+}
+
+/// Map a kernel refusal onto the two answers an editor can act on.
+fn edit_failure(error: htn_core::KernelError) -> EditFailure {
+    match error {
+        htn_core::KernelError::StaleEdit { expected, .. } => EditFailure::Stale { current: expected },
+        other => EditFailure::Rejected(other.to_string()),
     }
 }

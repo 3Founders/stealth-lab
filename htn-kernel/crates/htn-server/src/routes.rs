@@ -19,10 +19,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::Html;
-use axum::routing::{get, patch, post, put};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use htn_core::blackboard::{BlackboardDoc, StepStatus};
-use htn_core::parser::{parse_goal, parse_procedure};
+use htn_core::parser::{parse_document, parse_for_path, parse_goal, parse_procedure};
 use htn_core::{escrow, Engine};
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -51,8 +51,9 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/api/runs", post(create_run))
         .route("/api/runs/{run_id}/state", get(state_json))
+        .route("/api/runs/{run_id}/document", get(document_json))
         .route("/api/runs/{run_id}/fields", patch(patch_field))
-        .route("/api/runs/{run_id}/workspace.html", put(put_workspace))
+        .route("/api/runs/{run_id}/workspace.html", get(get_workspace).put(put_workspace))
         .route(
             "/api/runs/{run_id}/steps/{coord}/human-callback",
             post(human_callback),
@@ -64,6 +65,25 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/runs/{run_id}/escrow", get(escrow_json))
         .route("/api/runs/{run_id}/dispute", post(dispute))
+        .route("/api/hybrid-tasks", get(all_hybrid_tasks))
+        .route(
+            "/api/registry/manifests",
+            get(list_manifests).post(register_manifest),
+        )
+        .route("/api/registry/procedures", post(register_procedure))
+        .route(
+            "/api/registry/procedures/{procedure_id}/shadow-replay",
+            post(shadow_replay),
+        )
+        .route(
+            "/api/registry/procedures/{procedure_id}/outcome",
+            post(record_outcome),
+        )
+        .route("/api/registry/settlements", post(record_settlement))
+        .route(
+            "/api/registry/goals/{goal_id}/procedures",
+            get(ranked_procedures),
+        )
         .route("/runs/{run_id}", get(canvas))
         .route("/runs/{run_id}/events", get(events))
         .with_state(state)
@@ -80,6 +100,18 @@ struct CreateRun {
     hybrid: bool,
     #[serde(default)]
     inputs: IndexMap<String, Value>,
+    /// The filename the procedure came from, so `.proce` / `.goal` decide its kind.
+    #[serde(default)]
+    procedure_path: Option<String>,
+    #[serde(default)]
+    goal_path: Option<String>,
+    /// The contract this purchase is for. When set, the clearinghouse may route the run to a
+    /// challenger instead of the text that was posted.
+    #[serde(default)]
+    goal_uri: Option<String>,
+    /// An operator override: `challenger:<procedure_id>` forces one registered implementation.
+    #[serde(default)]
+    route: Option<String>,
 }
 
 async fn create_run(
@@ -87,20 +119,41 @@ async fn create_run(
     Json(body): Json<CreateRun>,
 ) -> ApiResult<Json<Value>> {
     let CreateRun {
-        procedure: procedure_text,
+        procedure: posted_procedure,
         goal: goal_text,
         hybrid,
         inputs,
+        procedure_path,
+        goal_path,
+        goal_uri,
+        route,
     } = body;
-
-    let procedure = parse_procedure(&procedure_text).map_err(bad)?;
-    let goal = match goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        Some(text) => Some(parse_goal(text).map_err(bad)?),
-        None => None,
-    };
 
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
     let now = state.now();
+
+    // --- who serves this purchase ------------------------------------------------------------
+    let (procedure_text, procedure_id, routed_to) = route_procedure(
+        &state,
+        &run_id,
+        &posted_procedure,
+        goal_uri.as_deref(),
+        route.as_deref(),
+    )
+    .await?;
+
+    let procedure = match procedure_path.as_deref() {
+        Some(path) => parse_for_path(&procedure_text, path).map_err(bad)?,
+        None => parse_document(&procedure_text).map_err(bad)?,
+    };
+    let goal = match goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => Some(match goal_path.as_deref() {
+            Some(path) => parse_for_path(text, path).map_err(bad)?,
+            None => parse_goal(text).map_err(bad)?,
+        }),
+        None => None,
+    };
+
     let (_, doc) = Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(bad)?;
 
     let row = RunRow {
@@ -110,6 +163,8 @@ async fn create_run(
         workspace_html: doc.to_html(),
         status: doc.status.clone(),
         hybrid,
+        procedure_id: procedure_id.clone(),
+        goal_uri,
         created_at_ms: now as i64,
         updated_at_ms: now as i64,
     };
@@ -126,7 +181,72 @@ async fn create_run(
     Ok(Json(json!({
         "run_id": run_id,
         "canvas_url": format!("/runs/{run_id}"),
+        "procedure_id": procedure_id,
+        "route": routed_to,
     })))
+}
+
+/// Decide which implementation a run executes.
+///
+/// `Ok((text, Some(id), route))` when the clearinghouse routed it, `Ok((posted, None, "posted"))`
+/// when the caller's own text runs. A challenger whose URL cannot be fetched is *not* silently
+/// substituted by the incumbent — the run falls back, and the response says so, because a routing
+/// failure that looks like a normal run is the kind of thing nobody notices for a month.
+async fn route_procedure(
+    state: &AppState,
+    run_id: &str,
+    posted: &str,
+    goal_uri: Option<&str>,
+    forced: Option<&str>,
+) -> ApiResult<(String, Option<String>, String)> {
+    let chosen = match forced {
+        Some(spec) => {
+            let id = spec.strip_prefix("challenger:").ok_or_else(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "`route` must look like `challenger:<procedure_id>`".to_string(),
+                )
+            })?;
+            Some(id.to_string())
+        }
+        None => goal_uri.and_then(|goal| state.clearinghouse.select(goal, run_id)),
+    };
+
+    let Some(procedure_id) = chosen else {
+        return Ok((posted.to_string(), None, "posted".to_string()));
+    };
+    let Some(challenger) = state.clearinghouse.challenger(&procedure_id) else {
+        return Ok((
+            posted.to_string(),
+            None,
+            format!("posted (no registered challenger `{procedure_id}`)"),
+        ));
+    };
+
+    match state.hal.client().get(&challenger.url).send().await {
+        Ok(response) if response.status().is_success() => match response.text().await {
+            Ok(text) => Ok((text, Some(procedure_id), "challenger".to_string())),
+            Err(error) => Ok((
+                posted.to_string(),
+                None,
+                format!("posted (reading {} failed: {error})", challenger.url),
+            )),
+        },
+        Ok(response) => Ok((
+            posted.to_string(),
+            None,
+            format!(
+                "posted ({} answered {})",
+                challenger.url,
+                response.status().as_u16()
+            ),
+        )),
+        Err(error) => Ok((
+            posted.to_string(),
+            None,
+            format!("posted ({} is unreachable: {error})", challenger.url),
+        )),
+    }
 }
 
 // ------------------------------------------------------------------- canvas
@@ -183,10 +303,54 @@ fn canvas_script(run_id: &str) -> String {
         r#"<script>
 (function () {{
   var runId = {run_id:?};
+  var revision = null;
+  var shape = "";
   var stream = new EventSource("/runs/" + encodeURIComponent(runId) + "/events");
-  function reload() {{ setTimeout(function () {{ location.reload(); }}, 60); }}
+
+  // The document is the state; this script is the connection. An event does not reload the page —
+  // it re-reads the blackboard and patches the two sections in place, so a person's scroll
+  // position, a half-typed prompt and an open approve button all survive a step finishing.
+  function refresh() {{
+    fetch("/api/runs/" + encodeURIComponent(runId) + "/document")
+      .then(function (response) {{ return response.json(); }})
+      .then(patch)
+      .catch(function () {{ location.reload(); }});
+  }}
+
+  function patch(doc) {{
+    var nextShape = doc.steps.length + ":" + Object.keys(doc.fields).length;
+    if (shape && nextShape !== shape) {{ location.reload(); return; }}
+    shape = nextShape;
+    revision = doc.revision;
+
+    document.querySelectorAll("tr[data-step]").forEach(function (row) {{
+      var step = doc.steps.filter(function (s) {{ return s.coord === row.dataset.step; }})[0];
+      if (!step) return;
+      row.dataset.status = step.status;
+      var cells = row.querySelectorAll("td");
+      if (cells.length > 2) cells[2].textContent = step.status;
+      row.classList.toggle("htn-done", step.status === "DONE");
+      row.classList.toggle("htn-stale", step.status === "STALE");
+    }});
+
+    document.querySelectorAll("data[data-key]").forEach(function (cell) {{
+      var field = doc.fields[cell.dataset.key];
+      if (!field) return;
+      cell.setAttribute("value", field.value === null ? "null" : String(
+        typeof field.value === "string" ? field.value : JSON.stringify(field.value)));
+      cell.dataset.pinned = field.pinned ? "true" : "false";
+      cell.dataset.author = field.author;
+      cell.textContent = field.display;
+    }});
+
+    var meta = document.querySelector('meta[name="htn-revision"]');
+    if (meta) meta.setAttribute("content", String(doc.revision));
+    document.documentElement.dataset.htnRevision = String(doc.revision);
+    document.documentElement.dataset.htnStatus = doc.status;
+  }}
+
   ["revision_updated", "step_status_changed", "human_input_required", "hybrid_device_task", "run_completed", "run_failed"]
-    .forEach(function (name) {{ stream.addEventListener(name, reload); }});
+    .forEach(function (name) {{ stream.addEventListener(name, refresh); }});
 
   document.querySelectorAll("data[data-key]").forEach(function (cell) {{
     cell.style.cursor = "pointer";
@@ -199,8 +363,23 @@ fn canvas_script(run_id: &str) -> String {
       fetch("/api/runs/" + encodeURIComponent(runId) + "/fields", {{
         method: "PATCH",
         headers: {{ "content-type": "application/json" }},
-        body: JSON.stringify({{ key: cell.dataset.key, value: value, editor: "human:canvas" }})
-      }}).then(reload);
+        body: JSON.stringify({{
+          key: cell.dataset.key,
+          value: value,
+          editor: "human:canvas",
+          base_revision: revision
+        }})
+      }}).then(function (response) {{
+        if (response.status === 409) {{
+          // The run moved on while the prompt was open. Show the person the current value.
+          return response.json().then(function (body) {{
+            alert("This run changed while you were editing. The current revision is " +
+                  body.revision + "; the page will refresh.");
+            location.reload();
+          }});
+        }}
+        return response.json().then(function () {{ refresh(); }});
+      }});
     }});
   }});
 
@@ -214,9 +393,11 @@ fn canvas_script(run_id: &str) -> String {
           callback_id: button.dataset.token,
           payload: {{ approved: button.dataset.approved === "true" }}
         }})
-      }}).then(reload);
+      }}).then(refresh);
     }});
   }});
+
+  refresh();
 }})();
 </script>"#
     )
@@ -300,6 +481,9 @@ struct FieldEdit {
     value: Value,
     #[serde(default)]
     editor: Option<String>,
+    /// The revision the editor was looking at. Absent means "apply it anyway".
+    #[serde(default)]
+    base_revision: Option<u32>,
 }
 
 async fn patch_field(
@@ -314,12 +498,43 @@ async fn patch_field(
             key: body.key,
             value: body.value,
             editor: body.editor.unwrap_or_else(|| "human:canvas".to_string()),
+            base_revision: body.base_revision,
             reply: tx,
         })
         .await
         .map_err(bad)?;
-    let revision = rx.await.map_err(bad)?.map_err(bad)?;
-    Ok(Json(json!({ "revision": revision })))
+    match rx.await.map_err(bad)? {
+        Ok(revision) => Ok(Json(json!({ "revision": revision }))),
+        Err(failure) => Err(edit_error(failure)),
+    }
+}
+
+/// A `409` is the only correct answer to an edit made against a revision the run has left: the
+/// body carries the current revision so the editor can reload and retry.
+fn edit_error(failure: runner::EditFailure) -> ApiError {
+    match failure {
+        runner::EditFailure::Stale { current } => (
+            StatusCode::CONFLICT,
+            json!({ "error": failure.message(), "revision": current }).to_string(),
+        ),
+        runner::EditFailure::Rejected(detail) => (StatusCode::UNPROCESSABLE_ENTITY, detail),
+    }
+}
+
+async fn get_workspace(
+    State(state): State<Arc<AppState>>,
+    Path(run_id): Path<String>,
+) -> ApiResult<([(&'static str, &'static str); 1], String)> {
+    let row = state
+        .db
+        .load(&run_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found("no such run"))?;
+    Ok((
+        [("content-type", "text/html; charset=utf-8")],
+        row.workspace_html,
+    ))
 }
 
 async fn put_workspace(
@@ -327,43 +542,51 @@ async fn put_workspace(
     Path(run_id): Path<String>,
     body: String,
 ) -> ApiResult<Json<Value>> {
+    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
+    let (tx, rx) = oneshot::channel();
+    sender
+        .send(RunCommand::SyncWorkspace { html: body, reply: tx })
+        .await
+        .map_err(bad)?;
+    match rx.await.map_err(bad)? {
+        Ok(changed) => Ok(Json(json!({ "changed": changed.len(), "fields": changed }))),
+        Err(failure) => Err(edit_error(failure)),
+    }
+}
+
+// ------------------------------------------------------------------ document
+
+/// The blackboard as data. The canvas patches its DOM from this, and a client that wants the run
+/// without the HTML wrapper can read it too.
+async fn document_json(
+    State(state): State<Arc<AppState>>,
+    Path(run_id): Path<String>,
+) -> ApiResult<Json<Value>> {
     let row = state
         .db
         .load(&run_id)
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    let current = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
-    let edited = BlackboardDoc::from_html(&body).map_err(bad)?;
-
-    let mut changed: Vec<(String, Value)> = Vec::new();
-    for (key, field) in &edited.fields {
-        let differs = current
-            .fields
-            .get(key)
-            .map(|existing| &existing.value != &field.value)
-            .unwrap_or(true);
-        if differs {
-            changed.push((key.clone(), field.value.clone()));
-        }
+    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let mut view = doc.snapshot_json();
+    if let Some(object) = view.as_object_mut() {
+        object.insert("hybrid".to_string(), json!(state.is_hybrid(&run_id)));
+        object.insert(
+            "suspended".to_string(),
+            json!(doc
+                .steps
+                .iter()
+                .filter(|(_, record)| matches!(record.status, StepStatus::Suspended { .. }))
+                .map(|(coord, record)| json!({
+                    "coord": coord.raw_id,
+                    "label": record.label,
+                    "callback_id": state.issued_callback(&run_id, &coord.raw_id),
+                }))
+                .collect::<Vec<_>>()),
+        );
     }
-
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
-    for (key, value) in &changed {
-        let (tx, rx) = oneshot::channel();
-        sender
-            .send(RunCommand::EditField {
-                key: key.clone(),
-                value: value.clone(),
-                editor: "human:html-edit".to_string(),
-                reply: tx,
-            })
-            .await
-            .map_err(bad)?;
-        rx.await.map_err(bad)?.map_err(bad)?;
-    }
-
-    Ok(Json(json!({ "changed": changed.len() })))
+    Ok(Json(view))
 }
 
 // ------------------------------------------------------------------ callbacks
@@ -417,18 +640,27 @@ async fn hybrid_result(
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
-    let output = body.get("output").cloned().unwrap_or(body);
+    let output = body.get("output").cloned().unwrap_or_else(|| body.clone());
+    let ok = body.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let detail = body
+        .get("detail")
+        .or_else(|| body.pointer("/output/error"))
+        .and_then(Value::as_str)
+        .unwrap_or("the device could not run this step")
+        .to_string();
     let (tx, rx) = oneshot::channel();
     sender
         .send(RunCommand::HybridResult {
             coord: coord.clone(),
             output,
+            ok,
+            detail,
             reply: tx,
         })
         .await
         .map_err(bad)?;
     rx.await.map_err(bad)?.map_err(bad)?;
-    Ok(Json(json!({ "completed": coord })))
+    Ok(Json(json!({ "completed": coord, "ok": ok })))
 }
 
 // ----------------------------------------------------------------- escrow
@@ -507,4 +739,380 @@ async fn dispute(
         .map_err(bad)?;
     rx.await.map_err(bad)?.map_err(bad)?;
     Ok(Json(json!({ "disputed": run_id })))
+}
+
+// ================================================================= registry
+
+/// Every pending hybrid task, across runs. A companion polls this rather than guessing run ids.
+async fn all_hybrid_tasks(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let mut tasks = Vec::new();
+    for row in state.db.all().await.map_err(bad)? {
+        tasks.extend(state.hal.hybrid_tasks(&row.run_id));
+    }
+    Ok(Json(json!(tasks)))
+}
+
+#[derive(Deserialize)]
+struct RegisterManifest {
+    manifest_url: String,
+    /// The issuer's Ed25519 public key, base64url. The host never trusts a key it fetched.
+    public_key: String,
+}
+
+async fn register_manifest(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RegisterManifest>,
+) -> ApiResult<Json<Value>> {
+    let origin = htn_runtime_native::adapters::origin_of(&body.manifest_url)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "`manifest_url` must be absolute".to_string()))?;
+
+    let (manifest, jws) = htn_runtime_native::manifest::fetch_verified_with_jws(
+        state.hal.client(),
+        &origin,
+        &body.public_key,
+    )
+    .await
+    .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+
+    let mut assets = Vec::new();
+    for (url, digest) in &manifest.assets {
+        let kind = htn_runtime_native::manifest::asset_kind(url)
+            .ok_or_else(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("`{url}` is not a procedure, a goal or a wasm module"),
+                )
+            })?;
+        assets.push((url.clone(), digest.clone(), kind.label().to_string()));
+    }
+
+    state
+        .db
+        .upsert_manifest(&crate::db::ManifestRow {
+            origin: origin.clone(),
+            manifest_url: body.manifest_url.clone(),
+            issuer: manifest.issuer.clone(),
+            jws,
+            fetched_at_ms: state.now() as i64,
+        })
+        .await
+        .map_err(bad)?;
+    state
+        .db
+        .replace_assets(&origin, &assets)
+        .await
+        .map_err(bad)?;
+
+    let indexed = state
+        .clearinghouse
+        .register_manifest(crate::clearinghouse::RegisteredManifest {
+            origin: origin.clone(),
+            manifest_url: body.manifest_url,
+            issuer: manifest.issuer.clone(),
+            assets: assets.len(),
+            fetched_at_ms: state.now(),
+        });
+
+    Ok(Json(json!({
+        "origin": origin,
+        "issuer": manifest.issuer,
+        "assets": assets.len(),
+        "indexed": indexed,
+        "kinds": assets.iter().map(|(_, _, kind)| kind.clone()).collect::<Vec<_>>(),
+    })))
+}
+
+async fn list_manifests(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    let rows = state.db.manifests().await.map_err(bad)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let assets = state.db.asset_count(&row.origin).await.map_err(bad)?;
+        out.push(json!({
+            "origin": row.origin,
+            "manifest_url": row.manifest_url,
+            "issuer": row.issuer,
+            "assets": assets,
+            "fetched_at_ms": row.fetched_at_ms,
+        }));
+    }
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+struct RegisterProcedure {
+    procedure_id: String,
+    goal_uri: String,
+    url: String,
+}
+
+async fn register_procedure(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RegisterProcedure>,
+) -> ApiResult<Json<Value>> {
+    if htn_core::parser::classify_path(&body.url).is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "`url` must name a procedure: .procedure.md, procedure.md, .proce, .goal.md, goal.md or .goal"
+                .to_string(),
+        ));
+    }
+    let challenger =
+        crate::clearinghouse::Challenger::new(&body.procedure_id, &body.goal_uri, &body.url);
+    state.db
+        .upsert_procedure(&crate::db::ProcedureRow {
+            procedure_id: challenger.procedure_id.clone(),
+            goal_uri: challenger.goal_uri.clone(),
+            url: challenger.url.clone(),
+            origin: challenger.origin.clone(),
+            stage: challenger.stage.as_str().to_string(),
+            availability: challenger.availability,
+            p95_latency_ms: 0,
+            human_override_rate: 0.0,
+            rollback_rate: 0.0,
+            updated_at_ms: state.now() as i64,
+        })
+        .await
+        .map_err(bad)?;
+    state.clearinghouse.register_challenger(challenger.clone());
+    Ok(Json(json!({
+        "procedure_id": challenger.procedure_id,
+        "goal_uri": challenger.goal_uri,
+        "stage": challenger.stage,
+        "share": challenger.stage.share(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ShadowReplayRequest {
+    /// Snapshots to replay. When absent, the server uses its own verified runs.
+    #[serde(default)]
+    snapshots: Vec<String>,
+    /// The goal's text, when the caller has it. Otherwise the challenger's `implements:` is fetched.
+    #[serde(default)]
+    goal_text: Option<String>,
+    #[serde(default)]
+    goal_path: Option<String>,
+    /// The incumbent's pass rate. Defaults to 1.0: a challenger has to be as good as perfect.
+    #[serde(default)]
+    incumbent_pass_rate: Option<f64>,
+}
+
+async fn shadow_replay(
+    State(state): State<Arc<AppState>>,
+    Path(procedure_id): Path<String>,
+    Json(body): Json<ShadowReplayRequest>,
+) -> ApiResult<Json<Value>> {
+    let challenger = state
+        .clearinghouse
+        .challenger(&procedure_id)
+        .ok_or_else(|| not_found("no such procedure"))?;
+
+    let text = state
+        .hal
+        .client()
+        .get(&challenger.url)
+        .send()
+        .await
+        .map_err(bad)?
+        .error_for_status()
+        .map_err(bad)?
+        .text()
+        .await
+        .map_err(bad)?;
+    let workflow = parse_for_path(&text, &challenger.url).map_err(bad)?;
+
+    let goal = match body.goal_text {
+        Some(text) => Some(match body.goal_path.as_deref() {
+            Some(path) => parse_for_path(&text, path).map_err(bad)?,
+            None => parse_goal(&text).map_err(bad)?,
+        }),
+        None => match workflow.implements.clone() {
+            Some(reference) => {
+                let url = htn_runtime_native::native_hal::sibling_url(&challenger.url, &reference)
+                    .map_err(bad)?;
+                let goal_text = state
+                    .hal
+                    .client()
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(bad)?
+                    .error_for_status()
+                    .map_err(bad)?
+                    .text()
+                    .await
+                    .map_err(bad)?;
+                Some(parse_for_path(&goal_text, &url).map_err(bad)?)
+            }
+            None => None,
+        },
+    };
+
+    // The historical corpus: what the caller supplied, or the server's own verified runs.
+    let snapshot_html: Vec<String> = if body.snapshots.is_empty() {
+        state
+            .db
+            .verified_workspaces(crate::clearinghouse::SHADOW_SNAPSHOT_LIMIT)
+            .await
+            .map_err(bad)?
+            .into_iter()
+            .map(|row| row.workspace_html)
+            .collect()
+    } else {
+        body.snapshots
+    };
+    let snapshots: Vec<BlackboardDoc> = snapshot_html
+        .iter()
+        .filter_map(|html| BlackboardDoc::from_html(html).ok())
+        .collect();
+
+    let report = crate::clearinghouse::shadow_replay(
+        &workflow,
+        goal.as_ref(),
+        &snapshots,
+        &state.hal,
+    )
+    .await;
+
+    let incumbent = body.incumbent_pass_rate.unwrap_or(1.0);
+    state
+        .clearinghouse
+        .observe_incumbent(&challenger.goal_uri, incumbent, 0, 0);
+    let stage = state
+        .clearinghouse
+        .apply_shadow_report(&procedure_id, report.clone())
+        .ok_or_else(|| not_found("no such procedure"))?;
+    persist_stage(&state, &procedure_id, stage).await?;
+
+    Ok(Json(json!({
+        "procedure_id": procedure_id,
+        "stage": stage,
+        "share": stage.share(),
+        "report": report,
+        "reason": state
+            .clearinghouse
+            .challenger(&procedure_id)
+            .and_then(|c| c.quarantined_reason),
+    })))
+}
+
+#[derive(Deserialize)]
+struct OutcomeRequest {
+    /// `verified`, `failed`, `rolled_back` or `human_override`.
+    outcome: String,
+    #[serde(default)]
+    cost_inr: f64,
+}
+
+async fn record_outcome(
+    State(state): State<Arc<AppState>>,
+    Path(procedure_id): Path<String>,
+    Json(body): Json<OutcomeRequest>,
+) -> ApiResult<Json<Value>> {
+    let outcome = match body.outcome.as_str() {
+        "verified" => crate::clearinghouse::Outcome::Verified,
+        "failed" => crate::clearinghouse::Outcome::Failed,
+        "rolled_back" => crate::clearinghouse::Outcome::RolledBack,
+        "human_override" => crate::clearinghouse::Outcome::HumanOverride,
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("unknown outcome `{other}`"),
+            ))
+        }
+    };
+    let stage = state
+        .clearinghouse
+        .record_outcome(&procedure_id, outcome, body.cost_inr)
+        .ok_or_else(|| not_found("no such procedure"))?;
+    persist_stage(&state, &procedure_id, stage).await?;
+    Ok(Json(json!({
+        "procedure_id": procedure_id,
+        "stage": stage,
+        "share": stage.share(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SettlementRequest {
+    procedure_id: String,
+    /// The payment-verified buyer account, not a run id.
+    buyer_id: String,
+    amount_inr: f64,
+}
+
+async fn record_settlement(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<SettlementRequest>,
+) -> ApiResult<Json<Value>> {
+    if body.amount_inr <= 0.0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "`amount_inr` must be positive".to_string(),
+        ));
+    }
+    state
+        .db
+        .record_settlement(
+            &body.procedure_id,
+            &body.buyer_id,
+            body.amount_inr,
+            state.now() as i64,
+        )
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({ "recorded": true })))
+}
+
+async fn ranked_procedures(
+    State(state): State<Arc<AppState>>,
+    Path(goal_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    // The path segment may be a whole URI's tail or a bare id; both name the same goal.
+    let mut volumes = std::collections::HashMap::new();
+    let challengers = state.clearinghouse.challengers_for(&goal_id);
+    let goal_uri = challengers
+        .first()
+        .map(|c| c.goal_uri.clone())
+        .unwrap_or_else(|| goal_id.clone());
+    for challenger in &challengers {
+        let volumes_for = state.db.buyer_volumes(&challenger.procedure_id).await.map_err(bad)?;
+        volumes.insert(challenger.procedure_id.clone(), volumes_for);
+    }
+    let rows = state.clearinghouse.ranked(&goal_uri, &volumes);
+    Ok(Json(json!({
+        "goal_uri": goal_uri,
+        "procedures": rows,
+    })))
+}
+
+async fn persist_stage(
+    state: &AppState,
+    procedure_id: &str,
+    stage: crate::clearinghouse::Stage,
+) -> ApiResult<()> {
+    let Some(challenger) = state.clearinghouse.challenger(procedure_id) else {
+        return Ok(());
+    };
+    state
+        .db
+        .upsert_procedure(&crate::db::ProcedureRow {
+            procedure_id: challenger.procedure_id.clone(),
+            goal_uri: challenger.goal_uri.clone(),
+            url: challenger.url.clone(),
+            origin: challenger.origin.clone(),
+            stage: stage.as_str().to_string(),
+            availability: challenger.availability,
+            p95_latency_ms: challenger.p95_latency_ms as i64,
+            human_override_rate: challenger.stats.override_rate(),
+            rollback_rate: if challenger.stats.runs == 0 {
+                0.0
+            } else {
+                challenger.stats.rolled_back as f64 / challenger.stats.runs as f64
+            },
+            updated_at_ms: state.now() as i64,
+        })
+        .await
+        .map_err(bad)?;
+    Ok(())
 }

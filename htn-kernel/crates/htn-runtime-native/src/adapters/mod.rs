@@ -7,7 +7,7 @@
 //! | URL | what the host does |
 //! |---|---|
 //! | `https://…/x.wasm` | fetch, pin by digest, run in the sandbox |
-//! | `https://…/x.procedure.md`, `x.goal.md` | fetch, parse, run as a child run with a `ParentLink` |
+//! | `https://…/x.procedure.md`, `x.goal.md`, `x.proce`, `x.goal`, `procedure.md`, `goal.md` | fetch, parse, run as a child run with a `ParentLink` |
 //! | `https://…` | POST the projected inputs as JSON |
 //! | `langserve+https://…/invoke` | POST `{"input": …}`, unwrap `{"output": …}` |
 //! | `mcp+https://…/mcp#tool` | stateless Streamable HTTP JSON-RPC `tools/call` |
@@ -61,9 +61,12 @@ impl AdapterOutcome {
 }
 
 /// True when a URL names another workflow rather than a service.
+///
+/// All six spellings count, and the rule lives in the kernel's
+/// [`htn_core::parser::classify_path`] so this router and the engine cannot disagree about which
+/// URLs are child runs.
 pub fn is_sub_workflow(url: &str) -> bool {
-    let path = url.split(['?', '#']).next().unwrap_or("");
-    path.ends_with(".procedure.md") || path.ends_with(".goal.md")
+    htn_core::parser::classify_path(url).is_some()
 }
 
 /// The origin of an absolute URL — scheme, host **and port** — or `None` when it is not one.

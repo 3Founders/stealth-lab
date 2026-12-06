@@ -53,6 +53,9 @@ pub type Result<T> = std::result::Result<T, KernelError>;
 /// How deep a workflow may nest before the kernel refuses to spawn another.
 pub const MAX_DEPTH: u32 = 16;
 
+/// The same cap under the name a publisher reads in the documentation.
+pub const MAX_RECURSION_DEPTH: u32 = MAX_DEPTH;
+
 /// How long a human callback stays valid.
 pub const HUMAN_CALLBACK_TTL_MS: u64 = 72 * 60 * 60 * 1000;
 
@@ -245,6 +248,18 @@ impl Engine {
                         pinned: false,
                     },
                 );
+            }
+        }
+        // The goal is the contract. A field it calls `PRIVATE` is `PRIVATE` in the document even
+        // when the procedure forgot to declare it — otherwise the runtime would label the vendor's
+        // invoice `INTERNAL` and every taint check downstream would be computed from the wrong
+        // lattice point. It runs after both insertion loops so it also covers a field that arrived
+        // only in `inputs`, and a goal may raise a sensitivity, never lower one.
+        if let Some(goal) = goal {
+            for (key, decl) in &goal.inputs {
+                if let Some(field) = doc.fields.get_mut(key) {
+                    field.sensitivity = field.sensitivity.max(decl.sensitivity);
+                }
             }
         }
 

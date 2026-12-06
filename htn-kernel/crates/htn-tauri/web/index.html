@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Open Polsia</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
+    header { display: flex; gap: .75rem; align-items: center; padding: .75rem 1rem;
+             border-bottom: 1px solid rgba(128,128,128,.35); }
+    header strong { flex: 1; font-weight: 600; }
+    button { font: inherit; padding: .35rem .75rem; border-radius: .4rem;
+             border: 1px solid rgba(128,128,128,.5); background: transparent; cursor: pointer; }
+    #canvas { padding: 1rem; }
+    #canvas table { border-collapse: collapse; width: 100%; }
+    #canvas th, #canvas td { text-align: left; padding: .35rem .5rem;
+                             border-bottom: 1px solid rgba(128,128,128,.25); }
+    #canvas data { display: inline-block; min-width: 8rem; cursor: pointer;
+                   border-bottom: 1px dashed rgba(128,128,128,.6); }
+    #canvas data[data-pinned="true"] { font-weight: 600; }
+    #canvas data[data-sensitivity="PRIVATE"] { color: #b45309; }
+    #status { font-variant-numeric: tabular-nums; opacity: .75; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Open Polsia</strong>
+    <span id="status">no run open</span>
+    <button id="open">Open workspace.html</button>
+    <button id="folder">Show revisions</button>
+  </header>
+  <main id="canvas">
+    <p>Start a run with <code>create_local_run</code>, or drop a <code>.proce</code> or
+       <code>.goal</code> file into this window.</p>
+  </main>
+
+  <script>
+    // Tauri's IPC is injected; outside it the page still renders (useful for a browser preview).
+    const invoke = window.__TAURI__?.core?.invoke;
+
+    function render(payload) {
+      if (!payload) return;
+      // `document_json` returns the blackboard itself; the run commands wrap it with the HTML.
+      const document_ = payload.document ?? payload;
+      if (payload.html) document.getElementById("canvas").innerHTML = payload.html;
+      document.getElementById("status").textContent =
+        `${document_.status} · rev ${document_.revision}`;
+      wireEdits(document_.revision);
+    }
+
+    // The document is the state. Double-clicking a field edits the blackboard, and the revision
+    // the edit was made against travels with it so a stale save is refused rather than applied.
+    function wireEdits(revision) {
+      document.querySelectorAll("data[data-key]").forEach((cell) => {
+        cell.title = "double-click to edit";
+        cell.addEventListener("dblclick", async () => {
+          const next = prompt(`New value for ${cell.dataset.key}`, cell.textContent);
+          if (next === null) return;
+          let value;
+          try { value = JSON.parse(next); } catch { value = next; }
+          try {
+            const result = await invoke("apply_human_edit", {
+              key: cell.dataset.key, value, baseRevision: revision,
+            });
+            cell.textContent = value;
+            cell.dataset.pinned = "true";
+            document.getElementById("status").textContent = `rev ${result.revision}`;
+          } catch (error) {
+            alert(`Not saved: ${error}`);
+          }
+        });
+      });
+    }
+
+    document.getElementById("open").addEventListener("click", async () => {
+      if (!invoke) return;
+      const info = await invoke("export_workspace_html");
+      alert(`Revisions are in:\n${info.path}`);
+    });
+    document.getElementById("folder").addEventListener("click", async () => {
+      if (!invoke) return;
+      const info = await invoke("export_workspace_html");
+      alert(info.path);
+    });
+
+    if (invoke) {
+      invoke("document_json").then(render).catch(() => {});
+    }
+  </script>
+</body>
+</html>

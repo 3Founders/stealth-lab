@@ -1,0 +1,43 @@
+[package]
+name = "htn-tauri"
+description = "Open Polsia desktop: local-pinned canvas, OS keyring broker, hybrid companion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "htn_tauri"
+
+[[bin]]
+name = "htn-desktop"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+htn-core = { path = "../htn-core" }
+htn-runtime-native = { path = "../htn-runtime-native" }
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+url = "2"
+tauri = { version = "2", optional = true }
+keyring = { version = "3", optional = true }
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
+[features]
+# The desktop shell needs a WebView toolchain; the companion, the keyring broker and the local
+# runner do not. Keeping the shell behind a feature means `cargo test --workspace` stays hermetic
+# and a CI box without WebView2 can still verify the behaviour that matters.
+default = []
+desktop = ["dep:tauri", "dep:keyring", "dep:tauri-build"]
+
+[dev-dependencies]
+htn-server = { path = "../htn-server" }
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }

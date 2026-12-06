@@ -772,7 +772,11 @@ async fn hybrid_mode_delegates_local_stdio_step_and_resumes_cloud_canvas() {
     let run_id = created["run_id"].as_str().unwrap().to_string();
 
     let suspended = wait_until(&server.base_url(), &run_id, |state| {
-        state["hybrid_tasks"].as_array().map(|a| !a.is_empty()).unwrap_or(false)
+        state["hybrid_tasks"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+            && step_status(state, "1") == "SUSPENDED"
     }, Duration::from_secs(10))
     .await;
     assert_eq!(suspended["hybrid_tasks"].as_array().unwrap().len(), 1);
@@ -904,4 +908,154 @@ async fn recursive_sub_procedure_and_causal_dag_royalty_splits() {
     let bob = shares.iter().find(|s| s.author == "bob").unwrap();
     assert_eq!(alice.amount_inr, 70.0);
     assert_eq!(bob.amount_inr, 15.0);
+}
+
+// ======================= 10. the canvas and the blackboard are one state
+
+#[tokio::test]
+async fn canvas_and_blackboard_share_one_revisioned_state() {
+    let mock = start_mock(Vec::new(), |_| String::new()).await;
+
+    let procedure = workflow(&format!(
+        "1. [Extract]({}/rest)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: {{ section: $.section }}\n",
+        mock.base
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("connected.sqlite"), 3_600_000).await;
+    let created = post_json(
+        &server.base_url(),
+        "/api/runs",
+        json!({ "procedure": procedure }),
+    )
+    .await;
+    let run_id = created["run_id"].as_str().unwrap().to_string();
+
+    wait_until(&server.base_url(), &run_id, |state| state["status"] == "VERIFIED", Duration::from_secs(15)).await;
+
+    // The document endpoint and the HTML are the same blackboard, and they agree.
+    let document = get_json(&server.base_url(), &format!("/api/runs/{run_id}/document")).await;
+    let revision = document["revision"].as_u64().unwrap();
+    assert_eq!(document["fields"]["section"]["value"], json!("194C"));
+    assert_eq!(document["steps"][0]["status"], json!("DONE"));
+    assert_eq!(document["escrow"]["locked_inr"], json!(100.0));
+
+    let raw = client()
+        .get(format!("{}/api/runs/{run_id}/workspace.html", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(raw.contains(&format!("htn-revision\" content=\"{revision}\"")));
+    assert!(raw.contains("data-key=\"section\""));
+
+    // An edit made against a revision the run has left is refused, not applied.
+    let stale = client()
+        .patch(format!("{}/api/runs/{run_id}/fields", server.base_url()))
+        .json(&json!({
+            "key": "section",
+            "value": "194J",
+            "editor": "human:founder",
+            "base_revision": revision - 1
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let body: Value = stale.json().await.unwrap();
+    assert_eq!(body["revision"], json!(revision));
+
+    // The same edit against the current revision lands, and bumps the document.
+    let patched = patch_json(
+        &server.base_url(),
+        &format!("/api/runs/{run_id}/fields"),
+        json!({
+            "key": "section",
+            "value": "194J",
+            "editor": "human:founder",
+            "base_revision": revision
+        }),
+    )
+    .await;
+    assert_eq!(patched["revision"], json!(revision + 1));
+
+    let after = get_json(&server.base_url(), &format!("/api/runs/{run_id}/document")).await;
+    assert_eq!(after["fields"]["section"]["value"], json!("194J"));
+    assert_eq!(after["fields"]["section"]["pinned"], json!(true));
+    assert_eq!(after["fields"]["section"]["author"], json!("human:founder"));
+
+    // A whole edited workspace.html goes through the same door, and an old one is still refused.
+    let current = client()
+        .get(format!("{}/api/runs/{run_id}/workspace.html", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let edited = current.replacen("value=\"194J\"", "value=\"194H\"", 1);
+    assert_ne!(edited, current);
+
+    let stale_put = client()
+        .put(format!("{}/api/runs/{run_id}/workspace.html", server.base_url()))
+        .body(raw.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stale_put.status(),
+        StatusCode::CONFLICT,
+        "a document from an earlier revision is history, not an edit"
+    );
+
+    // Re-opening a finished run bumps the revision again, so a client re-reads and retries — which
+    // is exactly what the canvas does when it gets a 409.
+    let mut put_body = Value::Null;
+    let mut status = StatusCode::CONFLICT;
+    for _ in 0..5 {
+        let latest = client()
+            .get(format!("{}/api/runs/{run_id}/workspace.html", server.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let edited = latest.replacen("value=\"194J\"", "value=\"194H\"", 1);
+        let put = client()
+            .put(format!("{}/api/runs/{run_id}/workspace.html", server.base_url()))
+            .body(edited)
+            .send()
+            .await
+            .unwrap();
+        status = put.status();
+        if status == StatusCode::OK {
+            put_body = put.json().await.unwrap();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(put_body["fields"], json!(["section"]));
+
+    let final_document = get_json(&server.base_url(), &format!("/api/runs/{run_id}/document")).await;
+    assert_eq!(final_document["fields"]["section"]["value"], json!("194H"));
+
+    // The canvas patches itself from /document instead of reloading the page.
+    let canvas = client()
+        .get(format!("{}/runs/{run_id}", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(canvas.contains("/document"), "the canvas reads the blackboard");
+    assert!(canvas.contains("base_revision"), "an edit names its revision");
+    assert!(
+        !canvas.contains("addEventListener(name, reload)"),
+        "an event patches the DOM; it does not reload the page"
+    );
 }

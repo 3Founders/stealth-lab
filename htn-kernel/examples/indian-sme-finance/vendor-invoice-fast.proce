@@ -1,0 +1,35 @@
+---
+htn_type: procedure
+version: "1.0"
+implements: vendor-invoice-payout.goal
+execution_mode: cloud_canvas
+trust_ceiling: PINNED_DOMAIN
+max_cost_inr: 35.00
+settlement: escrow
+---
+# Vendor invoice — fast path
+
+Three calls and a person. This is the implementation a small firm wants: the invoice is tokenised
+in the sandbox, the numbers are extracted once, and the payment instruction is staged but not sent
+until the goal's verification passes.
+
+## Steps
+
+1. [Tokenise the vendor's PII](https://cdn.polsia.example/verifiers/pii-tokenizer.wasm)
+   - trust: SessionSandbox
+   - max_cost_inr: 1
+   - inputs: { raw_text: $.invoice_text, vendor_gstin_hint: $.vendor_gstin }
+   - outputs: { scrubbed_text: $.scrubbed_text, vendor_gstin: $.vendor_gstin, token_vault_id: $.token_vault_id, redaction_count: $.redaction_count }
+
+2. [Extract the invoice numbers](https://cdn.polsia.example/steps/extract-invoice)
+   - trust: PinnedDomain
+   - max_cost_inr: 2
+   - inputs: { text: $.scrubbed_text }
+   - outputs: { line_items: $.line_items, gross_inr: $.gross_inr, tds_section: $.tds_section, tds_rate_pct: $.tds_rate_pct, net_payable_inr: $.net_payable_inr }
+
+3. [Post the payment instruction](https://cdn.polsia.example/steps/post-payment)
+   - trust: PinnedDomain
+   - max_cost_inr: 2
+   - commit: true
+   - inputs: { amount_inr: $.net_payable_inr, vendor_gstin: $.vendor_gstin, vault_token: $.token_vault_id }
+   - outputs: { payment_ref: $.payment_ref }
