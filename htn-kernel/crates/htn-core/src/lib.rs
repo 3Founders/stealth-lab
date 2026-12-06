@@ -43,7 +43,7 @@ pub mod parser;
 pub mod projection;
 
 pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};
-pub use engine::{Engine, KernelAction, StepInvocation};
+pub use engine::{Engine, KernelAction, ParentLink, StepInvocation};
 pub use escrow::{EscrowEvent, RoyaltySplit};
 pub use hal::{MockHal, PlatformHal};
 pub use ifc::validate_workflow;

@@ -117,6 +117,18 @@ pub enum KernelAction {
 
 // --------------------------------------------------------------------- engine
 
+/// The edge from a child run back to the run that spawned it.
+///
+/// The child's own ledger is rooted at frame `"0"`; the slice that funded it lives in the
+/// parent's ledger under `budget_frame`. Both halves are stored on the child's
+/// [`BlackboardDoc`] so a settlement service can walk a multi-hop royalty tree without holding
+/// the parent document in memory.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParentLink {
+    pub run_id: String,
+    pub budget_frame: String,
+}
+
 #[derive(Debug)]
 pub struct Engine {
     pub run_id: String,
@@ -144,6 +156,27 @@ impl Engine {
         now_ms: u64,
     ) -> Result<(Engine, BlackboardDoc)> {
         Engine::init_at(procedure, goal, inputs, run_id, 0, ROOT_FRAME, now_ms)
+    }
+
+    /// Start a child run and record the edge back to its parent.
+    ///
+    /// This is [`Engine::init_at`] plus the lineage the Clearinghouse needs: the child's
+    /// `workspace.html` carries `htn-parent-run-id` and `htn-parent-budget-frame`, so the tree can
+    /// be reconstructed from the document alone.
+    pub fn init_child(
+        procedure: &Workflow,
+        goal: Option<&Workflow>,
+        inputs: IndexMap<String, Value>,
+        run_id: &str,
+        parent: ParentLink,
+        depth: u32,
+        now_ms: u64,
+    ) -> Result<(Engine, BlackboardDoc)> {
+        let (engine, mut doc) =
+            Engine::init_at(procedure, goal, inputs, run_id, depth, ROOT_FRAME, now_ms)?;
+        doc.parent_run_id = Some(parent.run_id);
+        doc.parent_budget_frame = Some(parent.budget_frame);
+        Ok((engine, doc))
     }
 
     /// Start a run at a given recursion depth. `frame_id` names the escrow frame *inside this

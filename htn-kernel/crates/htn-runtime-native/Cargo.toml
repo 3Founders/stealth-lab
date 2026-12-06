@@ -1,0 +1,27 @@
+[package]
+name = "htn-runtime-native"
+description = "The native Open Polsia host: a capability-zero wasm sandbox and a PlatformHal implementation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "htn_runtime_native"
+
+[dependencies]
+htn-core = { path = "../htn-core" }
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+wasmtime = "51"
+
+[dev-dependencies]
+wat = "1"
+serde_json.workspace = true
+indexmap.workspace = true
+sha2.workspace = true
+hex.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "tds-gst-math-lint"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Capability-zero wasm verifier: Indian GST + TDS invoice arithmetic"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+name = "tds_gst_math_lint"
+
+[dependencies]
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

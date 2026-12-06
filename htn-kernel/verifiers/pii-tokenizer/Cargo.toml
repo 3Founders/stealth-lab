@@ -1,0 +1,25 @@
+[package]
+name = "pii-tokenizer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Capability-zero wasm sanitizer: pseudonymise PII and financial identifiers in place"
+
+# Its own workspace root: it is built for wasm32-unknown-unknown and must not inherit the host
+# crates' profiles. The kernel's build.rs invokes cargo on it directly.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+name = "pii_tokenizer"
+
+[dependencies]
+serde_json = "1.0"
+sha2 = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

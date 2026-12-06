@@ -175,6 +175,15 @@ pub struct BlackboardDoc {
     pub title: String,
     pub procedure_ref: String,
     pub goal_ref: Option<String>,
+    /// The run that spawned this one, when this document is a child workflow's blackboard.
+    /// Together with `parent_budget_frame` it is what lets the Clearinghouse walk a multi-hop
+    /// royalty tree back to the run a person actually paid for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// The frame the parent recorded the slice under. The child's own ledger is rooted at `"0"`;
+    /// this is the *parent's* name for it, and it is the edge in the tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_budget_frame: Option<String>,
     pub revision: u32,
     /// `RUNNING` | `SUSPENDED` | `READY_FOR_COMMIT` | `VERIFIED` | `ROLLED_BACK`.
     pub status: String,
@@ -193,6 +202,8 @@ impl Default for BlackboardDoc {
             title: String::new(),
             procedure_ref: String::new(),
             goal_ref: None,
+            parent_run_id: None,
+            parent_budget_frame: None,
             revision: 1,
             status: "PENDING".to_string(),
             steps: IndexMap::new(),
@@ -218,6 +229,14 @@ impl BlackboardDoc {
             procedure_ref: procedure_ref.into(),
             goal_ref,
             ..Self::default()
+        }
+    }
+
+    /// `(parent run id, parent budget frame)` when this document is a child workflow's.
+    pub fn lineage(&self) -> Option<(&str, &str)> {
+        match (&self.parent_run_id, &self.parent_budget_frame) {
+            (Some(run), Some(frame)) => Some((run.as_str(), frame.as_str())),
+            _ => None,
         }
     }
 
@@ -370,6 +389,12 @@ impl BlackboardDoc {
         out.push_str(&meta("htn-title", &self.title));
         out.push_str(&meta("htn-revision", &self.revision.to_string()));
         out.push_str(&meta("htn-status", &self.status));
+        if let Some(parent) = &self.parent_run_id {
+            out.push_str(&meta("htn-parent-run-id", parent));
+        }
+        if let Some(frame) = &self.parent_budget_frame {
+            out.push_str(&meta("htn-parent-budget-frame", frame));
+        }
         out.push_str("</head>\n<body>\n<main id=\"workspace\">\n");
 
         out.push_str("<section id=\"execution-status\">\n<table>\n");
@@ -438,6 +463,10 @@ impl BlackboardDoc {
                                         doc.revision = content.parse().unwrap_or(1);
                                     }
                                     "htn-status" => doc.status = content,
+                                    "htn-parent-run-id" => doc.parent_run_id = Some(content),
+                                    "htn-parent-budget-frame" => {
+                                        doc.parent_budget_frame = Some(content)
+                                    }
                                     _ => {}
                                 }
                             }
