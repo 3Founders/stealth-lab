@@ -189,6 +189,13 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > The desktop deck reads a file through its own `/api/way-artifact` route. It now asks for `view=1` when it shows one
 > inline, which the route forwards as `?mode=view` (and answers `inline`); the **Download** link still asks for the
 > stored bytes, so an old run is readable in the deck without changing what a download contains.
+>
+> The page carries the same rule as a fallback (`routing_kell_frontend/lib/chat/run-files.ts::asDocument`), because a
+> deployment can lag the backend: on 2026-12-06 the canvas still showed run `eb831d0c`'s `final_gate_report.md` as JSON
+> against a server that honoured `?mode=view` but predated this rule. The two implementations are pinned by the same
+> fixtures (backend `tests/test_artifacts_offline.py`, page `tests/run-files-json.test.ts`), so a change to one without
+> the other fails a test. The server remains the source of truth for what is stored and downloaded; the page copy only
+> decides what is drawn.
 
 ---
 
