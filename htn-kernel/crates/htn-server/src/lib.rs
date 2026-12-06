@@ -153,6 +153,9 @@ pub struct ServerConfig {
     pub blob_key: Option<[u8; 32]>,
     /// The pool's shape.
     pub workers: WorkerConfig,
+    /// Where to listen. `None` binds a random loopback port, which is what a test wants; a host
+    /// that has to accept connections from outside its own process sets this.
+    pub bind: Option<std::net::SocketAddr>,
 }
 
 impl ServerConfig {
@@ -165,6 +168,7 @@ impl ServerConfig {
             store: None,
             blob_key: None,
             workers: WorkerConfig::default(),
+            bind: None,
         }
     }
 }
@@ -181,6 +185,8 @@ impl Server {
     /// Open the database, resume unfinished inline runs, start the room pool, and serve.
     pub async fn start(config: ServerConfig) -> Result<Server, Box<dyn std::error::Error + Send + Sync>> {
         let db = Db::open(&config.database).await?;
+        // Read before the fields below are moved into the state.
+        let bind = config.bind;
 
         // The store is what a `db://` step resolves against: the product's own tables when a URL
         // is configured, a test's fixture when one is injected, and nothing otherwise.
@@ -233,7 +239,12 @@ impl Server {
         }
 
         let router = routes::router(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        // A test leaves `bind` unset and gets a random loopback port, so two tests never collide.
+        // A host sets it, because a container has to accept connections from outside its process.
+        let listener = match bind {
+            Some(addr) => tokio::net::TcpListener::bind(addr).await?,
+            None => tokio::net::TcpListener::bind("127.0.0.1:0").await?,
+        };
         let addr = listener.local_addr()?;
         let join = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;

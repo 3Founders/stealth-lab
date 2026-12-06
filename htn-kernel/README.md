@@ -146,6 +146,33 @@ backup or a replica, not the server itself: the process that decrypts can be ask
 With no subject header the caller is treated as the owner — the gateway authenticates, this server
 enforces what it is told.
 
+### Deploying it
+
+`htn-kernel/Dockerfile` builds one image and one binary. `railway.kernel.json` is the service
+config; `railway up --service polsia-kernel` from the repo root deploys it.
+
+| Variable | What it must be in a deployment |
+|---|---|
+| `HTN_DATABASE` | `/data/htn.sqlite` — on an attached volume, or every room is lost on redeploy |
+| `HTN_CALLBACK_SECRET` | 32+ random bytes. The dev default signs callbacks anyone can forge |
+| `HTN_BLOB_KEY` | 64 hex characters. Derived from the callback secret when unset, which is worse |
+| `HTN_WORKERS` | 4 is a sane pool for one container |
+| `HTN_LEASE_MS` | 60000. Shorter means more re-claims after a slow step, longer means slower recovery |
+| `HTN_BIND` / `PORT` | `PORT` is enough; the server binds `0.0.0.0:$PORT` when it is set |
+| `HTN_DATABASE_URL` | the product's Postgres, for `db://` steps. Unset: a `db://` step refuses |
+
+**It has no authentication of its own, so it gets no public domain.** The ACL trusts
+`X-HTN-Subject`, and a request without one is treated as the room's owner. That is correct behind
+a gateway and a remote code execution surface in front of one. Reach it over Railway's private
+network from the product's backend, or put a real authenticating proxy in front of it — not a
+generated domain.
+
+**One replica.** Two processes on one SQLite file is a locking problem, and the worker pool is
+in-process: a second replica adds contention, not capacity.
+
+`GET /healthz` is liveness only. It is deliberately not a readiness probe: the store is opened
+before the router exists, so a listening server is a server whose store is open.
+
 ## The clearinghouse
 
 `POST /api/runs` starts a run. When the request names a `goal_uri`, the clearinghouse decides which

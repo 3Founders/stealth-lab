@@ -47,8 +47,20 @@ fn not_found(what: &str) -> ApiError {
     (StatusCode::NOT_FOUND, what.to_string())
 }
 
+/// Liveness only: the event loop answered.
+///
+/// This is deliberately not a readiness probe. The SQLite database is opened in `Server::start`
+/// *before* the router exists, so a process that is listening at all is a process whose store is
+/// open — a database check here would only add a way for a transient lock to fail a health check
+/// and get a healthy container restarted. Hosts that want a readiness signal should poll
+/// `/api/rooms/{id}`, which is the thing that actually has to work.
+async fn healthz() -> Json<Value> {
+    Json(json!({ "status": "alive" }))
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
+        .route("/healthz", get(healthz))
         .route("/api/runs", post(create_run))
         .route("/api/runs/{run_id}/state", get(state_json))
         .route("/api/runs/{run_id}/document", get(document_json))
