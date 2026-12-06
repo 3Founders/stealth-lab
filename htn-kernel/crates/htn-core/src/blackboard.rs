@@ -1,0 +1,822 @@
+//! The blackboard: run state that is also a document.
+//!
+//! A `BlackboardDoc` is serialised as `workspace.html` — a self-contained HTML5 file a person can
+//! open in a browser, read, and edit by hand. That is not a debug dump. The HTML *is* the state:
+//! the person changes a value in it, hands it back, and [`BlackboardDoc::sync_from_edited_html`]
+//! pins that field and marks the steps downstream of it stale, so the run recomputes exactly the
+//! part the edit invalidated.
+//!
+//! ## The three parts of the document
+//!
+//! * `<meta name="htn-*">` in the head: run id, procedure, goal, revision, status.
+//! * `#execution-status`: one `<tr>` per step, with `data-step` / `data-status` and the fields of
+//!   that status (a running step's task handle, a suspended step's callback id, and so on).
+//! * `#blackboard-fields`: one `<data>` per field, with its JSON type, sensitivity, author and
+//!   pinned flag. Scalars are stored raw; arrays and objects are stored as JSON.
+//!
+//! Everything that does not fit a table — the two-phase commit queue, the escrow ledger and the
+//! copy-on-write revision snapshots — rides in `<script type="application/json" id="htn-ledger">`.
+//!
+//! ## Losslessness
+//!
+//! `from_html(to_html())` reconstructs the document exactly: same steps in the same order, same
+//! `serde_json::Value` types (a `1.0` stays a float, a `1` stays an integer, a string `"1"`
+//! stays a string), same ledger. That is asserted by the conformance suite, because a codec that
+//! silently rounds is worse than one that refuses.
+//!
+//! ## A deliberate extension
+//!
+//! [`StepRecord`] carries `reads` and `writes` on top of the fields the format needs to render.
+//! Without them the document cannot answer the one question an edit asks — *which steps consumed
+//! this field, and what did they produce?* — and a reload would lose the ability to mark exactly
+//! the downstream steps stale. They are rendered as `data-reads` / `data-writes`, comma
+//! separated, which assumes a field key has no comma in it. Keys are identifiers; the parser
+//! never produces one with a comma.
+
+use std::collections::HashSet;
+
+use indexmap::IndexMap;
+use quick_xml::events::Event;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::escrow::EscrowEvent;
+use crate::parser::{Sensitivity, StepCoord};
+use crate::KernelError;
+
+pub type Result<T> = std::result::Result<T, KernelError>;
+
+// ------------------------------------------------------------------- status
+
+/// Where a step is. The tag strings are the wire format in `workspace.html` and in `when:`
+/// expressions (`steps.2a.1.status == "FAILED"`).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    Running {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_handle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poll_url: Option<String>,
+        started_at_ms: u64,
+    },
+    Suspended {
+        callback_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<u64>,
+    },
+    Done {
+        completed_at_ms: u64,
+        actual_cost_inr: f64,
+    },
+    Stale {
+        invalidated_by_revision: u32,
+    },
+    Skipped {
+        reason: String,
+    },
+    Failed {
+        error_code: String,
+        message: String,
+    },
+    RolledBack,
+}
+
+impl StepStatus {
+    pub fn tag(&self) -> &'static str {
+        match self {
+            StepStatus::Pending => "PENDING",
+            StepStatus::Running { .. } => "RUNNING",
+            StepStatus::Suspended { .. } => "SUSPENDED",
+            StepStatus::Done { .. } => "DONE",
+            StepStatus::Stale { .. } => "STALE",
+            StepStatus::Skipped { .. } => "SKIPPED",
+            StepStatus::Failed { .. } => "FAILED",
+            StepStatus::RolledBack => "ROLLED_BACK",
+        }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            StepStatus::Done { .. }
+                | StepStatus::Skipped { .. }
+                | StepStatus::Failed { .. }
+                | StepStatus::RolledBack
+        )
+    }
+
+    pub fn is_settled(&self) -> bool {
+        matches!(
+            self,
+            StepStatus::Done { .. } | StepStatus::Skipped { .. }
+        )
+    }
+}
+
+// -------------------------------------------------------------------- records
+
+/// One value on the blackboard, with everything a reviewer needs to judge it.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct FieldEntry {
+    pub value: Value,
+    pub label: String,
+    pub section: String,
+    pub sensitivity: Sensitivity,
+    /// `input`, `step:2a.1`, `human:founder`.
+    pub author: String,
+    /// A pinned field is never overwritten by an automated step write.
+    pub pinned: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct StepRecord {
+    pub coord: StepCoord,
+    pub label: String,
+    pub status: StepStatus,
+    pub depends_on: Vec<StepCoord>,
+    /// Field keys this step's expressions read. Drives taint and staleness.
+    #[serde(default)]
+    pub reads: Vec<String>,
+    /// Field keys this step writes.
+    #[serde(default)]
+    pub writes: Vec<String>,
+    /// A step rerouted to its fallback must not loop back to the original URL.
+    #[serde(default)]
+    pub fallback_used: bool,
+}
+
+/// A side effect held until the goal's verification passes. This is the two-phase commit.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct PendingCommit {
+    pub step_coord: StepCoord,
+    pub url: String,
+    pub payload: Value,
+    pub idempotency_key: String,
+}
+
+/// A copy-on-write snapshot, kept so a rollback and a diff are both possible.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct RevisionSnapshot {
+    pub revision: u32,
+    pub at_ms: u64,
+    pub reason: String,
+    /// A vector, not a map: JSON object keys must be strings and a coordinate is not one.
+    pub steps: Vec<StepRecord>,
+    pub fields: Vec<(String, FieldEntry)>,
+}
+
+// --------------------------------------------------------------- the document
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct BlackboardDoc {
+    pub run_id: String,
+    pub title: String,
+    pub procedure_ref: String,
+    pub goal_ref: Option<String>,
+    pub revision: u32,
+    /// `RUNNING` | `SUSPENDED` | `READY_FOR_COMMIT` | `VERIFIED` | `ROLLED_BACK`.
+    pub status: String,
+    pub steps: IndexMap<StepCoord, StepRecord>,
+    pub fields: IndexMap<String, FieldEntry>,
+    pub notes_html: IndexMap<String, String>,
+    pub pending_commits: Vec<PendingCommit>,
+    pub escrow_events: Vec<EscrowEvent>,
+    pub revisions: Vec<RevisionSnapshot>,
+}
+
+impl Default for BlackboardDoc {
+    fn default() -> Self {
+        Self {
+            run_id: String::new(),
+            title: String::new(),
+            procedure_ref: String::new(),
+            goal_ref: None,
+            revision: 1,
+            status: "PENDING".to_string(),
+            steps: IndexMap::new(),
+            fields: IndexMap::new(),
+            notes_html: IndexMap::new(),
+            pending_commits: Vec::new(),
+            escrow_events: Vec::new(),
+            revisions: Vec::new(),
+        }
+    }
+}
+
+impl BlackboardDoc {
+    pub fn new(
+        run_id: impl Into<String>,
+        title: impl Into<String>,
+        procedure_ref: impl Into<String>,
+        goal_ref: Option<String>,
+    ) -> Self {
+        Self {
+            run_id: run_id.into(),
+            title: title.into(),
+            procedure_ref: procedure_ref.into(),
+            goal_ref,
+            ..Self::default()
+        }
+    }
+
+    pub fn push_snapshot(&mut self, reason: impl Into<String>, at_ms: u64) {
+        let snapshot = RevisionSnapshot {
+            revision: self.revision,
+            at_ms,
+            reason: reason.into(),
+            steps: self.steps.values().cloned().collect(),
+            fields: self.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        };
+        self.revisions.push(snapshot);
+    }
+
+    /// Restore the state captured at `revision`. The snapshot itself is kept.
+    pub fn rollback_to(&mut self, revision: u32) -> Result<()> {
+        let snapshot = self
+            .revisions
+            .iter()
+            .rev()
+            .find(|s| s.revision == revision)
+            .cloned()
+            .ok_or_else(|| KernelError::InvalidDocument(format!("no snapshot at revision {revision}")))?;
+        self.steps = snapshot
+            .steps
+            .into_iter()
+            .map(|record| (record.coord.clone(), record))
+            .collect();
+        self.fields = snapshot.fields.into_iter().collect();
+        self.revision = revision;
+        self.status = "RUNNING".to_string();
+        Ok(())
+    }
+
+    /// A human edited `key`: pin it, record who, and invalidate exactly what depended on it.
+    pub fn apply_human_edit(&mut self, key: &str, new_value: Value, editor: &str) -> Result<()> {
+        self.apply_human_edit_at(key, new_value, editor, 0)
+    }
+
+    pub fn apply_human_edit_at(
+        &mut self,
+        key: &str,
+        new_value: Value,
+        editor: &str,
+        at_ms: u64,
+    ) -> Result<()> {
+        {
+            let entry = self
+                .fields
+                .get_mut(key)
+                .ok_or_else(|| KernelError::UnknownPath(key.to_string()))?;
+            entry.value = new_value;
+            entry.pinned = true;
+            entry.author = editor.to_string();
+        }
+        self.revision += 1;
+        let revision = self.revision;
+        self.push_snapshot(format!("human edit of `{key}` by {editor}"), at_ms);
+        self.invalidate_readers(key, revision);
+        Ok(())
+    }
+
+    /// Mark every `Done` step that read `key` — or read a field such a step wrote — stale.
+    ///
+    /// Transitive on purpose: editing the invoice id invalidates the totals *and* the summary
+    /// built from them, and nothing else.
+    fn invalidate_readers(&mut self, key: &str, revision: u32) {
+        let mut frontier: Vec<String> = vec![key.to_string()];
+        let mut seen: HashSet<String> = HashSet::new();
+
+        while let Some(current) = frontier.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            let coords: Vec<StepCoord> = self.steps.keys().cloned().collect();
+            for coord in coords {
+                let record = match self.steps.get(&coord) {
+                    Some(r) => r,
+                    None => continue,
+                };
+                if !record.reads.contains(&current) {
+                    continue;
+                }
+                let already_stale = matches!(record.status, StepStatus::Stale { .. });
+                let done = matches!(record.status, StepStatus::Done { .. });
+                if !already_stale && !done {
+                    continue;
+                }
+                let writes = record.writes.clone();
+                if done {
+                    let record = self.steps.get_mut(&coord).expect("checked above");
+                    record.status = StepStatus::Stale {
+                        invalidated_by_revision: revision,
+                    };
+                }
+                frontier.extend(writes);
+            }
+        }
+    }
+
+    /// Take a person's edited `workspace.html` and fold its changed fields back in.
+    ///
+    /// Only fields whose value actually changed are applied; everything else in the document is
+    /// the run's own record and is not trusted from the paste.
+    pub fn sync_from_edited_html(&mut self, edited_html: &str) -> Result<Vec<String>> {
+        let edited = Self::from_html(edited_html)?;
+        let mut changed = Vec::new();
+        for (key, field) in &edited.fields {
+            let differs = self
+                .fields
+                .get(key)
+                .map(|current| current.value != field.value)
+                .unwrap_or(true);
+            if differs {
+                changed.push(key.clone());
+            }
+        }
+        for key in &changed {
+            let value = edited.fields[key].value.clone();
+            self.apply_human_edit(key, value, "human:html-edit")?;
+        }
+        Ok(changed)
+    }
+
+    /// The document a reader is allowed to see: an allowlist of keys, with `Private` masked.
+    pub fn render_scoped_view(&self, allowlist_keys: &[String], mask_private: bool) -> Self {
+        let mut view = self.clone();
+        view.fields.retain(|key, _| allowlist_keys.iter().any(|k| k == key));
+        if mask_private {
+            for field in view.fields.values_mut() {
+                if field.sensitivity == Sensitivity::Private {
+                    field.value = Value::String("[REDACTED]".to_string());
+                }
+            }
+        }
+        view
+    }
+
+    // ------------------------------------------------------------------ codec
+
+    pub fn to_html(&self) -> String {
+        let mut out = String::with_capacity(4096);
+        out.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n");
+        out.push_str(&format!("<title>{}</title>\n", escape(&self.title)));
+        out.push_str(&meta("htn-run-id", &self.run_id));
+        out.push_str(&meta("htn-procedure", &self.procedure_ref));
+        if let Some(goal) = &self.goal_ref {
+            out.push_str(&meta("htn-goal", goal));
+        }
+        out.push_str(&meta("htn-title", &self.title));
+        out.push_str(&meta("htn-revision", &self.revision.to_string()));
+        out.push_str(&meta("htn-status", &self.status));
+        out.push_str("</head>\n<body>\n<main id=\"workspace\">\n");
+
+        out.push_str("<section id=\"execution-status\">\n<table>\n");
+        out.push_str("<thead><tr><th>Step</th><th>Label</th><th>Status</th></tr></thead>\n<tbody>\n");
+        for record in self.steps.values() {
+            out.push_str(&render_step_row(record));
+        }
+        out.push_str("</tbody>\n</table>\n</section>\n");
+
+        out.push_str("<section id=\"blackboard-fields\">\n<dl>\n");
+        for (key, field) in &self.fields {
+            out.push_str(&render_field(key, field));
+        }
+        out.push_str("</dl>\n</section>\n");
+
+        #[derive(Serialize)]
+        struct Ledger<'a> {
+            pending_commits: &'a [PendingCommit],
+            escrow_events: &'a [EscrowEvent],
+            revisions: &'a [RevisionSnapshot],
+            notes_html: &'a IndexMap<String, String>,
+        }
+        let ledger = Ledger {
+            pending_commits: &self.pending_commits,
+            escrow_events: &self.escrow_events,
+            revisions: &self.revisions,
+            notes_html: &self.notes_html,
+        };
+        let json = serde_json::to_string(&ledger).unwrap_or_else(|_| "{}".to_string());
+        out.push_str(&format!(
+            "<script type=\"application/json\" id=\"htn-ledger\">{}</script>\n",
+            escape(&json)
+        ));
+
+        out.push_str("</main>\n</body>\n</html>\n");
+        out
+    }
+
+    pub fn from_html(html: &str) -> Result<Self> {
+        let mut reader = quick_xml::Reader::from_str(html);
+        reader.config_mut().trim_text(false);
+
+        let mut doc = BlackboardDoc::default();
+        let mut have_run_id = false;
+        let mut in_ledger = false;
+        let mut ledger_text = String::new();
+        let mut open_field: Option<(String, FieldEntry)> = None;
+
+        loop {
+            match reader.read_event() {
+                Ok(Event::Eof) => break,
+                Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                    match event.name().as_ref() {
+                        b"meta" => {
+                            let attrs = attributes(&event)?;
+                            if let (Some(name), Some(content)) = (attr(&attrs, "name"), attr(&attrs, "content")) {
+                                match name.as_str() {
+                                    "htn-run-id" => {
+                                        doc.run_id = content;
+                                        have_run_id = true;
+                                    }
+                                    "htn-procedure" => doc.procedure_ref = content,
+                                    "htn-goal" => doc.goal_ref = Some(content),
+                                    "htn-title" => doc.title = content,
+                                    "htn-revision" => {
+                                        doc.revision = content.parse().unwrap_or(1);
+                                    }
+                                    "htn-status" => doc.status = content,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        b"tr" => {
+                            let attrs = attributes(&event)?;
+                            // The header row has no step; only rows with a coordinate are state.
+                            if attr(&attrs, "data-step").is_some() {
+                                let record = record_from_row(&attrs)?;
+                                doc.steps.insert(record.coord.clone(), record);
+                            }
+                        }
+                        b"data" => {
+                            let attrs = attributes(&event)?;
+                            open_field = Some(field_from_attrs(&attrs)?);
+                        }
+                        b"script" => {
+                            let attrs = attributes(&event)?;
+                            if attr(&attrs, "id").as_deref() == Some("htn-ledger") {
+                                in_ledger = true;
+                                ledger_text.clear();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Event::Text(text)) => {
+                    let value = text
+                        .unescape()
+                        .map_err(|e| KernelError::Html(e.to_string()))?
+                        .into_owned();
+                    if in_ledger {
+                        ledger_text.push_str(&value);
+                    }
+                }
+                Ok(Event::End(event)) => match event.name().as_ref() {
+                    b"data" => {
+                        if let Some((key, field)) = open_field.take() {
+                            doc.fields.insert(key, field);
+                        }
+                    }
+                    b"script" => in_ledger = false,
+                    _ => {}
+                },
+                Ok(_) => {}
+                Err(e) => return Err(KernelError::Html(e.to_string())),
+            }
+        }
+
+        if !have_run_id {
+            return Err(KernelError::Html(
+                "no `<meta name=\"htn-run-id\">`: this is not a workspace.html".into(),
+            ));
+        }
+
+        if !ledger_text.trim().is_empty() {
+            #[derive(Deserialize)]
+            #[serde(default)]
+            struct Ledger {
+                pending_commits: Vec<PendingCommit>,
+                escrow_events: Vec<EscrowEvent>,
+                revisions: Vec<RevisionSnapshot>,
+                notes_html: IndexMap<String, String>,
+            }
+            impl Default for Ledger {
+                fn default() -> Self {
+                    Self {
+                        pending_commits: Vec::new(),
+                        escrow_events: Vec::new(),
+                        revisions: Vec::new(),
+                        notes_html: IndexMap::new(),
+                    }
+                }
+            }
+            let ledger: Ledger = serde_json::from_str(&ledger_text)
+                .map_err(|e| KernelError::Html(format!("htn-ledger: {e}")))?;
+            doc.pending_commits = ledger.pending_commits;
+            doc.escrow_events = ledger.escrow_events;
+            doc.revisions = ledger.revisions;
+            doc.notes_html = ledger.notes_html;
+        }
+
+        Ok(doc)
+    }
+}
+
+// ---------------------------------------------------------------- html pieces
+
+fn meta(name: &str, content: &str) -> String {
+    // Self-closing: quick-xml is an XML parser, and `<meta>` without a close is an error there.
+    format!(
+        "<meta name=\"{}\" content=\"{}\" />\n",
+        escape(name),
+        escape(content)
+    )
+}
+
+fn render_step_row(record: &StepRecord) -> String {
+    let mut row = format!(
+        "<tr data-step=\"{}\" data-label=\"{}\" data-status=\"{}\"",
+        escape(&record.coord.raw_id),
+        escape(&record.label),
+        record.status.tag()
+    );
+    if !record.depends_on.is_empty() {
+        row.push_str(&format!(
+            " data-depends-on=\"{}\"",
+            escape(&join_coords(&record.depends_on))
+        ));
+    }
+    if !record.reads.is_empty() {
+        row.push_str(&format!(" data-reads=\"{}\"", escape(&record.reads.join(","))));
+    }
+    if !record.writes.is_empty() {
+        row.push_str(&format!(" data-writes=\"{}\"", escape(&record.writes.join(","))));
+    }
+    if record.fallback_used {
+        row.push_str(" data-fallback-used=\"true\"");
+    }
+    match &record.status {
+        StepStatus::Running {
+            task_handle,
+            poll_url,
+            started_at_ms,
+        } => {
+            if let Some(handle) = task_handle {
+                row.push_str(&format!(" data-task-handle=\"{}\"", escape(handle)));
+            }
+            if let Some(url) = poll_url {
+                row.push_str(&format!(" data-poll-url=\"{}\"", escape(url)));
+            }
+            row.push_str(&format!(" data-started-at=\"{started_at_ms}\""));
+        }
+        StepStatus::Suspended {
+            callback_id,
+            expires_at_ms,
+        } => {
+            row.push_str(&format!(" data-callback-id=\"{}\"", escape(callback_id)));
+            if let Some(expires) = expires_at_ms {
+                row.push_str(&format!(" data-expires-at=\"{expires}\""));
+            }
+        }
+        StepStatus::Done {
+            completed_at_ms,
+            actual_cost_inr,
+        } => {
+            row.push_str(&format!(" data-completed-at=\"{completed_at_ms}\""));
+            row.push_str(&format!(
+                " data-actual-cost=\"{}\"",
+                serde_json::Number::from_f64(*actual_cost_inr)
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "0".to_string())
+            ));
+        }
+        StepStatus::Stale {
+            invalidated_by_revision,
+        } => {
+            row.push_str(&format!(
+                " data-invalidated-by=\"{invalidated_by_revision}\""
+            ));
+        }
+        StepStatus::Skipped { reason } => {
+            row.push_str(&format!(" data-reason=\"{}\"", escape(reason)));
+        }
+        StepStatus::Failed {
+            error_code,
+            message,
+        } => {
+            row.push_str(&format!(" data-error-code=\"{}\"", escape(error_code)));
+            row.push_str(&format!(" data-message=\"{}\"", escape(message)));
+        }
+        StepStatus::Pending | StepStatus::RolledBack => {}
+    }
+    row.push_str("></tr>\n");
+    row
+}
+
+fn render_field(key: &str, field: &FieldEntry) -> String {
+    let (raw, type_name) = encode_value(&field.value);
+    format!(
+        "<data value=\"{}\" data-key=\"{}\" data-label=\"{}\" data-section=\"{}\" data-type=\"{}\" data-sensitivity=\"{}\" data-author=\"{}\" data-pinned=\"{}\">{}</data>\n",
+        escape(&raw),
+        escape(key),
+        escape(&field.label),
+        escape(&field.section),
+        type_name,
+        field.sensitivity.label(),
+        escape(&field.author),
+        if field.pinned { "true" } else { "false" },
+        escape(&display_value(&field.value))
+    )
+}
+
+/// Scalars keep their literal text; containers become JSON. `data-type` makes it unambiguous.
+fn encode_value(value: &Value) -> (String, &'static str) {
+    match value {
+        Value::String(s) => (s.clone(), "string"),
+        Value::Bool(b) => (b.to_string(), "boolean"),
+        Value::Number(n) => (n.to_string(), "number"),
+        Value::Null => ("null".to_string(), "json"),
+        other => (
+            serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+            "json",
+        ),
+    }
+}
+
+fn decode_value(raw: &str, type_name: &str) -> Value {
+    match type_name {
+        "string" => Value::String(raw.to_string()),
+        "boolean" => Value::Bool(raw == "true"),
+        "number" => serde_json::from_str(raw).unwrap_or_else(|_| Value::Null),
+        _ => serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string())),
+    }
+}
+
+fn display_value(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn join_coords(coords: &[StepCoord]) -> String {
+    coords
+        .iter()
+        .map(|c| c.raw_id.clone())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for attribute in event.attributes() {
+        let attribute = attribute.map_err(|e| KernelError::Html(e.to_string()))?;
+        let key = String::from_utf8_lossy(attribute.key.as_ref()).to_string();
+        let value = attribute
+            .unescape_value()
+            .map_err(|e| KernelError::Html(e.to_string()))?
+            .into_owned();
+        out.push((key, value));
+    }
+    Ok(out)
+}
+
+fn attr(attrs: &[(String, String)], key: &str) -> Option<String> {
+    attrs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty())
+}
+
+fn record_from_row(attrs: &[(String, String)]) -> Result<StepRecord> {
+    let raw = attr(attrs, "data-step")
+        .ok_or_else(|| KernelError::Html("a <tr> has no data-step".into()))?;
+    let coord = StepCoord::parse(&raw)?;
+    let label = attr(attrs, "data-label").unwrap_or_default();
+    let tag = attr(attrs, "data-status").unwrap_or_else(|| "PENDING".to_string());
+
+    let status = match tag.as_str() {
+        "RUNNING" => StepStatus::Running {
+            task_handle: attr(attrs, "data-task-handle"),
+            poll_url: attr(attrs, "data-poll-url"),
+            started_at_ms: attr(attrs, "data-started-at")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+        },
+        "SUSPENDED" => StepStatus::Suspended {
+            callback_id: attr(attrs, "data-callback-id").unwrap_or_default(),
+            expires_at_ms: attr(attrs, "data-expires-at").and_then(|s| s.parse().ok()),
+        },
+        "DONE" => StepStatus::Done {
+            completed_at_ms: attr(attrs, "data-completed-at")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+            actual_cost_inr: attr(attrs, "data-actual-cost")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0),
+        },
+        "STALE" => StepStatus::Stale {
+            invalidated_by_revision: attr(attrs, "data-invalidated-by")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+        },
+        "SKIPPED" => StepStatus::Skipped {
+            reason: attr(attrs, "data-reason").unwrap_or_default(),
+        },
+        "FAILED" => StepStatus::Failed {
+            error_code: attr(attrs, "data-error-code").unwrap_or_default(),
+            message: attr(attrs, "data-message").unwrap_or_default(),
+        },
+        "ROLLED_BACK" => StepStatus::RolledBack,
+        _ => StepStatus::Pending,
+    };
+
+    let depends_on = attr(attrs, "data-depends-on")
+        .map(|text| {
+            text.split(',')
+                .filter(|part| !part.trim().is_empty())
+                .map(|part| StepCoord::parse(part.trim()))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    let reads = attr(attrs, "data-reads")
+        .map(|text| text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let writes = attr(attrs, "data-writes")
+        .map(|text| text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+
+    Ok(StepRecord {
+        coord,
+        label,
+        status,
+        depends_on,
+        reads,
+        writes,
+        fallback_used: attr(attrs, "data-fallback-used").as_deref() == Some("true"),
+    })
+}
+
+fn field_from_attrs(attrs: &[(String, String)]) -> Result<(String, FieldEntry)> {
+    let key = attr(attrs, "data-key")
+        .ok_or_else(|| KernelError::Html("a <data> has no data-key".into()))?;
+    let type_name = attr(attrs, "data-type").unwrap_or_else(|| "json".to_string());
+    // The format calls this attribute `value` (not `data-value`); an empty string is a real value,
+    // so it is read raw rather than through `attr`, which filters empties.
+    let raw = attrs
+        .iter()
+        .find(|(k, _)| k == "value")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let sensitivity = attr(attrs, "data-sensitivity")
+        .as_deref()
+        .and_then(Sensitivity::parse)
+        .unwrap_or_default();
+    let field = FieldEntry {
+        value: decode_value(&raw, &type_name),
+        label: attr(attrs, "data-label").unwrap_or_default(),
+        section: attr(attrs, "data-section").unwrap_or_default(),
+        sensitivity,
+        author: attr(attrs, "data-author").unwrap_or_default(),
+        pinned: attr(attrs, "data-pinned").as_deref() == Some("true"),
+    };
+    Ok((key, field))
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            // XML normalises a literal newline or tab inside an attribute to a space, which
+            // would make the codec lossy for a multi-line value. Numeric references survive.
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\t' => out.push_str("&#9;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `vendor_gstin` -> `Vendor gstin`. The one label rule used everywhere a key is shown.
+pub fn humanise_key(key: &str) -> String {
+    let spaced = key.replace(['_', '-'], " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
+        None => String::new(),
+    }
+}
