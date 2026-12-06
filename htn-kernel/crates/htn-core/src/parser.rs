@@ -350,6 +350,10 @@ impl HypertextKind {
 /// segment matters — so `https://cdn.example/Audit.PROCE?v=3#x`, `./procedure.md` and
 /// `vendor-invoice-payout.goal` all classify. A URL whose *query* happens to contain a workflow
 /// filename does not: the extension has to be the path's.
+///
+/// A `db://` URL names a document stored in the host's own database, and its kind is the first
+/// segment: `db://procedures/<id>` is a procedure, `db://goals/<id>` is a goal. That is the same
+/// rule the extension carries, expressed where a database has no filename.
 pub fn classify_path(path: &str) -> Option<HypertextKind> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -357,6 +361,15 @@ pub fn classify_path(path: &str) -> Option<HypertextKind> {
     }
     let path = trimmed.split(['?', '#']).next().unwrap_or("");
     let lower = path.to_ascii_lowercase();
+
+    if let Some(rest) = lower.strip_prefix("db://") {
+        return match rest.split('/').next() {
+            Some("procedures") | Some("procedure") => Some(HypertextKind::Procedure),
+            Some("goals") | Some("goal") => Some(HypertextKind::Goal),
+            _ => None,
+        };
+    }
+
     let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
     if basename.is_empty() {
         return None;

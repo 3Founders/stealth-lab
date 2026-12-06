@@ -1,21 +1,31 @@
-//! Cloud Canvas: run workflows, serve live `workspace.html`, and settle escrow.
+//! Cloud Canvas: execution rooms, live `workspace.html`, discovery and settlement.
 //!
-//! The server is a thin actor around the kernel. Each run is a task that owns its `Engine` and its
-//! `BlackboardDoc`; HTTP handlers never touch that state directly, they send a command and wait for
-//! the reply. That is what makes an inline founder edit and a running step safe to interleave: the
-//! runner is the only writer, so the document cannot be edited while a step is completing it.
+//! The server is a thin actor around the kernel. A room is created by an HTTP request that only
+//! *enqueues* it; a lease-based worker pool executes it in the background. HTTP handlers never
+//! touch a running document directly — they read the persisted one, or they wake the pool.
 //!
-//! ## What a run is
+//! ## What a room is
 //!
-//! `POST /api/runs` parses and validates the workflow, creates the initial document, stores it, and
-//! spawns the runner. From then on the document *is* the run: every transition is persisted as a
-//! new `workspace.html`, and a restart reloads the last one and continues with
+//! `POST /api/rooms` parses and validates the workflow (the information-flow pass runs before
+//! anything is queued), creates the initial document, stores it as `QUEUED`, and returns `202` with
+//! the room's URL. From then on the document *is* the room: every transition is persisted as a new
+//! `workspace.html`, and a restart reloads the last one and continues with
 //! [`htn_core::Engine::restore`].
+//!
+//! ## Two ways to run, one store
+//!
+//! `POST /api/runs` keeps the original inline actor: it is what a caller that wants a synchronous
+//! server uses, and what the earlier milestones' tests exercise. `POST /api/rooms` is the durable
+//! path: a queue row, a lease, and a worker. Both write the same `runs` table; `room_id IS NOT
+//! NULL` is what marks a row as pool-managed, so the two never claim each other's work.
 
 #![forbid(unsafe_code)]
 
+pub mod blobs;
 pub mod clearinghouse;
 pub mod db;
+pub mod repo;
+pub mod room_worker;
 pub mod routes;
 pub mod runner;
 pub mod settlement;
@@ -26,15 +36,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use htn_runtime_native::adapters::db::HypertextStore;
 use htn_runtime_native::NativeHal;
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use db::Db;
+use room_worker::WorkerConfig;
 
-/// One thing that happened to a run. Carried over SSE and stored nowhere: the document is the
+/// One thing that happened to a room. Carried over SSE and stored nowhere: the document is the
 /// record, the event is the notification.
 #[derive(Clone, Debug, Serialize)]
 pub struct RunEvent {
@@ -58,6 +70,10 @@ pub struct AppState {
     pub callback_secret: Vec<u8>,
     /// How long a `htn://human` step stays open before its fallback may run.
     pub human_ttl_ms: u64,
+    /// The key blobs are sealed with. Never stored in the database.
+    pub blob_key: [u8; 32],
+    /// Wakes an idle worker the moment a room is queued or a person answers.
+    pub wake: Arc<Notify>,
 }
 
 impl AppState {
@@ -115,6 +131,13 @@ impl AppState {
             .get(run_id)
             .map(|handle| handle.tx.clone())
     }
+
+    /// Wake one room now: a person answered, edited a field, or a device posted a result.
+    pub async fn wake_room(&self, run_id: &str) -> Result<(), sqlx::Error> {
+        self.db.wake(run_id, self.now() as i64).await?;
+        self.wake.notify_waiters();
+        Ok(())
+    }
 }
 
 pub struct ServerConfig {
@@ -122,6 +145,14 @@ pub struct ServerConfig {
     pub callback_secret: Vec<u8>,
     /// How long a `htn://human` step stays open. 72 hours by default; a test sets it to milliseconds.
     pub human_ttl_ms: u64,
+    /// The product's Postgres, for `db://` steps. `None` means this host has no `db://` store.
+    pub database_url: Option<String>,
+    /// A store injected by a test. Ignored when `database_url` is set.
+    pub store: Option<Arc<dyn HypertextStore>>,
+    /// The blob key. Derived from the callback secret when unset.
+    pub blob_key: Option<[u8; 32]>,
+    /// The pool's shape.
+    pub workers: WorkerConfig,
 }
 
 impl ServerConfig {
@@ -130,6 +161,10 @@ impl ServerConfig {
             database: database.into(),
             callback_secret: b"open-polsia-dev-secret".to_vec(),
             human_ttl_ms: 72 * 60 * 60 * 1000,
+            database_url: None,
+            store: None,
+            blob_key: None,
+            workers: WorkerConfig::default(),
         }
     }
 }
@@ -139,15 +174,32 @@ pub struct Server {
     pub addr: SocketAddr,
     join: JoinHandle<()>,
     prober: JoinHandle<()>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl Server {
-    /// Open the database, resume unfinished runs, and start serving on `127.0.0.1:0`.
+    /// Open the database, resume unfinished inline runs, start the room pool, and serve.
     pub async fn start(config: ServerConfig) -> Result<Server, Box<dyn std::error::Error + Send + Sync>> {
         let db = Db::open(&config.database).await?;
-        let hal = Arc::new(
-            NativeHal::new()?.with_callback_secret(config.callback_secret.clone()),
-        );
+
+        // The store is what a `db://` step resolves against: the product's own tables when a URL
+        // is configured, a test's fixture when one is injected, and nothing otherwise.
+        let store: Option<Arc<dyn HypertextStore>> = match (&config.database_url, &config.store) {
+            (Some(url), _) => Some(Arc::new(repo::PgStore::connect(url).await?)),
+            (None, Some(store)) => Some(Arc::clone(store)),
+            (None, None) => None,
+        };
+
+        let mut hal = NativeHal::new()?.with_callback_secret(config.callback_secret.clone());
+        if let Some(store) = store {
+            hal = hal.with_store(store);
+        }
+        let hal = Arc::new(hal);
+
+        let blob_key = config
+            .blob_key
+            .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
+
         let (events, _) = broadcast::channel(512);
         let state = Arc::new(AppState {
             db,
@@ -159,11 +211,17 @@ impl Server {
             clearinghouse: Arc::new(clearinghouse::Clearinghouse::new()),
             callback_secret: config.callback_secret,
             human_ttl_ms: config.human_ttl_ms,
+            blob_key,
+            wake: Arc::new(Notify::new()),
         });
 
-        // A restart is not a special case: every run that was unfinished is resumed from its own
-        // document. A step that was `Running` is polled, not re-sent.
+        // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the
+        // actor loop owns. Rooms are claimed by the pool from their lease, so they are not started
+        // here — a restart simply lets a worker pick them up.
         for row in state.db.unfinished().await? {
+            if row.room_id.is_some() {
+                continue;
+            }
             if row.hybrid {
                 state
                     .hybrid_runs
@@ -181,15 +239,22 @@ impl Server {
             let _ = axum::serve(listener, router).await;
         });
         let prober = spawn_liveness_prober(state.clone());
+        let workers = room_worker::spawn_pool(state.clone(), config.workers);
 
-        Ok(Server { state, addr, join, prober })
+        Ok(Server {
+            state,
+            addr,
+            join,
+            prober,
+            workers,
+        })
     }
 
     pub fn base_url(&self) -> String {
         format!("http://{}", self.addr)
     }
 
-    /// Stop serving, abort every runner, and stop probing. The documents are already persisted.
+    /// Stop serving, abort every runner, worker and prober. The documents are already persisted.
     pub async fn stop(self) {
         let handles: Vec<_> = self
             .state
@@ -201,6 +266,9 @@ impl Server {
             .collect();
         for handle in handles {
             handle.join.abort();
+        }
+        for worker in self.workers {
+            worker.abort();
         }
         self.prober.abort();
         self.join.abort();

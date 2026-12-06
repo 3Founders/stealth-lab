@@ -1,0 +1,802 @@
+//! The background execution-room worker pool.
+//!
+//! A room is not executed by the HTTP request that created it. The request validates, inserts a
+//! `QUEUED` row and returns `202`; this pool is what actually runs it. The two properties that
+//! matter:
+//!
+//! * **A lease, not an in-memory queue.** A worker claims a room by writing `lease_owner` and
+//!   `lease_expires_at_ms`, renews it while it works, and clears it when it stops. A worker that
+//!   dies leaves a lease that expires, and the next worker claims the room and resumes from the
+//!   last persisted `workspace.html`. Nothing is re-billed, because a step that reached `Done` is
+//!   already in that document.
+//! * **No head-of-line blocking.** A room waiting on a `202` poll or on a person is *parked*: the
+//!   document is persisted, `next_wake_at_ms` is set, and the lease is released. The worker is free
+//!   for the next room immediately, and the parked one comes back when it is due or when a person
+//!   answers.
+//!
+//! ## What is written back
+//!
+//! Every transition updates the room row: `status`, `current_revision`, `escrow_locked_inr`,
+//! `escrow_spent_inr`, and — at a terminal state — `outputs_json` with every non-`PRIVATE` field.
+//! A configured `webhook_url` is called once, at the end, with the same body a poller would read.
+//!
+//! ## Honest scope
+//!
+//! A room's budget is the kernel's escrow ledger, not a payment. The worker records what the host
+//! measured; it does not move money. And a lease makes a double-execution *unlikely*, not
+//! impossible: a worker that is paused longer than its lease can wake up believing it still owns a
+//! room. That is why every write is guarded by `lease_owner = me` on the renew path, and why a
+//! worker that loses its lease stops at the next checkpoint instead of finishing the run.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use htn_core::blackboard::BlackboardDoc;
+use htn_core::parser::{parse_document, parse_for_path};
+use htn_core::{Engine, KernelAction, StepCoord, StepInvocation, TrustLevel};
+use htn_runtime_native::AdapterOutcome;
+use serde_json::{json, Value};
+use tokio::task::JoinHandle;
+
+use crate::db::{self, RoomRow};
+use crate::AppState;
+
+/// How the pool behaves.
+#[derive(Clone, Debug)]
+pub struct WorkerConfig {
+    /// How many rooms run at once.
+    pub workers: usize,
+    /// How long a claim stays valid without a heartbeat.
+    pub lease_ms: i64,
+    /// How long an idle worker waits before looking for work again.
+    pub poll_ms: u64,
+    /// How far ahead a room is woken when it is waiting on an asynchronous far side.
+    pub poll_backoff_ms: i64,
+    /// The most transitions one claim will run before parking. A room that needs more is woken
+    /// again rather than holding a worker forever.
+    pub max_transitions: usize,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            workers: 4,
+            lease_ms: 15_000,
+            poll_ms: 50,
+            poll_backoff_ms: 250,
+            max_transitions: 256,
+        }
+    }
+}
+
+/// What one claim did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoomOutcome {
+    /// Every step passed and the commits were flushed.
+    Verified,
+    /// A step failed hard; everything unspent was refunded.
+    RolledBack(String),
+    /// The room stopped on purpose and will be woken again.
+    Parked { status: String, wake_at_ms: Option<i64> },
+    /// The room could not be run at all.
+    Failed(String),
+    /// The lease was lost to another worker; this one wrote nothing more.
+    LeaseLost,
+    /// Nothing was due.
+    Idle,
+}
+
+/// Start the pool. Every handle is aborted by [`crate::Server::stop`].
+pub fn spawn_pool(state: Arc<AppState>, config: WorkerConfig) -> Vec<JoinHandle<()>> {
+    // Zero is a valid pool: an operator can run the server without background execution, and a
+    // test can drive one claim at a time with `drain_once`.
+    (0..config.workers)
+        .map(|index| {
+            let state = Arc::clone(&state);
+            let config = config.clone();
+            let worker = format!("worker-{index}");
+            tokio::spawn(async move { worker_loop(state, worker, config).await })
+        })
+        .collect()
+}
+
+async fn worker_loop(state: Arc<AppState>, worker: String, config: WorkerConfig) {
+    loop {
+        let now = state.now() as i64;
+        match state.db.claim_due(&worker, now, config.lease_ms).await {
+            Ok(Some(row)) => {
+                let outcome = run_room(&state, row, &worker, &config).await;
+                if matches!(outcome, RoomOutcome::Failed(_) | RoomOutcome::LeaseLost) {
+                    // The room row already carries the reason; a short pause stops a broken room
+                    // from being claimed and failed in a tight loop.
+                    tokio::time::sleep(Duration::from_millis(config.poll_ms * 4)).await;
+                }
+            }
+            Ok(None) => {
+                // Sleep, but wake the instant a room is queued or a person answers.
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(config.poll_ms)) => {}
+                    _ = state.wake.notified() => {}
+                }
+            }
+            Err(error) => {
+                eprintln!("worker {worker}: claim failed: {error}");
+                tokio::time::sleep(Duration::from_millis(config.poll_ms * 4)).await;
+            }
+        }
+    }
+}
+
+/// Claim one due room and run it. Exposed so a test can drive a single claim deterministically.
+pub async fn drain_once(
+    state: &AppState,
+    worker: &str,
+    config: &WorkerConfig,
+) -> Option<RoomOutcome> {
+    let now = state.now() as i64;
+    let row = state.db.claim_due(worker, now, config.lease_ms).await.ok()??;
+    Some(run_room(state, row, worker, config).await)
+}
+
+/// Run one claimed room to its next stop.
+pub async fn run_room(
+    state: &AppState,
+    row: RoomRow,
+    worker: &str,
+    config: &WorkerConfig,
+) -> RoomOutcome {
+    let run_id = row.run_id.clone();
+    let room_id = row.room_id().to_string();
+    let caller = row.owner_id.clone().unwrap_or_default();
+
+    let procedure = match parse_for_path(&row.procedure_text, "room.procedure.md") {
+        Ok(procedure) => procedure,
+        Err(error) => {
+            return fail(state, &run_id, &error.to_string()).await;
+        }
+    };
+    let goal = match row.goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => match parse_document(text) {
+            Ok(goal) => Some(goal),
+            Err(error) => return fail(state, &run_id, &error.to_string()).await,
+        },
+        None => None,
+    };
+    let mut doc = match BlackboardDoc::from_html(&row.workspace_html) {
+        Ok(doc) => doc,
+        Err(error) => return fail(state, &run_id, &format!("workspace.html: {error}")).await,
+    };
+    let mut engine = match Engine::restore(&procedure, goal.as_ref(), &doc, 0, "0") {
+        Ok(engine) => engine,
+        Err(error) => return fail(state, &run_id, &error.to_string()).await,
+    };
+    engine.human_ttl_ms = state.human_ttl_ms;
+
+    // Answers that arrived while no worker was running are rows, so they are applied here — before
+    // the engine is asked what to do — and consumed exactly once.
+    if let Ok(pending) = state.db.pending_callbacks(&run_id).await {
+        for (coord, payload) in pending {
+            let Ok(coord) = StepCoord::parse(&coord) else {
+                continue;
+            };
+            let callback = match doc.steps.get(&coord).map(|record| &record.status) {
+                Some(htn_core::StepStatus::Suspended { callback_id, .. }) => callback_id.clone(),
+                _ => {
+                    let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
+                    continue;
+                }
+            };
+            let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+            if engine
+                .resume_human(&mut doc, &coord, &callback, value, state.now())
+                .is_ok()
+            {
+                let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
+                state.forget_callback(&run_id, &coord.raw_id);
+            }
+        }
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let heartbeat = tokio::spawn(heartbeat(
+        state.db.clone(),
+        run_id.clone(),
+        worker.to_string(),
+        config.lease_ms,
+        Arc::clone(&stop),
+    ));
+
+    let outcome = drive(state, &mut engine, &mut doc, &row, &room_id, &caller, &stop, config).await;
+
+    stop.store(true, Ordering::SeqCst);
+    heartbeat.abort();
+
+    match &outcome {
+        RoomOutcome::Verified | RoomOutcome::RolledBack(_) => {
+            notify(state, &row, &doc).await;
+        }
+        RoomOutcome::Parked { status, wake_at_ms } => {
+            let now = state.now() as i64;
+            let outputs = public_outputs(&doc);
+            let _ = state
+                .db
+                .save_room_state(
+                    &run_id,
+                    &doc.to_html(),
+                    status,
+                    doc.revision as i64,
+                    Some(&outputs.to_string()),
+                    htn_core::escrow::locked_inr(&doc),
+                    htn_core::escrow::settled_inr(&doc),
+                    None,
+                    now,
+                )
+                .await;
+            let _ = state.db.park(&run_id, status, *wake_at_ms, now).await;
+        }
+        RoomOutcome::Failed(_) | RoomOutcome::LeaseLost | RoomOutcome::Idle => {}
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    state: &AppState,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    row: &RoomRow,
+    room_id: &str,
+    caller: &str,
+    stop: &AtomicBool,
+    config: &WorkerConfig,
+) -> RoomOutcome {
+    let run_id = row.run_id.clone();
+
+    for _ in 0..config.max_transitions {
+        if stop.load(Ordering::SeqCst) {
+            // The lease was lost. Writing now would race the worker that owns the room.
+            return RoomOutcome::LeaseLost;
+        }
+        let now = state.now();
+        let action = match engine.step(doc, now) {
+            Ok(action) => action,
+            Err(error) => return fail(state, &run_id, &error.to_string()).await,
+        };
+
+        match action {
+            KernelAction::InvokeStep(invocation) => {
+                let outcome = state
+                    .hal
+                    .dispatch_as(&invocation, &run_id, 0, Some(caller))
+                    .await;
+                match outcome {
+                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                        if let Err(error) = engine.complete_step(
+                            doc,
+                            &invocation.coord,
+                            output,
+                            meter.cost_inr,
+                            now,
+                        ) {
+                            return fail(state, &run_id, &error.to_string()).await;
+                        }
+                        persist(state, doc, db::RUNNING, None).await;
+                    }
+                    Ok(AdapterOutcome::AsyncPending {
+                        task_handle,
+                        poll_url,
+                        ..
+                    }) => {
+                        if let Err(error) = engine.mark_running(
+                            doc,
+                            &invocation.coord,
+                            task_handle,
+                            poll_url,
+                            now,
+                        ) {
+                            return fail(state, &run_id, &error.to_string()).await;
+                        }
+                        let wake = now as i64 + config.poll_backoff_ms;
+                        persist(state, doc, db::RUNNING, None).await;
+                        return RoomOutcome::Parked {
+                            status: db::RUNNING.to_string(),
+                            wake_at_ms: Some(wake),
+                        };
+                    }
+                    Ok(AdapterOutcome::Suspended {
+                        callback_id,
+                        expires_at_ms,
+                    }) => {
+                        if let Err(error) = engine.suspend_step(
+                            doc,
+                            &invocation.coord,
+                            callback_id.clone(),
+                            expires_at_ms,
+                            now,
+                        ) {
+                            return fail(state, &run_id, &error.to_string()).await;
+                        }
+                        state.remember_callback(&run_id, &invocation.coord.raw_id, &callback_id);
+                        persist(state, doc, db::SUSPENDED, None).await;
+                        return RoomOutcome::Parked {
+                            status: db::SUSPENDED.to_string(),
+                            wake_at_ms: None,
+                        };
+                    }
+                    Err(error) => {
+                        match failed_step(
+                            state,
+                            engine,
+                            doc,
+                            room_id,
+                            &invocation.coord,
+                            "ADAPTER_ERROR",
+                            &error.to_string(),
+                            now,
+                        )
+                        .await
+                        {
+                            Ok(Some(outcome)) => return outcome,
+                            Ok(None) => {}
+                            Err(message) => return fail(state, &run_id, &message).await,
+                        }
+                    }
+                }
+            }
+
+            KernelAction::InvokeParallelBatch { steps } => {
+                let mut results = Vec::new();
+                for invocation in steps {
+                    match state
+                        .hal
+                        .dispatch_as(&invocation, &run_id, 0, Some(caller))
+                        .await
+                    {
+                        Ok(AdapterOutcome::Completed { output, meter }) => {
+                            results.push((invocation.coord.clone(), output, meter.cost_inr))
+                        }
+                        Ok(_) => {
+                            return RoomOutcome::Parked {
+                                status: db::RUNNING.to_string(),
+                                wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
+                            }
+                        }
+                        Err(error) => {
+                            match failed_step(
+                                state,
+                                engine,
+                                doc,
+                                room_id,
+                                &invocation.coord,
+                                "ADAPTER_ERROR",
+                                &error.to_string(),
+                                now,
+                            )
+                            .await
+                            {
+                                Ok(Some(outcome)) => return outcome,
+                                Ok(None) => {}
+                                Err(message) => return fail(state, &run_id, &message).await,
+                            }
+                        }
+                    }
+                }
+                if !results.is_empty() {
+                    if let Err(error) = engine.complete_parallel_batch(doc, results, now) {
+                        return fail(state, &run_id, &error.to_string()).await;
+                    }
+                }
+                persist(state, doc, db::RUNNING, None).await;
+            }
+
+            KernelAction::SpawnSubWorkflow {
+                coord,
+                url,
+                inputs,
+                ..
+            } => {
+                let (trust, max_cost_inr) = engine
+                    .step_def(&coord)
+                    .map(|step| (step.trust, step.max_cost_inr))
+                    .unwrap_or((TrustLevel::SessionSandbox, 0.0));
+                let invocation = StepInvocation {
+                    coord: coord.clone(),
+                    url,
+                    trust,
+                    inputs,
+                    max_cost_inr,
+                };
+                match state
+                    .hal
+                    .dispatch_as(&invocation, &run_id, 0, Some(caller))
+                    .await
+                {
+                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                        if let Err(error) =
+                            engine.complete_step(doc, &coord, output, meter.cost_inr, now)
+                        {
+                            return fail(state, &run_id, &error.to_string()).await;
+                        }
+                        persist(state, doc, db::RUNNING, None).await;
+                    }
+                    Ok(_) => {
+                        return RoomOutcome::Parked {
+                            status: db::RUNNING.to_string(),
+                            wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
+                        }
+                    }
+                    Err(error) => {
+                        match failed_step(
+                            state,
+                            engine,
+                            doc,
+                            room_id,
+                            &coord,
+                            "ADAPTER_ERROR",
+                            &error.to_string(),
+                            now,
+                        )
+                        .await
+                        {
+                            Ok(Some(outcome)) => return outcome,
+                            Ok(None) => {}
+                            Err(message) => return fail(state, &run_id, &message).await,
+                        }
+                    }
+                }
+            }
+
+            KernelAction::PollAsyncStep {
+                coord,
+                task_handle,
+                poll_url,
+            } => {
+                let max_cost_inr = engine
+                    .step_def(&coord)
+                    .map(|step| step.max_cost_inr)
+                    .unwrap_or(0.0);
+                match state
+                    .hal
+                    .poll(task_handle.as_deref(), poll_url.as_deref(), max_cost_inr)
+                    .await
+                {
+                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                        if let Err(error) =
+                            engine.complete_step(doc, &coord, output, meter.cost_inr, now)
+                        {
+                            return fail(state, &run_id, &error.to_string()).await;
+                        }
+                        persist(state, doc, db::RUNNING, None).await;
+                    }
+                    Ok(_) => {
+                        persist(state, doc, db::RUNNING, None).await;
+                        return RoomOutcome::Parked {
+                            status: db::RUNNING.to_string(),
+                            wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
+                        };
+                    }
+                    Err(error) => {
+                        match failed_step(
+                            state,
+                            engine,
+                            doc,
+                            room_id,
+                            &coord,
+                            "POLL_ERROR",
+                            &error.to_string(),
+                            now,
+                        )
+                        .await
+                        {
+                            Ok(Some(outcome)) => return outcome,
+                            Ok(None) => {}
+                            Err(message) => return fail(state, &run_id, &message).await,
+                        }
+                    }
+                }
+            }
+
+            KernelAction::SuspendForHuman {
+                coord,
+                callback_id,
+                ..
+            } => {
+                state.remember_callback(&run_id, &coord.raw_id, &callback_id);
+                persist(state, doc, db::SUSPENDED, None).await;
+                return RoomOutcome::Parked {
+                    status: db::SUSPENDED.to_string(),
+                    wake_at_ms: None,
+                };
+            }
+
+            KernelAction::FlushCommitsAndFinish {
+                commits,
+                net_margin_inr,
+                dispute_window_hours,
+            } => {
+                let now = state.now() as i64;
+                let outputs = public_outputs(doc);
+                let _ = state
+                    .db
+                    .save_room_state(
+                        &run_id,
+                        &doc.to_html(),
+                        db::VERIFIED,
+                        doc.revision as i64,
+                        Some(&outputs.to_string()),
+                        htn_core::escrow::locked_inr(doc),
+                        htn_core::escrow::settled_inr(doc),
+                        None,
+                        now,
+                    )
+                    .await;
+                let _ = state
+                    .db
+                    .park(&run_id, db::VERIFIED, None, now)
+                    .await;
+                state.broadcast(crate::RunEvent {
+                    kind: "room_verified".to_string(),
+                    run_id: run_id.clone(),
+                    revision: doc.revision,
+                    status: db::VERIFIED.to_string(),
+                    detail: json!({
+                        "room_id": room_id,
+                        "commits": commits.len(),
+                        "net_margin_inr": net_margin_inr,
+                        "dispute_window_hours": dispute_window_hours,
+                    }),
+                });
+                return RoomOutcome::Verified;
+            }
+
+            KernelAction::RollbackAndFail {
+                coord,
+                message,
+                refund_inr,
+                ..
+            } => {
+                let now = state.now() as i64;
+                let _ = state
+                    .db
+                    .save_room_state(
+                        &run_id,
+                        &doc.to_html(),
+                        db::ROLLED_BACK,
+                        doc.revision as i64,
+                        None,
+                        htn_core::escrow::locked_inr(doc),
+                        htn_core::escrow::settled_inr(doc),
+                        Some(&message),
+                        now,
+                    )
+                    .await;
+                let _ = state.db.park(&run_id, db::ROLLED_BACK, None, now).await;
+                state.broadcast(crate::RunEvent {
+                    kind: "room_failed".to_string(),
+                    run_id: run_id.clone(),
+                    revision: doc.revision,
+                    status: db::ROLLED_BACK.to_string(),
+                    detail: json!({ "room_id": room_id, "coord": coord.raw_id, "error": message, "refund_inr": refund_inr }),
+                });
+                return RoomOutcome::RolledBack(message);
+            }
+
+            KernelAction::Idle => {
+                // The engine is idle for one of three reasons: the run verified, it rolled back,
+                // or every remaining step is waiting on something outside this claim. Only the
+                // last of those is a park — parking a rolled-back room is what made a failed room
+                // claim itself forever.
+                if doc.status == "VERIFIED" {
+                    return RoomOutcome::Verified;
+                }
+                if doc.status == "ROLLED_BACK" {
+                    return rollback(state, doc, room_id).await;
+                }
+                persist(state, doc, db::RUNNING, None).await;
+                return RoomOutcome::Parked {
+                    status: db::RUNNING.to_string(),
+                    wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
+                };
+            }
+        }
+    }
+
+    // The claim ran out of transitions. Park it; the next claim continues from the document.
+    let now = state.now() as i64;
+    persist(state, doc, db::RUNNING, None).await;
+    RoomOutcome::Parked {
+        status: db::RUNNING.to_string(),
+        wake_at_ms: Some(now + config.poll_backoff_ms),
+    }
+}
+
+async fn persist(state: &AppState, doc: &BlackboardDoc, status: &str, error: Option<&str>) {
+    let now = state.now() as i64;
+    let outputs = public_outputs(doc);
+    let _ = state
+        .db
+        .save_room_state(
+            &doc.run_id,
+            &doc.to_html(),
+            status,
+            doc.revision as i64,
+            Some(&outputs.to_string()),
+            htn_core::escrow::locked_inr(doc),
+            htn_core::escrow::settled_inr(doc),
+            error,
+            now,
+        )
+        .await;
+}
+
+async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
+    let now = state.now() as i64;
+    if let Ok(Some(row)) = state.db.load(run_id).await {
+        let _ = state
+            .db
+            .save_room_state(
+                run_id,
+                &row.workspace_html,
+                db::FAILED,
+                row.current_revision,
+                None,
+                row.escrow_locked_inr.unwrap_or(0.0),
+                row.escrow_spent_inr.unwrap_or(0.0),
+                Some(message),
+                now,
+            )
+            .await;
+    }
+    let _ = state.db.park(run_id, db::FAILED, None, now).await;
+    state.broadcast(crate::RunEvent {
+        kind: "room_failed".to_string(),
+        run_id: run_id.to_string(),
+        revision: 0,
+        status: db::FAILED.to_string(),
+        detail: json!({ "error": message }),
+    });
+    RoomOutcome::Failed(message.to_string())
+}
+
+/// A step failed. `Ok(Some(RoomOutcome))` means the run rolled back and the caller must stop;
+/// `Ok(None)` means the engine handled it (a fallback was taken, or `on_error: continue`).
+async fn failed_step(
+    state: &AppState,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    room_id: &str,
+    coord: &StepCoord,
+    code: &str,
+    message: &str,
+    now: u64,
+) -> Result<Option<RoomOutcome>, String> {
+    match engine.fail_step(doc, coord, code, message, now) {
+        Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+            Ok(Some(rollback(state, doc, room_id).await))
+        }
+        Ok(_) => {
+            persist(state, doc, db::RUNNING, Some(message)).await;
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Record a rolled-back run: the document says `ROLLED_BACK`, the row says the same, and the room
+/// holds no lease. This is the only place a rollback is written, so a room cannot be left claiming
+/// to run after its document has already failed.
+async fn rollback(state: &AppState, doc: &BlackboardDoc, room_id: &str) -> RoomOutcome {
+    let now = state.now() as i64;
+    let message = failure_message(doc);
+    let refund_inr = htn_core::escrow::refunded_inr(doc);
+    let _ = state
+        .db
+        .save_room_state(
+            &doc.run_id,
+            &doc.to_html(),
+            db::ROLLED_BACK,
+            doc.revision as i64,
+            None,
+            htn_core::escrow::locked_inr(doc),
+            htn_core::escrow::settled_inr(doc),
+            Some(&message),
+            now,
+        )
+        .await;
+    let _ = state.db.park(&doc.run_id, db::ROLLED_BACK, None, now).await;
+    state.broadcast(crate::RunEvent {
+        kind: "room_failed".to_string(),
+        run_id: doc.run_id.clone(),
+        revision: doc.revision,
+        status: db::ROLLED_BACK.to_string(),
+        detail: json!({ "room_id": room_id, "error": message, "refund_inr": refund_inr }),
+    });
+    RoomOutcome::RolledBack(message)
+}
+
+/// The first failed step's message, which is what a person needs to see.
+fn failure_message(doc: &BlackboardDoc) -> String {
+    doc.steps
+        .values()
+        .find_map(|record| match &record.status {
+            htn_core::StepStatus::Failed { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "the run rolled back".to_string())
+}
+
+/// Every field a reader outside the run may see. `PRIVATE` never leaves the room.
+fn public_outputs(doc: &BlackboardDoc) -> Value {
+    let mut out = serde_json::Map::new();
+    for (key, field) in &doc.fields {
+        if field.sensitivity == htn_core::Sensitivity::Private {
+            continue;
+        }
+        out.insert(key.clone(), field.value.clone());
+    }
+    Value::Object(out)
+}
+
+async fn heartbeat(
+    db: db::Db,
+    run_id: String,
+    worker: String,
+    lease_ms: i64,
+    stop: Arc<AtomicBool>,
+) {
+    let every = Duration::from_millis((lease_ms / 3).max(50) as u64);
+    loop {
+        tokio::time::sleep(every).await;
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as i64)
+            .unwrap_or(0);
+        match db.renew_lease(&run_id, &worker, now, lease_ms).await {
+            Ok(true) => {}
+            // The lease is gone: another worker owns the room. Tell the run loop to stop.
+            _ => {
+                stop.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+    }
+}
+
+/// Call the room's webhook once, at a terminal state. Fire-and-forget: a webhook that is down must
+/// not hold a worker or fail a run that already verified.
+async fn notify(state: &AppState, row: &RoomRow, doc: &BlackboardDoc) {
+    let Some(url) = row.webhook_url.as_deref().filter(|url| !url.trim().is_empty()) else {
+        return;
+    };
+    let body = json!({
+        "room_id": row.room_id(),
+        "run_id": row.run_id,
+        "status": doc.status,
+        "revision": doc.revision,
+        "outputs": public_outputs(doc),
+        "escrow": {
+            "locked_inr": htn_core::escrow::locked_inr(doc),
+            "settled_inr": htn_core::escrow::settled_inr(doc),
+        },
+    });
+    let client = state.hal.client().clone();
+    let url = url.to_string();
+    tokio::spawn(async move {
+        let _ = client.post(&url).json(&body).send().await;
+    });
+}
+
+/// The coordinate a suspended room is waiting on, if any. Used by the routes to name the step in a
+/// `409`/`202` reply.
+pub fn suspended_coord(doc: &BlackboardDoc) -> Option<StepCoord> {
+    doc.steps
+        .iter()
+        .find(|(_, record)| {
+            matches!(record.status, htn_core::StepStatus::Suspended { .. })
+        })
+        .map(|(coord, _)| coord.clone())
+}

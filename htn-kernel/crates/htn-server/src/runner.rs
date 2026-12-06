@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::db::RunRow;
+use crate::db::RoomRow;
 use crate::{AppState, RunEvent};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(120);
@@ -96,7 +96,7 @@ pub struct RunnerHandle {
 }
 
 /// Spawn a run and register its handle.
-pub fn start(state: &Arc<AppState>, row: RunRow) {
+pub fn start(state: &Arc<AppState>, row: RoomRow) {
     let run_id = row.run_id.clone();
     let handle = spawn(state, row);
     state
@@ -106,7 +106,7 @@ pub fn start(state: &Arc<AppState>, row: RunRow) {
         .insert(run_id, handle);
 }
 
-pub fn spawn(state: &Arc<AppState>, row: RunRow) -> RunnerHandle {
+pub fn spawn(state: &Arc<AppState>, row: RoomRow) -> RunnerHandle {
     let state = Arc::clone(state);
     let (tx, mut rx) = mpsc::channel(32);
     let run_id = row.run_id.clone();
@@ -132,7 +132,7 @@ pub fn spawn(state: &Arc<AppState>, row: RunRow) -> RunnerHandle {
 
 async fn drive(
     state: Arc<AppState>,
-    row: RunRow,
+    row: RoomRow,
     rx: &mut mpsc::Receiver<RunCommand>,
 ) -> Result<(), String> {
     let run_id = row.run_id.clone();

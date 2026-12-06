@@ -44,7 +44,7 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 72 tests
+cargo test --workspace                                              # 83 tests
 cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
 cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo build --workspace --release                                   # htn-server + htn (CLI)
@@ -72,6 +72,7 @@ speaks the protocol the URL names, and the kernel only sees an outcome.
 |---|---|
 | `https://…/x.wasm` | fetch, pin by digest, run in the capability-zero sandbox |
 | `*.procedure.md`, `procedure.md`, `*.proce`, `*.goal.md`, `goal.md`, `*.goal` | fetch, parse, run as a child run with a `ParentLink` |
+| `db://procedures/<id>`, `db://goals/<id>` | read the row from the product's own tables, then run it as a child run |
 | `https://…` | POST the projected inputs as JSON; `202` makes the step async |
 | `langserve+https://…/invoke` | POST `{"input": …}`, unwrap `{"output": …}` |
 | `mcp+https://…/mcp#tool` | stateless Streamable HTTP JSON-RPC `tools/call` |
@@ -103,6 +104,47 @@ documents alone.
 poll, spawn, suspend, flush, or roll back. It never awaits. `Engine::restore` binds an engine to an
 existing document, which is what makes a server restart cost nothing: a step that was `Running` is
 polled, not re-sent.
+
+## Execution rooms
+
+`POST /api/rooms` is the durable path. It parses the document, runs the information-flow pass, and
+returns `202` with `{ room_id, status: "QUEUED", room_url }` — nothing executes in the request.
+`POST /api/runs` keeps the older inline actor, and the two never claim each other's rows:
+`room_id IS NOT NULL` is what marks a room as pool-managed.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/rooms` | validate, insert `QUEUED`, wake a worker |
+| `GET /rooms/:room_id` | the live canvas (`workspace.html` + SSE client) |
+| `GET /rooms/:room_id/events` | the event stream |
+| `GET /api/rooms/:room_id` | the room's state, status and `outputs_json` |
+| `GET /api/rooms/:room_id/document` | the blackboard as JSON |
+| `PATCH /api/rooms/:room_id/fields` | edit a field (`base_revision` → `409`), then wake |
+| `POST …/steps/:coord/human-callback` | answer a person's step, then wake |
+| `POST …/steps/:coord/hybrid-result` | a device's result, then wake |
+| `POST/GET /api/rooms/:room_id/blobs[/:digest]` | `bb://sha256/<hex>` blobs, sealed at rest |
+
+**The lease is the queue.** A worker claims a room by writing `lease_owner` and
+`lease_expires_at_ms`, renews it while it works, and clears it when it stops. A worker that dies
+leaves a lease that expires; the next worker claims the room and resumes from the last persisted
+`workspace.html`. A step that reached `Done` is in that document, so nothing is re-billed.
+
+**A parked room holds no worker.** Waiting on a `202` poll sets `next_wake_at_ms` and releases the
+lease; waiting on a person sets `SUSPENDED` and releases it. The pool runs everything else meanwhile,
+which is why one worker can serve a room that is waiting and a room that is working.
+
+**Answers are rows.** A callback, a hybrid result or an edit is written to the store and then wakes
+the room, so an answer that arrives while nothing is running is applied by whichever worker claims
+it next — not lost, and consumed exactly once.
+
+**Blobs are sealed.** `bb://sha256/<hex>` names the plaintext digest; the row holds
+XChaCha20-Poly1305 ciphertext under a key the server keeps outside the database. It protects a
+backup or a replica, not the server itself: the process that decrypts can be asked to.
+
+**ACLs map to the product's ids.** `X-HTN-Subject` / `X-HTN-Tenant` name the caller; the room's
+`owner_id` is the owner, `room_acl` adds reviewers and viewers, and a tenant mismatch is `403`.
+With no subject header the caller is treated as the owner — the gateway authenticates, this server
+enforces what it is told.
 
 ## The clearinghouse
 
@@ -212,6 +254,13 @@ replay of twenty past runs and then a thousand canary runs is better evidenced, 
 `TaskRank` is a ranking, not a price. `export-repro` redacts fields marked `PRIVATE`, not every
 occurrence of a string: a value that is also legitimately `INTERNAL` — a GSTIN on an invoice, say —
 is still there, because the document's classification is what the export respects.
+
+**The product's launch endpoint is not switched to rooms yet.** `backend/db/238_execution_rooms.sql`
+adds `body_md` to `procedures`/`goals` (which `repo.rs` reads) and the room columns to the existing
+`way_runs` table, but the worker's room store is this server's SQLite, not Postgres. A `queued`
+`way_runs` row would be drained by nothing, so `room_runs.start()` keeps running inline. The
+migration is staged so the switch is a code change — a `PgRooms` implementing the same claim /
+renew / park / wake queries — and not another schema change.
 
 The desktop companion authenticates with a session token, not mutual TLS. The keyring is only as
 strong as the logged-in session.

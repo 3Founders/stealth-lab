@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::db::RunRow;
+use crate::db::RoomRow;
 use crate::runner::{self, RunCommand};
 use crate::settlement;
 use crate::{tokens_match, AppState};
@@ -65,6 +65,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/runs/{run_id}/escrow", get(escrow_json))
         .route("/api/runs/{run_id}/dispute", post(dispute))
+        .route("/api/rooms", post(create_room))
+        .route("/api/rooms/{room_id}", get(room_json))
+        .route("/api/rooms/{room_id}/document", get(room_document))
+        .route("/api/rooms/{room_id}/fields", patch(room_field))
+        .route(
+            "/api/rooms/{room_id}/steps/{coord}/human-callback",
+            post(room_callback),
+        )
+        .route(
+            "/api/rooms/{room_id}/steps/{coord}/hybrid-result",
+            post(room_hybrid_result),
+        )
+        .route("/api/rooms/{room_id}/blobs", post(room_put_blob))
+        .route("/api/rooms/{room_id}/blobs/{digest}", get(room_get_blob))
+        .route("/rooms/{room_id}", get(room_canvas))
+        .route("/rooms/{room_id}/events", get(room_events))
         .route("/api/hybrid-tasks", get(all_hybrid_tasks))
         .route(
             "/api/registry/manifests",
@@ -156,7 +172,7 @@ async fn create_run(
 
     let (_, doc) = Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(bad)?;
 
-    let row = RunRow {
+    let row = RoomRow {
         run_id: run_id.clone(),
         procedure_text,
         goal_text,
@@ -167,6 +183,24 @@ async fn create_run(
         goal_uri,
         created_at_ms: now as i64,
         updated_at_ms: now as i64,
+        // An inline run is not a room: no `room_id`, so the worker pool never claims it and the
+        // actor loop that owns it is the only writer.
+        room_id: None,
+        current_revision: doc.revision as i64,
+        inputs_json: None,
+        outputs_json: None,
+        escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
+        escrow_spent_inr: Some(0.0),
+        lease_owner: None,
+        lease_expires_at_ms: None,
+        next_wake_at_ms: None,
+        attempt_count: 0,
+        last_error: None,
+        webhook_url: None,
+        owner_id: None,
+        tenant_id: None,
+        parent_room_id: None,
+        goal_id: None,
     };
     state.db.insert(&row).await.map_err(bad)?;
     if hybrid {
@@ -264,7 +298,7 @@ async fn canvas(
     Ok(Html(render_canvas(&state, &row)))
 }
 
-fn render_canvas(state: &AppState, row: &RunRow) -> String {
+fn render_canvas(state: &AppState, row: &RoomRow) -> String {
     let doc = BlackboardDoc::from_html(&row.workspace_html).unwrap_or_default();
 
     let mut actions = String::new();
@@ -1115,4 +1149,471 @@ async fn persist_stage(
         .await
         .map_err(bad)?;
     Ok(())
+}
+
+// ============================================================ execution rooms
+
+/// A room is created by a request that only enqueues it. The information-flow pass runs *here*,
+/// before anything is queued, so a workflow that would leak a private field is refused while the
+/// person is still looking at the form rather than after they have paid for a run.
+#[derive(Deserialize)]
+struct CreateRoom {
+    procedure: String,
+    #[serde(default)]
+    goal: Option<String>,
+    #[serde(default)]
+    procedure_path: Option<String>,
+    #[serde(default)]
+    goal_path: Option<String>,
+    #[serde(default)]
+    inputs: IndexMap<String, Value>,
+    #[serde(default)]
+    owner_id: Option<String>,
+    #[serde(default)]
+    tenant_id: Option<String>,
+    #[serde(default)]
+    webhook_url: Option<String>,
+    /// The product's own room id. Defaults to the run id.
+    #[serde(default)]
+    room_id: Option<String>,
+    #[serde(default)]
+    parent_room_id: Option<String>,
+    #[serde(default)]
+    goal_id: Option<String>,
+}
+
+async fn create_room(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CreateRoom>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let procedure = match body.procedure_path.as_deref() {
+        Some(path) => parse_for_path(&body.procedure, path).map_err(bad)?,
+        None => parse_document(&body.procedure).map_err(bad)?,
+    };
+    let goal = match body.goal.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => Some(match body.goal_path.as_deref() {
+            Some(path) => parse_for_path(text, path).map_err(bad)?,
+            None => parse_goal(text).map_err(bad)?,
+        }),
+        None => None,
+    };
+
+    let run_id = format!("run-{}", uuid::Uuid::new_v4());
+    let room_id = body.room_id.clone().unwrap_or_else(|| run_id.clone());
+    let now = state.now();
+
+    // `Engine::init` runs `ifc::validate_workflow`, so a privacy or budget violation is a refusal
+    // here, not a failure halfway through a paid run.
+    let (_, doc) = Engine::init(&procedure, goal.as_ref(), body.inputs.clone(), &run_id, now)
+        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+
+    let inputs_json = serde_json::to_string(&body.inputs).unwrap_or_else(|_| "{}".to_string());
+    let row = RoomRow {
+        run_id: run_id.clone(),
+        procedure_text: body.procedure.clone(),
+        goal_text: body.goal.clone(),
+        workspace_html: doc.to_html(),
+        status: crate::db::QUEUED.to_string(),
+        hybrid: false,
+        procedure_id: None,
+        goal_uri: None,
+        created_at_ms: now as i64,
+        updated_at_ms: now as i64,
+        room_id: Some(room_id.clone()),
+        current_revision: doc.revision as i64,
+        inputs_json: Some(inputs_json),
+        outputs_json: None,
+        escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
+        escrow_spent_inr: Some(0.0),
+        lease_owner: None,
+        lease_expires_at_ms: None,
+        next_wake_at_ms: Some(now as i64),
+        attempt_count: 0,
+        last_error: None,
+        webhook_url: body.webhook_url.clone(),
+        owner_id: body.owner_id.clone(),
+        tenant_id: body.tenant_id.clone(),
+        parent_room_id: body.parent_room_id.clone(),
+        goal_id: body.goal_id.clone(),
+    };
+    state.db.insert(&row).await.map_err(bad)?;
+    if let Some(owner) = &body.owner_id {
+        state
+            .db
+            .grant(&room_id, owner, crate::db::RoomRole::Owner)
+            .await
+            .map_err(bad)?;
+    }
+    state.wake.notify_waiters();
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "room_id": room_id,
+            "run_id": run_id,
+            "status": crate::db::QUEUED,
+            "room_url": format!("/rooms/{room_id}"),
+        })),
+    ))
+}
+
+/// Who is asking. The product's gateway authenticates; this server enforces the ACL it is told.
+///
+/// `None` means "the gateway did not name a subject", which is the local/development case: the
+/// caller is treated as the room's owner. A deployment puts this server behind the gateway and
+/// always sets the header, and the README says so rather than pretending otherwise.
+fn room_caller(headers: &axum::http::HeaderMap) -> (Option<String>, Option<String>) {
+    let subject = headers
+        .get("x-htn-subject")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let tenant = headers
+        .get("x-htn-tenant")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    (subject, tenant)
+}
+
+async fn authorize(
+    state: &AppState,
+    row: &RoomRow,
+    headers: &axum::http::HeaderMap,
+    need: crate::db::RoomRole,
+) -> ApiResult<crate::db::RoomRole> {
+    let (subject, tenant) = room_caller(headers);
+
+    if let (Some(tenant), Some(row_tenant)) = (&tenant, row.tenant_id.as_deref()) {
+        if tenant != row_tenant {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "this room belongs to another tenant".to_string(),
+            ));
+        }
+    }
+
+    let role = match subject.as_deref() {
+        None => crate::db::RoomRole::Owner,
+        Some(subject) if row.owner_id.as_deref() == Some(subject) => crate::db::RoomRole::Owner,
+        Some(subject) => state
+            .db
+            .role_for(row.room_id(), subject)
+            .await
+            .map_err(bad)?
+            .unwrap_or(crate::db::RoomRole::Viewer),
+    };
+
+    if role < need {
+        return Err((
+            StatusCode::FORBIDDEN,
+            format!(
+                "a {} may not do that to this room",
+                role.label()
+            ),
+        ));
+    }
+    Ok(role)
+}
+
+async fn load_room(state: &AppState, room_id: &str) -> ApiResult<RoomRow> {
+    state
+        .db
+        .load(room_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found("no such room"))
+}
+
+async fn room_json(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let mut view = doc.snapshot_json();
+    if let Some(object) = view.as_object_mut() {
+        object.insert("room_id".to_string(), json!(row.room_id()));
+        object.insert("room_status".to_string(), json!(row.status));
+        object.insert("attempt_count".to_string(), json!(row.attempt_count));
+        object.insert("last_error".to_string(), json!(row.last_error));
+        object.insert(
+            "outputs_json".to_string(),
+            row.outputs_json
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(Value::Null),
+        );
+        object.insert(
+            "suspended".to_string(),
+            json!(doc
+                .steps
+                .iter()
+                .filter(|(_, record)| matches!(record.status, StepStatus::Suspended { .. }))
+                .map(|(coord, record)| json!({
+                    "coord": coord.raw_id,
+                    "label": record.label,
+                    "callback_id": state.issued_callback(&row.run_id, &coord.raw_id),
+                }))
+                .collect::<Vec<_>>()),
+        );
+    }
+    Ok(Json(view))
+}
+
+async fn room_document(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    Ok(Json(doc.snapshot_json()))
+}
+
+async fn room_canvas(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Html<String>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+    Ok(Html(render_canvas(&state, &row)))
+}
+
+async fn room_events(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+    let run_id = row.run_id.clone();
+    let receiver = state.events.subscribe();
+    let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
+        Ok(event) if event.run_id == run_id => {
+            let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
+            Some(Ok(Event::default().event(event.kind).data(data)))
+        }
+        _ => None,
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[derive(Deserialize)]
+struct RoomFieldEdit {
+    key: String,
+    value: Value,
+    #[serde(default)]
+    editor: Option<String>,
+    #[serde(default)]
+    base_revision: Option<u32>,
+}
+
+/// Edit a field, then wake the worker so the steps downstream of it re-run.
+///
+/// Refused while a worker holds a live lease: the worker is the room's only writer, and an edit
+/// that lands under it would be overwritten by the next persisted revision. A person edits a room
+/// that is waiting for them, which is the case this is for.
+async fn room_field(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RoomFieldEdit>,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+
+    let now = state.now() as i64;
+    if row
+        .lease_expires_at_ms
+        .map(|expires| expires > now)
+        .unwrap_or(false)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            json!({
+                "error": "the room is running; edit it when it is waiting for you",
+                "revision": row.current_revision,
+            })
+            .to_string(),
+        ));
+    }
+
+    let mut doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    doc.apply_human_edit_checked(
+        &body.key,
+        body.value,
+        body.editor.as_deref().unwrap_or("human:room"),
+        body.base_revision,
+        now as u64,
+    )
+    .map_err(|error| match error {
+        htn_core::KernelError::StaleEdit { expected, .. } => (
+            StatusCode::CONFLICT,
+            json!({ "error": error.to_string(), "revision": expected }).to_string(),
+        ),
+        other => (StatusCode::UNPROCESSABLE_ENTITY, other.to_string()),
+    })?;
+    if doc.status == "VERIFIED" {
+        doc.status = "RUNNING".to_string();
+    }
+
+    state
+        .db
+        .save_room_state(
+            &row.run_id,
+            &doc.to_html(),
+            crate::db::QUEUED,
+            doc.revision as i64,
+            None,
+            htn_core::escrow::locked_inr(&doc),
+            htn_core::escrow::settled_inr(&doc),
+            None,
+            now,
+        )
+        .await
+        .map_err(bad)?;
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+
+    Ok(Json(json!({
+        "revision": doc.revision,
+        "status": crate::db::QUEUED,
+        "document": doc.snapshot_json(),
+    })))
+}
+
+/// A person answered a `htn://human` step. The answer is stored, then the room is woken; the
+/// worker applies it before it asks the engine what to do next.
+async fn room_callback(
+    State(state): State<Arc<AppState>>,
+    Path((room_id, coord)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Callback>,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
+
+    let issued = state
+        .issued_callback(&row.run_id, &coord)
+        .ok_or_else(|| (StatusCode::CONFLICT, "no callback is outstanding".to_string()))?;
+    if !tokens_match(&issued, &body.callback_id) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "the callback token does not match".to_string(),
+        ));
+    }
+
+    state
+        .db
+        .put_callback(&row.run_id, &coord, &body.payload.to_string(), state.now() as i64)
+        .await
+        .map_err(bad)?;
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+
+    Ok(Json(json!({
+        "resumed": coord,
+        "status": crate::db::QUEUED,
+        "room_url": format!("/rooms/{room_id}"),
+    })))
+}
+
+/// A hybrid device posted a result. Same mechanism as a person's answer: a stored value the worker
+/// applies, so a result that arrives while the room is parked is not lost.
+async fn room_hybrid_result(
+    State(state): State<Arc<AppState>>,
+    Path((room_id, coord)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
+
+    let ok = body.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    if !ok {
+        let detail = body
+            .pointer("/output/error")
+            .and_then(Value::as_str)
+            .unwrap_or("the device could not run this step");
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("the device reported a failure: {detail}"),
+        ));
+    }
+    let output = body.get("output").cloned().unwrap_or_else(|| body.clone());
+    state
+        .db
+        .put_callback(&row.run_id, &coord, &output.to_string(), state.now() as i64)
+        .await
+        .map_err(bad)?;
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+    Ok(Json(json!({ "completed": coord, "status": crate::db::QUEUED })))
+}
+
+/// Store a blob. The body is the bytes; the reply's `uri` is what a field holds.
+async fn room_put_blob(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "the blob is empty".to_string()));
+    }
+    if body.len() > 64 * 1024 * 1024 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "a blob is at most 64 MiB".to_string(),
+        ));
+    }
+
+    let digest = crate::blobs::digest_of(&body);
+    let sealed = crate::blobs::encrypt(&state.blob_key, &body)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let content_type = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    state
+        .db
+        .put_blob(&digest, row.room_id(), &sealed, &content_type, state.now() as i64)
+        .await
+        .map_err(bad)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "uri": format!("bb://sha256/{digest}"),
+            "digest": digest,
+            "size": body.len(),
+            "content_type": content_type,
+        })),
+    ))
+}
+
+async fn room_get_blob(
+    State(state): State<Arc<AppState>>,
+    Path((room_id, digest)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<([(&'static str, String); 1], Vec<u8>)> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+
+    let (sealed, content_type) = state
+        .db
+        .get_blob(&digest, row.room_id())
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found("no such blob"))?;
+    let bytes = crate::blobs::decrypt(&state.blob_key, &sealed)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    Ok(([("content-type", content_type)], bytes))
 }

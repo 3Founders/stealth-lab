@@ -24,6 +24,7 @@
 //! not care which one a step used.
 
 pub mod a2a;
+pub mod db;
 pub mod http;
 pub mod human;
 pub mod langserve;

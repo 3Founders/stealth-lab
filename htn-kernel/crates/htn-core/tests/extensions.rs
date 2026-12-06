@@ -89,6 +89,16 @@ fn classifier_ignores_query_fragment_case_and_only_reads_the_last_segment() {
     assert_eq!(classify_path("https://example.com/api#x.goal"), None);
     // Nor is a directory that merely contains one.
     assert_eq!(classify_path("https://example.com/goal.md/invoice.pdf"), None);
+    // A stored document has no filename; its kind is the first path segment.
+    assert_eq!(
+        classify_path("db://procedures/8f2c41ab"),
+        Some(HypertextKind::Procedure)
+    );
+    assert_eq!(
+        classify_path("db://goals/vendor-invoice-payout.goal"),
+        Some(HypertextKind::Goal)
+    );
+    assert_eq!(classify_path("db://agents/x"), None);
     assert_eq!(classify_path("htn://human"), None);
     assert_eq!(classify_path("mcp+stdio://local#tool"), None);
     assert_eq!(classify_path(""), None);
@@ -242,6 +252,8 @@ fn only_hypertext_paths_are_sub_workflows() {
     for path in PROCEDURE_PATHS.iter().chain(GOAL_PATHS.iter()) {
         assert!(step(path).is_sub_workflow(), "{path}");
     }
+    assert!(step("db://procedures/abc").is_sub_workflow());
+    assert!(step("db://goals/abc").is_sub_workflow());
     for url in [
         "https://example.com/api",
         "https://example.com/x.wasm",

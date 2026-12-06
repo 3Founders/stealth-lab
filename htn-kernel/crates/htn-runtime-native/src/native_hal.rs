@@ -15,14 +15,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use htn_core::parser::{parse_document, parse_for_path, TrustLevel, Workflow};
+use htn_core::parser::{parse_for_path, TrustLevel, Workflow};
 use htn_core::{Engine, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use crate::adapters::db::{self, DbKind, HypertextStore};
 use crate::adapters::{self, a2a, http, human, langserve, mcp_http, mcp_stdio, webmcp, AdapterOutcome};
 use crate::manifest::{self, HtnManifest};
 use crate::wasm_sandbox::{SandboxLimits, WasmSandbox};
@@ -73,6 +74,8 @@ pub struct NativeHal {
     last: Mutex<MeterReading>,
     next_id: AtomicU64,
     callback_secret: Vec<u8>,
+    /// The product's own tables, for `db://` steps. `None` on a host with no database.
+    store: Option<Arc<dyn HypertextStore>>,
 }
 
 impl NativeHal {
@@ -98,7 +101,18 @@ impl NativeHal {
             last: Mutex::new(MeterReading::default()),
             next_id: AtomicU64::new(1),
             callback_secret: b"open-polsia-dev-secret".to_vec(),
+            store: None,
         })
+    }
+
+    /// Give the host the product's tables, so `db://procedures/<id>` and `db://goals/<id>` resolve.
+    pub fn with_store(mut self, store: Arc<dyn HypertextStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
     }
 
     pub fn with_workspace_dir(mut self, dir: impl Into<PathBuf>) -> Self {
@@ -287,6 +301,21 @@ impl NativeHal {
         run_id: &'a str,
         depth: u32,
     ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
+        self.dispatch_as(invocation, run_id, depth, None)
+    }
+
+    /// Execute one step as a named caller.
+    ///
+    /// The caller is what a `db://` step is authorised against: the store answers for *this*
+    /// tenant/owner and returns nothing for anyone else's row. Every other adapter ignores it,
+    /// which is why it is an argument here rather than a field — one host serves many runs.
+    pub fn dispatch_as<'a>(
+        &'a self,
+        invocation: &'a StepInvocation,
+        run_id: &'a str,
+        depth: u32,
+        caller: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
         Box::pin(async move {
             let url = invocation.url.as_str();
 
@@ -299,8 +328,15 @@ impl NativeHal {
             if url.starts_with(webmcp::PREFIX) {
                 return self.delegate_hybrid(invocation, run_id);
             }
+            // A stored document is checked before the generic sub-workflow branch: both are child
+            // runs, but only this one has to ask the database first.
+            if let Some((kind, id)) = db::parse(url) {
+                return self
+                    .run_db_child(invocation, run_id, depth, caller, kind, id)
+                    .await;
+            }
             if adapters::is_sub_workflow(url) {
-                return self.run_child(invocation, run_id, depth).await;
+                return self.run_child(invocation, run_id, depth, caller).await;
             }
             if url.split(['?', '#']).next().unwrap_or("").ends_with(".wasm") {
                 return self.run_wasm(invocation).await;
@@ -572,6 +608,47 @@ impl NativeHal {
         }
     }
 
+    /// Resolve a procedure's `implements:` to the goal's text.
+    ///
+    /// Three shapes, in this order: an absolute URL is fetched; a `db://` URL is read from the
+    /// store; a stored procedure's bare name is read from the goal table. A file-backed procedure
+    /// with a bare name resolves against its own directory, which is what a sibling goal is.
+    async fn resolve_reference(
+        &self,
+        source: &str,
+        reference: &str,
+        caller: Option<&str>,
+    ) -> Result<(String, String), HalError> {
+        if reference.starts_with("http://") || reference.starts_with("https://") {
+            let text = http::get_text(&self.client, reference).await?;
+            return Ok((text, reference.to_string()));
+        }
+        if db::is_db_url(reference) || db::is_db_url(source) {
+            let store = self.store.as_ref().ok_or_else(|| {
+                HalError::Protocol(format!(
+                    "`{source}` implements `{reference}`, and this host has no database"
+                ))
+            })?;
+            let (kind, id) = if db::is_db_url(reference) {
+                db::parse_step(reference)?
+            } else {
+                // A stored procedure names its goal the way a file does: by name, next to it.
+                (DbKind::Goal, reference.trim().to_string())
+            };
+            let stored = store
+                .load(kind, caller.unwrap_or(""), &id)
+                .await
+                .map_err(HalError::Protocol)?
+                .ok_or_else(|| {
+                    HalError::Protocol(format!("`{reference}` is not available to this run"))
+                })?;
+            return Ok((stored.body, stored.source));
+        }
+        let url = resolve_sibling(source, reference)?;
+        let text = http::get_text(&self.client, &url).await?;
+        Ok((text, url))
+    }
+
     /// Fetch, parse and run another workflow as a child run.
     ///
     /// The step's URL may name a procedure in any of the three spellings (`x.procedure.md`,
@@ -584,29 +661,89 @@ impl NativeHal {
         invocation: &StepInvocation,
         parent_run_id: &str,
         depth: u32,
+        caller: Option<&str>,
     ) -> Result<AdapterOutcome, HalError> {
         if depth + 1 > htn_core::engine::MAX_DEPTH {
             return Err(HalError::RecursionDepth(depth + 1));
         }
-
         let text = http::get_text(&self.client, &invocation.url).await?;
-        let fetched = parse_for_path(&text, &invocation.url)
-            .map_err(|e| HalError::Workflow(e.to_string()))?;
         self.note(format!("child:{}", invocation.url));
+        self.run_child_text(invocation, parent_run_id, depth, &text, &invocation.url, caller)
+            .await
+    }
+
+    /// Load a stored workflow and run it as a child run.
+    ///
+    /// The database is the product's, not this crate's: [`HypertextStore`] decides what the caller
+    /// may read. A row the caller may not see is reported as "not available", never as "forbidden",
+    /// so a step cannot enumerate another tenant's procedures by watching which ids answer.
+    async fn run_db_child(
+        &self,
+        invocation: &StepInvocation,
+        parent_run_id: &str,
+        depth: u32,
+        caller: Option<&str>,
+        kind: DbKind,
+        id: String,
+    ) -> Result<AdapterOutcome, HalError> {
+        if depth + 1 > htn_core::engine::MAX_DEPTH {
+            return Err(HalError::RecursionDepth(depth + 1));
+        }
+        let store = self.store.as_ref().ok_or_else(|| {
+            HalError::Protocol(format!(
+                "`{}` is a stored document, and this host has no database",
+                invocation.url
+            ))
+        })?;
+        let caller_id = caller.unwrap_or("");
+        let stored = store
+            .load(kind, caller_id, &id)
+            .await
+            .map_err(HalError::Protocol)?
+            .ok_or_else(|| {
+                HalError::Protocol(format!(
+                    "`{}` is not available to this run",
+                    invocation.url
+                ))
+            })?;
+        self.note(format!("db:{}", stored.source));
+        self.run_child_text(
+            invocation,
+            parent_run_id,
+            depth,
+            &stored.body,
+            &stored.source,
+            caller,
+        )
+        .await
+    }
+
+    /// Parse a child document, resolve the goal it implements, and drive it to completion.
+    async fn run_child_text(
+        &self,
+        invocation: &StepInvocation,
+        parent_run_id: &str,
+        depth: u32,
+        text: &str,
+        source: &str,
+        caller: Option<&str>,
+    ) -> Result<AdapterOutcome, HalError> {
+        let fetched =
+            parse_for_path(text, source).map_err(|e| HalError::Workflow(e.to_string()))?;
 
         let (child, goal) = if fetched.htn_type == HtnType::Goal {
             (fetched, None)
         } else {
             let goal = match &fetched.implements {
                 Some(reference) => {
-                    let url = resolve_sibling(&invocation.url, reference)?;
-                    let goal_text = http::get_text(&self.client, &url).await?;
-                    let goal = parse_for_path(&goal_text, &url)
+                    let (goal_text, goal_source) = self
+                        .resolve_reference(source, reference, caller)
+                        .await?;
+                    let goal = parse_for_path(&goal_text, &goal_source)
                         .map_err(|e| HalError::Workflow(e.to_string()))?;
                     if goal.htn_type != HtnType::Goal {
                         return Err(HalError::Workflow(format!(
-                            "{} implements `{reference}`, but {url} is a procedure",
-                            invocation.url
+                            "{source} implements `{reference}`, but {goal_source} is a procedure"
                         )));
                     }
                     Some(goal)
@@ -645,7 +782,7 @@ impl NativeHal {
             match action {
                 KernelAction::InvokeStep(child_invocation) => {
                     let outcome = self
-                        .dispatch(&child_invocation, &child_run_id, depth + 1)
+                        .dispatch_as(&child_invocation, &child_run_id, depth + 1, caller)
                         .await?;
                     match outcome {
                         AdapterOutcome::Completed { output, meter } => {
@@ -963,5 +1100,6 @@ pub fn sibling_url(base: &str, reference: &str) -> Result<String, HalError> {
 
 /// Parse a workflow's text without guessing its kind beyond what the frontmatter says.
 pub fn parse_workflow_text(text: &str) -> Result<Workflow, HalError> {
-    parse_document(text).map_err(|e| HalError::Workflow(e.to_string()))
+    parse_for_path(text, "document")
+        .map_err(|e| HalError::Workflow(e.to_string()))
 }
