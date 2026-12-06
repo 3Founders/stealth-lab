@@ -804,14 +804,62 @@ impl NativeHal {
                         }
                     }
                 }
+                // A child that runs another procedure goes through the same door a room's first
+                // child does: `dispatch_as` routes the URL back into `run_child`, so a grandchild
+                // is a grandchild. This used to be the `other` arm, which meant nesting worked
+                // exactly one level deep and said "run it on the server" while running on the
+                // server. The depth cap and the budget slice stay the engine's — the host adds no
+                // second limit of its own.
+                KernelAction::SpawnSubWorkflow {
+                    coord,
+                    url,
+                    inputs,
+                    ..
+                } => {
+                    let (trust, max_cost_inr) = engine
+                        .step_def(&coord)
+                        .map(|step| (step.trust, step.max_cost_inr))
+                        .unwrap_or((TrustLevel::SessionSandbox, 0.0));
+                    let invocation = StepInvocation {
+                        coord: coord.clone(),
+                        url,
+                        trust,
+                        inputs,
+                        max_cost_inr,
+                    };
+                    let outcome = self
+                        .dispatch_as(&invocation, &child_run_id, depth + 1, caller)
+                        .await?;
+                    match outcome {
+                        AdapterOutcome::Completed { output, meter } => {
+                            engine
+                                .complete_step(
+                                    &mut doc,
+                                    &invocation.coord,
+                                    output,
+                                    meter.cost_inr,
+                                    now,
+                                )
+                                .map_err(|e| HalError::Workflow(e.to_string()))?;
+                        }
+                        _ => {
+                            return Err(HalError::Workflow(
+                                "a nested procedure needs a person or a device; run it as a room"
+                                    .to_string(),
+                            ))
+                        }
+                    }
+                }
                 KernelAction::FlushCommitsAndFinish { .. } => break,
                 KernelAction::Idle => break,
                 KernelAction::RollbackAndFail { message, .. } => {
                     return Err(HalError::Workflow(format!("child run rolled back: {message}")))
                 }
+                // A fan-out or an async poll inside a child is the room worker's job, not this
+                // loop's: it drives one child at a time and has no queue to poll from.
                 other => {
                     return Err(HalError::Workflow(format!(
-                        "a child run produced {other:?}; run it on the server"
+                        "a child run fanned out or polled ({other:?}); run it as a room"
                     )))
                 }
             }

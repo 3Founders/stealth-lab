@@ -43,6 +43,14 @@ fn bad(error: impl std::fmt::Display) -> ApiError {
     (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
 }
 
+/// A document the caller sent is not a document, or a document whose budget or information flow is
+/// not allowed. That is the caller's mistake, so it is a client error: a `500` here would put a bad
+/// upload in the server's error rate and tell the caller nothing about what to fix. The message is
+/// the parser's own, which names the file and the reason.
+fn invalid(error: impl std::fmt::Display) -> ApiError {
+    (StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+}
+
 fn not_found(what: &str) -> ApiError {
     (StatusCode::NOT_FOUND, what.to_string())
 }
@@ -171,18 +179,18 @@ async fn create_run(
     .await?;
 
     let procedure = match procedure_path.as_deref() {
-        Some(path) => parse_for_path(&procedure_text, path).map_err(bad)?,
-        None => parse_document(&procedure_text).map_err(bad)?,
+        Some(path) => parse_for_path(&procedure_text, path).map_err(invalid)?,
+        None => parse_document(&procedure_text).map_err(invalid)?,
     };
     let goal = match goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(text) => Some(match goal_path.as_deref() {
-            Some(path) => parse_for_path(text, path).map_err(bad)?,
-            None => parse_goal(text).map_err(bad)?,
+            Some(path) => parse_for_path(text, path).map_err(invalid)?,
+            None => parse_goal(text).map_err(invalid)?,
         }),
         None => None,
     };
 
-    let (_, doc) = Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(bad)?;
+    let (_, doc) = Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(invalid)?;
 
     let row = RoomRow {
         run_id: run_id.clone(),
@@ -1199,13 +1207,13 @@ async fn create_room(
     Json(body): Json<CreateRoom>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let procedure = match body.procedure_path.as_deref() {
-        Some(path) => parse_for_path(&body.procedure, path).map_err(bad)?,
-        None => parse_document(&body.procedure).map_err(bad)?,
+        Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
+        None => parse_document(&body.procedure).map_err(invalid)?,
     };
     let goal = match body.goal.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         Some(text) => Some(match body.goal_path.as_deref() {
-            Some(path) => parse_for_path(text, path).map_err(bad)?,
-            None => parse_goal(text).map_err(bad)?,
+            Some(path) => parse_for_path(text, path).map_err(invalid)?,
+            None => parse_goal(text).map_err(invalid)?,
         }),
         None => None,
     };

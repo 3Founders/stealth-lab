@@ -44,7 +44,7 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 83 tests
+cargo test --workspace                                              # 86 tests
 cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
 cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo build --workspace --release                                   # htn-server + htn (CLI)
@@ -275,6 +275,14 @@ The manifest authenticates *what* runs, not *that it is safe*. `mcp+stdio` is th
 of the protocol: one request, one response line, no `initialize` handshake. The browser runtime
 cannot enforce fuel or memory the way the native sandbox can; it enforces the deadline by
 terminating a Worker, and a run that must be auditable is verified on the server.
+
+A child run is driven inline by its host, so it nests — the engine's 16-level cap and the budget
+slice apply at every hop, and a document that calls itself stops at 17 rather than running forever.
+What a child cannot do is suspend for a person, fan out, or poll: those need the queue a room has,
+and a child that asks for one fails with that sentence instead of pretending. A step whose URL is a
+document but is not one of the six spellings is not a workflow at all — it is `POST`ed as an
+endpoint, so a typo in a filename turns a procedure into an API call. Nothing warns you; the room
+still reports `VERIFIED`.
 
 The canary cascade is a *safety* mechanism, not a proof of quality: a challenger that passes a
 replay of twenty past runs and then a thousand canary runs is better evidenced, not correct.

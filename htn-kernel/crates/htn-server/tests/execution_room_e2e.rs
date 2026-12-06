@@ -37,6 +37,10 @@ async fn start_mock() -> Mock {
         .route("/extract", post(extract))
         .route("/journal", post(journal))
         .route("/verify", post(verify))
+        .route("/level1.proce", axum::routing::get(level1))
+        .route("/level2.proce", axum::routing::get(level2))
+        .route("/level3.proce", axum::routing::get(level3))
+        .route("/self.proce", axum::routing::get(calls_itself))
         .with_state(mock.clone());
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
@@ -65,6 +69,39 @@ async fn journal(
     Json(json!({ "posted": true, "received": body }))
 }
 
+/// A child document with no `htn_type:` in its frontmatter — the `.proce` filename is what says it
+/// is a procedure, which is the spelling this test exists to exercise.
+fn child_doc(base: &str, title: &str, next: &str) -> String {
+    format!(
+        "---\ntrust_ceiling: PINNED_DOMAIN\nmax_cost_inr: 10\n---\n\
+         # {title}\n\n## Steps\n\n\
+         1. [{title} step]({base}{next})\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n"
+    )
+}
+
+async fn level1(axum::extract::State(mock): axum::extract::State<Mock>) -> String {
+    child_doc(&mock.base, "Level one", "/level2.proce")
+}
+
+async fn level2(axum::extract::State(mock): axum::extract::State<Mock>) -> String {
+    child_doc(&mock.base, "Level two", "/level3.proce")
+}
+
+async fn level3(axum::extract::State(mock): axum::extract::State<Mock>) -> String {
+    format!(
+        "---\ntrust_ceiling: PINNED_DOMAIN\nmax_cost_inr: 10\n---\n\
+         # Level three\n\n## Steps\n\n\
+         1. [Extract]({base}/extract)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n",
+        base = mock.base
+    )
+}
+
+async fn calls_itself(axum::extract::State(mock): axum::extract::State<Mock>) -> String {
+    child_doc(&mock.base, "Calls itself", "/self.proce")
+}
+
 // ----------------------------------------------------------------- helpers
 
 fn client() -> reqwest::Client {
@@ -83,8 +120,20 @@ async fn post_json(base: &str, path: &str, body: Value) -> (reqwest::StatusCode,
     (status, value)
 }
 
-async fn get_json(base: &str, path: &str) -> Value {
-    client()
+/// A refusal is `(StatusCode, String)`, so it is text rather than JSON. This is how a test reads
+/// the message a caller would actually see.
+async fn post_text(base: &str, path: &str, body: Value) -> (reqwest::StatusCode, String) {
+    let response = client()
+        .post(format!("{base}{path}"))
+        .json(&body)
+        .send()
+        .await
+        .expect("the request goes out");
+    let status = response.status();
+    (status, response.text().await.unwrap_or_default())
+}
+
+async fn get_json(base: &str, path: &str) -> Value {    client()
         .get(format!("{base}{path}"))
         .send()
         .await
@@ -621,4 +670,117 @@ async fn a_blob_is_sealed_at_rest_and_only_the_room_can_read_it() {
         .await
         .unwrap();
     assert_eq!(viewer_upload.status(), reqwest::StatusCode::FORBIDDEN);
+}
+
+// ============================ 7. nesting: a .proce inside a .proce inside a .proce
+
+#[tokio::test]
+async fn a_procedure_nested_three_deep_runs_to_completion() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("rooms.sqlite"), FixtureStore::new(), 2).await;
+
+    let parent = procedure(&format!(
+        "1. [Level one]({base}/level1.proce)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n",
+        base = mock.base
+    ));
+
+    let (status, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({
+            "procedure": parent,
+            "procedure_path": "parent.procedure.md",
+            "owner_id": "alice",
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{created}");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(&server.base_url(), &room_id, "VERIFIED", Duration::from_secs(30)).await;
+    assert_eq!(
+        room["fields"]["total"]["value"],
+        json!(1000.0),
+        "the third level's field came back up through two parents: {room}"
+    );
+    assert_eq!(room["outputs_json"]["total"], json!(1000.0));
+    assert_eq!(
+        mock.extract.load(Ordering::SeqCst),
+        1,
+        "the deepest step ran exactly once, not once per level"
+    );
+}
+
+#[tokio::test]
+async fn a_procedure_that_calls_itself_stops_at_the_depth_cap() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("rooms.sqlite"), FixtureStore::new(), 1).await;
+
+    let parent = procedure(&format!(
+        "1. [Itself]({base}/self.proce)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n",
+        base = mock.base
+    ));
+
+    let (status, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({
+            "procedure": parent,
+            "procedure_path": "parent.procedure.md",
+            "owner_id": "alice",
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{created}");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(
+        &server.base_url(),
+        &room_id,
+        "ROLLED_BACK",
+        Duration::from_secs(60),
+    )
+    .await;
+    let error = room["last_error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("recursion depth"),
+        "a cycle must stop at the engine's cap, not run forever: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_document_that_is_not_a_document_is_a_422() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("rooms.sqlite"), FixtureStore::new(), 0).await;
+
+    // A URL where the document belongs.
+    let (status, body) = post_text(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": "http://example.test/child.proce", "procedure_path": "child.proce" }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+        "a bad document is the caller's mistake, not a server fault: {body}"
+    );
+    assert!(body.contains("## Steps"), "{body}");
+
+    // A filename that contradicts the document's own `htn_type:`.
+    let (status, body) = post_text(
+        &server.base_url(),
+        "/api/rooms",
+        json!({
+            "procedure": "---\nhtn_type: goal\n---\n# x\n\n## Steps\n\n1. [x](http://example.test/a)\n",
+            "procedure_path": "contradiction.proce",
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("contradiction.proce"), "{body}");
 }
