@@ -1,0 +1,124 @@
+"""The REST app's routers, mounted on the MCP server so one service serves both surfaces.
+
+`app.main:app` and `app.mcp_server.server:app` are two FastAPI applications with different jobs:
+the first is the website's API (`/v1/*`), the second is the MCP transport plus a handful of
+`custom_route`s. Only the second has ever been deployed, which is why `/v1/import/github`,
+`/v1/trials/*`, `/v1/rooms/*/canvas*` and `/internal/sandbox/exec` answered 404 in production even
+though the code was in the image.
+
+This module closes that gap without folding the two *processes* together: the four routers are
+mounted on their own FastAPI apps, and an ASGI dispatcher sends only their paths to them. Everything
+else — `/mcp`, `/oauth/*`, `/v1/contact`, `/v1/rooms/{id}/agent`, the WebSocket — reaches the MCP
+server untouched.
+
+## Why the paths are listed explicitly
+
+The MCP server already owns `/v1/rooms/{id}/agent`, `/route`, `/way`, `/docs` and more, each with its
+own token check. A prefix match on `/v1/rooms/` would put those behind the website's actor
+middleware and change their auth without anyone asking. So a request is a *user* path only when it
+is one of the routers' own paths, and the room paths are matched by their suffix (`/canvas`,
+`/blobs`) rather than by their prefix.
+
+## Why two sub-apps and not one
+
+`/internal/sandbox/exec` is service-to-service: the kernel presents `X-HTN-Internal-Token`, not a
+user's bearer. The actor middleware would see no identity and either pass it through anonymously or
+refuse it, depending on the deployment's visibility flag — neither is the check that route wants. It
+gets its own app, with no actor middleware, and answers with its own token.
+
+## Why CORS is added last
+
+Starlette builds the middleware stack by wrapping in reverse, so the middleware added **last** is the
+outermost. CORS must be outermost: a browser's `OPTIONS` preflight carries no `Authorization`
+header, and an auth middleware in front of it would refuse the preflight and block the real request.
+`allowed_origins()` is the same explicit allow-list the MCP server's own browser-facing routes use
+(`DELEGATE_ALLOWED_ORIGINS`, defaulting to the production site) — never `*`, never cookies.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.config import settings
+from app.mcp_server.delegate_routes import allowed_origins
+from app.services.authn import install_actor_middleware
+
+#: Paths whose identity is a website session. `github_import` and `trials` carry their own prefixes;
+#: the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
+#: module must not touch.
+USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials")
+
+#: Service-to-service paths: authenticated by the route itself, never by a user's bearer.
+INTERNAL_PREFIXES = ("/internal/",)
+
+
+def is_user_path(path: str) -> bool:
+    """True only for the paths `app.main` serves from these routers."""
+    if path.startswith(USER_PREFIXES):
+        return True
+    return path.startswith("/v1/rooms/") and ("/canvas" in path or "/blobs" in path)
+
+
+def is_internal_path(path: str) -> bool:
+    return path.startswith(INTERNAL_PREFIXES)
+
+
+def _new_app(title: str) -> FastAPI:
+    # No schema, no docs: these are mounted endpoints, not a second published API.
+    return FastAPI(title=title, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _build_user_app() -> FastAPI:
+    from app.api import github_import, room_canvas, trials
+
+    app = _new_app("kell REST (mounted on the MCP server)")
+    # Added first so CORS ends up outermost; see the module docstring.
+    install_actor_middleware(app, settings)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=sorted(allowed_origins()),
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+    app.include_router(github_import.router)
+    app.include_router(trials.router)
+    app.include_router(room_canvas.router)
+    return app
+
+
+def _build_internal_app() -> FastAPI:
+    from app.api import internal_sandbox
+
+    app = _new_app("kell internal (mounted on the MCP server)")
+    app.include_router(internal_sandbox.router)
+    return app
+
+
+user_app = _build_user_app()
+internal_app = _build_internal_app()
+
+
+def set_pool(pool: Any) -> None:
+    """Called from the MCP lifespan. The routers read `request.app.state.pool`."""
+    user_app.state.pool = pool
+    internal_app.state.pool = pool
+
+
+def mount(app: Any) -> Any:
+    """Return an ASGI app that sends the mounted paths to their routers and the rest to `app`."""
+
+    async def dispatch(scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = scope.get("path") or ""
+            if is_user_path(path):
+                await user_app(scope, receive, send)
+                return
+            if is_internal_path(path):
+                await internal_app(scope, receive, send)
+                return
+        await app(scope, receive, send)
+
+    return dispatch

@@ -155,6 +155,10 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         raise RuntimeError("DATABASE_URL not set -- see backend/.env")
     pool = await create_pool(os.environ["DATABASE_URL"])
     _LIFESPAN_STATE["pool"] = pool
+    # The mounted REST routers read `request.app.state.pool`, not `_LIFESPAN_STATE` (they are the
+    # same routers `app.main` serves, and that is the attribute they were written against).
+    from app.mcp_server import rest_routes as _rest_routes
+    _rest_routes.set_pool(pool)
     from app.mcp_server import health as _health
     # SIGTERM flips /readyz to 503 at once, before uvicorn drains in-flight requests (securityp1.md P1-C)
     _restore_signals = _health.install_drain_on_signals()
@@ -173,6 +177,7 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         if _drain_task is not None:
             _drain_task.cancel()
         _LIFESPAN_STATE.pop("pool", None)
+        _rest_routes.set_pool(None)
         await pool.close()
         _health.flush_observability()
         _restore_signals()
@@ -2517,6 +2522,14 @@ from app.mcp_server import org_admin_gate as _org_admin_gate  # noqa: E402
 app = _org_admin_gate.OrgAdminGate(
     app, _delegate_routes.Gate(_TOKEN_VERIFIER, lambda: _LIFESPAN_STATE.get("pool"), _is_local_request),
     lambda: _LIFESPAN_STATE.get("pool"))
+
+# The REST routers (the GitHub importer, the trial API, the canvas proxy, the sandbox runner) are
+# mounted on their own apps and dispatched by path. This is what makes one deployed service serve
+# both the website's `/v1/*` API and the MCP transport; `rest_routes.py` explains why the MCP paths
+# are not in their auth path, and why `/internal/sandbox/exec` has no user middleware at all.
+from app.mcp_server import rest_routes as _rest_routes  # noqa: E402
+
+app = _rest_routes.mount(app)
 
 
 def _resolve_caller_identity(fallback: str) -> str:
