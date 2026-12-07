@@ -208,9 +208,10 @@ pub struct ServerConfig {
     /// Where to listen. `None` binds a random loopback port, which is what a test wants; a host
     /// that has to accept connections from outside its own process sets this.
     pub bind: Option<std::net::SocketAddr>,
-    /// The service a `python` step's script is sent to. `None` means a `python` step refuses: the
-    /// kernel does not execute scripts in its own process.
+    /// The service a `python` step's script is sent to, and the token it requires. `None` means a
+    /// `python` step refuses: the kernel does not execute scripts in its own process.
     pub script_runner: Option<String>,
+    pub script_runner_token: Option<String>,
 }
 
 impl ServerConfig {
@@ -225,6 +226,7 @@ impl ServerConfig {
             workers: WorkerConfig::default(),
             bind: None,
             script_runner: None,
+            script_runner_token: None,
         }
     }
 }
@@ -254,7 +256,7 @@ impl Server {
 
         let mut hal = NativeHal::new()?.with_callback_secret(config.callback_secret.clone());
         if let Some(runner) = config.script_runner.clone() {
-            hal = hal.with_script_runner(runner);
+            hal = hal.with_script_runner(runner, config.script_runner_token.clone());
         }
         if let Some(store) = store {
             hal = hal.with_store(store);

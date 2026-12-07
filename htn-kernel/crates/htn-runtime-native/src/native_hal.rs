@@ -76,9 +76,10 @@ pub struct NativeHal {
     callback_secret: Vec<u8>,
     /// The product's own tables, for `db://` steps. `None` on a host with no database.
     store: Option<Arc<dyn HypertextStore>>,
-    /// Where a `python` step's script is run. `None` means the host refuses, because the kernel
-    /// does not execute scripts in its own process.
+    /// Where a `python` step's script is run, and the token that service requires. `None` means the
+    /// host refuses, because the kernel does not execute scripts in its own process.
     script_runner: Option<String>,
+    script_runner_token: Option<String>,
 }
 
 impl NativeHal {
@@ -106,6 +107,7 @@ impl NativeHal {
             callback_secret: b"open-polsia-dev-secret".to_vec(),
             store: None,
             script_runner: None,
+            script_runner_token: None,
         })
     }
 
@@ -114,8 +116,9 @@ impl NativeHal {
     /// The kernel never runs the script itself. A document that can name a program would be a
     /// remote code execution primitive with extra steps — the same reason `mcp+stdio` names an
     /// allowlisted server id rather than a command line.
-    pub fn with_script_runner(mut self, url: impl Into<String>) -> Self {
+    pub fn with_script_runner(mut self, url: impl Into<String>, token: Option<String>) -> Self {
         self.script_runner = Some(url.into());
+        self.script_runner_token = token;
         self
     }
 
@@ -552,7 +555,14 @@ impl NativeHal {
             "script": script,
             "stdin": invocation.inputs,
         });
-        let response = http::post_json(&self.client, runner, &body, &[]).await?;
+        // The runner is a service, not a local binary: it is told who is calling, and it refuses a
+        // call without the token. A private network is a boundary, not an authentication.
+        let headers: Vec<(String, String)> = self
+            .script_runner_token
+            .as_ref()
+            .map(|token| vec![("X-HTN-Internal-Token".to_string(), token.clone())])
+            .unwrap_or_default();
+        let response = http::post_json(&self.client, runner, &body, &headers).await?;
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
                 "the script runner answered {}: {}",

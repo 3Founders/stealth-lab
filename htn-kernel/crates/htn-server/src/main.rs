@@ -74,6 +74,9 @@ async fn main() {
     if let Ok(url) = std::env::var("HTN_SCRIPT_RUNNER_URL") {
         if !url.trim().is_empty() {
             config.script_runner = Some(url);
+            config.script_runner_token = std::env::var("HTN_SCRIPT_RUNNER_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty());
         }
     }
 
