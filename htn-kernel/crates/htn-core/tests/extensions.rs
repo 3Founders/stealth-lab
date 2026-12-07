@@ -6,7 +6,7 @@
 
 use htn_core::engine::MAX_DEPTH;
 use htn_core::parser::{
-    classify_path, parse_for_path, HypertextKind, Step, StepCoord, TrustLevel,
+    classify_path, near_miss, parse_for_path, HypertextKind, Step, StepCoord, TrustLevel,
 };
 use htn_core::{Engine, HtnType, KernelAction, KernelError, ParentLink};
 
@@ -102,6 +102,49 @@ fn classifier_ignores_query_fragment_case_and_only_reads_the_last_segment() {
     assert_eq!(classify_path("htn://human"), None);
     assert_eq!(classify_path("mcp+stdio://local#tool"), None);
     assert_eq!(classify_path(""), None);
+}
+
+/// A near miss used to be silent: the step did not classify, so it fell through to the REST adapter
+/// and the document was `POST`ed as an API. The run still reported VERIFIED and nothing said the
+/// document was never run. It is now a parse error, and the message names the spelling that was
+/// meant — the fix is always one of six.
+#[test]
+fn a_near_miss_filename_is_refused_rather_than_posted() {
+    assert_eq!(
+        near_miss("https://cdn.example/child.proc.md"),
+        Some("`.procedure.md`")
+    );
+    assert_eq!(near_miss("child.proc"), Some("`.proce`"));
+    assert_eq!(
+        near_miss("child.procedure"),
+        Some("`.procedure.md` (or `.proce`)")
+    );
+    assert_eq!(near_miss("child.gol"), Some("`.goal`"));
+    assert_eq!(near_miss("child.goals.md"), Some("`.goal.md`"));
+
+    // The six spellings are not near misses, and neither is an ordinary endpoint. This is a
+    // spell-check, not a ban on file extensions.
+    for path in PROCEDURE_PATHS.iter().chain(GOAL_PATHS.iter()) {
+        assert_eq!(near_miss(path), None, "{path}");
+    }
+    assert_eq!(near_miss("https://api.example/notes.md"), None);
+    assert_eq!(near_miss("https://api.example/process"), None);
+    assert_eq!(near_miss("https://api.example/v1/goals"), None);
+    assert_eq!(near_miss("https://example.com/extract"), None);
+
+    // The refusal happens while parsing, so nothing reaches a host.
+    let doc = PROCEDURE.replace(
+        "https://example.com/extract",
+        "https://cdn.example/child.proc.md",
+    );
+    match parse_for_path(&doc, "parent.procedure.md") {
+        Err(KernelError::Parse(message)) => {
+            assert!(message.contains("child.proc.md"), "{message}");
+            assert!(message.contains(".procedure.md"), "{message}");
+        }
+        Ok(_) => panic!("a near-miss filename must not parse"),
+        Err(other) => panic!("expected a parse error, got {other}"),
+    }
 }
 
 // ============================================ 2. six spellings, two kinds

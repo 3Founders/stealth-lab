@@ -387,6 +387,43 @@ pub fn classify_path(path: &str) -> Option<HypertextKind> {
     None
 }
 
+/// A basename that is *nearly* one of the six spellings.
+///
+/// The classifier is exact on purpose — a filename is the kind — but exactness has a cost: a typo
+/// does not fail, it falls through to the REST adapter, so the document is `POST`ed and its body
+/// becomes the step's output. The run still reports `VERIFIED`. Since the intended spelling is
+/// always one of six, the near miss can be named, and naming it is what turns a silent wrong answer
+/// into a parse error.
+///
+/// Only near misses are reported. `https://api.example/notes.md` is not one: this is a spell-check,
+/// not a ban on file extensions.
+pub fn near_miss(path: &str) -> Option<&'static str> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || classify_path(trimmed).is_some() {
+        return None;
+    }
+    let path = trimmed.split(['?', '#']).next().unwrap_or("");
+    let lower = path.to_ascii_lowercase();
+    let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
+
+    if basename.ends_with(".proc.md") || basename.ends_with(".proced.md") {
+        return Some("`.procedure.md`");
+    }
+    if basename.ends_with(".proc") || basename.ends_with(".proced") {
+        return Some("`.proce`");
+    }
+    if basename.ends_with(".procedure") {
+        return Some("`.procedure.md` (or `.proce`)");
+    }
+    if basename.ends_with(".goals.md") {
+        return Some("`.goal.md`");
+    }
+    if basename.ends_with(".goals") || basename.ends_with(".gol") {
+        return Some("`.goal`");
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Debug, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
@@ -900,6 +937,16 @@ fn parse_steps(lines: &[String]) -> Result<Vec<Step>> {
 }
 
 fn build_step(coord: StepCoord, label: String, url: String, body: &[String]) -> Result<Step> {
+    // A filename that is *nearly* a workflow spelling is a typo, not an endpoint. Without this,
+    // `child.proc.md` does not classify, so the step is POSTed as an API and its body becomes the
+    // step's output — the run still reports VERIFIED, and nothing anywhere says the document was
+    // never run. Only near misses are refused; an ordinary REST step is untouched.
+    if let Some(correct) = near_miss(&url) {
+        return Err(KernelError::Parse(format!(
+            "step {}: `{url}` is not a workflow document; the spelling is {correct}",
+            coord.raw_id
+        )));
+    }
     let mut step = Step::new(coord, label, url);
     let block = dedent(body);
     if block.trim().is_empty() {

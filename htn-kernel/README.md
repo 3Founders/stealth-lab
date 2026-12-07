@@ -44,7 +44,7 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 86 tests
+cargo test --workspace                                              # 87 tests
 cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
 cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo build --workspace --release                                   # htn-server + htn (CLI)
@@ -260,6 +260,9 @@ end against the real `.wasm` verifiers in `crates/htn-server/tests/day1_seed_pac
 * An edit, or a whole `workspace.html`, made against a revision the run has left (HTTP 409).
 * A manifest asset that is not a procedure, a goal or a `.wasm` module.
 * A filename whose extension contradicts its `htn_type:`.
+* A step whose filename is *nearly* a workflow spelling — `child.proc.md`, `child.proc`,
+  `child.gol` — with the spelling that was meant named in the message. An ordinary endpoint is
+  untouched.
 
 ## Honest scope
 
@@ -279,10 +282,14 @@ terminating a Worker, and a run that must be auditable is verified on the server
 A child run is driven inline by its host, so it nests — the engine's 16-level cap and the budget
 slice apply at every hop, and a document that calls itself stops at 17 rather than running forever.
 What a child cannot do is suspend for a person, fan out, or poll: those need the queue a room has,
-and a child that asks for one fails with that sentence instead of pretending. A step whose URL is a
-document but is not one of the six spellings is not a workflow at all — it is `POST`ed as an
-endpoint, so a typo in a filename turns a procedure into an API call. Nothing warns you; the room
-still reports `VERIFIED`.
+and a child that asks for one fails with that sentence instead of pretending.
+
+A step's URL decides whether it is a child run or an API call, and it decides by filename. A near
+miss — `child.proc.md`, `child.proc`, `child.gol` — is a parse error that names the spelling that
+was meant, because the alternative is silent: it would not classify, so it would be `POST`ed and
+its response body used as the step's output, and the room would still report `VERIFIED`. An
+ordinary endpoint that merely ends in `.md` is untouched; the check is a spell-check on six
+spellings, not a ban on file extensions.
 
 The canary cascade is a *safety* mechanism, not a proof of quality: a challenger that passes a
 replay of twenty past runs and then a thousand canary runs is better evidenced, not correct.
