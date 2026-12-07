@@ -647,6 +647,12 @@ pub struct Step {
     pub inputs: IndexMap<String, String>,
     /// Field key -> projection expression, evaluated against the step's raw output.
     pub outputs: IndexMap<String, String>,
+    /// For a `model` step: the user message. `{{name}}` interpolates a declared input.
+    pub prompt: Option<String>,
+    /// For a `model` step: the system message, if the document wants one.
+    pub system: Option<String>,
+    /// For a `model` step: the body's `model` field. Absent = the endpoint's own default.
+    pub model_name: Option<String>,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -671,6 +677,9 @@ impl Step {
             fallback: None,
             inputs: IndexMap::new(),
             outputs: IndexMap::new(),
+            prompt: None,
+            system: None,
+            model_name: None,
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -713,6 +722,10 @@ impl Step {
         if let Some(assert) = &self.assert {
             out.extend(projection::reads_of(assert)?);
         }
+        // `prompt` and `system` are deliberately not scanned: a placeholder may only name a
+        // declared input (see `check_prompt`), so every field a prompt can carry is already in
+        // `out` through that input's expression. Scanning the text too would be harmless and
+        // misleading — it would suggest a prompt can read a field it cannot.
         out.sort();
         out.dedup();
         Ok(out)
@@ -929,6 +942,85 @@ fn check_executor(coord: &StepCoord, executor: Executor, url: &str) -> Result<()
         }
         _ => Ok(()),
     }
+}
+
+/// The prompt form, and the one rule that makes it safe: a placeholder may only name a declared
+/// input.
+///
+/// That is what keeps the static taint pass honest. `{{invoice}}` is not a new read — it is the
+/// value of `inputs.invoice`, whose expression is already in [`Step::read_keys`]. A prompt that
+/// could reach the blackboard directly would be an unanalysed egress of a `PRIVATE` field; this
+/// cannot be one, because a placeholder that is not an input is refused here rather than at run
+/// time, when the field would already have left the machine.
+fn check_prompt(step: &Step) -> Result<()> {
+    if step.prompt.is_none() {
+        if step.system.is_some() || step.model_name.is_some() {
+            return Err(KernelError::Parse(format!(
+                "step {}: `system` and `model_name` only mean something with `prompt`",
+                step.coord.raw_id
+            )));
+        }
+        return Ok(());
+    }
+    if step.executor != Executor::Model {
+        return Err(KernelError::Parse(format!(
+            "step {}: `prompt` is for a `model` step, and this one is `{}`; a `{}` step takes its \
+             body from `inputs`",
+            step.coord.raw_id,
+            step.executor.label(),
+            step.executor.label()
+        )));
+    }
+    let prompt = step.prompt.as_deref().unwrap_or_default();
+    if prompt.trim().is_empty() {
+        return Err(KernelError::Parse(format!(
+            "step {}: `prompt` is empty",
+            step.coord.raw_id
+        )));
+    }
+    for text in std::iter::once(prompt).chain(step.system.as_deref()) {
+        for name in placeholders(text)? {
+            if !step.inputs.contains_key(&name) {
+                let declared = if step.inputs.is_empty() {
+                    "it declares none".to_string()
+                } else {
+                    step.inputs.keys().cloned().collect::<Vec<_>>().join(", ")
+                };
+                return Err(KernelError::Parse(format!(
+                    "step {}: `{{{{{name}}}}}` is not one of this step's inputs ({declared}); a \
+                     prompt may only interpolate what the step declares",
+                    step.coord.raw_id
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every `{{name}}` in a piece of text, in order.
+///
+/// An unclosed `{{` is an error rather than a literal: a prompt that half-interpolates would send
+/// the placeholder text to the model and only show up in the bill.
+pub fn placeholders(text: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            return Err(KernelError::Parse(format!(
+                "unclosed `{{{{` in prompt text: {text}"
+            )));
+        };
+        let name = after[..end].trim();
+        if name.is_empty() {
+            return Err(KernelError::Parse(format!(
+                "empty `{{{{}}}}` in prompt text: {text}"
+            )));
+        }
+        out.push(name.to_string());
+        rest = &after[end + 2..];
+    }
+    Ok(out)
 }
 
 fn check_url(coord: &StepCoord, url: &str) -> Result<()> {    if url.contains("{{") || url.contains("}}") || url.contains("$.") {
@@ -1232,6 +1324,7 @@ fn build_step(
         KernelError::Parse(format!("step {}: attributes must be a mapping", step.coord.raw_id))
     })?;
     apply_attributes(&mut step, &map)?;
+    check_prompt(&step)?;
     Ok(step)
 }
 
@@ -1307,6 +1400,11 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
             "after" => step.after = parse_coord_list(value)?,
             "inputs" => step.inputs = string_map(value, &step.coord, "inputs")?,
             "outputs" => step.outputs = string_map(value, &step.coord, "outputs")?,
+            // The prompt form. Deliberately three keys and no more: a template with conditionals or
+            // loops is a chain, and a chain belongs behind a URL, not inside the document.
+            "prompt" => step.prompt = Some(scalar(value)),
+            "system" => step.system = Some(scalar(value)),
+            "model_name" => step.model_name = Some(scalar(value)),
             // Unknown attributes are ignored so a newer document still parses here.
             _ => {}
         }

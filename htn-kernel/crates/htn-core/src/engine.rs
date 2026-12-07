@@ -625,6 +625,11 @@ impl Engine {
     }
 
     /// Reserve the step's budget and project its inputs.
+    ///
+    /// A `model` step with a `prompt` gets its chat body here, so the host adapter stays a plain
+    /// "POST the invocation's inputs": `model` and `messages` are added to the projected inputs,
+    /// and every other declared input (`temperature`, `max_tokens`, a provider's own field) passes
+    /// through untouched.
     fn prepare(&self, doc: &mut BlackboardDoc, step: &Step) -> Result<Value> {
         escrow::reserve_step(doc, &self.frame_id, &step.coord, step.max_cost_inr)?;
         let mut map = serde_json::Map::new();
@@ -633,7 +638,11 @@ impl Engine {
             let outcome = projection::eval(expr, &ctx)?;
             map.insert(param.clone(), outcome.value);
         }
-        Ok(Value::Object(map))
+        let inputs = Value::Object(map);
+        if step.executor == Executor::Model && step.prompt.is_some() {
+            return Ok(compose_chat_body(step, &inputs));
+        }
+        Ok(inputs)
     }
 
     fn finish(&self, doc: &mut BlackboardDoc, now_ms: u64) -> Result<KernelAction> {
@@ -1003,6 +1012,70 @@ impl Engine {
                 }
             }
         }
+    }
+}
+
+/// Compose the chat body a `prompt` step sends.
+///
+/// The declared inputs are the body, so `temperature`, `max_tokens` and anything else a provider
+/// accepts pass through untouched; `model` and `messages` are added from the document. The result
+/// is not persisted, and does not need to be: it is a pure function of the document and the
+/// projected fields, and both are in the blackboard — so what was sent can always be recomputed.
+fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
+    let mut body = match inputs {
+        Value::Object(map) => map.clone(),
+        other => {
+            let mut map = serde_json::Map::new();
+            map.insert("inputs".to_string(), other.clone());
+            map
+        }
+    };
+    if let Some(model) = &step.model_name {
+        body.insert("model".to_string(), Value::String(model.clone()));
+    }
+    let mut messages = Vec::new();
+    if let Some(system) = &step.system {
+        messages.push(serde_json::json!({
+            "role": "system",
+            "content": interpolate(system, inputs),
+        }));
+    }
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": interpolate(step.prompt.as_deref().unwrap_or_default(), inputs),
+    }));
+    body.insert("messages".to_string(), Value::Array(messages));
+    Value::Object(body)
+}
+
+/// Replace `{{name}}` with the value of that input.
+///
+/// The placeholder set was validated at parse time, so a name here is always declared. It can still
+/// be absent from the projected map (a field a `when:` skipped), and renders as empty rather than
+/// panicking: a prompt that lost an input should be visibly thin, not fatal.
+fn interpolate(text: &str, inputs: &Value) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(rest);
+            return out;
+        };
+        let name = after[..end].trim();
+        out.push_str(&render(inputs.get(name).unwrap_or(&Value::Null)));
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn render(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
 }
 

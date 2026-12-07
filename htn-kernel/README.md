@@ -82,7 +82,7 @@ Nothing is sniffed, so `[Extract][http][https://cdn/x]` is an HTTP call and
 |---|---|
 | `http` | POST the projected inputs as JSON; `202` makes the step async |
 | `wasm` | fetch, pin by digest, run in the capability-zero sandbox |
-| `model` | POST the inputs as an OpenAI-compatible chat body; `choices[0].message.content` arrives as `$.text` |
+| `model` | POST the inputs as an OpenAI-compatible chat body; `choices[0].message.content` arrives as `$.text`. With `prompt`, the `messages` are composed from the document — see below |
 | `python` | fetch the script and run it in the host's script runner (`HTN_SCRIPT_RUNNER_URL`); unset means the step refuses, because the kernel never executes a script in its own process |
 | `mcp` | stateless Streamable HTTP JSON-RPC `tools/call` |
 | `stdio` | JSON-RPC `tools/call` on a child process, by allowlisted id |
@@ -100,6 +100,35 @@ re-inferred when a step is rerouted, because it is a different address.
 
 A step that names a goal runs the goal's own verification steps: a goal has no `## Steps`, so that
 is the only thing executing one can mean.
+
+### A prompt is a document, not a service
+
+A `model` step may carry the prompt itself. `prompt` and `system` are the two messages, `model_name`
+is the body's `model`, and every other declared input passes into the body untouched, so
+`temperature` and `max_tokens` stay the document's business:
+
+```markdown
+3. [Summarise the invoice][model][https://api.example/v1/chat/completions]
+   - trust: PinnedDomain
+   - max_cost_inr: 8
+   - model_name: gpt-4o-mini
+   - system: "You are a bookkeeper. Answer only from the text."
+   - prompt: "Summarise this invoice in two lines.\n\n{{invoice_text}}"
+   - inputs: { invoice_text: $.invoice_text, temperature: 0 }
+   - outputs: { summary: $.text }
+```
+
+`{{name}}` may only name one of the step's own `inputs`. That is not a convenience — it is what
+keeps the static taint pass complete, because `inputs` is already scanned and the prompt therefore
+cannot reach a field the step did not declare. A `PRIVATE` field carried into a prompt is refused
+at a trust level without a sanitizer, exactly as it is for any other step. `prompt` on an executor
+other than `model` is a parse error, and so is a placeholder that names nothing: a prompt that
+silently sent `{{invoice}}` to a provider would only show up in the bill.
+
+Three keys and no more. A template with conditionals or loops is a chain, and a chain belongs
+behind a URL (`[http]`, `[mcp]`, `[a2a]`), not inside the document.
+
+`examples/prompt-summary/summarise-invoice.procedure.md` is the shipped, parsed version of this.
 
 ## The three shapes worth knowing
 
