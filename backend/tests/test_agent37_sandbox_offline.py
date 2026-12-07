@@ -117,4 +117,6 @@ def test_agent37_request_denies_egress_by_default(monkeypatch):
     asyncio.run(sandbox._run_on_agent37(("python3", "-c"), "print(1)", ""))
 
     create = seen["posts"][0][1]
-    assert create.get("network") == {"mode": "deny-all"}, "Agent37 must be asked for deny-all egress"
+    assert create.get("network") == "deny-all", "Agent37 must be asked for deny-all egress"
+    # Agent37's floor is 300; asking for less is `invalid_request` on every create.
+    assert create.get("idle_timeout_seconds", 0) >= 300

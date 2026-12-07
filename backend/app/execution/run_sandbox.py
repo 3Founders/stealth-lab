@@ -134,7 +134,9 @@ class Agent37:
         # The agent needs kell's API and, for research steps, the public web. Agent37 always blocks private ranges.
         # A deployment that wants less can list hosts: AGENT37_RUN_NETWORK="api.kell.org.in,*.npmjs.org,...".
         if network == "deny-all":
-            body["network"] = {"mode": "deny-all"}
+            # A string: Agent37 accepts "allow-all", "deny-all" or {"allow": [...]}. The old
+            # `{"mode": "deny-all"}` object is refused with `invalid_request`.
+            body["network"] = "deny-all"
         elif network not in ("allow-all", "open", ""):
             body["network"] = {"allow": [h.strip() for h in network.split(",") if h.strip()][:100]}
         r = await (await self._client()).post(f"{self.api}/v1/instances",
