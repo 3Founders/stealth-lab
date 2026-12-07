@@ -59,6 +59,19 @@ def _require_token(presented: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="a valid internal token is required")
 
 
+def _exit_code(payload: Any) -> int:
+    """The sandbox's exit code, with `0` kept as `0`.
+
+    `payload.get("exit_code") or -1` would turn a successful run into `-1`, which is the one value a
+    procedure is most likely to assert on (`assert: $.code == 0`). A missing or non-numeric field is
+    `-1` — unknown — and that is the only case that becomes `-1`.
+    """
+    value = payload.get("exit_code") if isinstance(payload, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return -1
+    return int(value)
+
+
 class ExecRequest(BaseModel):
     language: str = Field(default="python", max_length=24)
     script: str = Field(min_length=1, max_length=MAX_SCRIPT_BYTES)
@@ -134,7 +147,7 @@ async def exec_script(
                 )
             out = written.json()
             return {
-                "exit_code": int(out.get("exit_code", -1) or -1),
+                "exit_code": _exit_code(out),
                 "stdout": str(out.get("stdout") or "")[:200_000],
                 "stderr": str(out.get("stderr") or "")[-4000:],
                 "language": body.language,
