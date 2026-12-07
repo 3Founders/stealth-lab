@@ -25,6 +25,7 @@ pub mod blobs;
 pub mod clearinghouse;
 pub mod db;
 pub mod knowledge;
+pub mod pg_rooms;
 pub mod problem_bank;
 pub mod repo;
 pub mod room_worker;
@@ -46,6 +47,7 @@ use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use db::Db;
+use db::RoomStore;
 use room_worker::WorkerConfig;
 
 /// One thing that happened to a room. Carried over SSE and stored nowhere: the document is the
@@ -60,7 +62,12 @@ pub struct RunEvent {
 }
 
 pub struct AppState {
+    /// The kernel's own SQLite file: the registry, the knowledge base, the problem bank and the
+    /// goal contracts. It also holds the rooms when no Postgres is configured.
     pub db: Db,
+    /// Where rooms live. `db` in the standalone default, the product's Postgres when
+    /// `HTN_ROOMS_URL` is set — the same trait either way, so no caller knows which it has.
+    pub rooms: Arc<dyn RoomStore>,
     pub hal: Arc<NativeHal>,
     pub events: broadcast::Sender<RunEvent>,
     pub runners: Mutex<HashMap<String, runner::RunnerHandle>>,
@@ -123,7 +130,7 @@ impl AppState {
     ) -> Result<String, String> {
         let digest = blobs::digest_of(bytes);
         let ciphertext = blobs::encrypt(&self.blob_key, bytes)?;
-        self.db
+        self.rooms
             .put_blob(
                 &digest,
                 room_id,
@@ -147,7 +154,7 @@ impl AppState {
             return Err(format!("`{uri}` is not a bb://sha256/<hex> URI"));
         };
         let Some((ciphertext, content_type)) = self
-            .db
+            .rooms
             .get_blob_for_tenant(digest, tenant)
             .await
             .map_err(|e| format!("reading the blob: {e}"))?
@@ -186,7 +193,7 @@ impl AppState {
 
     /// Wake one room now: a person answered, edited a field, or a device posted a result.
     pub async fn wake_room(&self, run_id: &str) -> Result<(), sqlx::Error> {
-        self.db.wake(run_id, self.now() as i64).await?;
+        self.rooms.wake(run_id, self.now() as i64).await?;
         self.wake.notify_waiters();
         Ok(())
     }
@@ -199,6 +206,9 @@ pub struct ServerConfig {
     pub human_ttl_ms: u64,
     /// The product's Postgres, for `db://` steps. `None` means this host has no `db://` store.
     pub database_url: Option<String>,
+    /// The product's Postgres again, this time for rooms. `None` means rooms stay in the SQLite
+    /// file above, which is what a standalone kernel does.
+    pub rooms_url: Option<String>,
     /// A store injected by a test. Ignored when `database_url` is set.
     pub store: Option<Arc<dyn HypertextStore>>,
     /// The blob key. Derived from the callback secret when unset.
@@ -221,6 +231,7 @@ impl ServerConfig {
             callback_secret: b"open-polsia-dev-secret".to_vec(),
             human_ttl_ms: 72 * 60 * 60 * 1000,
             database_url: None,
+            rooms_url: None,
             store: None,
             blob_key: None,
             workers: WorkerConfig::default(),
@@ -246,6 +257,13 @@ impl Server {
         // Read before the fields below are moved into the state.
         let bind = config.bind;
 
+        // Rooms go to the product's Postgres when one is configured, and to the SQLite file above
+        // otherwise. The choice is made once, here, and nothing downstream can tell the difference.
+        let rooms: Arc<dyn RoomStore> = match &config.rooms_url {
+            Some(url) => Arc::new(crate::pg_rooms::PgRooms::connect(url).await?),
+            None => Arc::new(db.clone()),
+        };
+
         // The store is what a `db://` step resolves against: the product's own tables when a URL
         // is configured, a test's fixture when one is injected, and nothing otherwise.
         let store: Option<Arc<dyn HypertextStore>> = match (&config.database_url, &config.store) {
@@ -270,6 +288,7 @@ impl Server {
         let (events, _) = broadcast::channel(512);
         let state = Arc::new(AppState {
             db,
+            rooms,
             hal,
             events,
             runners: Mutex::new(HashMap::new()),
@@ -286,7 +305,7 @@ impl Server {
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the
         // actor loop owns. Rooms are claimed by the pool from their lease, so they are not started
         // here — a restart simply lets a worker pick them up.
-        for row in state.db.unfinished().await? {
+        for row in state.rooms.unfinished().await? {
             if row.room_id.is_some() {
                 continue;
             }

@@ -658,7 +658,7 @@ fn apply(
 async fn persist(state: &AppState, run_id: &str, doc: &BlackboardDoc) {
     let html = doc.to_html();
     let _ = state
-        .db
+        .rooms
         .save_workspace(run_id, &html, &doc.status, state.now() as i64)
         .await;
 }

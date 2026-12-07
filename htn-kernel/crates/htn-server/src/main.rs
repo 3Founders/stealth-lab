@@ -4,6 +4,7 @@
 //! |---|---|
 //! | `HTN_DATABASE` | this server's own SQLite file (rooms, registry, blobs). Default `htn-server.sqlite`. |
 //! | `HTN_DATABASE_URL` | the product's Postgres, for `db://procedures/<id>` and `db://goals/<id>`. Unset = no `db://`. |
+//! | `HTN_ROOMS_URL` | the product's Postgres, for execution rooms (`way_runs`). Unset = rooms stay in `HTN_DATABASE`. |
 //! | `HTN_CALLBACK_SECRET` | signs `htn://human` callbacks. |
 //! | `HTN_BLOB_KEY` | 32 bytes of hex; the key blobs are sealed with. Defaults to a hash of the callback secret. |
 //! | `HTN_WORKERS` | how many rooms run at once. `0` runs none — useful when driving `drain_once` by hand. |
@@ -49,6 +50,15 @@ async fn main() {
             config.database_url = Some(url);
         }
     }
+    // Rooms move to the product's Postgres when this is set, and stay in the SQLite file when it is
+    // not. Separate from `HTN_DATABASE_URL` because they are separate decisions: `db://` steps need
+    // the product's tables, while rooms need a durable row the website can read — and a deployment
+    // may want the second without the first.
+    if let Ok(url) = std::env::var("HTN_ROOMS_URL") {
+        if !url.trim().is_empty() {
+            config.rooms_url = Some(url);
+        }
+    }
     if let Ok(workers) = std::env::var("HTN_WORKERS") {
         match workers.trim().parse::<usize>() {
             Ok(count) => config.workers.workers = count,
@@ -82,6 +92,7 @@ async fn main() {
 
     let has_store = config.database_url.is_some();
     let has_runner = config.script_runner.is_some();
+    let rooms_in_postgres = config.rooms_url.is_some();
     let workers = config.workers.workers;
     let database_shown = config.database.display().to_string();
 
@@ -103,6 +114,14 @@ async fn main() {
             "configured (HTN_SCRIPT_RUNNER_URL)"
         } else {
             "none — a python step will refuse"
+        }
+    );
+    println!(
+        "  rooms             {}",
+        if rooms_in_postgres {
+            "the product's Postgres (HTN_ROOMS_URL) — durable across a restart"
+        } else {
+            "this server's SQLite file (set HTN_ROOMS_URL for Postgres)"
         }
     );
     println!("  database          {database_shown}");

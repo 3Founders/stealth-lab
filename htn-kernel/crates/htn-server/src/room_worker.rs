@@ -104,7 +104,7 @@ pub fn spawn_pool(state: Arc<AppState>, config: WorkerConfig) -> Vec<JoinHandle<
 async fn worker_loop(state: Arc<AppState>, worker: String, config: WorkerConfig) {
     loop {
         let now = state.now() as i64;
-        match state.db.claim_due(&worker, now, config.lease_ms).await {
+        match state.rooms.claim_due(&worker, now, config.lease_ms).await {
             Ok(Some(row)) => {
                 let outcome = run_room(&state, row, &worker, &config).await;
                 if matches!(outcome, RoomOutcome::Failed(_) | RoomOutcome::LeaseLost) {
@@ -135,7 +135,7 @@ pub async fn drain_once(
     config: &WorkerConfig,
 ) -> Option<RoomOutcome> {
     let now = state.now() as i64;
-    let row = state.db.claim_due(worker, now, config.lease_ms).await.ok()??;
+    let row = state.rooms.claim_due(worker, now, config.lease_ms).await.ok()??;
     Some(run_room(state, row, worker, config).await)
 }
 
@@ -175,7 +175,7 @@ pub async fn run_room(
 
     // Answers that arrived while no worker was running are rows, so they are applied here — before
     // the engine is asked what to do — and consumed exactly once.
-    if let Ok(pending) = state.db.pending_callbacks(&run_id).await {
+    if let Ok(pending) = state.rooms.pending_callbacks(&run_id).await {
         for (coord, payload) in pending {
             let Ok(coord) = StepCoord::parse(&coord) else {
                 continue;
@@ -183,7 +183,7 @@ pub async fn run_room(
             let callback = match doc.steps.get(&coord).map(|record| &record.status) {
                 Some(htn_core::StepStatus::Suspended { callback_id, .. }) => callback_id.clone(),
                 _ => {
-                    let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
+                    let _ = state.rooms.clear_callback(&run_id, &coord.raw_id).await;
                     continue;
                 }
             };
@@ -192,14 +192,14 @@ pub async fn run_room(
             // the step that is suspended — will never become applicable, and leaving it in the
             // table would re-wake the room on every claim.
             let _ = engine.resume_human(&mut doc, &coord, &callback, value, state.now());
-            let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
+            let _ = state.rooms.clear_callback(&run_id, &coord.raw_id).await;
             state.forget_callback(&run_id, &coord.raw_id);
         }
     }
 
     let stop = Arc::new(AtomicBool::new(false));
     let heartbeat = tokio::spawn(heartbeat(
-        state.db.clone(),
+        state.rooms.clone(),
         run_id.clone(),
         worker.to_string(),
         config.lease_ms,
@@ -235,7 +235,7 @@ pub async fn run_room(
             let now = state.now() as i64;
             let outputs = public_outputs(&doc);
             let _ = state
-                .db
+                .rooms
                 .save_room_state(
                     &run_id,
                     &doc.to_html(),
@@ -248,7 +248,7 @@ pub async fn run_room(
                     now,
                 )
                 .await;
-            let _ = state.db.park(&run_id, status, *wake_at_ms, now).await;
+            let _ = state.rooms.park(&run_id, status, *wake_at_ms, now).await;
 
             // An answer that arrived while this claim was parking has already stored its row and
             // asked for a wake — and `park` just wrote over that. The row is the record, so look
@@ -256,12 +256,12 @@ pub async fn run_room(
             // window this closes is small and it is the difference between "answered" and "stuck
             // until someone notices".
             let pending = state
-                .db
+                .rooms
                 .pending_callbacks(&run_id)
                 .await
                 .unwrap_or_default();
             if !pending.is_empty() {
-                let _ = state.db.wake(&run_id, now).await;
+                let _ = state.rooms.wake(&run_id, now).await;
                 state.wake.notify_waiters();
             }
         }
@@ -275,7 +275,7 @@ pub async fn run_room(
         outcome,
         RoomOutcome::Verified | RoomOutcome::RolledBack(_) | RoomOutcome::Failed(_)
     ) {
-        let _ = state.db.release(&run_id, state.now() as i64).await;
+        let _ = state.rooms.release(&run_id, state.now() as i64).await;
     }
     outcome
 }
@@ -559,7 +559,7 @@ async fn drive(
                 let now = state.now() as i64;
                 let outputs = public_outputs(doc);
                 let _ = state
-                    .db
+                    .rooms
                     .save_room_state(
                         &run_id,
                         &doc.to_html(),
@@ -573,7 +573,7 @@ async fn drive(
                     )
                     .await;
                 let _ = state
-                    .db
+                    .rooms
                     .park(&run_id, db::VERIFIED, None, now)
                     .await;
                 state.broadcast(crate::RunEvent {
@@ -599,7 +599,7 @@ async fn drive(
             } => {
                 let now = state.now() as i64;
                 let _ = state
-                    .db
+                    .rooms
                     .save_room_state(
                         &run_id,
                         &doc.to_html(),
@@ -612,7 +612,7 @@ async fn drive(
                         now,
                     )
                     .await;
-                let _ = state.db.park(&run_id, db::ROLLED_BACK, None, now).await;
+                let _ = state.rooms.park(&run_id, db::ROLLED_BACK, None, now).await;
                 state.broadcast(crate::RunEvent {
                     kind: "room_failed".to_string(),
                     run_id: run_id.clone(),
@@ -656,7 +656,7 @@ async fn persist(state: &AppState, doc: &BlackboardDoc, status: &str, error: Opt
     let now = state.now() as i64;
     let outputs = public_outputs(doc);
     let _ = state
-        .db
+        .rooms
         .save_room_state(
             &doc.run_id,
             &doc.to_html(),
@@ -673,9 +673,9 @@ async fn persist(state: &AppState, doc: &BlackboardDoc, status: &str, error: Opt
 
 async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
     let now = state.now() as i64;
-    if let Ok(Some(row)) = state.db.load(run_id).await {
+    if let Ok(Some(row)) = state.rooms.load(run_id).await {
         let _ = state
-            .db
+            .rooms
             .save_room_state(
                 run_id,
                 &row.workspace_html,
@@ -689,7 +689,7 @@ async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
             )
             .await;
     }
-    let _ = state.db.park(run_id, db::FAILED, None, now).await;
+    let _ = state.rooms.park(run_id, db::FAILED, None, now).await;
     state.broadcast(crate::RunEvent {
         kind: "room_failed".to_string(),
         run_id: run_id.to_string(),
@@ -732,7 +732,7 @@ async fn rollback(state: &AppState, doc: &BlackboardDoc, room_id: &str) -> RoomO
     let message = failure_message(doc);
     let refund_inr = htn_core::escrow::refunded_inr(doc);
     let _ = state
-        .db
+        .rooms
         .save_room_state(
             &doc.run_id,
             &doc.to_html(),
@@ -745,7 +745,7 @@ async fn rollback(state: &AppState, doc: &BlackboardDoc, room_id: &str) -> RoomO
             now,
         )
         .await;
-    let _ = state.db.park(&doc.run_id, db::ROLLED_BACK, None, now).await;
+    let _ = state.rooms.park(&doc.run_id, db::ROLLED_BACK, None, now).await;
     state.broadcast(crate::RunEvent {
         kind: "room_failed".to_string(),
         run_id: doc.run_id.clone(),
@@ -780,7 +780,7 @@ fn public_outputs(doc: &BlackboardDoc) -> Value {
 }
 
 async fn heartbeat(
-    db: db::Db,
+    rooms: Arc<dyn db::RoomStore>,
     run_id: String,
     worker: String,
     lease_ms: i64,
@@ -796,7 +796,7 @@ async fn heartbeat(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as i64)
             .unwrap_or(0);
-        match db.renew_lease(&run_id, &worker, now, lease_ms).await {
+        match rooms.renew_lease(&run_id, &worker, now, lease_ms).await {
             Ok(true) => {}
             // The lease is gone: another worker owns the room. Tell the run loop to stop.
             _ => {

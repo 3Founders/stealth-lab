@@ -231,7 +231,7 @@ async fn create_run(
         parent_room_id: None,
         goal_id: None,
     };
-    state.db.insert(&row).await.map_err(bad)?;
+    state.rooms.insert(&row).await.map_err(bad)?;
     if hybrid {
         state
             .hybrid_runs
@@ -319,7 +319,7 @@ async fn canvas(
     Path(run_id): Path<String>,
 ) -> ApiResult<Html<String>> {
     let row = state
-        .db
+        .rooms
         .load(&run_id)
         .await
         .map_err(bad)?
@@ -497,7 +497,7 @@ async fn state_json(
     Path(run_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = state
-        .db
+        .rooms
         .load(&run_id)
         .await
         .map_err(bad)?
@@ -589,7 +589,7 @@ async fn get_workspace(
     Path(run_id): Path<String>,
 ) -> ApiResult<([(&'static str, &'static str); 1], String)> {
     let row = state
-        .db
+        .rooms
         .load(&run_id)
         .await
         .map_err(bad)?
@@ -626,7 +626,7 @@ async fn document_json(
     Path(run_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = state
-        .db
+        .rooms
         .load(&run_id)
         .await
         .map_err(bad)?
@@ -733,7 +733,7 @@ async fn escrow_json(
     Path(run_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let row = state
-        .db
+        .rooms
         .load(&run_id)
         .await
         .map_err(bad)?
@@ -753,7 +753,7 @@ async fn escrow_json(
             .unwrap_or(false);
     let window = settlement::dispute_window(goal.as_ref(), has_human, locked);
 
-    let all = state.db.all().await.map_err(bad)?;
+    let all = state.rooms.all().await.map_err(bad)?;
     let docs: Vec<BlackboardDoc> = all
         .iter()
         .filter_map(|row| BlackboardDoc::from_html(&row.workspace_html).ok())
@@ -809,7 +809,7 @@ async fn dispute(
 /// Every pending hybrid task, across runs. A companion polls this rather than guessing run ids.
 async fn all_hybrid_tasks(State(state): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let mut tasks = Vec::new();
-    for row in state.db.all().await.map_err(bad)? {
+    for row in state.rooms.all().await.map_err(bad)? {
         tasks.extend(state.hal.hybrid_tasks(&row.run_id));
     }
     Ok(Json(json!(tasks)))
@@ -1014,7 +1014,7 @@ async fn shadow_replay(
     // The historical corpus: what the caller supplied, or the server's own verified runs.
     let snapshot_html: Vec<String> = if body.snapshots.is_empty() {
         state
-            .db
+            .rooms
             .verified_workspaces(crate::clearinghouse::SHADOW_SNAPSHOT_LIMIT)
             .await
             .map_err(bad)?
@@ -1265,10 +1265,10 @@ async fn create_room(
         parent_room_id: body.parent_room_id.clone(),
         goal_id: body.goal_id.clone(),
     };
-    state.db.insert(&row).await.map_err(bad)?;
+    state.rooms.insert(&row).await.map_err(bad)?;
     if let Some(owner) = &body.owner_id {
         state
-            .db
+            .rooms
             .grant(&room_id, owner, crate::db::RoomRole::Owner)
             .await
             .map_err(bad)?;
@@ -1326,7 +1326,7 @@ async fn authorize(
         None => crate::db::RoomRole::Owner,
         Some(subject) if row.owner_id.as_deref() == Some(subject) => crate::db::RoomRole::Owner,
         Some(subject) => state
-            .db
+            .rooms
             .role_for(row.room_id(), subject)
             .await
             .map_err(bad)?
@@ -1347,7 +1347,7 @@ async fn authorize(
 
 async fn load_room(state: &AppState, room_id: &str) -> ApiResult<RoomRow> {
     state
-        .db
+        .rooms
         .load(room_id)
         .await
         .map_err(bad)?
@@ -1492,7 +1492,7 @@ async fn room_field(
     }
 
     state
-        .db
+        .rooms
         .save_room_state(
             &row.run_id,
             &doc.to_html(),
@@ -1537,7 +1537,7 @@ async fn room_callback(
     }
 
     state
-        .db
+        .rooms
         .put_callback(&row.run_id, &coord, &body.payload.to_string(), state.now() as i64)
         .await
         .map_err(bad)?;
@@ -1574,7 +1574,7 @@ async fn room_hybrid_result(
     }
     let output = body.get("output").cloned().unwrap_or_else(|| body.clone());
     state
-        .db
+        .rooms
         .put_callback(&row.run_id, &coord, &output.to_string(), state.now() as i64)
         .await
         .map_err(bad)?;
@@ -1611,7 +1611,7 @@ async fn room_put_blob(
         .unwrap_or("application/octet-stream")
         .to_string();
     state
-        .db
+        .rooms
         .put_blob(&digest, row.room_id(), &sealed, &content_type, state.now() as i64)
         .await
         .map_err(bad)?;
@@ -1636,7 +1636,7 @@ async fn room_get_blob(
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
 
     let (sealed, content_type) = state
-        .db
+        .rooms
         .get_blob(&digest, row.room_id())
         .await
         .map_err(bad)?
@@ -2149,10 +2149,10 @@ async fn problem_attempt(
         // The worker finds the problem from this, so a finished attempt settles its own scoreboard.
         goal_id: Some(problem.goal_id.clone()),
     };
-    state.db.insert(&row).await.map_err(bad)?;
+    state.rooms.insert(&row).await.map_err(bad)?;
     if let Some(owner) = &subject {
         state
-            .db
+            .rooms
             .grant(&run_id, owner, crate::db::RoomRole::Owner)
             .await
             .map_err(bad)?;

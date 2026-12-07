@@ -1264,6 +1264,293 @@ impl Db {
     }
 }
 
+/// What the server needs from a room store, whichever database it is.
+///
+/// A room is a row, a document and a lease. The pool's correctness rests on one property — that
+/// [`claim_due`](RoomStore::claim_due) hands a due room to exactly one worker — so that is the
+/// contract, and it is a trait rather than a struct because the deployment picks the database:
+/// `Db` is this server's own SQLite file (the standalone default), and
+/// [`crate::pg_rooms::PgRooms`] is the product's Postgres, where a room survives a restart of the
+/// kernel container and the website can read it.
+///
+/// Deliberately *not* here: the registry, the knowledge base, the problem bank, the goal contracts.
+/// Those are the kernel's own tables and stay in SQLite even when rooms move to Postgres — a
+/// standalone kernel has no Postgres at all, and none of them is a room.
+///
+/// Errors are `sqlx::Error` in both implementations because both are sqlx. A caller that needs to
+/// tell "not found" from "the database is down" already can: the former is `Ok(None)`.
+#[async_trait::async_trait]
+pub trait RoomStore: Send + Sync {
+    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error>;
+
+    /// Persist the document and the room's own view of it.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_room_state(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    /// A room by run id *or* by the id a person sees. Both are accepted because both are what a
+    /// caller has: the pool has the run id, a route has the room id from the URL.
+    async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error>;
+
+    async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error>;
+
+    /// Rooms a restarted server should pick up again.
+    async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error>;
+
+    /// The most recent verified documents, newest first. Stage 0 replays these.
+    async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error>;
+
+    /// Atomically claim one due room, or `None` when nothing is due.
+    async fn claim_due(
+        &self,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<Option<RoomRow>, sqlx::Error>;
+
+    /// Extend a lease this worker still holds. `false` means the lease was lost and the worker
+    /// must stop.
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<bool, sqlx::Error>;
+
+    /// Give the room back: persist the state, set the wake time, and drop the lease.
+    async fn park(
+        &self,
+        run_id: &str,
+        status: &str,
+        next_wake_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    /// Make a suspended or parked room due immediately.
+    async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error>;
+
+    /// Drop the lease without touching the status.
+    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error>;
+
+    async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error>;
+
+    async fn role_for(
+        &self,
+        room_id: &str,
+        subject: &str,
+    ) -> Result<Option<RoomRole>, sqlx::Error>;
+
+    async fn put_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error>;
+
+    async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error>;
+
+    async fn put_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+        ciphertext: &[u8],
+        content_type: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    async fn get_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error>;
+
+    /// A blob authorised by tenant rather than by room: a knowledge source is not owned by the room
+    /// it arrived in.
+    async fn get_blob_for_tenant(
+        &self,
+        digest: &str,
+        tenant: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error>;
+}
+
+/// The SQLite store is the whole trait: its inherent methods *are* the implementation, so this is
+/// only the plumbing that lets `AppState` hold a `dyn RoomStore` without the call sites caring.
+#[async_trait::async_trait]
+impl RoomStore for Db {
+    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error> {
+        Db::insert(self, row).await
+    }
+
+    async fn save_room_state(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::save_room_state(
+            self,
+            run_id,
+            html,
+            status,
+            revision,
+            outputs_json,
+            locked_inr,
+            spent_inr,
+            last_error,
+            now_ms,
+        )
+        .await
+    }
+
+    async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::save_workspace(self, run_id, html, status, now_ms).await
+    }
+
+    async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
+        Db::load(self, run_id).await
+    }
+
+    async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
+        Db::all(self).await
+    }
+
+    async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
+        Db::unfinished(self).await
+    }
+
+    async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error> {
+        Db::verified_workspaces(self, limit).await
+    }
+
+    async fn claim_due(
+        &self,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<Option<RoomRow>, sqlx::Error> {
+        Db::claim_due(self, worker, now_ms, lease_ms).await
+    }
+
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        Db::renew_lease(self, run_id, worker, now_ms, lease_ms).await
+    }
+
+    async fn park(
+        &self,
+        run_id: &str,
+        status: &str,
+        next_wake_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::park(self, run_id, status, next_wake_at_ms, now_ms).await
+    }
+
+    async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        Db::wake(self, run_id, now_ms).await
+    }
+
+    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        Db::release(self, run_id, now_ms).await
+    }
+
+    async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error> {
+        Db::grant(self, room_id, subject, role).await
+    }
+
+    async fn role_for(
+        &self,
+        room_id: &str,
+        subject: &str,
+    ) -> Result<Option<RoomRole>, sqlx::Error> {
+        Db::role_for(self, room_id, subject).await
+    }
+
+    async fn put_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::put_callback(self, run_id, coord, payload, now_ms).await
+    }
+
+    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
+        Db::pending_callbacks(self, run_id).await
+    }
+
+    async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {
+        Db::clear_callback(self, run_id, coord).await
+    }
+
+    async fn put_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+        ciphertext: &[u8],
+        content_type: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::put_blob(self, digest, room_id, ciphertext, content_type, now_ms).await
+    }
+
+    async fn get_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        Db::get_blob(self, digest, room_id).await
+    }
+
+    async fn get_blob_for_tenant(
+        &self,
+        digest: &str,
+        tenant: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        Db::get_blob_for_tenant(self, digest, tenant).await
+    }
+}
+
 fn knowledge_source_from(row: sqlx::sqlite::SqliteRow) -> KnowledgeSourceRow {
     KnowledgeSourceRow {
         source_id: row.get("source_id"),
