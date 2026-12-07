@@ -26,12 +26,12 @@ pub use wasm_sandbox::{
     DEFAULT_TIMEOUT_MS,
 };
 
-/// The two verifiers this crate ships, by the name a workflow uses.
-pub const BUNDLED_VERIFIERS: [&str; 2] = ["pii-tokenizer", "tds-gst-math-lint"];
+/// The three verifiers this crate ships, by the name a workflow uses.
+pub const BUNDLED_VERIFIERS: [&str; 3] = ["pii-tokenizer", "tds-gst-math-lint", "field-equality"];
 
 /// The compiled bytes of a verifier that ships with this crate.
 ///
-/// `build.rs` compiles both verifiers for `wasm32-unknown-unknown` into `OUT_DIR`, which only this
+/// `build.rs` compiles every verifier for `wasm32-unknown-unknown` into `OUT_DIR`, which only this
 /// crate can read. The CLI, the seed-pack example and the server tests all need real bytes, so they
 /// are embedded here once: a host that registers `bundled_verifier("tds-gst-math-lint")` runs the
 /// exact module the sandbox tests ran, not a copy that could drift.
@@ -42,6 +42,9 @@ pub fn bundled_verifier(name: &str) -> Option<&'static [u8]> {
         }
         "tds-gst-math-lint" | "tds_gst_math_lint" => {
             Some(include_bytes!(concat!(env!("OUT_DIR"), "/tds-gst-math-lint.wasm")))
+        }
+        "field-equality" | "field_equality" => {
+            Some(include_bytes!(concat!(env!("OUT_DIR"), "/field-equality.wasm")))
         }
         _ => None,
     }

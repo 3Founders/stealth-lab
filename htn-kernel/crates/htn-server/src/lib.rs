@@ -24,6 +24,8 @@
 pub mod blobs;
 pub mod clearinghouse;
 pub mod db;
+pub mod knowledge;
+pub mod problem_bank;
 pub mod repo;
 pub mod room_worker;
 pub mod routes;
@@ -74,6 +76,9 @@ pub struct AppState {
     pub blob_key: [u8; 32],
     /// Wakes an idle worker the moment a room is queued or a person answers.
     pub wake: Arc<Notify>,
+    /// The embedder a deployment configured: HTTP when `HTN_EMBEDDING_URL` is set, deterministic
+    /// otherwise. Shared because the HTTP client inside it is worth keeping.
+    pub knowledge: Arc<dyn crate::knowledge::EmbeddingProvider>,
 }
 
 impl AppState {
@@ -104,6 +109,53 @@ impl AppState {
             .get(run_id)
             .and_then(|map| map.get(coord))
             .cloned()
+    }
+
+    /// Seal bytes into the blob store and return the `bb://sha256/<hex>` name.
+    ///
+    /// The digest is over the plaintext, so the name is stable across two identical uploads even
+    /// though the ciphertext differs (a fresh nonce each time).
+    pub async fn store_blob(
+        &self,
+        room_id: &str,
+        bytes: &[u8],
+        content_type: &str,
+    ) -> Result<String, String> {
+        let digest = blobs::digest_of(bytes);
+        let ciphertext = blobs::encrypt(&self.blob_key, bytes)?;
+        self.db
+            .put_blob(
+                &digest,
+                room_id,
+                &ciphertext,
+                content_type,
+                self.now() as i64,
+            )
+            .await
+            .map_err(|e| format!("storing the blob: {e}"))?;
+        Ok(format!("bb://sha256/{digest}"))
+    }
+
+    /// Read a blob back, authorised by tenant. `None` when it does not exist *or* the caller may
+    /// not read it — the same answer for both, so a URI is not an enumeration oracle.
+    pub async fn read_blob(
+        &self,
+        tenant: &str,
+        uri: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, String> {
+        let Some(digest) = blobs::digest_from_uri(uri) else {
+            return Err(format!("`{uri}` is not a bb://sha256/<hex> URI"));
+        };
+        let Some((ciphertext, content_type)) = self
+            .db
+            .get_blob_for_tenant(digest, tenant)
+            .await
+            .map_err(|e| format!("reading the blob: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let plaintext = blobs::decrypt(&self.blob_key, &ciphertext)?;
+        Ok(Some((plaintext, content_type)))
     }
 
     pub fn forget_callback(&self, run_id: &str, coord: &str) {
@@ -219,6 +271,7 @@ impl Server {
             human_ttl_ms: config.human_ttl_ms,
             blob_key,
             wake: Arc::new(Notify::new()),
+            knowledge: Arc::from(crate::knowledge::provider_from_env()),
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the

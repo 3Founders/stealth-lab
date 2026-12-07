@@ -11,6 +11,7 @@ use std::process::Command;
 const VERIFIERS: &[(&str, &str)] = &[
     ("pii-tokenizer", "pii_tokenizer"),
     ("tds-gst-math-lint", "tds_gst_math_lint"),
+    ("field-equality", "field_equality"),
 ];
 
 fn main() {

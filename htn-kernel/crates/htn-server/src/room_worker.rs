@@ -188,13 +188,12 @@ pub async fn run_room(
                 }
             };
             let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            if engine
-                .resume_human(&mut doc, &coord, &callback, value, state.now())
-                .is_ok()
-            {
-                let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
-                state.forget_callback(&run_id, &coord.raw_id);
-            }
+            // Consumed either way. A callback that cannot be applied — a token that does not match
+            // the step that is suspended — will never become applicable, and leaving it in the
+            // table would re-wake the room on every claim.
+            let _ = engine.resume_human(&mut doc, &coord, &callback, value, state.now());
+            let _ = state.db.clear_callback(&run_id, &coord.raw_id).await;
+            state.forget_callback(&run_id, &coord.raw_id);
         }
     }
 
@@ -215,8 +214,24 @@ pub async fn run_room(
     match &outcome {
         RoomOutcome::Verified | RoomOutcome::RolledBack(_) => {
             notify(state, &row, &doc).await;
-        }
-        RoomOutcome::Parked { status, wake_at_ms } => {
+
+            // A verified room that carries a human correction is an edge case worth keeping:
+            // mining it here is what makes the next challenger pay for the same mistake.
+            if matches!(outcome, RoomOutcome::Verified) {
+                if let Err(error) = crate::problem_bank::mine_regression(state, &row, &doc).await {
+                    eprintln!("room {}: regression mining failed: {error}", row.room_id());
+                }
+            }
+
+            // An attempt is graded by the contract that launched it. The worker knows the outcome,
+            // so the scoreboard is settled here rather than by a poll that might never come.
+            crate::problem_bank::settle_attempt(
+                state,
+                &row,
+                matches!(outcome, RoomOutcome::Verified),
+            )
+            .await;
+        }        RoomOutcome::Parked { status, wake_at_ms } => {
             let now = state.now() as i64;
             let outputs = public_outputs(&doc);
             let _ = state
@@ -234,8 +249,33 @@ pub async fn run_room(
                 )
                 .await;
             let _ = state.db.park(&run_id, status, *wake_at_ms, now).await;
+
+            // An answer that arrived while this claim was parking has already stored its row and
+            // asked for a wake — and `park` just wrote over that. The row is the record, so look
+            // once more after parking: if there is an unconsumed answer, wake the room again. The
+            // window this closes is small and it is the difference between "answered" and "stuck
+            // until someone notices".
+            let pending = state
+                .db
+                .pending_callbacks(&run_id)
+                .await
+                .unwrap_or_default();
+            if !pending.is_empty() {
+                let _ = state.db.wake(&run_id, now).await;
+                state.wake.notify_waiters();
+            }
         }
         RoomOutcome::Failed(_) | RoomOutcome::LeaseLost | RoomOutcome::Idle => {}
+    }
+
+    // A terminal room has no worker, so it must not keep one's lease: the edit endpoint refuses
+    // while a lease is live, and a person correcting a finished run is exactly the case it is for.
+    // `LeaseLost` is deliberately excluded — another worker owns that lease now.
+    if matches!(
+        outcome,
+        RoomOutcome::Verified | RoomOutcome::RolledBack(_) | RoomOutcome::Failed(_)
+    ) {
+        let _ = state.db.release(&run_id, state.now() as i64).await;
     }
     outcome
 }

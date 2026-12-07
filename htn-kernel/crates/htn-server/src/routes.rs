@@ -122,6 +122,15 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/runs/{run_id}", get(canvas))
         .route("/runs/{run_id}/events", get(events))
+        // ------------------------------------------------------- Milestone 7
+        .route("/api/knowledge/ingest", post(knowledge_ingest))
+        .route("/api/knowledge/sources", get(knowledge_sources))
+        .route("/api/knowledge/search", post(knowledge_search))
+        .route("/api/mcp/knowledge", post(mcp_knowledge))
+        .route("/api/problems", get(problems_list))
+        .route("/api/problems/mint-from-knowledge", post(problems_mint))
+        .route("/api/problems/{problem_id}", get(problem_show))
+        .route("/api/problems/{problem_id}/attempt", post(problem_attempt))
         .with_state(state)
 }
 
@@ -1636,4 +1645,528 @@ async fn room_get_blob(
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(([("content-type", content_type)], bytes))
+}
+
+// ==================================================== Milestone 7: knowledge & problems
+
+/// Who is asking, for a knowledge or problem call.
+///
+/// The tenant is *required*: a vector index with no tenant is a cross-tenant leak waiting for its
+/// first query. `Authorization: Bearer htn_live_<tenant>_<nonce>` is accepted for MCP clients that
+/// have no way to send a custom header; this server splits the token and does not verify it, which
+/// is the same posture as `X-HTN-Subject` — the gateway authenticates, this server enforces what
+/// it is told.
+fn knowledge_caller(headers: &axum::http::HeaderMap) -> ApiResult<(Option<String>, String)> {
+    let (subject, tenant) = room_caller(headers);
+    if let Some(tenant) = tenant {
+        return Ok((subject, tenant));
+    }
+    if let Some(token) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|value| value.strip_prefix("htn_live_"))
+    {
+        if let Some((tenant, _)) = token.rsplit_once('_') {
+            if !tenant.is_empty() {
+                return Ok((subject, tenant.to_string()));
+            }
+        }
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        "a tenant is required: send `X-HTN-Tenant`, or `Authorization: Bearer htn_live_<tenant>_<nonce>`"
+            .to_string(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct IngestRequest {
+    source_bb_uri: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    sensitivity: Option<String>,
+    #[serde(default)]
+    source_id: Option<String>,
+}
+
+async fn knowledge_ingest(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<IngestRequest>,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    let sensitivity = body
+        .sensitivity
+        .as_deref()
+        .map(crate::problem_bank::sensitivity_from)
+        .unwrap_or(htn_core::parser::Sensitivity::Internal);
+
+    // Refused before the blob is even read: indexing the plaintext would put the thing the
+    // classification protects into a table a query can read.
+    if sensitivity == htn_core::parser::Sensitivity::Private {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "PRIVACY_VIOLATION: a PRIVATE blob may not be indexed. Run `pii-tokenizer.wasm` or \
+             `export-repro` first and ingest the downgraded output."
+                .to_string(),
+        ));
+    }
+
+    let Some((bytes, content_type)) = state
+        .read_blob(&tenant, &body.source_bb_uri)
+        .await
+        .map_err(bad)?
+    else {
+        return Err(not_found("no such blob"));
+    };
+
+    let source_id = body
+        .source_id
+        .clone()
+        .unwrap_or_else(|| format!("src-{}", uuid::Uuid::new_v4()));
+    let title = body
+        .title
+        .clone()
+        .unwrap_or_else(|| body.source_bb_uri.clone());
+    let mime = body.mime_type.clone().unwrap_or(content_type);
+
+    let ingested = crate::knowledge::ingest(
+        &state.db,
+        state.knowledge.as_ref(),
+        &tenant,
+        &source_id,
+        &body.source_bb_uri,
+        &title,
+        &mime,
+        sensitivity,
+        &bytes,
+        state.now() as i64,
+    )
+    .await
+    .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error))?;
+
+    Ok(Json(json!({
+        "source": crate::problem_bank::source_summary(&ingested.source),
+        "chunks": ingested.chunks,
+    })))
+}
+
+async fn knowledge_sources(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    let sources = state
+        .db
+        .list_knowledge_sources(&tenant)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({
+        "sources": sources.iter().map(crate::problem_bank::source_summary).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct SearchRequest {
+    query: String,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    source_bb_uri: Option<String>,
+    #[serde(default)]
+    can_read_private: bool,
+}
+
+async fn knowledge_search(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<SearchRequest>,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    let matches = crate::knowledge::search(
+        &state.db,
+        state.knowledge.as_ref(),
+        &tenant,
+        &body.query,
+        body.top_k.unwrap_or(5),
+        body.source_bb_uri.as_deref(),
+        body.can_read_private,
+    )
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({ "matches": matches_json(&matches) })))
+}
+
+fn matches_json(matches: &[crate::knowledge::KnowledgeMatch]) -> Vec<Value> {
+    matches
+        .iter()
+        .map(|item| {
+            json!({
+                "chunk_id": item.chunk_id,
+                "source_id": item.source_id,
+                "source_bb_uri": item.source_bb_uri,
+                "locator": item.locator,
+                "score": item.score,
+                "cosine": item.cosine,
+                "lexical": item.lexical,
+                "content_text": item.content_text,
+            })
+        })
+        .collect()
+}
+
+/// The native MCP surface: JSON-RPC 2.0 over stateless Streamable HTTP.
+///
+/// `MCP-Protocol-Version` is checked when it is present and echoed in the result. It is not
+/// *required*, because a client that omits it is still speaking the same JSON-RPC; rejecting it
+/// would fail a working call for a header that changes nothing here.
+async fn mcp_knowledge(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    if let Some(version) = headers.get("mcp-protocol-version") {
+        let version = version.to_str().unwrap_or_default();
+        if version != "2026-07-28" {
+            return Ok(Json(json!({
+                "jsonrpc": "2.0",
+                "id": body.get("id").cloned().unwrap_or(Value::Null),
+                "error": { "code": -32600, "message": format!("unsupported MCP-Protocol-Version `{version}`") },
+            })));
+        }
+    }
+
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = body.get("params").cloned().unwrap_or(Value::Null);
+
+    match method {
+        "initialize" => Ok(Json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "open-polsia-knowledge", "version": env!("CARGO_PKG_VERSION") },
+            },
+        }))),
+        "tools/list" => Ok(Json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": [
+                {
+                    "name": "search_knowledge",
+                    "description": "Hybrid cosine + lexical search over this tenant's embedded knowledge chunks.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "query": { "type": "string" },
+                            "top_k": { "type": "integer", "minimum": 1, "default": 5 },
+                            "source_bb_uri": { "type": ["string", "null"] },
+                        },
+                        "required": ["query"],
+                    },
+                },
+                {
+                    "name": "get_problem",
+                    "description": "The `.goal` contract, its fixture and its scoreboard for one problem.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "problem_id": { "type": "string" } },
+                        "required": ["problem_id"],
+                    },
+                },
+            ]},
+        }))),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
+            match name {
+                "search_knowledge" => {
+                    let query = arguments
+                        .get("query")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if query.trim().is_empty() {
+                        return Ok(Json(json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": { "code": -32602, "message": "`query` is required" },
+                        })));
+                    }
+                    let top_k = arguments
+                        .get("top_k")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5) as usize;
+                    let source = arguments
+                        .get("source_bb_uri")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty());
+                    let matches = crate::knowledge::search(
+                        &state.db,
+                        state.knowledge.as_ref(),
+                        &tenant,
+                        query,
+                        top_k,
+                        source,
+                        false,
+                    )
+                    .await
+                    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+                    let payload = json!({ "matches": matches_json(&matches) });
+                    Ok(Json(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": payload.to_string() }],
+                            "structuredContent": payload,
+                        },
+                    })))
+                }
+                "get_problem" => {
+                    let problem_id = arguments
+                        .get("problem_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    match crate::problem_bank::problem_detail(&state, &tenant, problem_id).await {
+                        Ok(Some((problem, goal))) => {
+                            let payload = problem_json(&problem, Some(&goal));
+                            Ok(Json(json!({
+                                "jsonrpc": "2.0", "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": payload.to_string() }],
+                                    "structuredContent": payload,
+                                },
+                            })))
+                        }
+                        Ok(None) => Ok(Json(json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": { "code": -32004, "message": "no such problem" },
+                        }))),
+                        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error)),
+                    }
+                }
+                other => Ok(Json(json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32601, "message": format!("no tool `{other}`") },
+                }))),
+            }
+        }
+        other => Ok(Json(json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32601, "message": format!("no method `{other}`") },
+        }))),
+    }
+}
+
+fn problem_json(problem: &crate::db::ProblemRow, goal: Option<&crate::db::GoalRow>) -> Value {
+    json!({
+        "problem_id": problem.problem_id,
+        "tenant_id": problem.tenant_id,
+        "goal_id": problem.goal_id,
+        "title": problem.title,
+        "summary": problem.summary,
+        "difficulty_tier": problem.difficulty_tier,
+        "source_bb_uri": problem.source_bb_uri,
+        "fixture_workspace_bb_uri": problem.fixture_workspace_bb_uri,
+        "created_from_room_id": problem.created_from_room_id,
+        "reference_proce_id": problem.reference_proce_id,
+        "bounty_inr": problem.bounty_inr,
+        "attempt_count": problem.attempt_count,
+        "pass_count": problem.pass_count,
+        "pass_rate": crate::problem_bank::pass_rate(problem),
+        "goal_md": goal.map(|goal| goal.body_md.clone()),
+        "created_at_ms": problem.created_at_ms,
+    })
+}
+
+async fn problems_list(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    let tier = query.get("difficulty_tier").map(String::as_str);
+    let source = query.get("source_bb_uri").map(String::as_str);
+    let problems = state
+        .db
+        .list_problems(&tenant, tier, source)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({
+        "problems": problems.iter().map(|problem| problem_json(problem, None)).collect::<Vec<_>>(),
+    })))
+}
+
+async fn problem_show(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Path(problem_id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (_, tenant) = knowledge_caller(&headers)?;
+    match crate::problem_bank::problem_detail(&state, &tenant, &problem_id).await {
+        Ok(Some((problem, goal))) => Ok(Json(problem_json(&problem, Some(&goal)))),
+        Ok(None) => Err(not_found("no such problem")),
+        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error)),
+    }
+}
+
+#[derive(Deserialize)]
+struct MintFromKnowledge {
+    #[serde(default)]
+    source_id: Option<String>,
+    goal_md: String,
+    #[serde(default)]
+    fixture_inputs: IndexMap<String, Value>,
+    #[serde(default)]
+    difficulty_tier: Option<String>,
+    #[serde(default)]
+    bounty_inr: Option<f64>,
+    #[serde(default)]
+    reference_proce_id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}
+
+async fn problems_mint(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<MintFromKnowledge>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (subject, tenant) = knowledge_caller(&headers)?;
+    let request = crate::problem_bank::MintRequest {
+        source_id: body.source_id,
+        goal_md: body.goal_md,
+        fixture_inputs: body.fixture_inputs,
+        difficulty_tier: body.difficulty_tier,
+        bounty_inr: body.bounty_inr.unwrap_or(0.0),
+        reference_proce_id: body.reference_proce_id,
+        title: body.title,
+        summary: body.summary,
+    };
+    match crate::problem_bank::mint_from_knowledge(&state, &tenant, subject.as_deref(), &request)
+        .await
+    {
+        Ok(problem) => Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "accepted": true,
+                "problem": problem_json(&problem, None),
+            })),
+        )),
+        Err(refused) => Err((StatusCode::UNPROCESSABLE_ENTITY, refused.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct AttemptRequest {
+    /// `procedure` runs a challenger; `specialist` opens a form for a person.
+    mode: String,
+    #[serde(default)]
+    procedure_md: Option<String>,
+    #[serde(default)]
+    inputs: IndexMap<String, Value>,
+}
+
+async fn problem_attempt(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Path(problem_id): Path<String>,
+    Json(body): Json<AttemptRequest>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let (subject, tenant) = knowledge_caller(&headers)?;
+    let Some((problem, goal_row)) =
+        crate::problem_bank::problem_detail(&state, &tenant, &problem_id)
+            .await
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?
+    else {
+        return Err(not_found("no such problem"));
+    };
+
+    let goal = parse_for_path(&goal_row.body_md, "problem.goal.md").map_err(invalid)?;
+
+    let procedure_md = match body.mode.as_str() {
+        "procedure" => body
+            .procedure_md
+            .clone()
+            .ok_or_else(|| (StatusCode::BAD_REQUEST, "`procedure_md` is required for a procedure attempt".to_string()))?,
+        "specialist" => crate::problem_bank::specialist_procedure(&problem, &goal),
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("mode `{other}` is `procedure` or `specialist`"),
+            ))
+        }
+    };
+    let procedure = parse_for_path(&procedure_md, "attempt.procedure.md").map_err(invalid)?;
+
+    let mut inputs = body.inputs.clone();
+    // A regression case carries its ground truth in `pinned_json`; the attempt supplies `actual`.
+    if let Some(pinned) = &problem.pinned_json {
+        if let Ok(value) = serde_json::from_str::<Value>(pinned) {
+            inputs.entry("pinned".to_string()).or_insert(value);
+        }
+    }
+
+    let run_id = format!("run-{}", uuid::Uuid::new_v4());
+    let now = state.now();
+    let (_, doc) = Engine::init(&procedure, Some(&goal), inputs.clone(), &run_id, now)
+        .map_err(invalid)?;
+
+    let row = RoomRow {
+        run_id: run_id.clone(),
+        procedure_text: procedure_md,
+        goal_text: Some(goal_row.body_md.clone()),
+        workspace_html: doc.to_html(),
+        status: crate::db::QUEUED.to_string(),
+        hybrid: false,
+        procedure_id: problem.reference_proce_id.clone(),
+        goal_uri: None,
+        created_at_ms: now as i64,
+        updated_at_ms: now as i64,
+        room_id: Some(run_id.clone()),
+        current_revision: doc.revision as i64,
+        inputs_json: Some(
+            serde_json::to_string(&inputs).unwrap_or_else(|_| "{}".to_string()),
+        ),
+        outputs_json: None,
+        escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
+        escrow_spent_inr: Some(0.0),
+        lease_owner: None,
+        lease_expires_at_ms: None,
+        next_wake_at_ms: Some(now as i64),
+        attempt_count: 0,
+        last_error: None,
+        webhook_url: None,
+        owner_id: subject.clone(),
+        tenant_id: Some(tenant.clone()),
+        parent_room_id: None,
+        // The worker finds the problem from this, so a finished attempt settles its own scoreboard.
+        goal_id: Some(problem.goal_id.clone()),
+    };
+    state.db.insert(&row).await.map_err(bad)?;
+    if let Some(owner) = &subject {
+        state
+            .db
+            .grant(&run_id, owner, crate::db::RoomRole::Owner)
+            .await
+            .map_err(bad)?;
+    }
+    state.wake.notify_waiters();
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "problem_id": problem.problem_id,
+            "room_id": run_id,
+            "run_id": run_id,
+            "status": crate::db::QUEUED,
+            "room_url": format!("/rooms/{run_id}"),
+        })),
+    ))
 }

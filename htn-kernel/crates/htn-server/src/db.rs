@@ -119,6 +119,81 @@ CREATE TABLE IF NOT EXISTS registry_settlements (
 
 CREATE INDEX IF NOT EXISTS registry_settlements_procedure
     ON registry_settlements (procedure_id);
+
+-- ---------------------------------------------------------------- Milestone 7
+--
+-- `goals` is the kernel's own copy of the product's `goals` table. The product's lives in
+-- Postgres and is *read* through `HypertextStore` (repo.rs); a standalone kernel has no Postgres,
+-- so a minted problem's contract is stored here, with the same column names, and `problem_bank`
+-- points at it. Writing to the product's table instead is a deployment choice, not a schema one.
+CREATE TABLE IF NOT EXISTS goals (
+    id              TEXT PRIMARY KEY,
+    tenant_id       TEXT,
+    owner_id        TEXT,
+    title           TEXT NOT NULL,
+    body_md         TEXT NOT NULL,
+    source_bb_uri   TEXT,
+    created_at_ms   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    source_id       TEXT PRIMARY KEY,
+    tenant_id       TEXT NOT NULL,
+    source_bb_uri   TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    mime_type       TEXT NOT NULL,
+    sensitivity     TEXT NOT NULL,
+    chunk_count     INTEGER NOT NULL DEFAULT 0,
+    embedding_model TEXT NOT NULL,
+    created_at_ms   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_sources_tenant
+    ON knowledge_sources (tenant_id, created_at_ms);
+
+CREATE TABLE IF NOT EXISTS knowledge_chunks (
+    chunk_id        TEXT PRIMARY KEY,
+    source_id       TEXT NOT NULL,
+    tenant_id       TEXT NOT NULL,
+    source_bb_uri   TEXT NOT NULL,
+    sensitivity     TEXT NOT NULL,
+    chunk_index     INTEGER NOT NULL,
+    locator         TEXT NOT NULL,
+    content_text    TEXT NOT NULL,
+    -- A JSON array of f32. Portable across SQLite and Postgres with no native extension, and a
+    -- chunk set that fits in memory is what a tenant's knowledge base is at this size.
+    embedding_json  TEXT NOT NULL,
+    metadata_json   TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS knowledge_chunks_tenant
+    ON knowledge_chunks (tenant_id, source_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS knowledge_chunks_source_index
+    ON knowledge_chunks (source_id, chunk_index);
+
+CREATE TABLE IF NOT EXISTS problem_bank (
+    problem_id               TEXT PRIMARY KEY,
+    tenant_id                TEXT NOT NULL,
+    goal_id                  TEXT NOT NULL,
+    title                    TEXT NOT NULL,
+    summary                  TEXT NOT NULL,
+    difficulty_tier          TEXT NOT NULL,
+    source_bb_uri            TEXT,
+    fixture_workspace_bb_uri TEXT,
+    created_from_room_id     TEXT,
+    reference_proce_id       TEXT,
+    bounty_inr               REAL NOT NULL DEFAULT 0.0,
+    attempt_count            INTEGER NOT NULL DEFAULT 0,
+    pass_count               INTEGER NOT NULL DEFAULT 0,
+    -- The ground truth an attempt is graded against: `{"field": value, ...}`. A column the spec
+    -- does not list, because a grader needs the answer somewhere and the `.goal` is public.
+    pinned_json              TEXT,
+    created_at_ms            INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS problem_bank_tenant
+    ON problem_bank (tenant_id, difficulty_tier, created_at_ms);
 "#;
 
 /// The room columns added after the first `runs` table shipped. Adding a nullable column is the
@@ -247,6 +322,68 @@ pub struct ManifestRow {
     pub issuer: String,
     pub jws: String,
     pub fetched_at_ms: i64,
+}
+
+/// A `.goal` contract the problem bank minted. The product's table is in Postgres; this is the
+/// kernel's own copy, used when no Postgres is configured.
+#[derive(Clone, Debug)]
+pub struct GoalRow {
+    pub id: String,
+    pub tenant_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub title: String,
+    pub body_md: String,
+    pub source_bb_uri: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// One ingested knowledge blob and the model that embedded it.
+#[derive(Clone, Debug)]
+pub struct KnowledgeSourceRow {
+    pub source_id: String,
+    pub tenant_id: String,
+    pub source_bb_uri: String,
+    pub title: String,
+    pub mime_type: String,
+    pub sensitivity: String,
+    pub chunk_count: i64,
+    pub embedding_model: String,
+    pub created_at_ms: i64,
+}
+
+/// One embedded chunk. The vector is stored as JSON so the same row works in SQLite and Postgres.
+#[derive(Clone, Debug)]
+pub struct KnowledgeChunkRow {
+    pub chunk_id: String,
+    pub source_id: String,
+    pub tenant_id: String,
+    pub source_bb_uri: String,
+    pub sensitivity: String,
+    pub chunk_index: i64,
+    pub locator: String,
+    pub content_text: String,
+    pub embedding_json: String,
+    pub metadata_json: String,
+}
+
+/// One problem in the bank: a `goals` row plus the fixture and the scoreboard.
+#[derive(Clone, Debug)]
+pub struct ProblemRow {
+    pub problem_id: String,
+    pub tenant_id: String,
+    pub goal_id: String,
+    pub title: String,
+    pub summary: String,
+    pub difficulty_tier: String,
+    pub source_bb_uri: Option<String>,
+    pub fixture_workspace_bb_uri: Option<String>,
+    pub created_from_room_id: Option<String>,
+    pub reference_proce_id: Option<String>,
+    pub bounty_inr: f64,
+    pub attempt_count: i64,
+    pub pass_count: i64,
+    pub pinned_json: Option<String>,
+    pub created_at_ms: i64,
 }
 
 impl Db {
@@ -586,6 +723,21 @@ impl Db {
         Ok(())
     }
 
+    /// Drop the lease without touching the status. A terminal room has no worker, and the edit
+    /// endpoint refuses while a lease is live — so a verified room that kept its lease would look
+    /// "running" to the person trying to correct it.
+    pub async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE runs SET lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?2
+              WHERE run_id = ?1",
+        )
+        .bind(run_id)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     // ------------------------------------------------------------------ blobs
     pub async fn put_blob(
         &self,
@@ -801,6 +953,363 @@ impl Db {
             .into_iter()
             .map(|row| (row.get("buyer_id"), row.get("volume")))
             .collect())
+    }
+
+    // -------------------------------------------------------------- knowledge
+
+    pub async fn put_goal(&self, row: &GoalRow) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO goals (id, tenant_id, owner_id, title, body_md, source_bb_uri, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                 title = excluded.title, body_md = excluded.body_md",
+        )
+        .bind(&row.id)
+        .bind(&row.tenant_id)
+        .bind(&row.owner_id)
+        .bind(&row.title)
+        .bind(&row.body_md)
+        .bind(&row.source_bb_uri)
+        .bind(row.created_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_goal(&self, id: &str) -> Result<Option<GoalRow>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT id, tenant_id, owner_id, title, body_md, source_bb_uri, created_at_ms
+               FROM goals WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| GoalRow {
+            id: row.get("id"),
+            tenant_id: row.get("tenant_id"),
+            owner_id: row.get("owner_id"),
+            title: row.get("title"),
+            body_md: row.get("body_md"),
+            source_bb_uri: row.get("source_bb_uri"),
+            created_at_ms: row.get("created_at_ms"),
+        }))
+    }
+
+    pub async fn put_knowledge_source(
+        &self,
+        row: &KnowledgeSourceRow,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO knowledge_sources
+                 (source_id, tenant_id, source_bb_uri, title, mime_type, sensitivity,
+                  chunk_count, embedding_model, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(source_id) DO UPDATE SET
+                 chunk_count = excluded.chunk_count,
+                 embedding_model = excluded.embedding_model",
+        )
+        .bind(&row.source_id)
+        .bind(&row.tenant_id)
+        .bind(&row.source_bb_uri)
+        .bind(&row.title)
+        .bind(&row.mime_type)
+        .bind(&row.sensitivity)
+        .bind(row.chunk_count)
+        .bind(&row.embedding_model)
+        .bind(row.created_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_knowledge_source(
+        &self,
+        tenant: &str,
+        source_id: &str,
+    ) -> Result<Option<KnowledgeSourceRow>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT source_id, tenant_id, source_bb_uri, title, mime_type, sensitivity,
+                    chunk_count, embedding_model, created_at_ms
+               FROM knowledge_sources WHERE source_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(source_id)
+        .bind(tenant)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(knowledge_source_from))
+    }
+
+    pub async fn list_knowledge_sources(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<KnowledgeSourceRow>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT source_id, tenant_id, source_bb_uri, title, mime_type, sensitivity,
+                    chunk_count, embedding_model, created_at_ms
+               FROM knowledge_sources WHERE tenant_id = ?1 ORDER BY created_at_ms DESC",
+        )
+        .bind(tenant)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(knowledge_source_from).collect())
+    }
+
+    /// Replace a source's chunks. Re-ingesting a blob is the same bytes and the same ids, so the
+    /// delete-then-insert is idempotent rather than duplicating.
+    pub async fn put_chunks(&self, chunks: &[KnowledgeChunkRow]) -> Result<(), sqlx::Error> {
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM knowledge_chunks WHERE source_id = ?1")
+            .bind(&chunks[0].source_id)
+            .execute(&mut *tx)
+            .await?;
+        for chunk in chunks {
+            sqlx::query(
+                "INSERT INTO knowledge_chunks
+                     (chunk_id, source_id, tenant_id, source_bb_uri, sensitivity, chunk_index,
+                      locator, content_text, embedding_json, metadata_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .bind(&chunk.chunk_id)
+            .bind(&chunk.source_id)
+            .bind(&chunk.tenant_id)
+            .bind(&chunk.source_bb_uri)
+            .bind(&chunk.sensitivity)
+            .bind(chunk.chunk_index)
+            .bind(&chunk.locator)
+            .bind(&chunk.content_text)
+            .bind(&chunk.embedding_json)
+            .bind(&chunk.metadata_json)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Every chunk this tenant has. The sensitivity filter is applied by the caller, because the
+    /// allowed set depends on who is asking and a tenant's chunk set is small enough to hold.
+    pub async fn chunks_for_tenant(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<KnowledgeChunkRow>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT chunk_id, source_id, tenant_id, source_bb_uri, sensitivity, chunk_index,
+                    locator, content_text, embedding_json, metadata_json
+               FROM knowledge_chunks WHERE tenant_id = ?1",
+        )
+        .bind(tenant)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(knowledge_chunk_from).collect())
+    }
+
+    pub async fn chunks_for_source(
+        &self,
+        source_id: &str,
+    ) -> Result<Vec<KnowledgeChunkRow>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT chunk_id, source_id, tenant_id, source_bb_uri, sensitivity, chunk_index,
+                    locator, content_text, embedding_json, metadata_json
+               FROM knowledge_chunks WHERE source_id = ?1 ORDER BY chunk_index",
+        )
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(knowledge_chunk_from).collect())
+    }
+
+    // ----------------------------------------------------------- problem bank
+
+    pub async fn put_problem(&self, row: &ProblemRow) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO problem_bank
+                 (problem_id, tenant_id, goal_id, title, summary, difficulty_tier, source_bb_uri,
+                  fixture_workspace_bb_uri, created_from_room_id, reference_proce_id, bounty_inr,
+                  attempt_count, pass_count, pinned_json, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(problem_id) DO UPDATE SET
+                 title = excluded.title, summary = excluded.summary",
+        )
+        .bind(&row.problem_id)
+        .bind(&row.tenant_id)
+        .bind(&row.goal_id)
+        .bind(&row.title)
+        .bind(&row.summary)
+        .bind(&row.difficulty_tier)
+        .bind(&row.source_bb_uri)
+        .bind(&row.fixture_workspace_bb_uri)
+        .bind(&row.created_from_room_id)
+        .bind(&row.reference_proce_id)
+        .bind(row.bounty_inr)
+        .bind(row.attempt_count)
+        .bind(row.pass_count)
+        .bind(&row.pinned_json)
+        .bind(row.created_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_problem(
+        &self,
+        tenant: &str,
+        problem_id: &str,
+    ) -> Result<Option<ProblemRow>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT problem_id, tenant_id, goal_id, title, summary, difficulty_tier,
+                    source_bb_uri, fixture_workspace_bb_uri, created_from_room_id,
+                    reference_proce_id, bounty_inr, attempt_count, pass_count, pinned_json,
+                    created_at_ms
+               FROM problem_bank WHERE problem_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(problem_id)
+        .bind(tenant)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(problem_from))
+    }
+
+    pub async fn list_problems(
+        &self,
+        tenant: &str,
+        tier: Option<&str>,
+        source_bb_uri: Option<&str>,
+    ) -> Result<Vec<ProblemRow>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT problem_id, tenant_id, goal_id, title, summary, difficulty_tier,
+                    source_bb_uri, fixture_workspace_bb_uri, created_from_room_id,
+                    reference_proce_id, bounty_inr, attempt_count, pass_count, pinned_json,
+                    created_at_ms
+               FROM problem_bank
+              WHERE tenant_id = ?1
+                AND (?2 IS NULL OR difficulty_tier = ?2)
+                AND (?3 IS NULL OR source_bb_uri = ?3)
+              ORDER BY created_at_ms DESC",
+        )
+        .bind(tenant)
+        .bind(tier)
+        .bind(source_bb_uri)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(problem_from).collect())
+    }
+
+    /// The problem a room is grading, found by the goal it was launched against. One problem per
+    /// goal, because minting mints both together.
+    pub async fn problem_for_goal(
+        &self,
+        tenant: &str,
+        goal_id: &str,
+    ) -> Result<Option<ProblemRow>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT problem_id, tenant_id, goal_id, title, summary, difficulty_tier,
+                    source_bb_uri, fixture_workspace_bb_uri, created_from_room_id,
+                    reference_proce_id, bounty_inr, attempt_count, pass_count, pinned_json,
+                    created_at_ms
+               FROM problem_bank WHERE goal_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(goal_id)
+        .bind(tenant)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(problem_from))
+    }
+
+    /// One attempt, and whether it passed. Two counters, one statement, so a pass can never be
+    /// counted without the attempt that produced it.
+    pub async fn record_attempt(
+        &self,
+        problem_id: &str,
+        passed: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE problem_bank
+                SET attempt_count = attempt_count + 1,
+                    pass_count = pass_count + ?2
+              WHERE problem_id = ?1",
+        )
+        .bind(problem_id)
+        .bind(if passed { 1_i64 } else { 0 })
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A blob, authorised by tenant rather than by room: a knowledge source is not owned by the
+    /// room it arrived in, and a caller from another tenant must not be able to read it.
+    pub async fn get_blob_for_tenant(
+        &self,
+        digest: &str,
+        tenant: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT b.ciphertext, b.content_type
+               FROM room_blobs b
+               LEFT JOIN runs r ON r.room_id = b.room_id
+              WHERE b.digest = ?1 AND (r.tenant_id = ?2 OR b.room_id = 'knowledge')",
+        )
+        .bind(digest)
+        .bind(tenant)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| {
+            (
+                row.get::<Vec<u8>, _>("ciphertext"),
+                row.get::<String, _>("content_type"),
+            )
+        }))
+    }
+}
+
+fn knowledge_source_from(row: sqlx::sqlite::SqliteRow) -> KnowledgeSourceRow {
+    KnowledgeSourceRow {
+        source_id: row.get("source_id"),
+        tenant_id: row.get("tenant_id"),
+        source_bb_uri: row.get("source_bb_uri"),
+        title: row.get("title"),
+        mime_type: row.get("mime_type"),
+        sensitivity: row.get("sensitivity"),
+        chunk_count: row.get("chunk_count"),
+        embedding_model: row.get("embedding_model"),
+        created_at_ms: row.get("created_at_ms"),
+    }
+}
+
+fn knowledge_chunk_from(row: sqlx::sqlite::SqliteRow) -> KnowledgeChunkRow {
+    KnowledgeChunkRow {
+        chunk_id: row.get("chunk_id"),
+        source_id: row.get("source_id"),
+        tenant_id: row.get("tenant_id"),
+        source_bb_uri: row.get("source_bb_uri"),
+        sensitivity: row.get("sensitivity"),
+        chunk_index: row.get("chunk_index"),
+        locator: row.get("locator"),
+        content_text: row.get("content_text"),
+        embedding_json: row.get("embedding_json"),
+        metadata_json: row.get("metadata_json"),
+    }
+}
+
+fn problem_from(row: sqlx::sqlite::SqliteRow) -> ProblemRow {
+    ProblemRow {
+        problem_id: row.get("problem_id"),
+        tenant_id: row.get("tenant_id"),
+        goal_id: row.get("goal_id"),
+        title: row.get("title"),
+        summary: row.get("summary"),
+        difficulty_tier: row.get("difficulty_tier"),
+        source_bb_uri: row.get("source_bb_uri"),
+        fixture_workspace_bb_uri: row.get("fixture_workspace_bb_uri"),
+        created_from_room_id: row.get("created_from_room_id"),
+        reference_proce_id: row.get("reference_proce_id"),
+        bounty_inr: row.get("bounty_inr"),
+        attempt_count: row.get("attempt_count"),
+        pass_count: row.get("pass_count"),
+        pinned_json: row.get("pinned_json"),
+        created_at_ms: row.get("created_at_ms"),
     }
 }
 

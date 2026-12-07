@@ -1,0 +1,27 @@
+---
+htn_type: goal
+version: "1.0"
+trust_ceiling: PINNED_DOMAIN
+max_cost_inr: 5
+settlement: escrow
+---
+# A minted problem is a contract that can grade an attempt
+
+The contract a problem has to satisfy before it enters the bank: the draft has to parse, it has to
+be a `.goal`, and it has to have at least one verification step that a machine can run. A problem
+nobody can be graded on is a problem nobody can win.
+
+## Inputs
+
+- `candidate_goal_md`: string (sensitivity: INTERNAL) — the drafted `.goal` document
+- `source_bb_uri`: string (sensitivity: INTERNAL) — the knowledge the problem came from
+- `sample_inputs`: object (sensitivity: INTERNAL) — a fixture an attempt can be run against
+
+## Verify
+
+1. [The draft parses and has a gate](https://api.polsia.example/api/problems/mint-from-knowledge)
+   - trust: PinnedDomain
+   - max_cost_inr: 1
+   - inputs: { goal_md: $.candidate_goal_md, source_bb_uri: $.source_bb_uri, fixture_inputs: $.sample_inputs }
+   - outputs: { problem_id: $.problem.problem_id }
+   - assert: $.accepted == true

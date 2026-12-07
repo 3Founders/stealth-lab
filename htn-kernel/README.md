@@ -44,7 +44,7 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 87 tests
+cargo test --workspace                                              # 100 tests
 cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
 cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo build --workspace --release                                   # htn-server + htn (CLI)
@@ -173,6 +173,50 @@ in-process: a second replica adds contention, not capacity.
 `GET /healthz` is liveness only. It is deliberately not a readiness probe: the store is opened
 before the router exists, so a listening server is a server whose store is open.
 
+## Knowledge and the problem bank
+
+A sealed `bb://sha256/<hex>` blob becomes embedded, tenant-scoped chunks; a chunk becomes a `.goal`
+problem that a person and an agent can both attempt, and the engine grades both the same way.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /api/knowledge/ingest` | chunk and embed a blob (`403` for a raw `PRIVATE` one) |
+| `GET /api/knowledge/sources` | what this tenant has indexed |
+| `POST /api/knowledge/search` | hybrid retrieval, filtered by tenant and sensitivity |
+| `POST /api/mcp/knowledge` | the same retrieval over native Streamable HTTP MCP |
+| `POST /api/problems/mint-from-knowledge` | validate a `.goal` and publish a problem |
+| `GET /api/problems`, `GET /api/problems/:id` | the bank, with its pass rates |
+| `POST /api/problems/:id/attempt` | run a challenger, or open a form for a specialist |
+
+**A problem is a goal, not a new format.** `problem_bank` points at a `goals` row; grading is the
+engine running that goal's `## Verify` steps — the same `.wasm` linters, `assert:` expressions and
+`htn://human` reviews any other run uses. There is no problem-shaped schema to drift.
+
+**`PRIVATE` is refused before the blob is read.** Indexing the plaintext would put the very thing
+the classification protects into a table a query can read, so the ingest answers
+`403 PRIVACY_VIOLATION` and the caller sanitises first (`pii-tokenizer.wasm`, `export-repro`) and
+ingests the output. Search filters by sensitivity on every call as well, so a chunk ingested as
+`INTERNAL` is not returned to a caller who may only read `PUBLIC`.
+
+**The embedder is pluggable, and the default is offline.** `HTN_EMBEDDING_URL` selects an
+OpenAI-compatible `/v1/embeddings`; unset, a deterministic feature-hash embedder is used. It is a
+lexical retriever in a vector's clothes and the README will not pretend otherwise — it exists so a
+keyless install and `cargo test` work. The model name is stored on every source, so a corpus
+embedded two ways is never silently mixed. Ranking is `0.75 · cosine + 0.25 · normalised lexical`,
+with function words dropped so a chunk that shares the query's subject beats one that shares its
+prepositions.
+
+**An attempt is a room.** `POST …/attempt` enqueues an Execution Room against the problem's goal;
+the worker that sees it finish records the attempt and the pass in one statement, so a pass rate can
+never be `1/0`. `mode: specialist` generates a form procedure whose outputs are exactly the fields
+the goal reads.
+
+**A correction becomes a regression case.** A room that verified and carries a pinned field is
+mined: the document is redacted through `redacted_for_repro`, sealed as a fixture blob, and a
+`REGRESSION` problem is written whose gate is the `field-equality` verifier comparing the pinned
+values against what an attempt claims it produced. One problem per room, not per field — a room
+where a person fixed five values is one edge case.
+
 ## The clearinghouse
 
 `POST /api/runs` starts a run. When the request names a `goal_uri`, the clearinghouse decides which
@@ -273,7 +317,7 @@ shares and does not transfer them.
 A step's `actual_cost_inr` is the host's measurement — fuel burned in the sandbox, or a gateway's
 `X-HTN-Metered-Cost-INR` clamped to the bid — never a number a worker returned.
 
-The two verifiers are pattern matches and arithmetic, not an entity recogniser and not tax advice.
+The verifiers are pattern matches and arithmetic, not an entity recogniser and not tax advice.
 The manifest authenticates *what* runs, not *that it is safe*. `mcp+stdio` is the single-shot shape
 of the protocol: one request, one response line, no `initialize` handshake. The browser runtime
 cannot enforce fuel or memory the way the native sandbox can; it enforces the deadline by
