@@ -141,7 +141,7 @@ async fn export_workspace_html(app: tauri::AppHandle) -> Result<Value, String> {
 #[tauri::command]
 async fn store_secret(domain: String, secret: String) -> Result<Value, String> {
     use htn_tauri::SecretStore;
-    let store = KeyringSecrets::new("org.polsia.htn");
+    let store = KeyringSecrets::new("org.kell.htn");
     store.set(&domain, &secret)?;
     Ok(json!({ "stored": domain }))
 }
@@ -150,7 +150,7 @@ fn main() {
     let workspace_dir = std::env::var("HTN_WORKSPACE_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
-            std::env::temp_dir().join("polsia-workspaces")
+            std::env::temp_dir().join("kell-workspaces")
         });
 
     tauri::Builder::default()

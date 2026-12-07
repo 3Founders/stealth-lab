@@ -1,13 +1,13 @@
-# The Open Polsia Cloud Canvas server — one binary, the same kernel the browser builds to
+# The Kell Cloud Canvas server — one binary, the same kernel the browser builds to
 # wasm32 and the desktop app links natively.
 #
 # Build context is the REPO ROOT, because the workspace's path dependencies all live under
 # htn-kernel/ and Cargo needs the whole workspace to resolve them:
 #
-#   railway up --service polsia-kernel            # from the repo root
+#   railway up --service kell-kernel            # from the repo root
 #   RAILWAY_DOCKERFILE_PATH=htn-kernel/Dockerfile
 #
-# or locally:  docker build -f htn-kernel/Dockerfile -t polsia-kernel .
+# or locally:  docker build -f htn-kernel/Dockerfile -t kell-kernel .
 #
 # The runtime image needs no compiler, no OpenSSL and no libsqlite3: sqlx links SQLite statically
 # and reqwest uses rustls. It needs CA roots, because a step may call an HTTPS endpoint — without

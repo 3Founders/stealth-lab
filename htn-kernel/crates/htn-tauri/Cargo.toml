@@ -1,6 +1,6 @@
 [package]
 name = "htn-tauri"
-description = "Open Polsia desktop: local-pinned canvas, OS keyring broker, hybrid companion"
+description = "Kell desktop: local-pinned canvas, OS keyring broker, hybrid companion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

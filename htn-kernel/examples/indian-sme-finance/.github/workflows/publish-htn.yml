@@ -1,7 +1,7 @@
 name: publish-htn
 
 # Template: copy this file to `.github/workflows/publish-htn.yml` at the root of the repository you
-# publish, and adjust `POLSIA_REF` if you pin a different kernel revision.
+# publish, and adjust `KELL_REF` if you pin a different kernel revision.
 #
 # It does four things a hypertext publisher needs: build the capability-zero verifiers, validate
 # every document, sign `.well-known/htn.json`, and deploy the directory to GitHub Pages.
@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  POLSIA_REPO: 3Founders/stealth-lab
-  POLSIA_REF: main
+  KELL_REPO: 3Founders/stealth-lab
+  KELL_REF: main
 
 jobs:
   publish:
@@ -34,32 +34,32 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Check out the Open Polsia kernel
+      - name: Check out the Kell kernel
         uses: actions/checkout@v4
         with:
-          repository: ${{ env.POLSIA_REPO }}
-          ref: ${{ env.POLSIA_REF }}
-          path: .polsia
+          repository: ${{ env.KELL_REPO }}
+          ref: ${{ env.KELL_REF }}
+          path: .kell
 
       - name: Build the capability-zero verifiers
         run: |
           for verifier in pii-tokenizer tds-gst-math-lint; do
             cargo build --release --target wasm32-unknown-unknown \
-              --manifest-path ".polsia/htn-kernel/verifiers/${verifier}/Cargo.toml"
+              --manifest-path ".kell/htn-kernel/verifiers/${verifier}/Cargo.toml"
             mkdir -p "verifiers"
-            cp ".polsia/htn-kernel/target/wasm32-unknown-unknown/release/${verifier//-/_}.wasm" \
+            cp ".kell/htn-kernel/target/wasm32-unknown-unknown/release/${verifier//-/_}.wasm" \
                "verifiers/${verifier}.wasm"
           done
 
       - name: Install htn
-        run: cargo install --path .polsia/htn-kernel/crates/htn-cli --locked
+        run: cargo install --path .kell/htn-kernel/crates/htn-cli --locked
 
       - name: Validate every procedure and goal
         run: |
           set -euo pipefail
           # All six spellings, because a publisher may use any of them.
           mapfile -t documents < <(
-            find . -path ./.polsia -prune -o -type f \
+            find . -path ./.kell -prune -o -type f \
               \( -name '*.procedure.md' -o -name 'procedure.md' -o -name '*.proce' \
                  -o -name '*.goal.md' -o -name 'goal.md' -o -name '*.goal' \) -print
           )
@@ -86,7 +86,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          # `.polsia` is the kernel checkout; it must not be published.
+          # `.kell` is the kernel checkout; it must not be published.
           path: .
 
   deploy:

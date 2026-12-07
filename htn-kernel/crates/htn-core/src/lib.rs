@@ -1,4 +1,4 @@
-//! # `htn-core` — the Open Polsia kernel
+//! # `htn-core` — the Kell kernel
 //!
 //! One pure-Rust library that turns a *hypertext workflow* into a running, auditable job:
 //!

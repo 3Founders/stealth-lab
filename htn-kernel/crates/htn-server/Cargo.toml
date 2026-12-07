@@ -1,6 +1,6 @@
 [package]
 name = "htn-server"
-description = "Open Polsia Cloud Canvas: runs workflows, serves live workspace.html, and settles escrow"
+description = "Kell Cloud Canvas: runs workflows, serves live workspace.html, and settles escrow"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

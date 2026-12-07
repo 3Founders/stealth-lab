@@ -443,7 +443,7 @@ class HttpGithubClient:
     def __init__(self, token: Optional[str] = None, *, timeout: float = 20.0) -> None:
         import httpx
 
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": "open-polsia-importer"}
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "kell-importer"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         self._client = httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True)

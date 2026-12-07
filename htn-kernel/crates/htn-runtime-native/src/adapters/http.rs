@@ -27,7 +27,7 @@ pub struct HttpOutcome {
 pub fn client() -> Result<reqwest::Client, HalError> {
     reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
-        .user_agent("open-polsia/0.1")
+        .user_agent("kell/0.1")
         .build()
         .map_err(|e| HalError::Transport(format!("building the HTTP client: {e}")))
 }

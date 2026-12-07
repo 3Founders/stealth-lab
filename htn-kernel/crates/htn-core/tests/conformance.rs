@@ -1,4 +1,4 @@
-//! End-to-end conformance tests for the Open Polsia kernel (Milestone 1).
+//! End-to-end conformance tests for the Kell kernel (Milestone 1).
 //!
 //! Every test drives the real parser, the real engine and the real codec. There is no mock
 //! runtime and no clock: `now_ms` is a parameter, and the only fake is [`MockHal`], which exists

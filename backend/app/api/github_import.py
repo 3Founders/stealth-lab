@@ -124,7 +124,7 @@ async def claim(
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {body.github_token}",
-                "User-Agent": "open-polsia-claim",
+                "User-Agent": "kell-claim",
             },
         )
     if response.status_code in (401, 403):

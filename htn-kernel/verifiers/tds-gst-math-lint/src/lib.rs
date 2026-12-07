@@ -1,6 +1,6 @@
 //! Capability-zero GST + TDS arithmetic verifier for Indian SME invoices.
 //!
-//! Same ABI as every Open Polsia `.wasm`: zero imports, `memory`, `alloc`, `run`.
+//! Same ABI as every Kell `.wasm`: zero imports, `memory`, `alloc`, `run`.
 //!
 //! ## What it checks
 //!

@@ -44,7 +44,7 @@ fn cli_validate_sign_manifest_and_export_repro_strips_private_fields() {
     assert!(stdout.contains("3"), "the third step is in the DAG: {stdout}");
     assert!(stdout.contains("commits:"), "{stdout}");
     assert!(
-        stdout.contains("cdn.polsia.example/verifiers/pii-tokenizer.wasm")
+        stdout.contains("cdn.kell.example/verifiers/pii-tokenizer.wasm")
             || stdout.contains("verifiers/pii-tokenizer.wasm"),
         "the sanitizer is reported: {stdout}"
     );

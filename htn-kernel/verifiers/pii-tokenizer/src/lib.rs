@@ -1,6 +1,6 @@
 //! Capability-zero PII tokenizer.
 //!
-//! A `.wasm` sanitizer in the Open Polsia ABI: **zero imports**, one exported `memory`, and two
+//! A `.wasm` sanitizer in the Kell ABI: **zero imports**, one exported `memory`, and two
 //! exported functions — `alloc(len) -> ptr` and `run(ptr, len) -> u64`. The host writes UTF-8 JSON
 //! into linear memory, calls `run`, and reads back `(out_ptr << 32) | out_len`.
 //!

@@ -1,4 +1,4 @@
-//! Open Polsia in a browser tab or a phone WebView.
+//! Kell in a browser tab or a phone WebView.
 //!
 //! The kernel is the same `htn-core` that runs on a server: this crate is the `PlatformHal` that
 //! makes it work where there is no filesystem, no child process and no socket — only `fetch`, a

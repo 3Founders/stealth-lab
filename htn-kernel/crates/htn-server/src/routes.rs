@@ -1852,7 +1852,7 @@ async fn mcp_knowledge(
             "result": {
                 "protocolVersion": "2026-07-28",
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "open-polsia-knowledge", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "kell-knowledge", "version": env!("CARGO_PKG_VERSION") },
             },
         }))),
         "tools/list" => Ok(Json(json!({

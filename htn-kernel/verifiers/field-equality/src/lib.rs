@@ -1,6 +1,6 @@
 //! Capability-zero equality verifier: did an attempt reproduce the values a person pinned?
 //!
-//! Same ABI as every Open Polsia `.wasm`: zero imports, `memory`, `alloc`, `run`.
+//! Same ABI as every Kell `.wasm`: zero imports, `memory`, `alloc`, `run`.
 //!
 //! ## What it checks
 //!

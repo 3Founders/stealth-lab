@@ -152,8 +152,8 @@ async fn day1_seed_pack_validates_and_runs_end_to_end() {
     assert_eq!(joins, vec!["2a.2", "2b", "2c"]);
 
     // --- run it, with the CDN host pointed at the mock --------------------------------------
-    let goal_text = goal_text.replace("https://cdn.polsia.example", &base);
-    let fast_text = fast_text.replace("https://cdn.polsia.example", &base);
+    let goal_text = goal_text.replace("https://cdn.kell.example", &base);
+    let fast_text = fast_text.replace("https://cdn.kell.example", &base);
 
     let server =
         htn_server::Server::start(htn_server::ServerConfig::new(&dir.path().join("day1.sqlite")))

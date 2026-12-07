@@ -109,7 +109,7 @@ impl NativeHal {
             calls: Mutex::new(Vec::new()),
             last: Mutex::new(MeterReading::default()),
             next_id: AtomicU64::new(1),
-            callback_secret: b"open-polsia-dev-secret".to_vec(),
+            callback_secret: b"kell-dev-secret".to_vec(),
             store: None,
             script_runner: None,
             script_runner_token: None,

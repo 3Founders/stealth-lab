@@ -1,4 +1,4 @@
-# htn-kernel — Open Polsia
+# htn-kernel — Kell
 
 A pure-Rust kernel that parses a hypertext workflow, keeps its state in a document a person can
 edit, and drives it with a synchronous state machine — plus a native host that speaks every
@@ -195,7 +195,7 @@ enforces what it is told.
 ### Deploying it
 
 `htn-kernel/Dockerfile` builds one image and one binary. `railway.kernel.json` is the service
-config; `railway up --service polsia-kernel` from the repo root deploys it.
+config; `railway up --service kell-kernel` from the repo root deploys it.
 
 | Variable | What it must be in a deployment |
 |---|---|

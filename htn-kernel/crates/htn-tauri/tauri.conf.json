@@ -1,15 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Open Polsia",
+  "productName": "Kell",
   "version": "0.1.0",
-  "identifier": "org.polsia.htn",
+  "identifier": "org.kell.htn",
   "build": {
     "frontendDist": "web"
   },
   "app": {
     "windows": [
       {
-        "title": "Open Polsia",
+        "title": "Kell",
         "width": 1180,
         "height": 820,
         "resizable": true,

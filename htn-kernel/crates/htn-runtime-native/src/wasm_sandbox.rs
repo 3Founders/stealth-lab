@@ -2,7 +2,7 @@
 //!
 //! ## The ABI
 //!
-//! Every sanitizer and verifier in Open Polsia is a module with **zero imports** and exactly three
+//! Every sanitizer and verifier in Kell is a module with **zero imports** and exactly three
 //! exports:
 //!
 //! ```text

@@ -22,18 +22,18 @@ whole failure this step exists to prevent.
 
 ## Sanitizers
 
-- `pii-tokenizer`: url https://cdn.polsia.example/verifiers/pii-tokenizer.wasm, downgrades PRIVATE -> INTERNAL, allowed_output_schema {"scrubbed_text":"string","vendor_gstin":"string","token_vault_id":"string","redaction_count":"number"}
+- `pii-tokenizer`: url https://cdn.kell.example/verifiers/pii-tokenizer.wasm, downgrades PRIVATE -> INTERNAL, allowed_output_schema {"scrubbed_text":"string","vendor_gstin":"string","token_vault_id":"string","redaction_count":"number"}
 
 ## Steps
 
-1. [Strip PII before anything is indexed][wasm][https://cdn.polsia.example/verifiers/pii-tokenizer.wasm]
+1. [Strip PII before anything is indexed][wasm][https://cdn.kell.example/verifiers/pii-tokenizer.wasm]
    - trust: SessionSandbox
    - max_cost_inr: 1
    - when: $.needs_sanitizing == true
    - inputs: { raw_text: $.raw_text }
    - outputs: { scrubbed_text: $.scrubbed_text }
 
-2. [Chunk and embed][http][https://api.polsia.example/api/knowledge/ingest]
+2. [Chunk and embed][http][https://api.kell.example/api/knowledge/ingest]
    - trust: PinnedDomain
    - max_cost_inr: 1
    - inputs: { source_bb_uri: $.source_bb_uri, title: $.title, mime_type: $.mime_type }

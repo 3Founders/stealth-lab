@@ -1,4 +1,4 @@
-//! The desktop side of Open Polsia: a local-pinned canvas, a keyring broker, and a companion that
+//! The desktop side of Kell: a local-pinned canvas, a keyring broker, and a companion that
 //! lends this machine's tools to a cloud run.
 //!
 //! Three behaviours, and the reason each one lives on the desktop rather than the server:

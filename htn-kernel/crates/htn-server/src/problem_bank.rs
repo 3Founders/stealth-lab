@@ -34,7 +34,7 @@ use crate::knowledge::EmbeddingProvider;
 
 /// Where the equality verifier lives. The same well-known CDN shape the day-1 pack uses; a host
 /// registers it locally in a test (`register_wasm`) and serves it in production.
-pub const FIELD_EQUALITY_URL: &str = "https://verifiers.polsia.example/field-equality.wasm";
+pub const FIELD_EQUALITY_URL: &str = "https://verifiers.kell.example/field-equality.wasm";
 
 /// The tiers a problem may be minted into.
 pub const TIERS: [&str; 4] = ["FOUNDATIONAL", "INTERMEDIATE", "EXPERT", "REGRESSION"];

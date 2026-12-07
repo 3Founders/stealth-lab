@@ -1,6 +1,6 @@
 [package]
 name = "htn-wasm-worker"
-description = "Open Polsia in a browser tab or phone WebView: the kernel compiled to wasm32"
+description = "Kell in a browser tab or phone WebView: the kernel compiled to wasm32"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

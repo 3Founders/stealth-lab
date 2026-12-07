@@ -40,7 +40,7 @@ fn bind_address() -> Option<std::net::SocketAddr> {
 async fn main() {
     let database = std::env::var("HTN_DATABASE").unwrap_or_else(|_| "htn-server.sqlite".to_string());
     let secret =
-        std::env::var("HTN_CALLBACK_SECRET").unwrap_or_else(|_| "open-polsia-dev-secret".to_string());
+        std::env::var("HTN_CALLBACK_SECRET").unwrap_or_else(|_| "kell-dev-secret".to_string());
 
     let mut config = ServerConfig::new(database);
     config.callback_secret = secret.into_bytes();

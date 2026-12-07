@@ -1,6 +1,6 @@
 [package]
 name = "htn-cli"
-description = "Open Polsia publisher and developer CLI: validate, run, sign and export"
+description = "Kell publisher and developer CLI: validate, run, sign and export"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

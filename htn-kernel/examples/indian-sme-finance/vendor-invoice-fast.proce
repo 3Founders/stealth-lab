@@ -15,19 +15,19 @@ until the goal's verification passes.
 
 ## Steps
 
-1. [Tokenise the vendor's PII][wasm][https://cdn.polsia.example/verifiers/pii-tokenizer.wasm]
+1. [Tokenise the vendor's PII][wasm][https://cdn.kell.example/verifiers/pii-tokenizer.wasm]
    - trust: SessionSandbox
    - max_cost_inr: 1
    - inputs: { raw_text: $.invoice_text, vendor_gstin_hint: $.vendor_gstin }
    - outputs: { scrubbed_text: $.scrubbed_text, vendor_gstin: $.vendor_gstin, token_vault_id: $.token_vault_id, redaction_count: $.redaction_count }
 
-2. [Extract the invoice numbers][http][https://cdn.polsia.example/steps/extract-invoice]
+2. [Extract the invoice numbers][http][https://cdn.kell.example/steps/extract-invoice]
    - trust: PinnedDomain
    - max_cost_inr: 2
    - inputs: { text: $.scrubbed_text }
    - outputs: { line_items: $.line_items, gross_inr: $.gross_inr, tds_section: $.tds_section, tds_rate_pct: $.tds_rate_pct, net_payable_inr: $.net_payable_inr }
 
-3. [Post the payment instruction][http][https://cdn.polsia.example/steps/post-payment]
+3. [Post the payment instruction][http][https://cdn.kell.example/steps/post-payment]
    - trust: PinnedDomain
    - max_cost_inr: 2
    - commit: true

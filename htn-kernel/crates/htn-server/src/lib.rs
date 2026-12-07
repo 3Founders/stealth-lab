@@ -232,7 +232,7 @@ impl ServerConfig {
     pub fn new(database: impl Into<PathBuf>) -> Self {
         Self {
             database: database.into(),
-            callback_secret: b"open-polsia-dev-secret".to_vec(),
+            callback_secret: b"kell-dev-secret".to_vec(),
             human_ttl_ms: 72 * 60 * 60 * 1000,
             database_url: None,
             rooms_url: None,

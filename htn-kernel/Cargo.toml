@@ -11,7 +11,7 @@ edition = "2021"
 rust-version = "1.80"
 license = "Apache-2.0"
 repository = "https://github.com/3Founders/stealth-lab"
-authors = ["Open Polsia"]
+authors = ["Kell"]
 
 [workspace.dependencies]
 # Pure Rust only. Nothing here may pull a C toolchain: the same crate compiles for

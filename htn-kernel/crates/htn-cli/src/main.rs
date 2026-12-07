@@ -1,4 +1,4 @@
-//! `htn` — the Open Polsia publisher and developer CLI.
+//! `htn` — the Kell publisher and developer CLI.
 //!
 //! ```text
 //! htn validate  vendor-invoice-fast.proce
@@ -20,7 +20,7 @@ use clap::{Parser, Subcommand};
 #[command(
     name = "htn",
     version,
-    about = "Open Polsia: validate, run, sign and export hypertext workflows"
+    about = "Kell: validate, run, sign and export hypertext workflows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -70,7 +70,7 @@ enum Command {
         #[arg(long)]
         base_url: String,
         /// The issuer name recorded in the manifest.
-        #[arg(long, default_value = "open-polsia")]
+        #[arg(long, default_value = "kell")]
         issuer: String,
         /// Defaults to `<dir>/.well-known/htn.json`.
         #[arg(long)]

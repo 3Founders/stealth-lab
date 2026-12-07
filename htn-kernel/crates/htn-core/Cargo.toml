@@ -1,6 +1,6 @@
 [package]
 name = "htn-core"
-description = "The Open Polsia kernel: hypertext workflows, a workspace.html blackboard, and a pull-based engine"
+description = "The Kell kernel: hypertext workflows, a workspace.html blackboard, and a pull-based engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

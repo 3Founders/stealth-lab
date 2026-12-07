@@ -1,4 +1,4 @@
-//! # `htn-runtime-native` — the native Open Polsia host
+//! # `htn-runtime-native` — the native Kell host
 //!
 //! Three things live here, and only three:
 //!

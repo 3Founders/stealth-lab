@@ -18,19 +18,19 @@ that does not parse never reaches the bank.
 
 ## Steps
 
-1. [Find the rules in the document][mcp][mcp+https://api.polsia.example/api/mcp/knowledge#search_knowledge]
+1. [Find the rules in the document][mcp][mcp+https://api.kell.example/api/mcp/knowledge#search_knowledge]
    - trust: PinnedDomain
    - max_cost_inr: 1
    - inputs: { query: $.question, top_k: 5, source_bb_uri: $.source_bb_uri }
    - outputs: { matches: $.matches }
 
-2. [Draft a contract and a fixture][langserve][langserve+https://author.polsia.example/invoke]
+2. [Draft a contract and a fixture][langserve][langserve+https://author.kell.example/invoke]
    - trust: PinnedDomain
    - max_cost_inr: 5
    - inputs: { passages: $.matches, question: $.question }
    - outputs: { candidate_goal_md: $.goal_md, sample_inputs: $.inputs }
 
-3. [Mint it][http][https://api.polsia.example/api/problems/mint-from-knowledge]
+3. [Mint it][http][https://api.kell.example/api/problems/mint-from-knowledge]
    - trust: PinnedDomain
    - max_cost_inr: 1
    - commit: true
