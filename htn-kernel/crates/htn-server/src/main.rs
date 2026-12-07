@@ -11,6 +11,7 @@
 //! | `HTN_LEASE_MS` | how long a claim stays valid without a heartbeat. |
 //! | `HTN_BIND` | `0.0.0.0:8080`. Falls back to `PORT` on all interfaces, then to a loopback port. |
 //! | `HTN_SCRIPT_RUNNER_URL` | where a `python` step's script is run. Unset = a `python` step refuses. |
+//! | `HTN_MODEL_ENDPOINT` | the one model URL a bearer token may be sent to. Unset = every `model` step runs unauthenticated. |
 
 use htn_server::{Server, ServerConfig};
 
@@ -89,9 +90,20 @@ async fn main() {
                 .filter(|token| !token.trim().is_empty());
         }
     }
+    // The one model endpoint a bearer token may be sent to. A `model` step to any other URL runs
+    // without a credential, because the URL comes from the document.
+    if let Ok(url) = std::env::var("HTN_MODEL_ENDPOINT") {
+        if !url.trim().is_empty() {
+            config.model_endpoint = Some(url);
+            config.model_token = std::env::var("HTN_MODEL_TOKEN")
+                .ok()
+                .filter(|token| !token.trim().is_empty());
+        }
+    }
 
     let has_store = config.database_url.is_some();
     let has_runner = config.script_runner.is_some();
+    let has_model = config.model_endpoint.is_some();
     let rooms_in_postgres = config.rooms_url.is_some();
     let workers = config.workers.workers;
     let database_shown = config.database.display().to_string();
@@ -114,6 +126,14 @@ async fn main() {
             "configured (HTN_SCRIPT_RUNNER_URL)"
         } else {
             "none — a python step will refuse"
+        }
+    );
+    println!(
+        "  model endpoint    {}",
+        if has_model {
+            "configured (HTN_MODEL_ENDPOINT) — a bearer token goes there and nowhere else"
+        } else {
+            "none — a model step runs unauthenticated"
         }
     );
     println!(

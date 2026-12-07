@@ -120,6 +120,15 @@ class Settings(BaseSettings):
     local_judge_model: str = "gemma2"
     local_embedding_model: str = "mxbai-embed-large"  # 1024-dim, matches the schema
 
+    # --- Trial synthesis ---
+    # The endpoint a synthesized trial's `model` step calls, and the model it asks for. Unset means
+    # the trial's first step is a human review instead — the shape every trial had before a
+    # deployment configured one. The kernel sends no credential unless its own HTN_MODEL_ENDPOINT
+    # names the same URL, so pointing this at a provider also means giving the kernel that key (or
+    # putting a gateway in front).
+    kell_model_endpoint: Optional[str] = None
+    kell_model_name: str = "gpt-4o-mini"
+
     # --- General Compute (hosted open-weight, OpenAI-compatible) ---
     # An alternative to both the paid closed-model roster and local
     # Ollama: real hosted inference, open-weight models, materially

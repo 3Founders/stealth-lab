@@ -231,10 +231,73 @@ def plan_import(
 
 _SAFE_TITLE = re.compile(r"[^a-z0-9]+")
 
+#: How much of the upstream source goes into a model step's prompt. The document is the state, so
+#: the text the model reads travels with it — but a 200 KB README would make the trial unopenable.
+PROMPT_SOURCE_LIMIT = 6000
+
 
 def _slug(text: str, limit: int = 60) -> str:
     cleaned = _SAFE_TITLE.sub("-", (text or "").lower()).strip("-")
     return (cleaned or "import")[:limit]
+
+
+def _prompt_source(text: str, limit: int = PROMPT_SOURCE_LIMIT) -> str:
+    """The excerpt a model step reads, made inert for the document format.
+
+    `{{` is the kernel's placeholder marker, and a README containing one (a Helm template, a Jinja
+    example) would make the synthesized procedure unparseable — the parser refuses a placeholder
+    that is not a declared input, and that rule is what keeps the taint check complete. The exact
+    bytes are in the frozen blob; this copy exists for a model to read, so breaking the brace pair
+    is the honest trade.
+    """
+    excerpt = (text or "").strip()
+    if not excerpt:
+        return ""
+    if len(excerpt) > limit:
+        excerpt = excerpt[:limit].rstrip() + "\n... (truncated; the full source is in the frozen blob)"
+    return excerpt.replace("{{", "{ {")
+
+
+def _prompt_step(
+    target: GithubTarget,
+    *,
+    endpoint: str,
+    model_name: Optional[str],
+    entry: str,
+    commit_sha: str,
+    source: str,
+) -> str:
+    """The step a trial runs when a model endpoint is configured.
+
+    It is a real call, not a placeholder: the prompt carries the pinned source, so the document is
+    self-contained and what the model read can be reconstructed from it years later. A deployment
+    that has not configured an endpoint gets the human step instead — a `model` step pointed at a
+    URL that does not exist would fail every trial at its first step.
+    """
+    lines = [
+        f"1. [Read the repository][model][{endpoint}]",
+        "   - trust: PinnedDomain",
+        "   - max_cost_inr: 5",
+    ]
+    if model_name:
+        lines.append(f"   - model_name: {model_name}")
+    lines += [
+        '   - system: "You read software repositories. Answer only from the text you are given."',
+        "   - prompt: |",
+        f"       Repository: {target.slug}",
+        f"       Commit: {commit_sha[:12]}",
+        f"       Entry point: {entry}",
+    ]
+    if source:
+        lines += ["", "       --- source begins ---"]
+        lines += [f"       {line}" if line else "" for line in source.splitlines()]
+        lines += ["       --- source ends ---"]
+    lines += [
+        "",
+        "       In five lines: what this repository does, and one thing a buyer could use it for.",
+        "   - outputs: { summary: $.text }",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def synthesize_procedure_md(
@@ -244,12 +307,21 @@ def synthesize_procedure_md(
     path: Optional[str],
     sandbox: str,
     attribution: Optional[str] = None,
+    model_endpoint: Optional[str] = None,
+    model_name: Optional[str] = None,
+    source_excerpt: Optional[str] = None,
 ) -> str:
     """A procedure the kernel will accept, pinned to `commit_sha`.
 
-    The one step is a person reviewing the import, not a sandbox call: the arbitrary-file runner is
-    a separate bridge, and a procedure that claims to have run the repository would be a lie until
-    that exists. The frontmatter carries `sandbox:` and the pin so the runner can pick it up without
+    Two shapes, and which one is a deployment decision rather than a code one:
+
+    * With `model_endpoint`, the first step is a `model` call whose prompt carries the pinned
+      source — the trial does visible work, and the document records exactly what was read.
+    * Without it, the first step is a person reviewing the import. That is the honest shape when no
+      endpoint exists: the arbitrary-file runner is a separate bridge, and a procedure that claims
+      to have run the repository would be a lie until one is configured.
+
+    The frontmatter carries `sandbox:` and the pin either way, so the runner can pick it up without
     re-reading this module.
     """
     entry = path or "the repository"
@@ -258,7 +330,7 @@ def synthesize_procedure_md(
         banner = (
             "\n" + "\n".join(f"> {line}" if line else ">" for line in attribution.splitlines()) + "\n"
         )
-    return (
+    head = (
         "---\n"
         "htn_type: procedure\n"
         'version: "1.0"\n'
@@ -279,6 +351,17 @@ def synthesize_procedure_md(
         "- `reviewed`: boolean (sensitivity: INTERNAL) — a person has read the import\n"
         "- `notes`: string (sensitivity: INTERNAL) — what the reviewer wants recorded\n\n"
         "## Steps\n\n"
+    )
+    if model_endpoint:
+        return head + _prompt_step(
+            target,
+            endpoint=model_endpoint,
+            model_name=model_name,
+            entry=entry,
+            commit_sha=commit_sha,
+            source=_prompt_source(source_excerpt or ""),
+        )
+    return head + (
         f"1. [Review the imported source][human][{_slug(entry, 40)}]\n"
         "   - trust: SessionSandbox\n"
         "   - max_cost_inr: 0\n"
@@ -437,6 +520,9 @@ class Imported:
     royalty_bps: int
     publish_allowed: bool
     reason: str
+    #: What the trial's first step is: `model` when the deployment configured an endpoint, `human`
+    #: otherwise. Returned so the caller can say which shape it got instead of guessing.
+    step_executor: str = "human"
 
 
 async def import_github(
@@ -450,6 +536,8 @@ async def import_github(
     store_blob: Any = None,
     create_room: Any = None,
     claimed_bps: Optional[int] = None,
+    model_endpoint: Optional[str] = None,
+    model_name: Optional[str] = None,
 ) -> Imported:
     """Resolve, gate, snapshot and open a Trial room.
 
@@ -496,7 +584,14 @@ async def import_github(
 
     attribution = attribution_text(target, commit_sha, spdx, license_text) if plan.attribution else None
     procedure_md = synthesize_procedure_md(
-        target, commit_sha=commit_sha, path=target.path, sandbox=preferred_sandbox, attribution=attribution
+        target,
+        commit_sha=commit_sha,
+        path=target.path,
+        sandbox=preferred_sandbox,
+        attribution=attribution,
+        model_endpoint=model_endpoint,
+        model_name=model_name,
+        source_excerpt=source,
     )
     goal_md = synthesize_goal_md(target, commit_sha=commit_sha, attribution=attribution)
 
@@ -549,4 +644,5 @@ async def import_github(
         royalty_bps=plan.royalty_bps,
         publish_allowed=plan.publish_allowed,
         reason=plan.reason,
+        step_executor="model" if model_endpoint else "human",
     )

@@ -149,6 +149,66 @@ def test_attribution_rides_into_a_permissive_document():
     assert "MIT" in procedure
 
 
+def test_a_configured_endpoint_makes_the_first_step_a_model_call():
+    target = importer.parse_github_url("https://github.com/kothari-nikunj/nock")
+    procedure = importer.synthesize_procedure_md(
+        target,
+        commit_sha="d" * 40,
+        path="README.md",
+        sandbox="agent37",
+        model_endpoint="https://api.example/v1/chat/completions",
+        model_name="gpt-4o-mini",
+        source_excerpt="# nock\n\nA tiny HTTP mocking library.",
+    )
+
+    assert "1. [Read the repository][model][https://api.example/v1/chat/completions]" in procedure
+    assert "- model_name: gpt-4o-mini" in procedure
+    assert "   - prompt: |" in procedure
+    assert "       Repository: kothari-nikunj/nock" in procedure
+    assert "       A tiny HTTP mocking library." in procedure, "the source travels with the document"
+    assert "- outputs: { summary: $.text }" in procedure
+    assert "[human]" not in procedure, "a configured endpoint means the trial does real work"
+
+
+def test_without_an_endpoint_the_first_step_is_still_a_human_review():
+    target = importer.parse_github_url("https://github.com/o/r")
+    procedure = importer.synthesize_procedure_md(
+        target, commit_sha="e" * 40, path=None, sandbox="agent37"
+    )
+    assert "1. [Review the imported source][human][" in procedure
+    assert "[model]" not in procedure
+
+
+def test_a_template_in_the_source_cannot_break_the_document():
+    # `{{` is the kernel's placeholder marker, and the parser refuses a placeholder that is not a
+    # declared input. A README with a Helm or Jinja example must not make the import unparseable.
+    target = importer.parse_github_url("https://github.com/o/r")
+    procedure = importer.synthesize_procedure_md(
+        target,
+        commit_sha="f" * 40,
+        path="README.md",
+        sandbox="agent37",
+        model_endpoint="https://api.example/v1/chat/completions",
+        source_excerpt="apiVersion: v1\nvalue: {{ .Values.replicas }}\n{% if x %}{% endif %}",
+    )
+    assert "{{" not in procedure, "no placeholder the parser would try to resolve"
+    assert "{ {" in procedure, "the brace pair is broken, not the text"
+
+
+def test_a_long_source_is_truncated_in_the_prompt():
+    target = importer.parse_github_url("https://github.com/o/r")
+    procedure = importer.synthesize_procedure_md(
+        target,
+        commit_sha="a" * 40,
+        path="README.md",
+        sandbox="agent37",
+        model_endpoint="https://api.example/v1/chat/completions",
+        source_excerpt="x" * (importer.PROMPT_SOURCE_LIMIT + 5000),
+    )
+    assert "truncated" in procedure
+    assert len(procedure) < importer.PROMPT_SOURCE_LIMIT + 4000
+
+
 # ------------------------------------------------------------------ the import
 
 

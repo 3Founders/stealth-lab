@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.deps import require_authenticated_user
+from app.config import settings
 from app.services import github_importer as importer
 from app.services import rooms as rooms_service
 from app.services.auth_context import AuthContext
@@ -65,6 +66,8 @@ async def import_github(
                 p, store, data, content_type=content_type
             ),
             create_room=rooms_service.create_room,
+            model_endpoint=settings.kell_model_endpoint,
+            model_name=settings.kell_model_name,
         )
     except importer.ImportRefused as refused:
         raise HTTPException(
@@ -86,6 +89,7 @@ async def import_github(
         "royalty_bps": result.royalty_bps,
         "publish_allowed": result.publish_allowed,
         "reason": result.reason,
+        "step_executor": result.step_executor,
     }
 
 

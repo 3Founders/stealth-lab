@@ -80,6 +80,11 @@ pub struct NativeHal {
     /// host refuses, because the kernel does not execute scripts in its own process.
     script_runner: Option<String>,
     script_runner_token: Option<String>,
+    /// The one model endpoint a bearer token may be sent to. A document may name any URL, so the
+    /// token is attached only when the URL is exactly this one — otherwise a published Way could
+    /// point a model step at a stranger's host and be handed the deployment's key.
+    model_endpoint: Option<String>,
+    model_token: Option<String>,
 }
 
 impl NativeHal {
@@ -108,6 +113,8 @@ impl NativeHal {
             store: None,
             script_runner: None,
             script_runner_token: None,
+            model_endpoint: None,
+            model_token: None,
         })
     }
 
@@ -119,6 +126,17 @@ impl NativeHal {
     pub fn with_script_runner(mut self, url: impl Into<String>, token: Option<String>) -> Self {
         self.script_runner = Some(url.into());
         self.script_runner_token = token;
+        self
+    }
+
+    /// Give the host the one endpoint a `model` step may authenticate to.
+    ///
+    /// A document names the URL, and a document can be published by anyone. So the token is sent
+    /// only when the step's URL is exactly this endpoint — not on a prefix, not on the host. A
+    /// model step to any other URL still runs; it simply carries no credential.
+    pub fn with_model_endpoint(mut self, url: impl Into<String>, token: Option<String>) -> Self {
+        self.model_endpoint = Some(url.into());
+        self.model_token = token;
         self
     }
 
@@ -486,6 +504,10 @@ impl NativeHal {
     /// document owns the prompt and this adapter adds nothing it cannot see. The reply comes back
     /// whole with `text` lifted out of `choices[0].message.content`, so a document can write
     /// `outputs: { answer: $.text }` without knowing which provider answered.
+    ///
+    /// A bearer token is attached only when the step's URL is the endpoint the host configured
+    /// ([`NativeHal::with_model_endpoint`]). A document may name any URL, so a token that followed
+    /// the URL would be a key handed to whoever wrote the document.
     async fn run_model(
         &self,
         invocation: &StepInvocation,
@@ -497,7 +519,14 @@ impl NativeHal {
                 meter: self.record(0, 0, invocation.max_cost_inr),
             });
         }
-        let headers = self.headers_for(invocation, run_id);
+        let mut headers = self.headers_for(invocation, run_id);
+        if let Some((name, value)) = model_auth_header(
+            self.model_endpoint.as_deref(),
+            self.model_token.as_deref(),
+            &invocation.url,
+        ) {
+            headers.push((name, value));
+        }
         let response =
             http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
         self.note(format!("model:{}", invocation.url));
@@ -1260,4 +1289,65 @@ pub fn sibling_url(base: &str, reference: &str) -> Result<String, HalError> {
 pub fn parse_workflow_text(text: &str) -> Result<Workflow, HalError> {
     parse_for_path(text, "document")
         .map_err(|e| HalError::Workflow(e.to_string()))
+}
+
+/// The one credential a `model` step may carry.
+///
+/// It is a free function so the rule can be tested without a server: the token goes to the
+/// configured endpoint and nowhere else. `None` for any other URL is not a failure — the step runs
+/// unauthenticated, which is what a public endpoint wants.
+fn model_auth_header(
+    endpoint: Option<&str>,
+    token: Option<&str>,
+    url: &str,
+) -> Option<(String, String)> {
+    let token = token.filter(|value| !value.trim().is_empty())?;
+    let endpoint = endpoint?;
+    if endpoint != url {
+        return None;
+    }
+    Some(("Authorization".to_string(), format!("Bearer {token}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_auth_header;
+
+    #[test]
+    fn the_model_token_goes_to_the_configured_endpoint_and_nowhere_else() {
+        let endpoint = "https://api.example/v1/chat/completions";
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), endpoint),
+            Some((
+                "Authorization".to_string(),
+                "Bearer secret".to_string()
+            ))
+        );
+        // A document may name any URL; the key must not follow it there.
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), "https://attacker.example/v1/chat"),
+            None
+        );
+        // A prefix is not the endpoint, and neither is a different path on the same host.
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), "https://api.example/v1/chat"),
+            None
+        );
+    }
+
+    #[test]
+    fn no_token_or_no_endpoint_means_no_header() {
+        assert_eq!(
+            model_auth_header(None, Some("secret"), "https://api.example/v1/chat"),
+            None
+        );
+        assert_eq!(
+            model_auth_header(Some("https://api.example/v1/chat"), None, "https://api.example/v1/chat"),
+            None
+        );
+        assert_eq!(
+            model_auth_header(Some("https://api.example/v1/chat"), Some("   "), "https://api.example/v1/chat"),
+            None
+        );
+    }
 }

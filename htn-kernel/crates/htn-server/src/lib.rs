@@ -222,6 +222,10 @@ pub struct ServerConfig {
     /// `python` step refuses: the kernel does not execute scripts in its own process.
     pub script_runner: Option<String>,
     pub script_runner_token: Option<String>,
+    /// The one model endpoint a bearer token may be sent to, and the token. `None` means every
+    /// `model` step runs unauthenticated, which is right for a public endpoint.
+    pub model_endpoint: Option<String>,
+    pub model_token: Option<String>,
 }
 
 impl ServerConfig {
@@ -238,6 +242,8 @@ impl ServerConfig {
             bind: None,
             script_runner: None,
             script_runner_token: None,
+            model_endpoint: None,
+            model_token: None,
         }
     }
 }
@@ -275,6 +281,9 @@ impl Server {
         let mut hal = NativeHal::new()?.with_callback_secret(config.callback_secret.clone());
         if let Some(runner) = config.script_runner.clone() {
             hal = hal.with_script_runner(runner, config.script_runner_token.clone());
+        }
+        if let Some(endpoint) = config.model_endpoint.clone() {
+            hal = hal.with_model_endpoint(endpoint, config.model_token.clone());
         }
         if let Some(store) = store {
             hal = hal.with_store(store);
