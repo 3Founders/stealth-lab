@@ -3,6 +3,7 @@ import "@fontsource/barlow/300.css";
 import "@fontsource/barlow/400.css";
 import "@fontsource/barlow/500.css";
 import "./globals.css";
+import "./trial/trial.css";
 import Header from "@/components/Header";
 import BackButton from "@/components/BackButton";
 import OnboardingGate from "@/components/OnboardingGate";

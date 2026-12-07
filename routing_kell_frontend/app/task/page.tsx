@@ -5,6 +5,7 @@ import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
 import WayThumb from "@/components/way/WayThumb";
+import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import "./route.css";
 
 /** What people come here for, as a one-click search. */
@@ -60,6 +61,12 @@ export default function TaskPage() {
           />
           <button className="btn-ink" type="submit">Search</button>
         </form>
+
+        {/* A repository is a Way that has not been written yet: paste one and it opens as a trial. */}
+        <div className="task-import">
+          <GithubImportDialog />
+          <span className="task-import-hint">or paste a GitHub repository and edit its blackboard</span>
+        </div>
 
         <div className="task-chips" aria-label="Try">
           {EXAMPLES.map((example) => (
