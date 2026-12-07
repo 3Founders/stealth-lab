@@ -156,7 +156,7 @@ app.add_middleware(
     # PUT: /v1/me/profile; DELETE/OPTIONS: browser preflight for the same. No
     # allow_credentials -- auth is a bearer token, never a cookie, so there is
     # no CSRF surface and the origin allow-list is the only browser gate.
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 

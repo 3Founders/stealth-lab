@@ -80,7 +80,9 @@ def _build_user_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(allowed_origins()),
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        # PATCH is `/v1/rooms/{id}/canvas/fields`: the canvas edits one field at a time, and a
+        # preflight that refuses PATCH blocks the first keystroke that is saved.
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
     app.include_router(github_import.router)

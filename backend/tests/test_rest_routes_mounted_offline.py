@@ -126,3 +126,27 @@ async def test_a_lifespan_scope_reaches_the_mcp_app(monkeypatch):
     mounted = rest_routes.mount(mcp)
     await mounted({"type": "lifespan"}, None, None)
     assert seen == ["lifespan"]
+
+def test_the_browser_preflight_allows_every_method_the_canvas_uses():
+    # The canvas saves one field at a time with PATCH. A preflight that refuses PATCH blocks the
+    # first saved keystroke, and it looks like a network error in the console.
+    from fastapi.testclient import TestClient
+
+    client = TestClient(rest_routes.user_app)
+    for path, method in (
+        ("/v1/import/github", "POST"),
+        ("/v1/trials/x/run", "POST"),
+        ("/v1/rooms/x/canvas/fields", "PATCH"),
+        ("/v1/rooms/x/canvas/steps/1/human-callback", "POST"),
+        ("/v1/rooms/x/blobs", "POST"),
+    ):
+        response = client.options(
+            path,
+            headers={
+                "Origin": "https://www.kell.org.in",
+                "Access-Control-Request-Method": method,
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert response.status_code == 200, f"{method} {path} preflight refused"
+        assert response.headers["access-control-allow-origin"] == "https://www.kell.org.in"
