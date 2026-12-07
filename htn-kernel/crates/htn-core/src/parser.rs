@@ -300,6 +300,136 @@ impl HtnType {
     }
 }
 
+/// What a step runs — declared by the document, not sniffed from the URL.
+///
+/// The header is `[label][executor][url]`. The executor says *what will run* and the URL says
+/// *where it lives*, so `[Extract][wasm][https://cdn/x]` is a sandboxed module and
+/// `[Extract][http][https://cdn/x]` is an HTTP call to the same address. Before this, the host
+/// decided by looking for a scheme or a `.wasm` suffix: a step's intent was inferred from its
+/// string, and a document could not say "this is a model call" at all.
+///
+/// The old `[label](url)` form still parses and is read through [`Executor::infer`], so a Way
+/// published before this change keeps running. A declared executor and a contradicting URL are
+/// refused rather than silently resolved in either direction.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Executor {
+    /// POST the projected inputs as JSON. The default, and what a bare URL means.
+    #[default]
+    Http,
+    /// Fetch the module and run it in the capability-zero sandbox.
+    Wasm,
+    /// POST an OpenAI-compatible chat body to the URL; the reply is the step's output.
+    Model,
+    /// Fetch the script and run it in the host's script runner — never in the host's own process.
+    Python,
+    /// Streamable HTTP MCP: `#tool` on the URL.
+    Mcp,
+    /// A local MCP server by allowlisted id: `server#tool`.
+    Stdio,
+    /// An A2A agent, by its agent-card URL.
+    A2a,
+    /// A LangServe `/invoke`.
+    Langserve,
+    /// A tool a page or a device has (`navigator.modelContext`).
+    Webmcp,
+    /// A person. The URL is a prompt id, not an address.
+    Human,
+    /// A stored procedure or goal: `db://procedures/<id>` or `db://goals/<id>`.
+    Db,
+    /// Another procedure document, run as a child.
+    Procedure,
+    /// Another goal document, run as a child.
+    Goal,
+}
+
+impl Executor {
+    /// Every name a document may write, in the order the documentation lists them.
+    pub const ALL: [&'static str; 13] = [
+        "http", "wasm", "model", "python", "mcp", "stdio", "a2a", "langserve", "webmcp", "human",
+        "db", "procedure", "goal",
+    ];
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match normalize(text).as_str() {
+            "HTTP" | "REST" => Some(Executor::Http),
+            "WASM" => Some(Executor::Wasm),
+            "MODEL" | "LLM" => Some(Executor::Model),
+            "PYTHON" | "PY" => Some(Executor::Python),
+            "MCP" => Some(Executor::Mcp),
+            "STDIO" => Some(Executor::Stdio),
+            "A2A" => Some(Executor::A2a),
+            "LANGSERVE" => Some(Executor::Langserve),
+            "WEBMCP" => Some(Executor::Webmcp),
+            "HUMAN" => Some(Executor::Human),
+            "DB" | "DATABASE" => Some(Executor::Db),
+            "PROCEDURE" | "PROCE" => Some(Executor::Procedure),
+            "GOAL" => Some(Executor::Goal),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Executor::Http => "http",
+            Executor::Wasm => "wasm",
+            Executor::Model => "model",
+            Executor::Python => "python",
+            Executor::Mcp => "mcp",
+            Executor::Stdio => "stdio",
+            Executor::A2a => "a2a",
+            Executor::Langserve => "langserve",
+            Executor::Webmcp => "webmcp",
+            Executor::Human => "human",
+            Executor::Db => "db",
+            Executor::Procedure => "procedure",
+            Executor::Goal => "goal",
+        }
+    }
+
+    /// The executor a URL implies. Used only for the old `[label](url)` form, so a document
+    /// written before the executor existed keeps the meaning it had.
+    pub fn infer(url: &str) -> Self {
+        if url.starts_with("htn://human") {
+            return Executor::Human;
+        }
+        if url.starts_with("webmcp://") {
+            return Executor::Webmcp;
+        }
+        if url.starts_with("db://") {
+            return Executor::Db;
+        }
+        match classify_path(url) {
+            Some(HypertextKind::Procedure) => return Executor::Procedure,
+            Some(HypertextKind::Goal) => return Executor::Goal,
+            None => {}
+        }
+        let path = url.split(['?', '#']).next().unwrap_or("");
+        if path.ends_with(".wasm") {
+            return Executor::Wasm;
+        }
+        if url.starts_with("langserve+") {
+            return Executor::Langserve;
+        }
+        if url.starts_with("mcp+stdio://") {
+            return Executor::Stdio;
+        }
+        if url.starts_with("mcp+") {
+            return Executor::Mcp;
+        }
+        if url.starts_with("a2a+") || url.starts_with("a2a://") {
+            return Executor::A2a;
+        }
+        Executor::Http
+    }
+
+    /// True when this executor runs another document, so the engine must spawn a child rather
+    /// than invoke a step.
+    pub fn is_sub_workflow(self) -> bool {
+        matches!(self, Executor::Procedure | Executor::Goal | Executor::Db)
+    }
+}
+
 /// Which of the two hypertext documents a path names.
 ///
 /// The same two document kinds have two spellings. The explicit form — `x.procedure.md`,
@@ -503,6 +633,9 @@ pub struct Step {
     pub coord: StepCoord,
     pub label: String,
     pub url: String,
+    /// What runs this step. Declared in the header (`[label][executor][url]`), or inferred from
+    /// the URL for a document written before the executor existed.
+    pub executor: Executor,
     pub trust: TrustLevel,
     pub max_cost_inr: f64,
     pub when: Option<String>,
@@ -528,6 +661,7 @@ impl Step {
             coord,
             label,
             url,
+            executor: Executor::Http,
             trust: TrustLevel::SessionSandbox,
             max_cost_inr: 0.0,
             when: None,
@@ -545,21 +679,26 @@ impl Step {
 
     /// True when this step is a person, not a service.
     pub fn is_human(&self) -> bool {
-        self.url.starts_with("htn://human")
+        self.executor == Executor::Human
     }
 
     /// True when this step runs another workflow rather than calling a tool.
     ///
-    /// Both spellings count: `*.procedure.md` / `procedure.md` / `*.proce` and `*.goal.md` /
-    /// `goal.md` / `*.goal`. A goal has no `## Steps`, so running one means running its
-    /// verification steps — which is exactly what a step that names a goal is asking for.
+    /// The executor decides it. A procedure, a goal and a `db://` document are child runs; every
+    /// other executor is a call. A URL that happens to end in `.proce` under `[http]` is an HTTP
+    /// call, and that is the point of declaring the executor.
     pub fn is_sub_workflow(&self) -> bool {
-        classify_path(&self.url).is_some()
+        self.executor.is_sub_workflow()
     }
 
-    /// Which kind of hypertext this step points at, when it points at one.
+    /// Which kind of hypertext this step runs, when it runs one.
     pub fn sub_workflow_kind(&self) -> Option<HypertextKind> {
-        classify_path(&self.url)
+        match self.executor {
+            Executor::Procedure => Some(HypertextKind::Procedure),
+            Executor::Goal => Some(HypertextKind::Goal),
+            Executor::Db => classify_path(&self.url),
+            _ => None,
+        }
     }
 
     /// Every blackboard field key this step's expressions read. Used for taint and staleness.
@@ -751,8 +890,48 @@ fn parse(
     })
 }
 
-fn check_url(coord: &StepCoord, url: &str) -> Result<()> {
-    if url.contains("{{") || url.contains("}}") || url.contains("$.") {
+/// A declared executor and the URL it acts on must agree about the one thing the host cannot guess:
+/// whether this step runs another document. Everything else — an `http` call to something ending
+/// `.wasm`, a `wasm` module at a URL with no suffix — is the executor's business, because the
+/// document said so.
+fn check_executor(coord: &StepCoord, executor: Executor, url: &str) -> Result<()> {
+    match executor {
+        Executor::Procedure | Executor::Goal => {
+            let want = if executor == Executor::Procedure {
+                HypertextKind::Procedure
+            } else {
+                HypertextKind::Goal
+            };
+            match classify_path(url) {
+                Some(kind) if kind == want => Ok(()),
+                Some(kind) => Err(KernelError::Parse(format!(
+                    "step {}: executor `{}` but `{url}` is a {} document",
+                    coord.raw_id,
+                    executor.label(),
+                    kind.label()
+                ))),
+                None => Err(KernelError::Parse(format!(
+                    "step {}: executor `{}` runs a workflow document, and `{url}` is not one of the six spellings",
+                    coord.raw_id,
+                    executor.label()
+                ))),
+            }
+        }
+        Executor::Db => {
+            if url.trim().starts_with("db://") {
+                Ok(())
+            } else {
+                Err(KernelError::Parse(format!(
+                    "step {}: executor `db` needs a `db://procedures/<id>` or `db://goals/<id>` URL, and `{url}` is not one",
+                    coord.raw_id
+                )))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_url(coord: &StepCoord, url: &str) -> Result<()> {    if url.contains("{{") || url.contains("}}") || url.contains("$.") {
         return Err(KernelError::UrlInterpolation {
             coord: coord.raw_id.clone(),
             url: url.to_string(),
@@ -819,10 +998,14 @@ fn split_sections(body: &str) -> (String, IndexMap<String, Vec<String>>) {
 struct StepHeader {
     coord: Option<String>,
     label: String,
+    /// `Some` when the document wrote `[label][executor][url]`; `None` for the old
+    /// `[label](url)`, whose executor is inferred from the URL.
+    executor: Option<Executor>,
     url: String,
 }
 
-/// `<coord>. [Label](url)` or `* [Label](url)`, at column zero.
+/// `<coord>. [Label][executor][url]`, `* [Label][executor][url]`, or the older `[Label](url)`, at
+/// column zero.
 fn parse_step_header(line: &str) -> Option<StepHeader> {
     if line.starts_with(char::is_whitespace) {
         return None;
@@ -832,10 +1015,11 @@ fn parse_step_header(line: &str) -> Option<StepHeader> {
         return None;
     }
     if let Some(rest) = trimmed.strip_prefix("* ") {
-        let (label, url) = parse_link(rest.trim())?;
+        let (label, executor, url) = parse_target(rest.trim())?;
         return Some(StepHeader {
             coord: None,
             label,
+            executor,
             url,
         });
     }
@@ -846,17 +1030,42 @@ fn parse_step_header(line: &str) -> Option<StepHeader> {
     if coord.is_empty() || !coord.chars().next()?.is_ascii_alphanumeric() {
         return None;
     }
-    let (label, url) = parse_link(rest)?;
+    let (label, executor, url) = parse_target(rest)?;
     Some(StepHeader {
         coord: Some(coord.to_string()),
         label,
+        executor,
         url,
     })
 }
 
-fn parse_link(text: &str) -> Option<(String, String)> {
+/// `[label][executor][url]` first, then the older `[label](url)`.
+fn parse_target(text: &str) -> Option<(String, Option<Executor>, String)> {
     let text = text.trim();
     let rest = text.strip_prefix('[')?;
+
+    // The new form: three brackets, the last holding the URL.
+    if let Some(after_label) = rest.find("][") {
+        let label = rest[..after_label].trim().to_string();
+        let tail = &rest[after_label + 2..];
+        if let Some(after_executor) = tail.find("][") {
+            let name = tail[..after_executor].trim();
+            let url = tail[after_executor + 2..].trim();
+            let url = url.strip_suffix(']')?;
+            // A URL may itself contain `][`; the executor name cannot, so the first split is the
+            // executor and everything up to the final `]` is the URL.
+            if !name.is_empty() && !name.contains(']') {
+                if let Some(executor) = Executor::parse(name) {
+                    return Some((label, Some(executor), url.trim().to_string()));
+                }
+                // Three brackets with an unknown middle word is a typo, not an old-form link: say
+                // so rather than reading the whole thing as a URL.
+                return None;
+            }
+        }
+    }
+
+    // The old form: `[label](url)`, executor inferred by the caller.
     let close = rest.find("](")?;
     let label = rest[..close].trim().to_string();
     let after = &rest[close + 2..];
@@ -864,7 +1073,32 @@ fn parse_link(text: &str) -> Option<(String, String)> {
     if !after[end + 1..].trim().is_empty() {
         return None;
     }
-    Some((label, after[..end].trim().to_string()))
+    Some((label, None, after[..end].trim().to_string()))
+}
+
+/// `true` when a line is shaped like a step header, whether or not it parsed.
+fn looks_like_step(line: &str) -> bool {
+    if line.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let trimmed = line.trim_end();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("* ") {
+        return rest.trim_start().starts_with('[');
+    }
+    let mut parts = trimmed.splitn(2, ' ');
+    let Some(token) = parts.next() else {
+        return false;
+    };
+    let Some(rest) = parts.next() else {
+        return false;
+    };
+    let coord = token.trim_end_matches('.');
+    !coord.is_empty()
+        && coord.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && rest.trim_start().starts_with('[')
 }
 
 fn parse_steps(lines: &[String]) -> Result<Vec<Step>> {
@@ -876,6 +1110,16 @@ fn parse_steps(lines: &[String]) -> Result<Vec<Step>> {
         let header = match parse_step_header(&lines[i]) {
             Some(h) => h,
             None => {
+                // A line shaped like a step that did not parse is a typo in the header — an
+                // unknown executor name, a missing bracket — not prose. Saying so beats silently
+                // dropping the step and failing later with "the step section has no steps".
+                if looks_like_step(&lines[i]) {
+                    return Err(KernelError::Parse(format!(
+                        "`{}` is not a step header; write `[label][executor][url]` with executor one of: {}",
+                        lines[i].trim(),
+                        Executor::ALL.join(", ")
+                    )));
+                }
                 i += 1;
                 continue;
             }
@@ -926,7 +1170,13 @@ fn parse_steps(lines: &[String]) -> Result<Vec<Step>> {
             j += 1;
         }
 
-        steps.push(build_step(coord, header.label, header.url, &body)?);
+        steps.push(build_step(
+            coord,
+            header.label,
+            header.executor,
+            header.url,
+            &body,
+        )?);
         i = j;
     }
 
@@ -936,10 +1186,16 @@ fn parse_steps(lines: &[String]) -> Result<Vec<Step>> {
     Ok(steps)
 }
 
-fn build_step(coord: StepCoord, label: String, url: String, body: &[String]) -> Result<Step> {
+fn build_step(
+    coord: StepCoord,
+    label: String,
+    executor: Option<Executor>,
+    url: String,
+    body: &[String],
+) -> Result<Step> {
     // A filename that is *nearly* a workflow spelling is a typo, not an endpoint. Without this,
     // `child.proc.md` does not classify, so the step is POSTed as an API and its body becomes the
-    // step's output — the run still reports VERIFIED, and nothing anywhere says the document was
+    // step's output - the run still reports VERIFIED, and nothing anywhere says the document was
     // never run. Only near misses are refused; an ordinary REST step is untouched.
     if let Some(correct) = near_miss(&url) {
         return Err(KernelError::Parse(format!(
@@ -948,6 +1204,13 @@ fn build_step(coord: StepCoord, label: String, url: String, body: &[String]) -> 
         )));
     }
     let mut step = Step::new(coord, label, url);
+    step.executor = match executor {
+        Some(declared) => {
+            check_executor(&step.coord, declared, &step.url)?;
+            declared
+        }
+        None => Executor::infer(&step.url),
+    };
     let block = dedent(body);
     if block.trim().is_empty() {
         return Ok(step);

@@ -44,7 +44,7 @@ use sha2::{Digest, Sha256};
 use crate::blackboard::{humanise_key, BlackboardDoc, FieldEntry, PendingCommit, StepRecord, StepStatus};
 use crate::escrow::{self, ROOT_FRAME};
 use crate::ifc;
-use crate::parser::{CoordSegment, OnError, Sanitizer, Sensitivity, Step, StepCoord, TrustLevel, Workflow};
+use crate::parser::{CoordSegment, Executor, OnError, Sanitizer, Sensitivity, Step, StepCoord, TrustLevel, Workflow};
 use crate::projection::{self, EvalCtx};
 use crate::KernelError;
 
@@ -66,6 +66,8 @@ pub const HUMAN_CALLBACK_TTL_MS: u64 = 72 * 60 * 60 * 1000;
 pub struct StepInvocation {
     pub coord: StepCoord,
     pub url: String,
+    /// What to run. The host dispatches on this, never on the URL's shape.
+    pub executor: Executor,
     pub trust: TrustLevel,
     pub inputs: Value,
     pub max_cost_inr: f64,
@@ -337,6 +339,11 @@ impl Engine {
             if rerouted {
                 if let Some(fallback) = step.fallback.clone() {
                     step.url = fallback;
+                    // The fallback is a different address, so it is a different executor: a person
+                    // who did not answer is rescued by an HTTP call, not by asking again. Keeping
+                    // the step's own executor here would dispatch the fallback as whatever the
+                    // original step was.
+                    step.executor = Executor::infer(&step.url);
                 }
             }
         }
@@ -478,6 +485,7 @@ impl Engine {
             batch.push(StepInvocation {
                 coord: step.coord.clone(),
                 url: step.url.clone(),
+                executor: step.executor,
                 trust: step.trust,
                 inputs,
                 max_cost_inr: step.max_cost_inr,
@@ -859,6 +867,10 @@ impl Engine {
             if !record.fallback_used {
                 if let Some(entry) = self.steps.iter_mut().find(|s| &s.coord == coord) {
                     entry.url = fallback;
+                    // The fallback is a different address, so it is a different executor. Without
+                    // this, a person who did not answer is asked again — the step keeps `human`
+                    // and the run never leaves the suspension.
+                    entry.executor = Executor::infer(&entry.url);
                 }
                 let target = doc.steps.get_mut(coord).expect("checked above");
                 target.fallback_used = true;

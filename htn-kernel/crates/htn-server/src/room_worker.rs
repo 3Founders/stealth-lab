@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use htn_core::blackboard::BlackboardDoc;
 use htn_core::parser::{parse_document, parse_for_path};
-use htn_core::{Engine, KernelAction, StepCoord, StepInvocation, TrustLevel};
+use htn_core::{Engine, Executor, KernelAction, StepCoord, StepInvocation, TrustLevel};
 use htn_runtime_native::AdapterOutcome;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -436,13 +436,14 @@ async fn drive(
                 inputs,
                 ..
             } => {
-                let (trust, max_cost_inr) = engine
+                let (trust, max_cost_inr, executor) = engine
                     .step_def(&coord)
-                    .map(|step| (step.trust, step.max_cost_inr))
-                    .unwrap_or((TrustLevel::SessionSandbox, 0.0));
+                    .map(|step| (step.trust, step.max_cost_inr, step.executor))
+                    .unwrap_or((TrustLevel::SessionSandbox, 0.0, Executor::Http));
                 let invocation = StepInvocation {
                     coord: coord.clone(),
                     url,
+                    executor,
                     trust,
                     inputs,
                     max_cost_inr,

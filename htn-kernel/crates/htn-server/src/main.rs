@@ -9,6 +9,7 @@
 //! | `HTN_WORKERS` | how many rooms run at once. `0` runs none — useful when driving `drain_once` by hand. |
 //! | `HTN_LEASE_MS` | how long a claim stays valid without a heartbeat. |
 //! | `HTN_BIND` | `0.0.0.0:8080`. Falls back to `PORT` on all interfaces, then to a loopback port. |
+//! | `HTN_SCRIPT_RUNNER_URL` | where a `python` step's script is run. Unset = a `python` step refuses. |
 
 use htn_server::{Server, ServerConfig};
 
@@ -70,8 +71,14 @@ async fn main() {
             _ => eprintln!("HTN_BLOB_KEY: expected 64 hex characters; deriving the key instead"),
         }
     }
+    if let Ok(url) = std::env::var("HTN_SCRIPT_RUNNER_URL") {
+        if !url.trim().is_empty() {
+            config.script_runner = Some(url);
+        }
+    }
 
     let has_store = config.database_url.is_some();
+    let has_runner = config.script_runner.is_some();
     let workers = config.workers.workers;
     let database_shown = config.database.display().to_string();
 
@@ -87,6 +94,14 @@ async fn main() {
         }
     );
     println!("  room workers      {workers}");
+    println!(
+        "  python runner     {}",
+        if has_runner {
+            "configured (HTN_SCRIPT_RUNNER_URL)"
+        } else {
+            "none — a python step will refuse"
+        }
+    );
     println!("  database          {database_shown}");
     println!("  POST /api/rooms              enqueue an execution room (202)");
     println!("  GET  /rooms/{{room_id}}       the live canvas");

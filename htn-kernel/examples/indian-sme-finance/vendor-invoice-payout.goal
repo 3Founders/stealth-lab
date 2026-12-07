@@ -22,14 +22,14 @@ agree with itself, and above ₹25,000 a person has to say yes.
 
 ## Verify
 
-1. [GST and TDS arithmetic](https://cdn.polsia.example/verifiers/tds-gst-math-lint.wasm)
+1. [GST and TDS arithmetic][wasm][https://cdn.polsia.example/verifiers/tds-gst-math-lint.wasm]
    - trust: SessionSandbox
    - max_cost_inr: 1
    - inputs: { line_items: $.line_items, gross_inr: $.gross_inr, tds_section: $.tds_section, tds_rate_pct: $.tds_rate_pct, claimed_net_payable_inr: $.net_payable_inr }
    - outputs: { passed: $.passed, taxable_total_inr: $.taxable_total_inr, gst_total_inr: $.gst_total_inr, tds_deducted_inr: $.tds_deducted_inr, errors: $.errors }
    - assert: $.passed == true
 
-2. [A person signs off above ₹25,000](htn://human/payout-approval)
+2. [A person signs off above ₹25,000][human][htn://human/payout-approval]
    - trust: SessionSandbox
    - max_cost_inr: 1
    - when: $.gross_inr > 25000

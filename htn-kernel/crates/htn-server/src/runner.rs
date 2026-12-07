@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use htn_core::blackboard::{BlackboardDoc, StepStatus};
 use htn_core::parser::{parse_goal, parse_procedure};
-use htn_core::{Engine, KernelAction, StepCoord, StepInvocation, TrustLevel};
+use htn_core::{Engine, Executor, KernelAction, StepCoord, StepInvocation, TrustLevel};
 use htn_runtime_native::AdapterOutcome;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -209,13 +209,14 @@ async fn drive(
                 inputs,
                 budget_frame: _,
             } => {
-                let (trust, max_cost_inr) = engine
+                let (trust, max_cost_inr, executor) = engine
                     .step_def(&coord)
-                    .map(|step| (step.trust, step.max_cost_inr))
-                    .unwrap_or((TrustLevel::SessionSandbox, 0.0));
+                    .map(|step| (step.trust, step.max_cost_inr, step.executor))
+                    .unwrap_or((TrustLevel::SessionSandbox, 0.0, Executor::Http));
                 let invocation = StepInvocation {
                     coord: coord.clone(),
                     url,
+                    executor,
                     trust,
                     inputs,
                     max_cost_inr,
@@ -501,12 +502,11 @@ fn settle_outcome(
                 .suspend_step(doc, &invocation.coord, callback_id.clone(), expires_at_ms, now)
                 .map_err(|e| e.to_string())?;
             state.remember_callback(run_id, &invocation.coord.raw_id, &callback_id);
-            let kind = if invocation.url.starts_with("webmcp://")
-                || invocation.url.starts_with("mcp+stdio://")
-            {
-                "hybrid_device_task"
-            } else {
-                "human_input_required"
+            // The executor says what was delegated, not the URL's prefix: a document may write
+            // `[x][webmcp][search]` with no scheme at all.
+            let kind = match invocation.executor {
+                htn_core::Executor::Webmcp | htn_core::Executor::Stdio => "hybrid_device_task",
+                _ => "human_input_required",
             };
             Ok(Applied::Parked { kind, callback_id })
         }

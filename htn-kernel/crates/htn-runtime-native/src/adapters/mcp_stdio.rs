@@ -39,11 +39,11 @@ impl StdioServer {
     }
 }
 
-/// `mcp+stdio://server#tool` -> (`server`, `tool`).
+/// `mcp+stdio://server#tool`, or a bare `server#tool` when the document declared `[stdio]`.
 pub fn parse(url: &str) -> Result<(String, String), HalError> {
     let rest = url
         .strip_prefix("mcp+stdio://")
-        .ok_or_else(|| HalError::Url(format!("`{url}` is not an mcp+stdio URL")))?;
+        .unwrap_or(url);
     let (server, tool) = rest
         .rsplit_once('#')
         .ok_or_else(|| HalError::Url(format!("an mcp+stdio URL needs a #tool: `{url}`")))?;

@@ -6,7 +6,8 @@
 
 use htn_core::engine::MAX_DEPTH;
 use htn_core::parser::{
-    classify_path, near_miss, parse_for_path, HypertextKind, Step, StepCoord, TrustLevel,
+    classify_path, near_miss, parse_for_path, parse_procedure, Executor, HypertextKind, Step,
+    StepCoord, TrustLevel,
 };
 use htn_core::{Engine, HtnType, KernelAction, KernelError, ParentLink};
 
@@ -278,6 +279,7 @@ fn only_hypertext_paths_are_sub_workflows() {
         coord: StepCoord::parse("1").unwrap(),
         label: String::new(),
         url: url.to_string(),
+        executor: htn_core::Executor::infer(url),
         trust: TrustLevel::SessionSandbox,
         max_cost_inr: 0.0,
         when: None,
@@ -487,4 +489,105 @@ max_cost_inr: 10
     let reparsed = htn_core::BlackboardDoc::from_html(&clean).unwrap();
     assert_eq!(reparsed.run_id, "run-repro");
     assert!(reparsed.pending_commits.is_empty());
+}
+
+// ================================================== 8. the declared executor
+
+/// A procedure with exactly one step header, so a test can assert on that header alone.
+fn one_step(header: &str) -> String {
+    format!(
+        "---\nhtn_type: procedure\ntrust_ceiling: SESSION_SANDBOX\nmax_cost_inr: 1\n---\n\
+         # Executor\n\n## Steps\n\n{header}\n   - max_cost_inr: 0\n"
+    )
+}
+
+#[test]
+fn the_declared_executor_decides_what_runs() {
+    for (header, want) in [
+        ("1. [a][http][https://cdn/x.wasm]", Executor::Http),
+        ("1. [a][wasm][https://cdn/x]", Executor::Wasm),
+        ("1. [a][model][https://api/v1/chat/completions]", Executor::Model),
+        ("1. [a][python][https://cdn/report.py]", Executor::Python),
+        ("1. [a][mcp][https://host/mcp#search]", Executor::Mcp),
+        ("1. [a][stdio][invoice-db#lookup]", Executor::Stdio),
+        ("1. [a][a2a][https://agent.example/.well-known/agent.json]", Executor::A2a),
+        ("1. [a][langserve][https://host/invoke]", Executor::Langserve),
+        ("1. [a][webmcp][search]", Executor::Webmcp),
+        ("1. [a][human][approve]", Executor::Human),
+    ] {
+        let workflow = parse_procedure(&one_step(header)).unwrap_or_else(|e| panic!("{header}: {e}"));
+        assert_eq!(workflow.steps[0].executor, want, "{header}");
+    }
+
+    // The executor wins over the URL's shape in both directions: the same address is an HTTP call
+    // under one executor and a sandboxed module under another.
+    let http = parse_procedure(&one_step("1. [a][http][https://cdn/x.wasm]")).unwrap();
+    assert!(!http.steps[0].is_sub_workflow());
+    let wasm = parse_procedure(&one_step("1. [a][wasm][https://cdn/x.wasm]")).unwrap();
+    assert_eq!(wasm.steps[0].executor, Executor::Wasm);
+
+    // A child run is declared, and the URL still has to be a workflow document.
+    let child = parse_procedure(&one_step("1. [a][procedure][https://cdn/x.proce]")).unwrap();
+    assert!(child.steps[0].is_sub_workflow());
+    assert_eq!(
+        child.steps[0].sub_workflow_kind(),
+        Some(HypertextKind::Procedure)
+    );
+    let stored = parse_procedure(&one_step("1. [a][db][db://goals/vendor.goal]")).unwrap();
+    assert!(stored.steps[0].is_sub_workflow());
+    assert_eq!(stored.steps[0].sub_workflow_kind(), Some(HypertextKind::Goal));
+}
+
+#[test]
+fn an_executor_that_contradicts_its_url_is_refused() {
+    for header in [
+        "1. [a][procedure][https://cdn/x.wasm]",
+        "1. [a][goal][https://cdn/x.proce]",
+        "1. [a][db][https://cdn/x]",
+    ] {
+        match parse_procedure(&one_step(header)) {
+            Err(KernelError::Parse(message)) => {
+                assert!(message.contains("executor"), "{header}: {message}")
+            }
+            Ok(_) => panic!("{header} must not parse"),
+            Err(other) => panic!("{header}: expected a parse error, got {other}"),
+        }
+    }
+}
+
+#[test]
+fn an_unknown_executor_names_the_valid_ones() {
+    match parse_procedure(&one_step("1. [a][bogus][https://cdn/x]")) {
+        Err(KernelError::Parse(message)) => {
+            assert!(message.contains("bogus"), "{message}");
+            assert!(message.contains("wasm"), "the message must list the executors: {message}");
+            assert!(message.contains("python"), "{message}");
+        }
+        Ok(_) => panic!("an unknown executor must not parse"),
+        Err(other) => panic!("expected a parse error, got {other}"),
+    }
+}
+
+#[test]
+fn the_old_form_still_parses_by_inference() {
+    for (header, want) in [
+        ("1. [a](https://cdn/x.wasm)", Executor::Wasm),
+        ("1. [a](htn://human/approve)", Executor::Human),
+        ("1. [a](https://cdn/x.proce)", Executor::Procedure),
+        ("1. [a](https://cdn/x.goal)", Executor::Goal),
+        ("1. [a](https://api.example/extract)", Executor::Http),
+    ] {
+        let workflow = parse_procedure(&one_step(header)).unwrap_or_else(|e| panic!("{header}: {e}"));
+        assert_eq!(workflow.steps[0].executor, want, "{header}");
+    }
+}
+#[test]
+fn a_human_step_suspends_rather_than_calling_the_url() {
+    let workflow = parse_procedure(&one_step("1. [a](htn://human/approve)")).unwrap();
+    let (mut engine, mut doc) =
+        Engine::init(&workflow, None, Default::default(), "run-1", 1).unwrap();
+    match engine.step(&mut doc, 2).unwrap() {
+        KernelAction::SuspendForHuman { coord, .. } => assert_eq!(coord.raw_id, "1"),
+        other => panic!("expected a suspend, got {other:?}"),
+    }
 }

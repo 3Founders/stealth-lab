@@ -44,7 +44,7 @@ htn-kernel/
 
 ```powershell
 cd htn-kernel
-cargo test --workspace                                              # 100 tests
+cargo test --workspace                                              # 105 tests
 cargo check -p htn-core        --target wasm32-unknown-unknown       # no OS, no network
 cargo check -p htn-wasm-worker --target wasm32-unknown-unknown       # the browser runtime
 cargo build --workspace --release                                   # htn-server + htn (CLI)
@@ -65,21 +65,38 @@ A filename that contradicts `htn_type:` is refused rather than silently preferre
 
 ## One URL, every protocol
 
-A step's URL decides how it runs. There is no wrapper server in front of any of this: the host
-speaks the protocol the URL names, and the kernel only sees an outcome.
+A step is `[label][executor][url]`. The executor says *what runs*; the URL says *where it lives*.
+Nothing is sniffed, so `[Extract][http][https://cdn/x]` is an HTTP call and
+`[Extract][wasm][https://cdn/x]` is a sandboxed module at the same address — a document can say
+"this is a model call" at all, which an extension never could.
 
-| URL | what happens |
+```markdown
+1. [Extract][http][https://api.example/extract]
+2. [Check][wasm][https://cdn.example/tds-gst-math-lint.wasm]
+3. [Ask][model][https://api.example/v1/chat/completions]
+4. [Report][python][https://cdn.example/report.py]
+5. [Approve][human][approve]
+```
+
+| executor | what happens |
 |---|---|
-| `https://…/x.wasm` | fetch, pin by digest, run in the capability-zero sandbox |
-| `*.procedure.md`, `procedure.md`, `*.proce`, `*.goal.md`, `goal.md`, `*.goal` | fetch, parse, run as a child run with a `ParentLink` |
-| `db://procedures/<id>`, `db://goals/<id>` | read the row from the product's own tables, then run it as a child run |
-| `https://…` | POST the projected inputs as JSON; `202` makes the step async |
-| `langserve+https://…/invoke` | POST `{"input": …}`, unwrap `{"output": …}` |
-| `mcp+https://…/mcp#tool` | stateless Streamable HTTP JSON-RPC `tools/call` |
-| `mcp+stdio://server#tool` | JSON-RPC `tools/call` on a child process, by allowlisted id |
-| `a2a+https://…` | agent card, `message/send`, then `tasks/get` while it works |
-| `webmcp://origin/tool` | delegated to a browser tab (hybrid), or called directly in the page |
-| `htn://human` | suspended, with an HMAC-signed callback and an SLA fallback |
+| `http` | POST the projected inputs as JSON; `202` makes the step async |
+| `wasm` | fetch, pin by digest, run in the capability-zero sandbox |
+| `model` | POST the inputs as an OpenAI-compatible chat body; `choices[0].message.content` arrives as `$.text` |
+| `python` | fetch the script and run it in the host's script runner (`HTN_SCRIPT_RUNNER_URL`); unset means the step refuses, because the kernel never executes a script in its own process |
+| `mcp` | stateless Streamable HTTP JSON-RPC `tools/call` |
+| `stdio` | JSON-RPC `tools/call` on a child process, by allowlisted id |
+| `a2a` | agent card, `message/send`, then `tasks/get` while it works |
+| `langserve` | POST `{"input": …}`, unwrap `{"output": …}` |
+| `webmcp` | delegated to a browser tab (hybrid), or called directly in the page |
+| `human` | suspended, with an HMAC-signed callback and an SLA fallback; the URL is a prompt id |
+| `procedure`, `goal` | fetch, parse, run as a child run with a `ParentLink` |
+| `db` | read the row from the product's own tables (`db://procedures/<id>`), then run it as a child |
+
+A declared executor and a contradicting URL are refused — `[x][procedure][https://cdn/x.wasm]` is a
+parse error, not a guess. The older `[label](url)` form still parses and is read through
+`Executor::infer`, so a Way published before the executor existed keeps running; a fallback URL is
+re-inferred when a step is rerouted, because it is a different address.
 
 A step that names a goal runs the goal's own verification steps: a goal has no `## Steps`, so that
 is the only thing executing one can mean.

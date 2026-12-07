@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use htn_core::parser::{parse_for_path, TrustLevel, Workflow};
-use htn_core::{Engine, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
+use htn_core::{Engine, Executor, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
@@ -76,6 +76,9 @@ pub struct NativeHal {
     callback_secret: Vec<u8>,
     /// The product's own tables, for `db://` steps. `None` on a host with no database.
     store: Option<Arc<dyn HypertextStore>>,
+    /// Where a `python` step's script is run. `None` means the host refuses, because the kernel
+    /// does not execute scripts in its own process.
+    script_runner: Option<String>,
 }
 
 impl NativeHal {
@@ -102,7 +105,18 @@ impl NativeHal {
             next_id: AtomicU64::new(1),
             callback_secret: b"open-polsia-dev-secret".to_vec(),
             store: None,
+            script_runner: None,
         })
+    }
+
+    /// Give the host a script runner, so a `python` step has somewhere to execute.
+    ///
+    /// The kernel never runs the script itself. A document that can name a program would be a
+    /// remote code execution primitive with extra steps — the same reason `mcp+stdio` names an
+    /// allowlisted server id rather than a command line.
+    pub fn with_script_runner(mut self, url: impl Into<String>) -> Self {
+        self.script_runner = Some(url.into());
+        self
     }
 
     /// Give the host the product's tables, so `db://procedures/<id>` and `db://goals/<id>` resolve.
@@ -317,43 +331,37 @@ impl NativeHal {
         caller: Option<&'a str>,
     ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
         Box::pin(async move {
-            let url = invocation.url.as_str();
-
-            if url.starts_with("htn://human") {
-                return Ok(AdapterOutcome::Suspended {
+            // The document says what runs; the URL only says where it lives. Nothing below looks
+            // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
+            // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
+            match invocation.executor {
+                Executor::Human => Ok(AdapterOutcome::Suspended {
                     callback_id: self.human_callback(run_id, &invocation.coord.raw_id, 0),
                     expires_at_ms: None,
-                });
+                }),
+                Executor::Webmcp => self.delegate_hybrid(invocation, run_id),
+                Executor::Db => {
+                    let (kind, id) = db::parse(&invocation.url).ok_or_else(|| {
+                        HalError::Url(format!(
+                            "`{}` is not a db://procedures/<id> or db://goals/<id> URL",
+                            invocation.url
+                        ))
+                    })?;
+                    self.run_db_child(invocation, run_id, depth, caller, kind, id)
+                        .await
+                }
+                Executor::Procedure | Executor::Goal => {
+                    self.run_child(invocation, run_id, depth, caller).await
+                }
+                Executor::Wasm => self.run_wasm(invocation).await,
+                Executor::Langserve => self.run_langserve(invocation, run_id).await,
+                Executor::Stdio => self.run_stdio(invocation).await,
+                Executor::Mcp => self.run_mcp_http(invocation, run_id).await,
+                Executor::A2a => self.run_a2a(invocation, run_id).await,
+                Executor::Model => self.run_model(invocation, run_id).await,
+                Executor::Python => self.run_python(invocation).await,
+                Executor::Http => self.run_rest(invocation, run_id).await,
             }
-            if url.starts_with(webmcp::PREFIX) {
-                return self.delegate_hybrid(invocation, run_id);
-            }
-            // A stored document is checked before the generic sub-workflow branch: both are child
-            // runs, but only this one has to ask the database first.
-            if let Some((kind, id)) = db::parse(url) {
-                return self
-                    .run_db_child(invocation, run_id, depth, caller, kind, id)
-                    .await;
-            }
-            if adapters::is_sub_workflow(url) {
-                return self.run_child(invocation, run_id, depth, caller).await;
-            }
-            if url.split(['?', '#']).next().unwrap_or("").ends_with(".wasm") {
-                return self.run_wasm(invocation).await;
-            }
-            if url.starts_with(langserve::PREFIX) {
-                return self.run_langserve(invocation, run_id).await;
-            }
-            if url.starts_with("mcp+stdio://") {
-                return self.run_stdio(invocation).await;
-            }
-            if url.starts_with("mcp+") {
-                return self.run_mcp_http(invocation, run_id).await;
-            }
-            if url.starts_with(a2a::PREFIX) {
-                return self.run_a2a(invocation, run_id).await;
-            }
-            self.run_rest(invocation, run_id).await
         })
     }
 
@@ -467,6 +475,94 @@ impl NativeHal {
                 invocation.url, response.body
             ))),
         }
+    }
+
+    /// An OpenAI-compatible chat completion.
+    ///
+    /// The step's `inputs` are the request body — `model`, `messages`, `temperature` — so the
+    /// document owns the prompt and this adapter adds nothing it cannot see. The reply comes back
+    /// whole with `text` lifted out of `choices[0].message.content`, so a document can write
+    /// `outputs: { answer: $.text }` without knowing which provider answered.
+    async fn run_model(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        if let Some(scripted) = self.scripted(&invocation.url) {
+            return Ok(AdapterOutcome::Completed {
+                output: scripted,
+                meter: self.record(0, 0, invocation.max_cost_inr),
+            });
+        }
+        let headers = self.headers_for(invocation, run_id);
+        let response =
+            http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
+        self.note(format!("model:{}", invocation.url));
+
+        match response.status {
+            202 => Ok(AdapterOutcome::AsyncPending {
+                task_handle: http::task_handle(&response.body),
+                poll_url: http::poll_url(response.location, &response.body),
+                meter_so_far: MeterReading::default(),
+            }),
+            200..=299 => {
+                let cost = http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
+                let mut body = response.body;
+                let text = body
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let (Some(text), Some(object)) = (text, body.as_object_mut()) {
+                    object.insert("text".to_string(), Value::String(text));
+                }
+                Ok(AdapterOutcome::Completed {
+                    output: body,
+                    meter: self.record(0, 0, cost),
+                })
+            }
+            status => Err(HalError::Protocol(format!(
+                "{} answered {status}: {}",
+                invocation.url, response.body
+            ))),
+        }
+    }
+
+    /// Run a Python script in the host's script runner.
+    ///
+    /// The kernel does not execute Python in its own process. A document that can name a program
+    /// would be a remote code execution primitive with extra steps — the same reason `mcp+stdio`
+    /// names an allowlisted server id rather than a command line. `HTN_SCRIPT_RUNNER_URL` is a
+    /// service that takes `{language, script, stdin}` and answers `{exit_code, stdout, stderr}`,
+    /// which is the shape Agent37's exec already returns.
+    async fn run_python(
+        &self,
+        invocation: &StepInvocation,
+    ) -> Result<AdapterOutcome, HalError> {
+        let Some(runner) = self.script_runner.as_deref() else {
+            return Err(HalError::Protocol(format!(
+                "`{}` is a python step and this host has no script runner; set \
+                 HTN_SCRIPT_RUNNER_URL (the kernel does not execute scripts in its own process)",
+                invocation.url
+            )));
+        };
+        let script = http::get_text(&self.client, &invocation.url).await?;
+        self.note(format!("python:{}", invocation.url));
+        let body = json!({
+            "language": "python",
+            "script": script,
+            "stdin": invocation.inputs,
+        });
+        let response = http::post_json(&self.client, runner, &body, &[]).await?;
+        if !(200..=299).contains(&response.status) {
+            return Err(HalError::Protocol(format!(
+                "the script runner answered {}: {}",
+                response.status, response.body
+            )));
+        }
+        Ok(AdapterOutcome::Completed {
+            output: response.body,
+            meter: self.record(0, 0, invocation.max_cost_inr),
+        })
     }
 
     async fn run_langserve(
@@ -823,6 +919,10 @@ impl NativeHal {
                     let invocation = StepInvocation {
                         coord: coord.clone(),
                         url,
+                        executor: engine
+                            .step_def(&coord)
+                            .map(|step| step.executor)
+                            .unwrap_or(Executor::Http),
                         trust,
                         inputs,
                         max_cost_inr,

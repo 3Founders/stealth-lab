@@ -49,8 +49,8 @@ pub use hal::{MockHal, PlatformHal};
 pub use ifc::validate_workflow;
 pub use parser::{
     classify_path, parse_document, parse_for_path, parse_goal, parse_procedure, CoordSegment,
-    ExecutionMode, HtnType, HypertextKind, InputDecl, OnError, Sanitizer, Sensitivity, Settlement,
-    Step, StepCoord, TrustLevel, Workflow,
+    ExecutionMode, Executor, HtnType, HypertextKind, InputDecl, OnError, Sanitizer, Sensitivity,
+    Settlement, Step, StepCoord, TrustLevel, Workflow,
 };
 
 /// Everything the kernel can refuse to do, and why.

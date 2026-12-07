@@ -213,6 +213,7 @@ fn invocation(url: &str, inputs: Value, trust: TrustLevel, max_cost_inr: f64) ->
     StepInvocation {
         coord: StepCoord::parse("1").unwrap(),
         url: url.to_string(),
+        executor: htn_core::Executor::infer(url),
         trust,
         inputs,
         max_cost_inr,

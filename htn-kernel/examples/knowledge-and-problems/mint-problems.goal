@@ -19,7 +19,7 @@ nobody can be graded on is a problem nobody can win.
 
 ## Verify
 
-1. [The draft parses and has a gate](https://api.polsia.example/api/problems/mint-from-knowledge)
+1. [The draft parses and has a gate][http][https://api.polsia.example/api/problems/mint-from-knowledge]
    - trust: PinnedDomain
    - max_cost_inr: 1
    - inputs: { goal_md: $.candidate_goal_md, source_bb_uri: $.source_bb_uri, fixture_inputs: $.sample_inputs }

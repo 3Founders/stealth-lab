@@ -501,6 +501,7 @@ impl Companion {
                 coord: StepCoord::parse(&coord).unwrap_or_else(|_| {
                     StepCoord::parse("1").expect("a literal coordinate parses")
                 }),
+                executor: htn_core::Executor::infer(&url),
                 url: url.clone(),
                 trust: TrustLevel::SessionSandbox,
                 inputs,

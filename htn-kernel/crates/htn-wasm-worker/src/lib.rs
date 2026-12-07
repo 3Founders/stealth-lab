@@ -86,6 +86,7 @@ pub fn tick(run: &mut RunHandle) -> Result<JsValue, JsValue> {
         KernelAction::InvokeStep(invocation) => json!({
             "kind": "invoke",
             "coord": invocation.coord.raw_id,
+            "executor": invocation.executor.label(),
             "url": invocation.url,
             "inputs": invocation.inputs,
             "max_cost_inr": invocation.max_cost_inr,
@@ -96,6 +97,7 @@ pub fn tick(run: &mut RunHandle) -> Result<JsValue, JsValue> {
                 .iter()
                 .map(|invocation| json!({
                     "coord": invocation.coord.raw_id,
+                    "executor": invocation.executor.label(),
                     "url": invocation.url,
                     "inputs": invocation.inputs,
                     "max_cost_inr": invocation.max_cost_inr,
