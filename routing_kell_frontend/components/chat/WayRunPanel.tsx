@@ -80,7 +80,10 @@ type ResumePlan = {
   from_step: number; can_continue: boolean; why?: string
   continues: number; continues_left: number; step_retries_left: number
   retryable: number[]
-  steps: { order: number; title?: string; state: string; retries: number }[]
+  /** A step that did not run (or ran and nothing came out) because the ENVIRONMENT stopped it: run it again, same inputs. */
+  keeps?: number[]
+  steps: { order: number; title?: string; state: string; retries: number; keeps?: boolean
+    given?: Record<string, string | { name?: string; sha256?: string }> }[]
 }
 type Output = { order: number; title: string; output: string; actor?: string; files?: FileOut[]
   files_refused?: Refused[] }
@@ -875,6 +878,25 @@ export default function WayRunPanel({
                   {recordOf(s.order)?.error ? ` · ${recordOf(s.order)!.error}` : ""}
                 </p>
               )}
+              {/* What this step was STARTED with, when it has not produced: the answers are already in the run, so
+                  trying it again asks nothing of the person (owner, 2026-12-08). */}
+              {(() => {
+                const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
+                const entries = Object.entries(startedWith || {})
+                return entries.length > 0 ? (
+                  <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
+                    <h3>What this step was given</h3>
+                    <dl className="dg-way-given">
+                      {entries.map(([key, value]) => (
+                        <div key={key}>
+                          <dt>{key}</dt>
+                          <dd>{typeof value === "string" ? value : value?.name || "file"}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                ) : null
+              })()}
               {st === "review" && pauseCard}
               {(question || gave.length > 0 || reads.length > 0) && (
                 <section className="dg-way-used" aria-label="What this step used">
@@ -1004,6 +1026,16 @@ export default function WayRunPanel({
           </p>
           {/* The failed run keeps what it produced: continue from the step that did not, instead of doing step 1
               again (owner, 2026-12-08). Capped on the server; the reason it is not offered is said here. */}
+          {(view?.resume?.keeps?.length ?? 0) > 0 && (
+            <div className="dg-way-act-row">
+              {view.resume!.keeps!.map((order) => (
+                <button key={`k${order}`} type="button" className="dg-way-start" disabled={busy}
+                  onClick={() => void retryStep(order)}>
+                  {busy ? "Running…" : `Run step ${order} again with these answers`}
+                </button>
+              ))}
+            </div>
+          )}
           {view?.state !== "done" && (view?.resume?.retryable?.length ?? 0) > 0 && (
             <div className="dg-way-act-row">
               <span className="wr-meta">Re-run a step that produced:</span>

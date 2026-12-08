@@ -142,6 +142,29 @@ describe("give a run anything", () => {
     expect(JSON.parse(retry.body!)).toEqual({ order: 1 });
   });
 
+  it("offers to run a step the environment stopped again, with the same answers", async () => {
+    // The 503: the sandbox never started, so step 2 never ran. Its inputs are already in the run.
+    const state = {
+      ...FAILED,
+      resume: {
+        from_step: 2, can_continue: true, continues: 0, continues_left: 2, step_retries_left: 2,
+        retryable: [1], keeps: [2],
+        steps: [{ order: 1, title: "A", state: "produced", retries: 0, retryable: true },
+                { order: 2, title: "B", state: "failed", retries: 0, keeps: true,
+                  given: { focus: "whaat the file is about", document: { name: "CV.pdf", sha256: "x" } } }],
+      },
+    };
+    const seen = await mount(state);
+    await act(async () => { button(/Next/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(host!.textContent).toContain("What this step was given");
+    expect(host!.textContent).toContain("CV.pdf");
+    await act(async () => { button(/Run step 2 again with these answers/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const retry = seen.find((s) => s.url.endsWith("/run/retry"))!;
+    expect(JSON.parse(retry.body!)).toEqual({ order: 2 });
+  });
+
   it("shows why a failed run cannot be continued once its cap is reached", async () => {
     await mount({
       ...FAILED,
