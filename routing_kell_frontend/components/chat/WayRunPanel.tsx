@@ -19,6 +19,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import FilePick from "@/components/chat/FilePick"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
@@ -92,15 +93,15 @@ function Attach({ id, files, onChange, label = "Attach files" }: {
 }) {
   return (
     <div className="dg-way-attach">
-      <label htmlFor={id} className="dg-way-attach-btn">{label}</label>
-      <input
+      <FilePick
         id={id}
-        type="file"
         multiple
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []).map((f) => ({ file: f, name: f.name }))
+        read={false}
+        compact
+        label={label}
+        onChange={(_event, results) => {
+          const picked = results.map((r) => ({ file: r.file, name: r.file.name }))
           if (picked.length) onChange([...files, ...picked])
-          e.target.value = ""
         }}
       />
       {files.length > 0 && (
@@ -446,26 +447,27 @@ export default function WayRunPanel({
           </label>
           {i.kind === "file" ? (
             // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
-            // label as a text one so a Way reads the same either way; only the control differs.
+            // label as a text one so a Way reads the same either way; only the control differs. `read={false}`:
+            // the room uploads the raw file, so reading its bytes into a data URL here would only copy them.
             <div className="dg-way-file">
-              <input
+              <FilePick
                 id={`wi-${i.step}-${i.key}`}
-                type="file"
                 accept={i.accept || undefined}
-                onChange={(e) => {
-                  const f = e.target.files?.[0]
+                read={false}
+                value={pickedFiles[`${i.step}.${i.key}`]?.name}
+                hint={i.accept ? `Choose a file: ${i.accept}` : "Choose a file"}
+                onClear={() => setPickedFiles((all) => {
+                  const next = { ...all }
+                  delete next[`${i.step}.${i.key}`]
+                  return next
+                })}
+                onChange={(_event, results) => {
+                  const f = results[0]?.file
+                  if (!f) return
                   const ref = `${i.step}.${i.key}`
-                  setPickedFiles((all) => {
-                    const next = { ...all }
-                    if (f) next[ref] = { file: f, name: f.name }
-                    else delete next[ref]
-                    return next
-                  })
+                  setPickedFiles((all) => ({ ...all, [ref]: { file: f, name: f.name } }))
                 }}
               />
-              <span className="dg-way-note">
-                {pickedFiles[`${i.step}.${i.key}`]?.name || (i.accept ? `Choose a file: ${i.accept}` : "Choose a file")}
-              </span>
             </div>
           ) : (
             <input

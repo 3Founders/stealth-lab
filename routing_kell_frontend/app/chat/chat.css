@@ -251,6 +251,7 @@
 .dg-way-inputs .dg-way-file input { width: 100%; margin-top: 0; font-size: 13.5px; padding: 8px 10px; cursor: pointer;
   border-style: dashed; }
 .dg-way-inputs .dg-way-file input:hover { border-color: var(--ink); }
+.dg-way-inputs .dg-way-file .dg-filepick-native { width: 1px; height: 1px; padding: 0; border: 0; }
 .dg-way-file .dg-way-note { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* What the person gives besides declared inputs (owner, 2026-12-03): the task box every Way has, the answer to a step's
@@ -271,6 +272,30 @@
 .dg-way-attached button { font: inherit; font-size: 15px; line-height: 1; width: 22px; height: 22px; border: 0;
   border-radius: 999px; background: none; color: var(--grey); cursor: pointer; }
 .dg-way-attached button:hover { color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+
+/* A file control with its own trigger (modelled on react-file-reader-input): the native input is hidden,
+   the surface is clickable and accepts a drop, and the chosen name can be cleared. */
+.dg-filepick {
+  position: relative; display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+  border: 1px dashed var(--rule-strong); border-radius: 10px; background: var(--surface); cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+.dg-filepick:hover, .dg-filepick:focus-visible { border-color: var(--ink); outline: none; }
+.dg-filepick.is-over { border-color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+.dg-filepick[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.dg-filepick-native { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.dg-filepick-mark { display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border-radius: 999px; background: var(--soft, rgba(0, 0, 0, .05)); font-size: 16px; line-height: 1; }
+.dg-filepick-copy { display: grid; gap: 2px; min-width: 0; }
+.dg-filepick-copy b { font-size: 13px; font-weight: 500; color: var(--ink); }
+.dg-filepick-copy small { font-size: 12px; color: var(--grey); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-filepick-x { margin-left: auto; flex: none; width: 24px; height: 24px; border: 0; border-radius: 999px;
+  background: none; color: var(--grey); font-size: 16px; line-height: 1; cursor: pointer; }
+.dg-filepick-x:hover { color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+.dg-filepick.is-compact { display: inline-flex; padding: 5px 12px; border-radius: 999px; gap: 6px; }
+.dg-filepick.is-compact .dg-filepick-mark { display: none; }
+.dg-filepick.is-compact .dg-filepick-copy b { font-size: 13px; font-weight: 400; }
+.dg-filepick.is-compact .dg-filepick-copy small { display: none; }
 .dg-way-add-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dg-way-pause[data-kind="question"] { border-color: var(--ink); }
 .dg-way-additions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
