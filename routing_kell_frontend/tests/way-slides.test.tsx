@@ -214,8 +214,9 @@ describe("a Way run is a step rail beside the chosen page", () => {
     const one = current()!.textContent || "";
     expect(one).toContain("Who will judge the talk");
     expect(one).toContain("NeurIPS 2026");
-    expect(one).toContain("Your answer");
     expect(one).toContain("Area chair in efficient NLP");
+    // The answers are shown once, under the step that asked; "Your answer" above the output said it a second time.
+    expect(one).not.toContain("Your answer");
     await act(async () => { tabs()[2].click(); });
     expect(current()!.querySelector(".dg-way-reads")!.textContent).toContain("outline.md");
   });
@@ -259,7 +260,7 @@ describe("a Way run is a step rail beside the chosen page", () => {
     await act(async () => { extras()[0].click(); });
     const page = current()!;
     expect([...page.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
-    expect(page.textContent).toContain("Agent37 sandbox");
+    expect(page.textContent).not.toContain("Agent37 sandbox");
     expect(page.textContent).toContain("Your answers");
   });
 

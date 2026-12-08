@@ -506,6 +506,10 @@ export default function WayRunPanel({
 
   const stepInfo = (order: number) => runSteps.find((r) => r.n === order)
   const answers = outputs.filter((o) => o.actor === "human")
+  // What the run was started with is the same fact twice on one page: the run-wide box repeats every "step N: value"
+  // line the step page already shows under "What this step used" (owner, 2026-12-08: "previous answers are coming up
+  // twice"). The step page wins; the run-wide box speaks only when it has something the steps do not.
+  const runInputIsPerStep = additions.some((a) => /^step \d+: /i.test(a.text || ""))
   const shownAdditions = uniqueAdditions(additions)
   // What each step actually did, from the server's own record (db/245), not inferred from a list length.
   const recordOf = (order: number): StepRecord | undefined => {
@@ -752,9 +756,7 @@ export default function WayRunPanel({
             <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
               <div className="dg-way-slide-top">
                 <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
-                {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
-                  ? "ran without a sandbox (none could be created)"
-                  : `ran in an isolated ${sandbox.provider === "agent37" ? "Agent37" : sandbox.provider} sandbox`}</span>}
+                {sandbox?.state === "unavailable" && <span className="dg-way-slide-count">ran without a sandbox</span>}
               </div>
               <h2 className="dg-way-slide-title">
                 {view?.state === "done" ? "What this run produced" : view?.state === "failed" ? "What it produced before it stopped" : "What it has produced so far"}
@@ -848,7 +850,7 @@ export default function WayRunPanel({
                   {inputsForStep(s.order).length > 0 && inputRows(inputsForStep(s.order))}
                 </section>
               )}
-              {s.order === steps[0]?.order && runInput.trim() && (
+              {s.order === steps[0]?.order && runInput.trim() && !runInputIsPerStep && (
                 <section className="dg-way-used" aria-label="What this run was given">
                   <h3>What this run was given</h3>
                   <div className="dg-way-slide-out"><Markdown text={runInput} /></div>
@@ -915,7 +917,7 @@ export default function WayRunPanel({
                   )}
                 </section>
               )}
-              {asks && wrote?.output && <p className="wr-meta">Your answer</p>}
+              {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
               {wrote?.output
                 ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
                 : outputs.length > 0 || outputsError
