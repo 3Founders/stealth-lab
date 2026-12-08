@@ -178,13 +178,6 @@ export default function WayRunPanel({
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
-  /**
-   * Inputs the person says are not needed for this run, by `"{step}.{key}"`. The author's `required` is a
-   * default, not a fact about this run: an input may simply not apply, and before this the only way past
-   * the refusal was to type something untrue. A ticked input is sent as `waived`, so the server does not
-   * count it as missing.
-   */
-  const [optional, setOptional] = useState<Record<string, boolean>>({})
   /** The file chosen for each file input, by `"{step}.{key}"`. Held as the File itself until Start, so the bytes are
    *  uploaded once, at the moment the run is asked for -- not on every pick. (Named `pickedFiles`: `files` is already
    *  the run's OUTPUT files in this component.) */
@@ -321,12 +314,8 @@ export default function WayRunPanel({
       for (const [n, chosen] of startFiles.entries()) {
         withFiles[`0.file${n + 1}`] = await uploadInput(roomId, chosen)
       }
-      // Inputs the person ticked "optional" and left empty: the server must not count them as missing.
-      const waived = Object.entries(optional)
-        .filter(([ref, on]) => on && !withFiles[ref])
-        .map(([ref]) => ref)
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/start`, {
-        method: "POST", body: { submission_id: wayForRun, values: withFiles, waived },
+        method: "POST", body: { submission_id: wayForRun, values: withFiles },
       })
       setTaskText(""); setStartFiles([])
       await load()
@@ -634,17 +623,8 @@ export default function WayRunPanel({
                         required={i.required}
                       />
                     )}
-                      <span className="dg-way-opt">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={optional[`${i.step}.${i.key}`] ?? !i.required}
-                            onChange={(e) =>
-                              setOptional((o) => ({ ...o, [`${i.step}.${i.key}`]: e.target.checked }))
-                            }
-                          />
-                          optional
-                        </label>
+                      <span className={i.required ? "dg-way-required" : "dg-way-optional"}>
+                        {i.required ? "required" : "optional"}
                       </span>
                     {i.help && <span className="dg-way-note">{i.help}</span>}
                   </li>

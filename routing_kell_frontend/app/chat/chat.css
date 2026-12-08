@@ -2388,9 +2388,17 @@ span.dg-replyq { cursor: default; }
 /* ---------------------------------------------------------------- inputs + step calls */
 /* The per-input optional tick. The author's `required` is a default for the form, not a fact
    about this run, so the person filling it can say "this one does not apply". */
-.dg-way-opt { display: block; margin: 2px 0 6px; font-size: 0.78rem; color: #666; }
-.dg-way-opt label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.dg-way-opt input { width: auto; margin: 0; }
+/* The author's declaration, shown as a badge: required inputs say so, and only an input the
+   author marked optional is called optional. It is not a control - the person cannot reclassify it. */
+.dg-way-required, .dg-way-optional {
+  display: inline-block;
+  margin: 2px 0 6px;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.dg-way-required { color: #a33; }
+.dg-way-optional { color: #777; }
 
 /* What a step runs: the prompt a model is given, or the script/tool it calls, beside its output. */
 .dg-way-call pre.dg-way-prompt {
