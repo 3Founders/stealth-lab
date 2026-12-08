@@ -187,6 +187,43 @@ def test_a_free_way_can_run_even_when_nobody_is_signed_in():
     assert out["can_run"] is True
 
 
+# --- reading a run back ------------------------------------------------------------------------------------
+
+class _AsyncpgRow:
+    """The one part of asyncpg's Record that matters here: `keys()` is an iterator, not a reusable view."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def keys(self):
+        return iter(self._data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+
+class _RowPool:
+    def __init__(self, row):
+        self.row = row
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+
+def test_a_run_read_back_from_asyncpg_keeps_its_owner_and_step():
+    """The bug behind "this run is not yours" (2026-12-08).
+
+    asyncpg's Record.keys() is a one-shot iterator. `_live_run` held it and tested membership three times; the
+    first test walked past `owner_id`, so the run came back ownerless and `resume`/`add` refused its own owner.
+    """
+    row = _AsyncpgRow({"id": "run-1", "status": "waiting_human", "next_step": 1, "owner_id": BUYER,
+                       "waiting": {"order": 1, "title": "Attach the document"}, "error": ""})
+    out = asyncio.run(rr._live_run(_RowPool(row), "room-1"))
+    assert out["owner_id"] == BUYER
+    assert out["next_step"] == 1
+    assert out["waiting"] == {"order": 1, "title": "Attach the document"}
+
+
 # --- required inputs -------------------------------------------------------------------------------------
 
 def test_a_finished_run_does_not_block_a_second_purchase_from_starting():

@@ -100,7 +100,10 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
         return None
     # `waiting` and `owner_id` are absent from older fixtures (and from any caller that selected less); treat a
     # missing column as "not waiting", never as an error -- a run with no waiting state is an ordinary one.
-    keys = row.keys()
+    # `set(...)`: asyncpg's Record.keys() is a one-shot ITERATOR, not a view. Holding it and testing membership
+    # repeatedly consumed it: `"waiting" in keys` walked past owner_id, so the next test said the column was absent
+    # and every run read back as ownerless -- which `resume` then refused with "this run is not yours" (2026-12-08).
+    keys = set(row.keys())
     waiting = row["waiting"] if "waiting" in keys else None
     if isinstance(waiting, str):
         try:
