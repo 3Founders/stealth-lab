@@ -1101,6 +1101,19 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     }
   }, []);
   /**
+   * Arrived from the Way page's "Run it" (`?start=inputs`). The room is reused per (owner, Way), so
+   * without this the panel opens on the previous run's files; with it, the inputs are revealed and
+   * the person starts a run instead of reading an old one.
+   */
+  const startOnInputs = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return new URLSearchParams(window.location.search).get("start") === "inputs";
+    } catch {
+      return false;
+    }
+  }, []);
+  /**
    * The room the URL asked for, once sync has resolved it to this device's name. `?way=` arriving is a hint that this
    * is a Way's room, never the proof: the room row's own `kind` is.
    */
@@ -1967,6 +1980,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onNothing={markNotAWay}
             onShowChat={() => setWayChatOpen(true)}
             onOpenFile={setRunFile}
+            startOnInputs={startOnInputs}
           />
         )}
 

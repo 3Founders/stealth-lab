@@ -23,6 +23,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
@@ -570,7 +571,7 @@ export function WayCard({ way }: { way: Submission }) {
             <section className="kwm-price wp-free">
               <p className="wp-price"><b>Free</b></p>
               {runnable ? (
-                <a className="kwm-cta wp-cta" href="#kwm-run-h">Run it</a>
+                <OpenInRoom wayId={way.id} />
               ) : (
                 <p className="kwm-small kwm-muted">Not open for runs yet.</p>
               )}
@@ -627,15 +628,6 @@ export function WayCard({ way }: { way: Submission }) {
               </p>
             </div>
           </div>
-        </section>
-      )}
-
-      {/* Running happens in the room, never on this page: the room is where the Way asks for its inputs,
-          shows the steps as they finish, and keeps the files. This section only opens it. */}
-      {!price && runnable && (
-        <section className="kwm-card" aria-labelledby="kwm-run-h">
-          <h2 id="kwm-run-h">Run this</h2>
-          <OpenInRoom wayId={way.id} />
         </section>
       )}
 
@@ -984,51 +976,41 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
  * It does NOT start the run. The room asks for the inputs the Way declares and waits for Start, because the first
  * press is the one that spends the output they paid for.
  */
-function OpenInRoom({ wayId }: { wayId: string }) {
-  const [href, setHref] = useState<string | null>(null);
+function OpenInRoom({ wayId, label = "Run it" }: { wayId: string; label?: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      try {
-        const token = await getAccessToken();
-        if (!token) return;
-        const res = await fetch(`${MCP_ORIGIN}/v1/rooms/from-way`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ submission_id: wayId }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
-        if (live) {
-          setHref(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}`);
-        }
-      } catch (e) {
-        if (live) setError(String((e as Error)?.message || e));
+  const open = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        setError("Sign in to run this Way.");
+        return;
       }
-    })();
-    return () => { live = false; };
-  }, [wayId]);
+      const res = await fetch(`${MCP_ORIGIN}/v1/rooms/from-way`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ submission_id: wayId }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
+      router.push(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}&start=inputs`);
+    } catch (e) {
+      setError(String((e as Error)?.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  if (error) {
-    return (
-      <p className="kwm-small kwm-muted">
-        The room could not be opened: {error}
-      </p>
-    );
-  }
   return (
     <>
-      <p className="kwm-muted">
-        Running this Way happens in a room: one screen per step, with the inputs it needs, the steps as they finish,
-        and the files at the end.
-      </p>
-      {href ? (
-        <p><Link className="kwm-cta" href={href}>Open it in a room</Link></p>
-      ) : (
-        <p className="kwm-small kwm-muted" role="status">Opening a room…</p>
-      )}
+      <button type="button" className="kwm-cta wp-cta" onClick={open} disabled={busy}>
+        {busy ? "Opening…" : label}
+      </button>
+      {error ? <p className="kwm-small kwm-muted">{error}</p> : null}
     </>
   );
 }

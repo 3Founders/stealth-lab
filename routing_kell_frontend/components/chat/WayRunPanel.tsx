@@ -145,6 +145,7 @@ export default function WayRunPanel({
   onNothing,
   onShowChat,
   onOpenFile,
+  startOnInputs,
 }: {
   roomId?: string
   wayId?: string
@@ -154,6 +155,8 @@ export default function WayRunPanel({
   onShowChat?: () => void
   /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
   onOpenFile?: (file: FileOut) => void
+  /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
+  startOnInputs?: boolean
 }) {
   const [view, setView] = useState<RunState | null>(null)
   const [steps, setSteps] = useState<StepDef[]>([])
@@ -184,7 +187,12 @@ export default function WayRunPanel({
   const [additions, setAdditions] = useState<Addition[]>([])
   const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
-  const [showAgain, setShowAgain] = useState(false)
+  const [showAgain, setShowAgain] = useState(Boolean(startOnInputs))
+  // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
+  // from "Run it" means the person wants to start one, so reveal the inputs instead of the old files.
+  useEffect(() => {
+    if (startOnInputs) setShowAgain(true)
+  }, [startOnInputs, roomId])
   /** Why the run's outputs could not be read, when they could not. Kept apart from `error` so it is not lost. */
   const [outputsError, setOutputsError] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
