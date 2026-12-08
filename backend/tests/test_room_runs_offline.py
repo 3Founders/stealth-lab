@@ -243,21 +243,6 @@ def test_an_optional_input_is_never_required():
     assert rr.missing_required(needed, {}) == []
 
 
-def test_a_person_may_waive_a_required_input():
-    """The author's `required` is a default for the form, not a fact about this run.
-
-    Without `waived`, the only way past the refusal was to type something untrue; the person can now
-    say "not needed for this run" and the run starts with no value for it.
-    """
-    needed = [{"step": 1, "key": "source", "required": True, "label": "Source"}]
-    assert rr.missing_required(needed, {}, ["1.source"]) == []
-    # Waiving one input does not waive the others.
-    needed.append({"step": 1, "key": "topic", "required": True, "label": "Topic"})
-    assert rr.missing_required(needed, {}, ["1.source"]) == ["1.topic"]
-    # A waived input that IS supplied is still supplied.
-    assert rr.missing_required(needed, {"1.topic": "x"}, ["1.source"]) == []
-
-
 def test_two_steps_may_use_the_same_input_key():
     """Keys are per step, so `1.topic` and `3.topic` are different answers."""
     needed = [{"step": 1, "key": "topic", "required": True, "label": "A"},

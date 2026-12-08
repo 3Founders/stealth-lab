@@ -151,21 +151,11 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
     return out
 
 
-def missing_required(needed: list[dict[str, Any]], supplied: Mapping[str, Any],
-                     waived: Any = ()) -> list[str]:
-    """Which required inputs have no value. Supplied values are keyed `f"{step}.{key}"` so two steps may share a key.
-
-    `waived` is the person saying "I am not giving this one". The author's `required` is a default for the form,
-    not a fact about the world: an input the author marked required may simply not apply to this run, and refusing
-    the Start left the person with no way to say so except typing something untrue. A waived input is not missing;
-    the run starts and the step receives no value for it.
-    """
-    skip = {str(ref) for ref in (waived or ())}
+def missing_required(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) -> list[str]:
+    """Which required inputs have no value. Supplied values are keyed `f"{step}.{key}"` so two steps may share a key."""
     out = []
     for item in needed:
         if not item.get("required"):
-            continue
-        if f"{item['step']}.{item['key']}" in skip:
             continue
         v = supplied.get(f"{item['step']}.{item['key']}")
         if v is None or (isinstance(v, str) and not v.strip()):
@@ -320,7 +310,6 @@ def input_files(step: Mapping[str, Any], answers: Mapping[str, Any]) -> dict[str
 
 async def start(
     pool: Any, *, room_id: str, submission_id: str, supplied: Mapping[str, Any], owner_id: str,
-    waived: Any = (),
 ) -> dict[str, Any]:
     """Begin the room's run with the person's inputs. This is the ONE place a run starts from a room.
 
@@ -349,7 +338,7 @@ async def start(
     # A file input is answered with the room's own upload (`{file_id, name}`); resolve it to bytes now, before anything
     # is charged, so a file that cannot be read refuses the start instead of failing halfway through the run.
     supplied = await resolve_supplied(pool, room_id=str(room_id), owner_id=str(owner_id or ""), supplied=supplied)
-    missing = missing_required(needed, supplied, waived)
+    missing = missing_required(needed, supplied)
     if missing:
         raise RoomRunError(f"these inputs are needed first: {', '.join(missing)}", 400)
 
