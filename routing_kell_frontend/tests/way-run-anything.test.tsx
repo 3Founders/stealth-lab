@@ -112,9 +112,9 @@ describe("give a run anything", () => {
         { kind: "attachment", files: [{ name: "brief.pdf", size: 10 }] },
         { kind: "answer", order: 2, question: "Which city?", text: "Pune" },
       ] } : undefined));
-    // On the Inputs page, with everything else the run was given (owner, 2026-12-04).
-    const inputs = [...host!.querySelectorAll(".wr-item[data-extra]")][0] as HTMLButtonElement;
-    await act(async () => { inputs.click(); });
+    // On the first step's page, with everything else the run was given (owner, 2026-12-04).
+    const first = host!.querySelector(".wr-item:not([data-extra])") as HTMLButtonElement;
+    await act(async () => { first.click(); });
     const page = host!.querySelector(".wr-page")!.textContent || "";
     expect(page).toContain("Given along the way");
     expect(page).toContain("brief.pdf");

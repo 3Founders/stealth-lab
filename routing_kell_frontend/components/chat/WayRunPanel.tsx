@@ -74,8 +74,8 @@ type RunStep = {
   description?: string
 }
 type Sandbox = { provider: string; state: "starting" | "ready" | "ended" | "unavailable"; why?: string }
-/** A page of the deck: the run's inputs, one step, or the results. Steps keep their order as the key. */
-type Page = { key: string; kind: "inputs" | "step" | "results"; step?: StepDef }
+/** A page of the deck: one step, or the results. The steps are the procedure; there is no page between them. */
+type Page = { key: string; kind: "step" | "results"; step?: StepDef }
 type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string }
 type Refused = { name: string; why: string }
 /** A file the person picked, held until it is uploaded to the room with the action that sends it. */
@@ -428,22 +428,76 @@ export default function WayRunPanel({
   }, [driven, settled])
 
   const stepInfo = (order: number) => runSteps.find((r) => r.n === order)
-  /** Every input the person gave, by step: the declared label next to the value. */
-  const given = runSteps.flatMap((r) => Object.entries(r.supplied || {}).map(([key, value]) => ({
-    step: r.n, title: r.title || steps.find((s) => s.order === r.n)?.title || `Step ${r.n}`,
-    label: r.inputs?.find((i) => i.key === key)?.label || view?.inputs?.find((i) => i.step === r.n && i.key === key)?.label || key,
-    value: shownAnswer(value),
-  })))
   const answers = outputs.filter((o) => o.actor === "human")
   const formOpen = (showAgain || (!running && !paused && !finished)) && canRun && Boolean(view)
-  const hasInputs = Boolean(runInput.trim()) || given.length > 0 || additions.length > 0 || formOpen
+  // The step that carries the form: the first one that declares an input, or the first step when the
+  // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
+  // used to be a page of its own before the steps, which made a 2-step Way look like 3 steps.
+  const declaredInputSteps = (view?.inputs ?? []).map((i) => i.step)
+  const formStep = declaredInputSteps.length ? Math.min(...declaredInputSteps) : steps[0]?.order
+  const inputsForStep = (order: number) => (view?.inputs ?? []).filter((i) => i.step === order)
+  /** The declared inputs for one step, drawn on that step's own page. */
+  const inputRows = (list: InputDef[]) => (
+    <ul className="dg-way-inputs">
+      {list.map((i) => (
+        <li key={`${i.step}.${i.key}`}>
+          <label htmlFor={`wi-${i.step}-${i.key}`}>
+            {i.label}<span className="dg-way-stepof">step {i.step}</span>
+          </label>
+          {i.kind === "file" ? (
+            // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
+            // label as a text one so a Way reads the same either way; only the control differs.
+            <div className="dg-way-file">
+              <input
+                id={`wi-${i.step}-${i.key}`}
+                type="file"
+                accept={i.accept || undefined}
+                onChange={(e) => {
+                  const f = e.target.files?.[0]
+                  const ref = `${i.step}.${i.key}`
+                  setPickedFiles((all) => {
+                    const next = { ...all }
+                    if (f) next[ref] = { file: f, name: f.name }
+                    else delete next[ref]
+                    return next
+                  })
+                }}
+              />
+              <span className="dg-way-note">
+                {pickedFiles[`${i.step}.${i.key}`]?.name || (i.accept ? `Choose a file: ${i.accept}` : "Choose a file")}
+              </span>
+            </div>
+          ) : (
+            <input
+              id={`wi-${i.step}-${i.key}`}
+              value={values[`${i.step}.${i.key}`] || ""}
+              onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
+              required={i.required}
+            />
+          )}
+          {i.help && <span className="dg-way-note">{i.help}</span>}
+        </li>
+      ))}
+    </ul>
+  )
   const hasResults = Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
   const pages: Page[] = [
-    ...(hasInputs ? [{ key: "inputs", kind: "inputs" as const }] : []),
     ...steps.map((s) => ({ key: `s${s.order}`, kind: "step" as const, step: s })),
     ...(hasResults ? [{ key: "results", kind: "results" as const }] : []),
   ]
-  // `at` is a step order, or "inputs" / "results" for the two pages around the steps.
+  // "Run it" means "show me the form": open the step that carries it, not the last run's last step.
+  useEffect(() => {
+    if (!showAgain || formStep == null) return
+    setAt(formStep); setDriven(false)
+  }, [showAgain, formStep])
+  // Once the run is going, the form belongs to the start of the run, not to the page it is on. Clearing
+  // `showAgain` also stops it sitting over a running step's output.
+  useEffect(() => {
+    if (view?.run?.run_id && view.state !== "done" && view.state !== "failed" && view.state !== "needs_inputs") {
+      setShowAgain(false)
+    }
+  }, [view?.run?.run_id, view?.state])
+  // `at` is a step order, or "results" for the page after the steps.
   const idx = at == null ? 0 : Math.max(0, pages.findIndex((p) => (typeof at === "number" ? p.step?.order === at : p.key === at)))
   const slide = pages.length ? pages[idx] : undefined
   // Keep the current step's tab visible in the bottom strip as the deck moves: with sixteen steps the strip scrolls
@@ -520,6 +574,23 @@ export default function WayRunPanel({
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
       )}
+      {/* If the step list has not arrived (or the Way has none), the form still has to be reachable. It is
+          not a page of the deck: this is the fallback for a deck with nothing to page through. */}
+      {formOpen && steps.length === 0 && (
+        <section className="dg-way-block" aria-label="What this Way needs">
+          <h3>What do you want it to do?</h3>
+          <textarea
+            className="dg-way-task"
+            value={taskText}
+            onChange={(e) => setTaskText(e.target.value)}
+            rows={3}
+            maxLength={4000}
+            placeholder="Your goal, the details that matter, anything it should know. Optional."
+          />
+          <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+          {view?.inputs?.length ? inputRows(view.inputs) : null}
+        </section>
+      )}
       {pages.length > 0 && (() => {
         const page = pages[idx]
         const waitingOrder = paused ? view?.waiting?.order : undefined
@@ -573,104 +644,6 @@ export default function WayRunPanel({
         ) : null
         const body = (() => {
           if (!page) return null
-          if (page.kind === "inputs") return (
-            <article key="inputs" className="wr-page" data-dir={dir} aria-label="What this run was given">
-              <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
-              <h2 className="dg-way-slide-title">{formOpen ? "What this Way needs from you" : "What this run was given"}</h2>
-              {formOpen ? (
-                <>
-    
-          {/* Every Way takes a task and files, declared inputs or not (owner, 2026-12-03): before this, a Way that declared
-              nothing started with nothing from the person at all. */}
-          {(showAgain || (!running && !paused && !finished)) && canRun && view && (
-            <section className="dg-way-block">
-              <h2>What do you want it to do?</h2>
-              <textarea
-                className="dg-way-task"
-                value={taskText}
-                onChange={(e) => setTaskText(e.target.value)}
-                rows={3}
-                maxLength={4000}
-                placeholder="Your goal, the details that matter, anything it should know. Optional."
-              />
-              <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
-            </section>
-          )}
-    
-          {(view?.state === "needs_inputs" || (showAgain && view?.inputs?.length)) && (
-            <section className="dg-way-block">
-              <ul className="dg-way-inputs">
-                {view.inputs.map((i) => (
-                  <li key={`${i.step}.${i.key}`}>
-                    <label htmlFor={`wi-${i.step}-${i.key}`}>
-                      {i.label}<span className="dg-way-stepof">step {i.step}</span>
-                    </label>
-                    {i.kind === "file" ? (
-                      // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
-                      // label as a text one so a Way reads the same either way; only the control differs.
-                      <div className="dg-way-file">
-                        <input
-                          id={`wi-${i.step}-${i.key}`}
-                          type="file"
-                          accept={i.accept || undefined}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0]
-                            const ref = `${i.step}.${i.key}`
-                            setPickedFiles((all) => {
-                              const next = { ...all }
-                              if (f) next[ref] = { file: f, name: f.name }
-                              else delete next[ref]
-                              return next
-                            })
-                          }}
-                        />
-                        <span className="dg-way-note">
-                          {pickedFiles[`${i.step}.${i.key}`]?.name || (i.accept ? `Choose a file: ${i.accept}` : "Choose a file")}
-                        </span>
-                      </div>
-                    ) : (
-                      <input
-                        id={`wi-${i.step}-${i.key}`}
-                        value={values[`${i.step}.${i.key}`] || ""}
-                        onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
-                        required={i.required}
-                      />
-                    )}
-                    {i.help && <span className="dg-way-note">{i.help}</span>}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-    
-                </>
-              ) : null}
-              {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
-              {given.length > 0 && (
-                <dl className="dg-way-given">
-                  {given.map((g) => (<div key={`${g.step}.${g.label}`}><dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt><dd>{g.value}</dd></div>))}
-                </dl>
-              )}
-              {additions.length > 0 && (
-                <section className="dg-way-used">
-                  <h3>Given along the way</h3>
-                  <ul className="dg-way-additions">
-                    {additions.map((a, i) => (
-                      <li key={`${a.at || i}-${i}`}>
-                        <span className="wr-meta">
-                          {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
-                            : a.kind === "given" ? `With step ${a.order}` : "Added"}
-                        </span>
-                        {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
-                        {a.text && <span className="dg-way-addition-text">{a.text}</span>}
-                        {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </article>
-          )
           if (page.kind === "results") return (
             <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
               <div className="dg-way-slide-top">
@@ -746,6 +719,49 @@ export default function WayRunPanel({
                   {s.prompt && <pre className="dg-way-prompt">{s.prompt}</pre>}
                 </section>
               )}
+              {formOpen && (s.order === formStep || inputsForStep(s.order).length > 0) && (
+                <section className="dg-way-block" aria-label="What this step needs">
+                  {s.order === formStep && (
+                    <>
+                      <h3>What do you want it to do?</h3>
+                      <textarea
+                        className="dg-way-task"
+                        value={taskText}
+                        onChange={(e) => setTaskText(e.target.value)}
+                        rows={3}
+                        maxLength={4000}
+                        placeholder="Your goal, the details that matter, anything it should know. Optional."
+                      />
+                      <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+                    </>
+                  )}
+                  {inputsForStep(s.order).length > 0 && inputRows(inputsForStep(s.order))}
+                </section>
+              )}
+              {s.order === steps[0]?.order && runInput.trim() && (
+                <section className="dg-way-used" aria-label="What this run was given">
+                  <h3>What this run was given</h3>
+                  <div className="dg-way-slide-out"><Markdown text={runInput} /></div>
+                </section>
+              )}
+              {s.order === steps[0]?.order && additions.length > 0 && (
+                <section className="dg-way-used">
+                  <h3>Given along the way</h3>
+                  <ul className="dg-way-additions">
+                    {additions.map((a, ai) => (
+                      <li key={`${a.at || ai}-${ai}`}>
+                        <span className="wr-meta">
+                          {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
+                            : a.kind === "given" ? `With step ${a.order}` : "Added"}
+                        </span>
+                        {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                        {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                        {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
               {st === "review" && pauseCard}
               {(question || gave.length > 0 || reads.length > 0) && (
                 <section className="dg-way-used" aria-label="What this step used">
@@ -807,10 +823,10 @@ export default function WayRunPanel({
                           data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
                           title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
                           <span className="wr-mark" aria-hidden="true">
-                            {p.kind === "inputs" ? "↳" : p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
+                            {p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
                           </span>
                           <span className="wr-label">
-                            {p.kind === "inputs" ? "Start" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                            {p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
                           </span>
                           {st === "review" && <span className="wr-flag">you</span>}
                         </button>

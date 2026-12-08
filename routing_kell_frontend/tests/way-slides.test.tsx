@@ -199,12 +199,10 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("starts with what the run was given and ends with what it produced", async () => {
     await mount(RUN, RICH);
-    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Start", "Results · 2 files"]);
-    expect(items()[0]).toBe(extras()[0]);
-    expect(items()[items().length - 1]).toBe(extras()[1]);
-    await act(async () => { extras()[0].click(); });
+    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Results · 2 files"]);
+    expect(items()[items().length - 1]).toBe(extras()[0]);
+    await act(async () => { tabs()[0].click(); });
     const given = current()!.textContent || "";
-    expect(current()!.getAttribute("aria-label")).toBe("What this run was given");
     expect(given).toContain("A 12-minute NeurIPS talk on sparse routing");
     expect(given).toContain("Venue");
     expect(given).toContain("NeurIPS 2026");
@@ -232,11 +230,9 @@ describe("a Way run is a step rail beside the chosen page", () => {
         : s),
     };
     await mount(RUN, withFile);
-    await act(async () => { extras()[0].click(); });
-    expect(current()!.textContent).toContain("brief.pdf");
-    expect(current()!.textContent).not.toContain("JVBERi0");
     await act(async () => { tabs()[0].click(); });
     expect(current()!.textContent).toContain("brief.pdf");
+    expect(current()!.textContent).not.toContain("JVBERi0");
   });
 
   it("a step's own file is handed to the right-hand canvas", async () => {
@@ -260,7 +256,7 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("the results page lists every file and says the run ran in a sandbox", async () => {
     await mount(RUN, RICH);
-    await act(async () => { extras()[1].click(); });
+    await act(async () => { extras()[0].click(); });
     const page = current()!;
     expect([...page.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
     expect(page.textContent).toContain("Agent37 sandbox");
