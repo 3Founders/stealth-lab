@@ -10,14 +10,15 @@ endpoint up.
 
 1. New service from this repo, and set its **config file path** to
    `railway.mcp.json`. That file builds `backend/Dockerfile.mcp-server`, runs
-   one replica, and health-checks `GET /readyz` (readiness: the database answers,
-   migrations are current, and the process is not shutting down).
+   two replicas in US East (`us-east4-eqdc4a`), and health-checks `GET /readyz`
+   (readiness: the database answers, migrations are current, and the process is
+   not shutting down).
 2. The container runs migrations first -- as `MIGRATE_DATABASE_URL` when it is set (the owner role, which may run
    DDL), else as `DATABASE_URL` -- and then starts uvicorn on `$PORT`
-   with `--workers ${WEB_CONCURRENCY:-1}`. One worker is the default and the tested
-   configuration. It was pinned to 1 while an in-memory task store existed; that is
-   gone (the transport is stateless), so more workers are allowed -- see
-   "Concurrency" below before raising it.
+   with `--workers ${WEB_CONCURRENCY:-2}`. Two workers per replica is the shipped
+   shape. The old single-worker pin existed only for an in-memory task store; that
+   store is no longer wired (the transport is stateless), so more workers are allowed
+   -- see "Concurrency" below before raising it.
    `--timeout-graceful-shutdown 25` lets in-flight requests finish on SIGTERM.
    Keep the host's stop grace period above 25 s.
 
@@ -43,7 +44,7 @@ re-runs the live drain test.
 
 Any other container host (Cloud Run, Render, Fly) works the same way: build
 `backend/Dockerfile.mcp-server` from the repo root, give it `PORT`, and start with
-one instance.
+one or more instances behind the host's load balancer.
 
 ## 2. Environment
 
@@ -55,7 +56,7 @@ one instance.
 | `DEPLOYMENT_MODE` | `shared` | Multi-user posture; requires the two OIDC variables below |
 | `OIDC_ISSUER` | `https://<project>.supabase.co/auth/v1` | Signed-in users (needed by `report_discovery`) |
 | `OIDC_AUDIENCE` | `authenticated` | same |
-| `WEB_CONCURRENCY` | `1` (default) | Worker processes; see "Concurrency" |
+| `WEB_CONCURRENCY` | `2` (default) | Worker processes per replica; see "Concurrency" |
 | `MIGRATE_DATABASE_URL` | the owner-role URL (optional) | Migrations run as it when set; needed once `DATABASE_URL` is the restricted `stealth_app` role, which cannot run DDL |
 | `MCP_TOOL_DISCOVERY` | `progressive` (default) or `all` | `progressive` lists only `find_ways`, `discover_tools` and `use_tool` (about 1,300 tokens of definitions per turn, against about 5,800 for `all`); agents find the rest, `report_result` included, with `discover_tools` and run them with `use_tool` (hidden tools stay callable by name). `find_ways`' long description is the resource `stealth://guides/find_ways`. `all` lists every tool |
 | `DB_POOL_MAX_SIZE` | `20`-`40` behind a `-pooler` endpoint | Connections **per worker**. One `find_ways` uses several at once (search legs run concurrently), so the default of 10 starves at about ten simultaneous calls |
@@ -102,10 +103,18 @@ listed above. Without a judge or embedder they refuse to start instead of
 guessing. Each worker loop also re-enqueues Goal placement for any recent Goal
 whose placement job was lost.
 
-## 4. Concurrency
+## 6. Way runs
 
-`find_ways` is I/O-bound: one process serves hundreds of requests in flight as long as nothing blocks the event
-loop. What limits it, in the order it bites:
+Sandboxed Way runs are advanced by a separate service, not by a background task in the API process.
+Its Railway config is `railway.run-worker.json`; the contract, environment and crash recovery are in
+[run-worker.md](run-worker.md). The API side writes `status = 'queued'` and returns; the worker claims
+the row with a lease.
+
+## 7. Concurrency
+
+`find_ways` is I/O-bound: one worker serves hundreds of requests in flight as long as nothing blocks the event
+loop. The shipped shape is two workers per replica and two replicas (`railway.mcp.json`). What limits it, in the
+order it bites:
 
 1. **Provider quota and billing**, long before anything here. At 2,000 users every `find_ways` that passes triage makes
    one embedding call and several judge calls.
@@ -120,10 +129,13 @@ loop. What limits it, in the order it bites:
 
 Per-process state, which `WEB_CONCURRENCY` > 1 makes per-worker: the `find_ways` governor's repeat/rate windows and
 reply cache, the triage verdict memo and the `/triage` rate window. Limits are therefore up to `WEB_CONCURRENCY` times
-looser, never tighter, and a repeated query may miss a cache another worker holds. Nothing else is shared in memory.
-Not yet load tested.
+looser, never tighter, and a repeated query may miss a cache another worker holds. Live room-document WebSockets
+(`room_doc_ws.py`) are also per-process: two collaborators can land on different replicas and not see each other's
+cursors until a reload, while the document itself stays durable. The local-sync capability bridge is loopback-only
+and per-process by design. The run worker (`app/execution/run_worker.py`) is a separate service and does not share
+these windows. Not yet load tested.
 
-## 5. Measuring latency
+## 8. Measuring latency
 
 Every `find_ways` call writes one `retrieval_decisions` row (mode `find_ways`) with `total_ms` and a `stages` map: the
 wall time of each pipeline stage (`governor`, `triage_judge`, `goal_search`, `catch_up`, `embed`, `goal_search_legs`,

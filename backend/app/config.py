@@ -656,6 +656,13 @@ class Settings(BaseSettings):
     procedure_run_max_tool_calls: Optional[int] = None
     procedure_run_max_cost_usd: Optional[float] = None
 
+    # --- Way run execution queue (app/execution/run_worker.py) ---
+    # A sandboxed website run takes minutes, longer than a web request may stay open. It used to run in a
+    # background task inside the API process; it can now go to the run worker (status 'queued' on way_runs,
+    # claimed with a lease). Off by default so a deploy cannot queue runs before the worker service exists:
+    # set WAY_RUN_QUEUE=on on the API and MCP services once railway.run-worker.json is deployed.
+    way_run_queue: bool = False
+
     # --- Observability (app/observability.py) ---
     # Optional like every other secret here: absent DSN means Sentry stays
     # off and init() is a no-op, so nothing about local or offline work

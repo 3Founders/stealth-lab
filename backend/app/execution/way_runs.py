@@ -29,12 +29,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Callable, Optional
 
 import httpx
 
+from app.config import settings
 from app.execution import way_lookups as _lk
 from app.execution import step_checks
 from app.submissions import runs as _steps
@@ -850,8 +852,26 @@ def _in_background(run: dict, on_progress: Any) -> bool:
 _BACKGROUND: set = set()
 
 
+async def _enqueue(pool: Any, run: dict) -> dict:
+    """Hand a sandboxed run to the run worker (app/execution/run_worker.py) instead of a task in this web process.
+
+    The row is the queue: `status = 'queued'` and `next_wake_at_ms = now`. The worker claims it with
+    `FOR UPDATE SKIP LOCKED`, takes a lease, and advances it. A crash is safe: the lease expires and another
+    worker resumes from `next_step`, which `advance` saves after every step.
+    """
+    await pool.execute(
+        """UPDATE way_runs
+              SET status = 'queued', next_wake_at_ms = $2,
+                  lease_owner = NULL, lease_expires_at_ms = NULL, updated_at = now()
+            WHERE id = $1::uuid""",
+        str(run["id"]), int(time.time() * 1000))
+    run["status"], run["waiting"] = "queued", None
+    return view(run)
+
+
 def _go_on(pool: Any, run: dict, finder: Optional[_lk.Lookup]) -> dict:
-    """Start advancing `run` in the background and return its state now ("running", the step it is on)."""
+    """Start advancing `run` in this process. The fallback for local work and for a finder that cannot cross a process
+    boundary; the normal path is `_enqueue`."""
     import asyncio
 
     async def work() -> None:
@@ -1194,6 +1214,8 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
             raise
     run = await _load(pool, rid, owner_id)
     if _in_background(run, on_progress):
+        if finder is None and settings.way_run_queue:
+            return await _enqueue(pool, run)
         return _go_on(pool, run, finder)
     result = await advance(pool, run, finder, on_progress)
     await _settle_purchase(pool, result)
@@ -1518,6 +1540,8 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
     # the first step after every Continue/answer ran against a row that still named the pause and always failed.
     await _save(pool, run)
     if _in_background(run, None):
+        if finder is None and settings.way_run_queue:
+            return await _enqueue(pool, run)
         return _go_on(pool, run, finder)
     result = await advance(pool, run, finder)
     await _settle_purchase(pool, result)

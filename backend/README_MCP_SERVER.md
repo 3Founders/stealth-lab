@@ -450,12 +450,14 @@ install). Use `python -m uvicorn ...` instead -- it always runs under
 whichever `python` resolves to.
 
 `app` is `server.streamable_http_app()`, exposed at module level; it serves
-`/mcp`. **`--workers 1` is load-bearing**, not a default left alone: the
-Tasks extension's backing store (`tasks_extension.py`) is in-memory, so a
-second worker would sometimes answer a `tasks/get` poll from a process that
-never saw the task `find_best_way` created, and that call
-would appear to hang. Port 8765 avoids colliding with `app/main.py`'s
-FastAPI app, which already uses uvicorn's conventional 8000.
+`/mcp`. The server is stateless over HTTP and does not register the Tasks
+extension, so `--workers` may be more than 1. `backend/Dockerfile.mcp-server`
+defaults to two workers and `railway.mcp.json` runs two replicas. Each worker
+keeps its own `find_ways` governor windows/cache, triage memo and DB pool, so
+per-worker rate limits are looser by the worker count; keep
+workers x `DB_POOL_MAX_SIZE` x replicas under the database's connection limit.
+Port 8765 avoids colliding with `app/main.py`'s FastAPI app, which already uses
+uvicorn's conventional 8000.
 
 Confirm auth is actually enforced before connecting anything to it:
 
@@ -583,9 +585,11 @@ engine-verified measurement).
   consumer for `fetch_route_queue()`, landed 2026-09-02) are all real,
   working REST endpoints, just not MCP-wrapped -- going around the MCP
   server directly is required to reach any of them.
-- **`find_best_way`'s Tasks-extension backing store is in-memory.** Task state
-  doesn't survive a server restart and doesn't work across multiple server
-  replicas. Fine for single-process use, not for production multi-replica.
+- **The Tasks extension is not wired into the served MCP app.** `server.py`
+  registers no extensions (the v1 transport is stateless); `tasks_extension.py`
+  remains as a reference implementation. Multiple workers and replicas are
+  therefore safe. Per-worker caches (`find_ways` governor windows, triage memo)
+  make per-process rate limits looser by the worker count, never tighter.
 - **`repo_path` in `find_best_way` is caller-controlled.** `RepoSandbox` prevents
   edits from escaping `repo_path` itself, but nothing stops a caller from
   pointing `repo_path` at a sensitive real directory in the first place.
