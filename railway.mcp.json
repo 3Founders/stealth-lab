@@ -5,8 +5,11 @@
     "dockerfilePath": "backend/Dockerfile.mcp-server"
   },
   "deploy": {
-    "numReplicas": 2,
-    "region": "us-east4-eqdc4a",
+    "multiRegionConfig": {
+      "us-east4-eqdc4a": {
+        "numReplicas": 2
+      }
+    },
     "healthcheckPath": "/readyz",
     "healthcheckTimeout": 120,
     "restartPolicyType": "ON_FAILURE",
