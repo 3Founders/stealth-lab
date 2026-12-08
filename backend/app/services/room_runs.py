@@ -21,6 +21,7 @@ Three rules this module exists to keep:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
