@@ -92,6 +92,14 @@ describe("give a run anything", () => {
     expect(seen.some((s) => s.url.endsWith("/run/resume"))).toBe(false);
   });
 
+  it("shows one answer box while paused, not the answer box and the add-to-run box together", async () => {
+    // Owner, 2026-12-08: "I'm still seeing 2 input pages". On a paused run the step's answer box and the
+    // add-to-run composer were both rendered, each posting somewhere different.
+    await mount(QUESTION);
+    expect(host!.querySelector("#dg-way-note")).not.toBeNull();
+    expect(host!.querySelector(".wr-compose")).toBeNull();
+  });
+
   it("adds a note while the run is going", async () => {
     const seen = await mount(RUNNING);
     // One line pinned under the page (owner, 2026-12-04), named for screen readers rather than by a heading.

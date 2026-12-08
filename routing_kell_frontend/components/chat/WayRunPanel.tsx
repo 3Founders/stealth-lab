@@ -845,8 +845,10 @@ export default function WayRunPanel({
                     <button type="button" className="dg-way-swap" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1}>Next →</button>
                   </div>
                 </div>
-                {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet. */}
-                {(running || paused) && (
+                {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet.
+                    Not while it is paused: the pause card above is already an answer box, and two boxes on one page
+                    with different destinations read as two input pages (owner, 2026-12-08). */}
+                {running && (
                   <form className="wr-compose" onSubmit={(e) => { e.preventDefault(); void addToRun() }}>
                     <div className="wr-compose-row">
                       <textarea className="dg-way-task" value={addText} rows={1} maxLength={4000} aria-label="Add to this run"
