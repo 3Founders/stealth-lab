@@ -156,6 +156,8 @@ class _FailedPool(FakePool):
                 {"order": 1, "title": "Attach the document", "kind": "human"},
                 {"order": 2, "title": "Write the brief", "kind": "prompt"}],
             "outputs": [{"order": 1, "actor": "human", "output": "anything"}],
+            "step_inputs": {"1.focus": "whaat  the file is actually about ",
+                            "1.document": {"name": "CV_Aarya.pdf", "sha256": "abc", "b64": "JVBERi0="}},
             "step_records": [{"order": 1, "state": "started", "attempt": 1},
                              {"order": 1, "state": "produced", "attempt": 1},
                              {"order": 2, "state": "failed", "attempt": 1, "error": "503"}],
@@ -303,8 +305,11 @@ def test_continuing_claims_the_run_with_one_conditional_update():
 
 
 def test_a_step_that_did_not_produce_cannot_be_retried():
+    """Step 2 failed at its own work (not the environment): it is continued, not re-run with the same answers."""
+    pool = _FailedPool()
+    pool.run["error"] = "step 2: the brief the agent wrote did not pass its checks"
     with pytest.raises(rr.RoomRunError) as exc:
-        asyncio.run(rr.retry_step(_FailedPool(), room_id="room-1", order=2, owner_id=BUYER))
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=2, owner_id=BUYER))
     assert exc.value.status_code == 409
     assert "did not produce" in str(exc.value)
 
@@ -335,6 +340,33 @@ def test_the_same_answer_arriving_twice_is_stored_once():
     out = asyncio.run(rr.resume(pool, room_id="room-1", note="Pune", owner_id=BUYER, submission_seq=4))
     assert out["already"] is True
     assert pool.updates == []
+
+
+def test_a_step_the_environment_stopped_is_offered_again_with_the_same_answers():
+    """Owner, 2026-12-08: "if the step didn't run but I gave inputs, I should have the option to rerun using the same
+    inputs". The sandbox 503 is the environment's failure, not the step's work."""
+    pool = _FailedPool()                       # its stored error is "step 2: the sandbox did not answer"
+    out = _readiness(pool)
+    assert out["resume"]["keeps"] == [2]
+    assert out["resume"]["steps"][1]["keeps"] is True
+    assert out["resume"]["steps"][1]["given"] == {
+        "focus": "whaat  the file is actually about ", "document": {"name": "CV_Aarya.pdf", "sha256": "abc"}}
+    assert "b64" not in str(out["resume"]), "the file's bytes never reach the page"
+
+
+def test_a_step_that_failed_its_own_work_is_not_offered_as_keeps():
+    pool = _FailedPool()
+    pool.run["error"] = "step 2: did not pass its checks after a retry"
+    assert _readiness(pool)["resume"]["keeps"] == []
+
+
+def test_running_a_keeps_step_again_claims_it_without_dropping_the_steps_before():
+    pool = _FailedPool()
+    with pytest.raises(LookupError):
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=2, owner_id=BUYER))
+    sql, args = pool.updates[0]
+    assert "status = 'failed'" in sql and "next_step = $3" in sql
+    assert args[-1] == rr.MAX_STEP_RETRIES
 
 
 # --- required inputs -------------------------------------------------------------------------------------

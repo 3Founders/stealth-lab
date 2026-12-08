@@ -22,6 +22,7 @@ Three rules this module exists to keep:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -106,7 +107,7 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     """
     row = await pool.fetchrow(
         """SELECT id::text AS id, status, next_step, owner_id, waiting, error, step_records, retries, continues,
-                  addition_seq, plan, outputs
+                  addition_seq, plan, outputs, step_inputs
            FROM way_runs WHERE room_id = $1::uuid ORDER BY started_at DESC LIMIT 1""", str(room_id))
     if row is None:
         return None
@@ -140,6 +141,9 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
             "continues": int(row["continues"] or 0) if "continues" in keys else 0,
             "addition_seq": int(row["addition_seq"] or 0) if "addition_seq" in keys else 0,
             "plan": json_col("plan", []),
+            # What the run was started with, per step: readiness shows it for a step that has not produced yet, so a
+            # step the environment stopped can be run again with the same answers.
+            "step_inputs": json_col("step_inputs", {}),
             "outputs": json_col("outputs", []),
             # The run's one stored message: why it failed, or on a finished run whether the purchase was used
             # (way_runs._settle_purchase: "not used up, run it again" / "being refunded").
@@ -371,6 +375,13 @@ async def start(
     missing = missing_required(needed, supplied)
     if missing:
         raise RoomRunError(f"these inputs are needed first: {', '.join(missing)}", 400)
+    # A retried Start (the same request arriving twice) makes a new run only once: the run this room just made FROM
+    # these answers is returned instead, identified by a digest of them, so the step that never ran is tried without
+    # the person's inputs being handed over a second time (owner, 2026-12-08).
+    digest = _inputs_digest(needed, supplied)
+    recent = await _same_inputs_run(pool, room_id=str(room_id), digest=digest)
+    if recent is not None:
+        return recent
 
     # Answer the licence question here, in the room's own words, BEFORE `way_runs.start` reaches its gate. The gate
     # raises ProcedureAlreadyUsed, which is not a RoomRunError, so the route would let it through as a 500 and the
@@ -401,6 +412,11 @@ async def start(
     run = await way_runs.start(pool, row["parent"], owner_id=str(owner_id), input=summary, mode="headless",
                                room_id=str(room_id), step_inputs=dict(supplied))
     run_id = str(run.get("run_id") or run.get("id") or "")
+    # Remember the answers, so the same Start arriving again is answered with THIS run (see _same_inputs_run).
+    try:
+        await pool.execute("UPDATE way_runs SET input_digest = $2 WHERE id = $1::uuid", run_id, digest)
+    except Exception:  # noqa: BLE001 -- before db/246 is applied: every Start makes its own run, as before
+        log.warning("run %s: could not record its input digest", run_id, exc_info=True)
     return {"room_id": str(room_id), "run_id": run_id,
             "state": "running" if run_id else "failed", "run": {"run_id": run_id, "status": "running"},
             "inputs": needed}
@@ -481,14 +497,57 @@ def _resume_plan(run: Mapping[str, Any]) -> dict[str, Any]:
     view_run = {**run, "step_records": records}
     retries = {str(k): int(v or 0) for k, v in (run.get("retries") or {}).items()}
     continues = int(run.get("continues") or 0)
+    # The answers this run was started with, per step, by NAME only (a file's bytes never leave the row for the page).
+    supplied = run.get("step_inputs") or {}
+    if isinstance(supplied, str):
+        try:
+            supplied = json.loads(supplied)
+        except ValueError:
+            supplied = {}
+    given: dict[int, dict[str, Any]] = {}
+    for full, value in (supplied or {}).items():
+        # "1.document" -> step 1, key "document"
+        head, _, key = str(full).partition(".")
+        if not head.isdigit() or not key:
+            continue
+        given.setdefault(int(head), {})[key] = ({"name": value.get("name"), "sha256": value.get("sha256")}
+                                                if isinstance(value, Mapping) else value)
     steps = []
     for s in plan:
         order = int(s.get("order") or 0)
         state = way_runs._step_state(view_run, order)  # noqa: SLF001
         retryable = state == "produced" and retries.get(str(order), 0) < MAX_STEP_RETRIES
-        steps.append({"order": order, "title": s.get("title"), "state": state or "not_run",
-                      "retries": retries.get(str(order), 0),
-                      **({"retryable": True} if retryable else {})})
+        environment = state in ("not_run", "", "failed")
+        keeps = (environment and keeps_step(run) == order and retries.get(str(order), 0) < MAX_STEP_RETRIES)
+        step = {"order": order, "title": s.get("title"), "state": state or "not_run",
+                "retries": retries.get(str(order), 0),
+                **({"retryable": True} if retryable else {}),
+                **({"keeps": keeps} if keeps else {})}
+        # A step that has not produced yet shows the answers it was STARTED with; one that produced shows its output.
+        # Keyed by the step that DECLARES the input, or, for a Way that declares none, the step that starts the run
+        # (step 1) — which is what the form asked on.
+        raw_inputs = run.get("step_inputs") or {}
+        if isinstance(raw_inputs, str):
+            try:
+                raw_inputs = json.loads(raw_inputs)
+            except ValueError:
+                raw_inputs = {}
+        if state != "produced" and isinstance(raw_inputs, Mapping):
+            prefix = f"{order}."
+            started_with = {str(k)[len(prefix):]: ({"name": v.get("name"), "sha256": v.get("sha256")}
+                                                  if isinstance(v, Mapping) else v)
+                            for k, v in raw_inputs.items() if str(k).startswith(prefix)}
+            if not started_with:
+                # The step this run STARTS at (the one after the last output): the form asked for its inputs, even when
+                # they were keyed to an earlier step (a human step that took the document).
+                starts_at = len([o for o in (run.get("outputs") or []) if isinstance(o, Mapping)]) + 1
+                if order == starts_at:
+                    started_with = {str(k).partition(".")[2] or str(k): (
+                        {"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
+                        for k, v in raw_inputs.items()}
+            if started_with:
+                step["given"] = started_with
+        steps.append(step)
     resumable = continues < MAX_CONTINUES and next_step <= len(plan)
     return {
         "from_step": next_step,
@@ -497,11 +556,37 @@ def _resume_plan(run: Mapping[str, Any]) -> dict[str, Any]:
         "can_continue": resumable,
         # A step that produced and is under the cap is offered by name, not inferred by the page.
         "retryable": [s["order"] for s in steps if s.get("retryable")],
+        # A step that never ran (or ran and nothing came out) because of the environment — the sandbox was not there,
+        # the provider failed — may be run again with the SAME answers: the person's inputs are already in the run
+        # (owner, 2026-12-08: "if the step didn't run but I gave inputs, I should have the option to rerun using the
+        # same inputs, and as the fields haven't changed this should be trivial").
+        "keeps": [s["order"] for s in steps if s.get("keeps")],
         **({} if resumable else {"why": (
             f"this run has already been continued {continues} times, which is the limit"
             if next_step <= len(plan) else "every step of this run has run")}),
         "steps": steps,
     }
+
+
+# Failures that are the ENVIRONMENT's, not the step's own work: the sandbox was not there, a provider failed, the
+# network dropped. A step that stopped on one of these was never really tried, so it is offered again as-is.
+_ENVIRONMENT_ERRORS = (
+    "the sandbox ", "the run's sandbox", "providerrequestfailed", "providercallfailed", "readtimeout",
+    "connecterror", "connecttimeout", "did not answer", "no sandbox", "agent37", "try_again",
+)
+
+
+def keeps_step(run: Mapping[str, Any]) -> Optional[int]:
+    """The step whose failure was the environment's (not its own output): the one a run offers to try again as-is."""
+    if not run or str(run.get("status")) != "failed":
+        return None
+    next_step = int(run.get("next_step") or 0)
+    if next_step < 1:
+        return None
+    err = str(run.get("error") or "").lower()
+    if not any(marker in err for marker in _ENVIRONMENT_ERRORS):
+        return None
+    return next_step
 
 
 async def _price_of(pool: Any, *, submission_id: str) -> tuple[Optional[str], Optional[int]]:
@@ -545,6 +630,48 @@ async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
     """
     parent, price = await _price_of(pool, submission_id=submission_id)
     return await _standing(pool, parent=parent, price=price, owner_id=owner_id), price
+
+
+def _inputs_digest(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) -> str:
+    """A digest of the answers a Start is given, over the keys this Way declares (sorted, and a file's bytes by hash).
+
+    Two Starts with the same answers produce the same digest, which is how a retried request is told apart from a
+    genuine second start: the room already has a run from exactly these answers, so it is handed back.
+    """
+    declared = sorted({str(i.get("key")) for i in needed if isinstance(i, Mapping) and i.get("key")})
+    body = {}
+    for key in declared:
+        for full, value in (supplied or {}).items():
+            if str(full).endswith(f".{key}") or str(full) == key:
+                body[str(full)] = ({"sha256": value.get("sha256"), "name": value.get("name")}
+                                   if isinstance(value, Mapping) else str(value))
+                break
+    if not body:                                    # a Way with no declared inputs: the free task and files decide
+        body = {str(k): ({"sha256": v.get("sha256")} if isinstance(v, Mapping) else str(v))
+                for k, v in sorted((supplied or {}).items())}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+async def _same_inputs_run(pool: Any, *, room_id: str, digest: str) -> Optional[dict[str, Any]]:
+    """The room's most recent run started from the same answers, while it is still the one in flight.
+
+    Only a run that has not finished counts: a finished run is history, and a Start after it is a deliberate second
+    attempt with the same answers.
+    """
+    try:
+        row = await pool.fetchrow(
+            """SELECT id::text AS id, run_id::text AS run_id, procedure_row_id::text AS way_id, owner_id, input, mode,
+                      plan, status, next_step, outputs, error, waiting, step_inputs, sandbox, additions, started_at,
+                      finished_at, step_records, retries, room_id::text AS room_id
+               FROM way_runs WHERE room_id = $1::uuid AND input_digest = $2
+               ORDER BY started_at DESC LIMIT 1""", str(room_id), digest)
+    except Exception:  # noqa: BLE001 -- before db/246 is applied: every Start is a new run, as before
+        return None
+    if row is None or str(row["status"]) in ("done", "failed", "cancelled"):
+        return None
+    return {"room_id": str(room_id), "run_id": str(row["id"]), "state": "running",
+            "run": {"run_id": str(row["id"]), "status": str(row["status"])},
+            "already": True}
 
 
 async def _room_files(pool: Any, *, room_id: str, owner_id: str, file_ids: Any) -> list[dict[str, str]]:
@@ -678,6 +805,10 @@ async def retry_step(pool: Any, *, room_id: str, order: int, owner_id: str) -> d
 
     The steps before it keep their outputs; the step's own output is dropped so `advance` re-runs it in the middle of
     the plan (everything after it runs again, as it did before).
+
+    A step that never produced because the ENVIRONMENT failed (the sandbox was not there, a provider failed) is the
+    other half: `keeps`, counted in the same per-step cap. Its answers are already in the run (`step_inputs`), so it
+    runs again with exactly what the person gave, and nothing is asked of them.
     """
     from app.execution import way_runs
 
@@ -686,18 +817,19 @@ async def retry_step(pool: Any, *, room_id: str, order: int, owner_id: str) -> d
         raise RoomRunError("this room has no run", 409)
     if str(live.get("owner_id") or "") != str(owner_id):
         raise RoomRunError("this run is not yours", 403)
-    if live["status"] not in ("done", "failed"):
-        raise RoomRunError(f"this run is {live['status']}; a step is re-run after the run has stopped", 409)
     plan = _resume_plan(live)
     step = next((s for s in plan["steps"] if int(s["order"]) == int(order)), None)
     if step is None:
         raise RoomRunError(f"step {order} is not in this run", 404)
+    if step.get("keeps"):
+        return await _keep_step(pool, live, order, owner_id, produces=False)
+    if live["status"] not in ("done", "failed"):
+        raise RoomRunError(f"this run is {live['status']}; a step is re-run after the run has stopped", 409)
     if step["state"] != "produced":
         raise RoomRunError(f"step {order} did not produce an output, so there is nothing to retry: continue the run "
                            "to try it for the first time", 409)
     if not step.get("retryable"):
         raise RoomRunError(f"step {order} has already been re-run {MAX_STEP_RETRIES} times, which is the limit", 409)
-    # One UPDATE decides the retry: it increments only if the step is under the cap and the run is stopped.
     won = await pool.fetchval(
         """UPDATE way_runs SET retries = coalesce(retries, '{}'::jsonb) ||
                   jsonb_build_object($2::text, (coalesce(retries, '{}'::jsonb) ->> $2::text)::int + 1),
@@ -714,6 +846,37 @@ async def retry_step(pool: Any, *, room_id: str, order: int, owner_id: str) -> d
     run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
     way_runs._record_step(run, run["plan"][int(order) - 1], state="started")   # noqa: SLF001
     await way_runs._save(pool, run)                                    # noqa: SLF001
+    if way_runs._in_background(run, None):                             # noqa: SLF001
+        out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
+    else:
+        out = await way_runs.advance(pool, run)
+        await way_runs._settle_purchase(pool, out)                     # noqa: SLF001
+    return {"state": out.get("status") or "running", "run": {"run_id": str(live["id"]), "status": out.get("status")}}
+
+
+async def _keep_step(pool: Any, live: Mapping[str, Any], order: int, owner_id: str, *, produces: bool) -> dict[str, Any]:
+    """Run a step again with the SAME answers, counted against MAX_STEP_RETRIES.
+
+    The run is failed on a step the environment stopped (the sandbox was not there, a provider failed); the answers
+    are already frozen in `step_inputs`, so this only moves the run back to that step. One conditional UPDATE claims
+    it, like continue and retry.
+    """
+    from app.execution import way_runs
+
+    won = await pool.fetchval(
+        """UPDATE way_runs SET retries = coalesce(retries, '{}'::jsonb) ||
+                  jsonb_build_object($2::text, (coalesce(retries, '{}'::jsonb) ->> $2::text)::int + 1),
+                  status = 'running', next_step = $3, error = '', waiting = NULL,
+                  finished_at = NULL, updated_at = now()
+           WHERE id = $1::uuid AND status = 'failed'
+             AND coalesce((coalesce(retries, '{}'::jsonb) ->> $2::text)::int, 0) < $4 RETURNING 1""",
+        str(live["id"]), str(int(order)), int(order), MAX_STEP_RETRIES)
+    if not won:
+        raise RoomRunError(f"step {order} could not be run again: it may have been tried already, or the run has "
+                           "moved", 409)
+    run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001
+    # A step that produced keeps its record until the new attempt; one that never did has nothing to drop.
+    run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
     if way_runs._in_background(run, None):                             # noqa: SLF001
         out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
     else:
