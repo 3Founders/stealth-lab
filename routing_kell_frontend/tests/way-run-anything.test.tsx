@@ -175,6 +175,17 @@ describe("give a run anything", () => {
     expect([...host!.querySelectorAll("button")].some((b) => /Continue from step/.test(b.textContent || ""))).toBe(false);
   });
 
+  it("a finished run opens on its work, not the start form", async () => {
+    // Owner, 2026-12-09: "I'm still seeing previous inputs for the same procedure, as well as input fields". A
+    // finished run re-drew the run-wide box over its own result, which read as the start page again.
+    await mount(FAILED, (u) => (u.includes("/v1/goals/runs/") ? {
+      outputs: [{ order: 1, actor: "human", output: "anything" }],
+      additions: [], steps: [], input: "focus",
+    } : undefined));
+    expect(host!.textContent).not.toContain("What do you want it to do?");
+    expect(host!.textContent).toContain("Run again");
+  });
+
   it("starting again clears the previous run's history and shows the form", async () => {
     // Owner, 2026-12-08: "why are there fields given along the way, when this is the first run?" The page drew the
     // failed run's additions and error around the new run's form. The double Continue is also shown once, not twice.

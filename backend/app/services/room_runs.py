@@ -577,16 +577,46 @@ _ENVIRONMENT_ERRORS = (
 
 
 def keeps_step(run: Mapping[str, Any]) -> Optional[int]:
-    """The step whose failure was the environment's (not its own output): the one a run offers to try again as-is."""
+    """A step that was STARTED and never got an outcome (the run crashed, the request was dropped): try it again.
+
+    Two failures are the ENVIRONMENT's, not the step's work:
+      * the run's message names the environment (`_ENVIRONMENT_ERRORS`), and the step it stopped on never produced;
+      * or the step itself is recorded `started` with no outcome, whoever wrote the failure.
+    Either way its answers are already in the run, so it runs again with exactly what the person gave.
+    """
     if not run or str(run.get("status")) != "failed":
         return None
+    plan = run.get("plan") or []
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except ValueError:
+            plan = []
+    orders = [int(s.get("order") or 0) for s in plan if isinstance(s, Mapping)]
+    records = [r for r in (run.get("step_records") or []) if isinstance(r, Mapping)]
+    latest = {}
+    for r in records:
+        latest[int(r.get("order") or 0)] = str(r.get("state") or "")
+    produced = {o for o, st in latest.items() if st == "produced"}
+
+    def unfinished(order: int) -> bool:
+        return order not in produced
+
     next_step = int(run.get("next_step") or 0)
-    if next_step < 1:
-        return None
     err = str(run.get("error") or "").lower()
-    if not any(marker in err for marker in _ENVIRONMENT_ERRORS):
-        return None
-    return next_step
+    if next_step in orders and unfinished(next_step) and next_step not in latest:
+        return next_step                       # it never even started: nothing was tried
+    if next_step in orders and latest.get(next_step) == "started":
+        return next_step                       # started, no outcome: the environment cut it off
+    if next_step in orders and latest.get(next_step) == "failed" \
+            and any(marker in err for marker in _ENVIRONMENT_ERRORS):
+        return next_step
+    # The message was the environment's but the step that has no output is the first one without a `produced`.
+    if any(marker in err for marker in _ENVIRONMENT_ERRORS):
+        for order in orders:
+            if unfinished(order):
+                return order
+    return None
 
 
 async def _price_of(pool: Any, *, submission_id: str) -> tuple[Optional[str], Optional[int]]:

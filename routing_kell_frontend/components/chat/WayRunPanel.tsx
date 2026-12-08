@@ -520,9 +520,11 @@ export default function WayRunPanel({
     if (r.state === "failed") return "did not produce"
     return "started, not finished"
   }
-  /** The failed run is being carried on rather than started again: the card tells the two apart. */
-  const formOpen = (showAgain || (!running && !paused && !finished)) && canRun && Boolean(view)
-  const canContinue = Boolean(view?.resume?.can_continue) && !showAgain && !formOpen
+  /** The form was asked for explicitly ("Run again" / "Start a new run instead"). A failed run that can be continued
+   *  shows the continue card instead: nothing is asked of the person again (owner, 2026-12-09). */
+  const formAsked = showAgain
+  const canContinue = Boolean(view?.resume?.can_continue) && !showAgain
+  const formOpen = (formAsked || (!running && !paused && !finished)) && canRun && Boolean(view) && !canContinue
   // The step that carries the form: the first one that declares an input, or the first step when the
   // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
   // used to be a page of its own before the steps, which made a 2-step Way look like 3 steps.
