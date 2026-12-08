@@ -1512,6 +1512,11 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
             await run_sandbox.close(pool, run)     # a running step notices the cancel and stops after it
         await _settle_purchase(pool, run)
         return view(run)
+    # The row must say "running" before the next step runs. A sandboxed step's agent calls the model endpoint with a
+    # run token, and that endpoint refuses while the row still says waiting_human/waiting_session ("this run is
+    # waiting_human; its token no longer works", 2026-12-08). Until here the transition existed only in memory, so
+    # the first step after every Continue/answer ran against a row that still named the pause and always failed.
+    await _save(pool, run)
     if _in_background(run, None):
         return _go_on(pool, run, finder)
     result = await advance(pool, run, finder)
@@ -1532,6 +1537,7 @@ async def _asked(pool: Any, run: dict, step: dict, query: str, finder: Optional[
         raise RunError("that is what this run already does: do the step with what your_turn gives you")
     if await _look_up(pool, run, f"asked: {query}", finder, query) == "spliced":
         run["status"], run["waiting"] = "running", None
+        await _save(pool, run)          # the row must say running before the step runs (same reason as report)
         result = await advance(pool, run, finder)
         await _settle_purchase(pool, result)
         return result

@@ -168,6 +168,28 @@ def test_a_step_that_asks_pauses_and_runs_again_with_the_answer(monkeypatch, qui
     assert "they answered: Pune" in seen[-1] and "team,size" in seen[-1]     # the rerun saw the answer and the file
 
 
+def test_the_row_says_running_before_the_next_step_runs(monkeypatch, quiet):
+    """A sandboxed step's agent calls the model endpoint with a run token; that endpoint refuses while the row still
+    says waiting_human ("this run is waiting_human; its token no longer works", 2026-12-08). The Continue handler
+    used to change the status only in memory and save it after the step, so the first step after every Continue
+    ran against a row that still named the pause and always failed."""
+    plan = [{"order": 1, "title": "Do it", "kind": "human", "description": ""},
+            {"order": 2, "title": "Write it", "kind": "prompt", "prompt": "Write it", "description": "",
+             "model": None, "strict": False, "lookup": {"used": "nothing"}}]
+    seen: list[str] = []
+
+    async def step(step, r, pool=None, *, may_ask=False):
+        seen.append(pool.row["status"] if pool is not None else "?")
+        return "written"
+
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    pool = Pool(plan, status="waiting_human")
+    pool.row["waiting"] = {"kind": "step", "order": 1, "title": "Do it", "description": ""}
+    out = run(way_runs.report(pool, pool.row["id"], owner_id="u1", done=True, note="did it"))
+    assert seen == ["running"], "the next step ran while the row still said waiting_human"
+    assert out["status"] == "done"
+
+
 def test_a_step_cannot_ask_forever(monkeypatch, quiet):
     async def step(step, r, pool=None, *, may_ask=False):
         return "ASK: and another thing?"
