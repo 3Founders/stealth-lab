@@ -222,6 +222,23 @@ describe("a Way run is a step rail beside the chosen page", () => {
     expect(current()!.querySelector(".dg-way-reads")!.textContent).toContain("outline.md");
   });
 
+  it("shows a file answer by its name, never as an object the page cannot render", async () => {
+    // The owner's report: a run started with a PDF took the room to "This page failed to render". `supplied`
+    // carried the whole upload mapping ({name, b64, ...}); React cannot render an object as a child.
+    const withFile = {
+      ...RICH,
+      steps: RICH.steps.map((s) => s.n === 1
+        ? { ...s, supplied: { venue: "NeurIPS 2026", brief: { name: "brief.pdf", b64: "JVBERi0=", size: 9 } } }
+        : s),
+    };
+    await mount(RUN, withFile);
+    await act(async () => { extras()[0].click(); });
+    expect(current()!.textContent).toContain("brief.pdf");
+    expect(current()!.textContent).not.toContain("JVBERi0");
+    await act(async () => { tabs()[0].click(); });
+    expect(current()!.textContent).toContain("brief.pdf");
+  });
+
   it("a step's own file is handed to the right-hand canvas", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const u = String(url);

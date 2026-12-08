@@ -230,3 +230,17 @@ def test_an_author_can_read_back_the_inputs_they_declared():
 
     src = inspect.getsource(store.get)
     assert "inputs" in src.split("FROM goal_submission_steps")[0], "the SELECT must include inputs"
+
+
+def test_a_file_answer_is_shown_by_name_and_its_bytes_never_leave_the_server():
+    """`view()` is what the pane renders. A file answer is `{name, b64, sha256, size}`; passing it through put
+    the whole document in the run's JSON and made React throw on an object child, which took the room to the
+    error boundary. The view shows the name; execution still reads the bytes from `step_inputs`."""
+    from app.execution import way_runs
+
+    run = {"step_inputs": {"1.brief": {"name": "brief.pdf", "b64": "JVBERi0=", "sha256": "x", "size": 9},
+                           "1.focus": "the ledger"}}
+    step = {"order": 1}
+    assert way_runs._answers_for_view(run, step) == {"brief": "brief.pdf", "focus": "the ledger"}
+    assert way_runs._answers_for(run, step)["brief"]["b64"] == "JVBERi0="
+

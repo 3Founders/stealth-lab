@@ -148,6 +148,19 @@ function kb(n?: number): string {
   return n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`
 }
 
+/**
+ * A supplied answer as text. A file answer is a mapping (`{name, b64, sha256, size}`); rendering it raw
+ * throws "Objects are not valid as a React child" and takes the room to the error boundary, so show its
+ * name. The server now flattens file answers in `view()`, but an older response must not crash the page.
+ */
+function shownAnswer(value: unknown): string {
+  if (value && typeof value === "object") {
+    const name = (value as { name?: unknown }).name
+    return typeof name === "string" && name ? name : "file"
+  }
+  return value == null ? "" : String(value)
+}
+
 export default function WayRunPanel({
   roomId,
   wayId,
@@ -419,7 +432,7 @@ export default function WayRunPanel({
   const given = runSteps.flatMap((r) => Object.entries(r.supplied || {}).map(([key, value]) => ({
     step: r.n, title: r.title || steps.find((s) => s.order === r.n)?.title || `Step ${r.n}`,
     label: r.inputs?.find((i) => i.key === key)?.label || view?.inputs?.find((i) => i.step === r.n && i.key === key)?.label || key,
-    value,
+    value: shownAnswer(value),
   })))
   const answers = outputs.filter((o) => o.actor === "human")
   const formOpen = (showAgain || (!running && !paused && !finished)) && canRun && Boolean(view)
@@ -739,7 +752,7 @@ export default function WayRunPanel({
                   {question && <p className="dg-way-ask"><span className="dg-way-kind">asks you</span>{question}</p>}
                   {gave.length > 0 && (
                     <dl className="dg-way-given">
-                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}
+                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
                     </dl>
                   )}
                   {reads.length > 0 && (

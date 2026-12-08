@@ -30,6 +30,7 @@ import json
 import logging
 import re
 import uuid
+from collections.abc import Mapping
 from typing import Any, Callable, Optional
 
 import httpx
@@ -472,7 +473,7 @@ def view(run: dict) -> dict:
                       # shows its inputs as well as its outputs.
                       "kind": s.get("kind"),
                       **({"inputs": s["inputs"]} if isinstance(s.get("inputs"), list) and s["inputs"] else {}),
-                      **({"supplied": _answers_for(run, s)} if _answers_for(run, s) else {}),
+                      **({"supplied": _answers_for_view(run, s)} if _answers_for(run, s) else {}),
                       **({"description": s["description"]} if s.get("kind") == "human" and s.get("description")
                          else {}),
                       # What the step RUNS, not only what it produced: the prompt a model is given, the
@@ -785,6 +786,24 @@ def _answers_for(run: dict, step: dict) -> dict[str, str]:
     from app.services import room_runs as _rr_mod
 
     return _rr_mod.inputs_for_step(raw, int(step["order"]))
+
+
+def _answers_for_view(run: dict, step: dict) -> dict[str, str]:
+    """What the person supplied, for the pane: a file is its name, never its bytes.
+
+    `step_inputs` freezes an upload as `{name, b64, sha256, size}`. `view()` used to pass that mapping
+    straight through, so the run's JSON carried the whole document and the pane rendered an object as
+    a React child - which took the page to the error boundary. Execution still reads the mapping from
+    `step_inputs` (via `_answers_for`); only the view is flattened.
+    """
+    out: dict[str, str] = {}
+    for key, value in _answers_for(run, step).items():
+        if isinstance(value, Mapping):
+            name = value.get("name")
+            out[str(key)] = str(name) if name else "file"
+        else:
+            out[str(key)] = "" if value is None else str(value)
+    return out
 
 
 async def _look_up(pool: Any, run: dict, why: str, finder: _lk.Lookup, need: str = "") -> str:
