@@ -28,7 +28,6 @@ export default function SubmitPage() {
         {session && (
           <div className="submit-import">
             <GithubImportDialog defaultMode="publish_way" />
-            <span className="caption">Have a repository already? Import it, edit its blackboard, then publish it as a Way.</span>
           </div>
         )}
         {session && <SubmitWay api={api} initial={initial} key={initial || "new"} />}
