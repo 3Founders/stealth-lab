@@ -22,6 +22,10 @@ const QUESTION = {
   waiting: { kind: "question", order: 2, title: "Size it", description: "Which city should it focus on?" },
 };
 const RUNNING = { state: "running", run: { run_id: "run-1", status: "running" }, can_run: true, submission_id: "way-1", inputs: [] };
+const FAILED = {
+  state: "failed", run: { run_id: "run-1", status: "failed", error: "step 2: boom" }, can_run: true,
+  submission_id: "way-1", inputs: [],
+};
 
 function spyFetch(roomState: unknown, extra: (url: string) => unknown = () => undefined) {
   const seen: { url: string; body?: string; method?: string }[] = [];
@@ -116,6 +120,26 @@ describe("give a run anything", () => {
     expect(host!.textContent).toContain("What do you want it to do?");
     expect(host!.textContent).not.toContain("Could not reach");
     expect(calls).toBeGreaterThan(1);
+  });
+
+  it("starting again clears the previous run's history and shows the form", async () => {
+    // Owner, 2026-12-08: "why are there fields given along the way, when this is the first run?" The page drew the
+    // failed run's additions and error around the new run's form. The double Continue is also shown once, not twice.
+    await mount(FAILED, (u) => (u.includes("/v1/goals/runs/") ? {
+      outputs: [{ order: 1, actor: "human", output: "anything" }],
+      additions: [
+        { kind: "given", order: 1, files: [{ name: "CV.pdf", size: 10 }] },
+        { kind: "given", order: 1, files: [{ name: "CV.pdf", size: 10 }] },
+      ],
+      steps: [], input: "focus",
+    } : undefined));
+    expect(host!.querySelectorAll(".dg-way-additions li")).toHaveLength(1);
+    expect(host!.textContent).toContain("step 2: boom");
+    await act(async () => { button(/Run again/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(host!.textContent).not.toContain("Given along the way");
+    expect(host!.textContent).not.toContain("step 2: boom");
+    expect(host!.textContent).toContain("What do you want it to do?");
   });
 
   it("adds a note while the run is going", async () => {

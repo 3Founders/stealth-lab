@@ -87,6 +87,17 @@ type Addition = {
   files?: { name: string; size: number }[]
 }
 
+/** The same entry twice (a double Continue recorded the same file twice) reads as one. Display only; storage is untouched. */
+function uniqueAdditions(list: Addition[]): Addition[] {
+  const seen = new Set<string>()
+  return list.filter((a) => {
+    const key = `${a.kind}|${a.order ?? ""}|${a.text || ""}|${(a.files || []).map((f) => f.name).join(",")}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** Pick files to send with an action: a multi-file picker and the list of what is picked, each removable. */
 function Attach({ id, files, onChange, label = "Attach files" }: {
   id: string; files: Picked[]; onChange: (next: Picked[]) => void; label?: string
@@ -448,6 +459,7 @@ export default function WayRunPanel({
 
   const stepInfo = (order: number) => runSteps.find((r) => r.n === order)
   const answers = outputs.filter((o) => o.actor === "human")
+  const shownAdditions = uniqueAdditions(additions)
   const formOpen = (showAgain || (!running && !paused && !finished)) && canRun && Boolean(view)
   // The step that carries the form: the first one that declares an input, or the first step when the
   // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
@@ -500,7 +512,7 @@ export default function WayRunPanel({
       ))}
     </ul>
   )
-  const hasResults = Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
+  const hasResults = !showAgain && Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
   const pages: Page[] = [
     ...steps.map((s) => ({ key: `s${s.order}`, kind: "step" as const, step: s })),
     ...(hasResults ? [{ key: "results", kind: "results" as const }] : []),
@@ -517,6 +529,14 @@ export default function WayRunPanel({
       setShowAgain(false)
     }
   }, [view?.run?.run_id, view?.state])
+  // "Run again" starts a NEW run. Clear the previous run's outputs, additions and error so its history is not drawn
+  // around the new run's form (owner, 2026-12-08: "why are there fields given along the way, when this is the first
+  // run?"). The stored run is untouched; a reload shows it again.
+  useEffect(() => {
+    if (!showAgain) return
+    setOutputs([]); setAdditions([]); setRunSteps([]); setRunInput(""); setFiles([]); setRefused([])
+    setDownloadAllUrl(""); setSandbox(null); setOutputsError(null); setError(null)
+  }, [showAgain, roomId])
   // `at` is a step order, or "results" for the page after the steps.
   const idx = at == null ? 0 : Math.max(0, pages.findIndex((p) => (typeof at === "number" ? p.step?.order === at : p.key === at)))
   const slide = pages.length ? pages[idx] : undefined
@@ -743,6 +763,12 @@ export default function WayRunPanel({
                 <section className="dg-way-block" aria-label="What this step needs">
                   {s.order === formStep && (
                     <>
+                      {showAgain && finished && (
+                        <p className="dg-way-note">
+                          This starts a new run. The previous run stopped; its steps and error are hidden until this
+                          one starts.
+                        </p>
+                      )}
                       <h3>What do you want it to do?</h3>
                       <textarea
                         className="dg-way-task"
@@ -764,11 +790,11 @@ export default function WayRunPanel({
                   <div className="dg-way-slide-out"><Markdown text={runInput} /></div>
                 </section>
               )}
-              {s.order === steps[0]?.order && additions.length > 0 && (
+              {s.order === steps[0]?.order && shownAdditions.length > 0 && (
                 <section className="dg-way-used">
                   <h3>Given along the way</h3>
                   <ul className="dg-way-additions">
-                    {additions.map((a, ai) => (
+                    {shownAdditions.map((a, ai) => (
                       <li key={`${a.at || ai}-${ai}`}>
                         <span className="wr-meta">
                           {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
@@ -895,12 +921,12 @@ export default function WayRunPanel({
       {/* What happened to the purchase (backend way_runs._settle_purchase): a finished run the quality review was not
           satisfied with says it was not charged and can run again, or that a refund is on its way; a failed run says
           why it stopped (owner, 2026-12-04). */}
-      {finished && view?.run?.error && (
+      {finished && !showAgain && view?.run?.error && (
         <p className="wr-outcome" role="status" data-tone={view.state === "done" ? "info" : "bad"}>
           {view.run.error}
         </p>
       )}
-      {finished && (
+      {finished && !showAgain && (
         <div className="dg-way-act">
           <p className="dg-way-note">
             {view?.state === "done"
