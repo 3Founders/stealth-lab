@@ -2384,3 +2384,22 @@ span.dg-replyq { cursor: default; }
 .wr-outcome { margin: 0; flex: none; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; color: var(--ink);
   background: var(--soft); }
 .wr-outcome[data-tone="bad"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--ink); }
+
+/* ---------------------------------------------------------------- inputs + step calls */
+/* The per-input optional tick. The author's `required` is a default for the form, not a fact
+   about this run, so the person filling it can say "this one does not apply". */
+.dg-way-opt { display: block; margin: 2px 0 6px; font-size: 0.78rem; color: #666; }
+.dg-way-opt label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dg-way-opt input { width: auto; margin: 0; }
+
+/* What a step runs: the prompt a model is given, or the script/tool it calls, beside its output. */
+.dg-way-call pre.dg-way-prompt {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.04);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

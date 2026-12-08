@@ -474,7 +474,13 @@ def view(run: dict) -> dict:
                       **({"inputs": s["inputs"]} if isinstance(s.get("inputs"), list) and s["inputs"] else {}),
                       **({"supplied": _answers_for(run, s)} if _answers_for(run, s) else {}),
                       **({"description": s["description"]} if s.get("kind") == "human" and s.get("description")
-                         else {})}
+                         else {}),
+                      # What the step RUNS, not only what it produced: the prompt a model is given, the
+                      # script it fetches, the tool it calls. Until now the step page showed only the output,
+                      # so a person could not see the instruction their run was following.
+                      **({"prompt": s["prompt"]} if s.get("prompt") else {}),
+                      **({"model": s["model"]} if s.get("model") else {}),
+                      **({"locator": s["locator"]} if isinstance(s.get("locator"), dict) else {})}
                      for s in plan],
            "outputs": run["outputs"], "error": run["error"] or None,
            # What the person started it with, shown on the run's first page (their own words, never a secret).

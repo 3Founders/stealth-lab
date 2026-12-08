@@ -28,7 +28,17 @@ type InputDef = {
    *  step's workspace under the name they uploaded it as. */
   kind?: "text" | "file"; accept?: string
 }
-type StepDef = { order: number; title: string; price_low_paise: number; price_high_paise: number; is_human?: boolean }
+type StepDef = {
+  order: number
+  title: string
+  price_low_paise: number
+  price_high_paise: number
+  is_human?: boolean
+  /** What the step runs: the prompt a model is given, the script it fetches, the tool it calls. */
+  prompt?: string
+  model?: string
+  locator?: { type?: string; value?: string }
+}
 type RunState = {
   state:
     | "needs_inputs"
@@ -168,6 +178,13 @@ export default function WayRunPanel({
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
   const [values, setValues] = useState<Record<string, string>>({})
+  /**
+   * Inputs the person says are not needed for this run, by `"{step}.{key}"`. The author's `required` is a
+   * default, not a fact about this run: an input may simply not apply, and before this the only way past
+   * the refusal was to type something untrue. A ticked input is sent as `waived`, so the server does not
+   * count it as missing.
+   */
+  const [optional, setOptional] = useState<Record<string, boolean>>({})
   /** The file chosen for each file input, by `"{step}.{key}"`. Held as the File itself until Start, so the bytes are
    *  uploaded once, at the moment the run is asked for -- not on every pick. (Named `pickedFiles`: `files` is already
    *  the run's OUTPUT files in this component.) */
@@ -304,8 +321,12 @@ export default function WayRunPanel({
       for (const [n, chosen] of startFiles.entries()) {
         withFiles[`0.file${n + 1}`] = await uploadInput(roomId, chosen)
       }
+      // Inputs the person ticked "optional" and left empty: the server must not count them as missing.
+      const waived = Object.entries(optional)
+        .filter(([ref, on]) => on && !withFiles[ref])
+        .map(([ref]) => ref)
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/start`, {
-        method: "POST", body: { submission_id: wayForRun, values: withFiles },
+        method: "POST", body: { submission_id: wayForRun, values: withFiles, waived },
       })
       setTaskText(""); setStartFiles([])
       await load()
@@ -553,7 +574,7 @@ export default function WayRunPanel({
           if (page.kind === "inputs") return (
             <article key="inputs" className="wr-page" data-dir={dir} aria-label="What this run was given">
               <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
-              <h2 className="dg-way-slide-title">{formOpen ? "What it needs from you" : "What this run was given"}</h2>
+              <h2 className="dg-way-slide-title">{formOpen ? "What this Way needs from you" : "What this run was given"}</h2>
               {formOpen ? (
                 <>
     
@@ -576,7 +597,6 @@ export default function WayRunPanel({
     
           {(view?.state === "needs_inputs" || (showAgain && view?.inputs?.length)) && (
             <section className="dg-way-block">
-              <h2>What it needs from you</h2>
               <ul className="dg-way-inputs">
                 {view.inputs.map((i) => (
                   <li key={`${i.step}.${i.key}`}>
@@ -614,6 +634,18 @@ export default function WayRunPanel({
                         required={i.required}
                       />
                     )}
+                      <span className="dg-way-opt">
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={optional[`${i.step}.${i.key}`] ?? !i.required}
+                            onChange={(e) =>
+                              setOptional((o) => ({ ...o, [`${i.step}.${i.key}`]: e.target.checked }))
+                            }
+                          />
+                          optional
+                        </label>
+                      </span>
                     {i.help && <span className="dg-way-note">{i.help}</span>}
                   </li>
                 ))}
@@ -709,6 +741,21 @@ export default function WayRunPanel({
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
+              {/* What the step runs, not only what it produced: the prompt a model was given, the script it
+                  fetches, the tool it calls. A person reading a run should be able to see the instruction. */}
+              {(s.prompt || s.locator?.value || s.model) && (
+                <section className="dg-way-used dg-way-call" aria-label="What this step runs">
+                  <h3>What this step runs</h3>
+                  {s.model && <p className="wr-meta">model <code>{s.model}</code></p>}
+                  {s.locator?.value && (
+                    <p className="wr-meta">
+                      {s.locator.type || "locator"}{" "}
+                      <code className="dg-way-fname">{s.locator.value}</code>
+                    </p>
+                  )}
+                  {s.prompt && <pre className="dg-way-prompt">{s.prompt}</pre>}
+                </section>
+              )}
               {st === "review" && pauseCard}
               {(question || gave.length > 0 || reads.length > 0) && (
                 <section className="dg-way-used" aria-label="What this step used">
@@ -773,7 +820,7 @@ export default function WayRunPanel({
                             {p.kind === "inputs" ? "↳" : p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
                           </span>
                           <span className="wr-label">
-                            {p.kind === "inputs" ? "Inputs" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                            {p.kind === "inputs" ? "Start" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
                           </span>
                           {st === "review" && <span className="wr-flag">you</span>}
                         </button>
@@ -814,9 +861,6 @@ export default function WayRunPanel({
           <button type="button" className="dg-way-start" disabled={busy || !view} onClick={() => void start()}>
             {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
           </button>
-          <p className="dg-way-note">
-            {view ? "A human step pauses the run and waits for you." : "Reading this Way — Start opens when it has loaded."}
-          </p>
         </div>
       )}
 

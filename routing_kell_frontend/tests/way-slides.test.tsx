@@ -199,7 +199,7 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("starts with what the run was given and ends with what it produced", async () => {
     await mount(RUN, RICH);
-    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Inputs", "Results · 2 files"]);
+    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Start", "Results · 2 files"]);
     expect(items()[0]).toBe(extras()[0]);
     expect(items()[items().length - 1]).toBe(extras()[1]);
     await act(async () => { extras()[0].click(); });
