@@ -76,3 +76,80 @@
 .tr-drawer-label textarea { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px;
   border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); resize: vertical; }
 .tr-drawer-actions { display: flex; gap: 8px; }
+
+/* ------------------------------------------------------------------ inputs (trial) */
+/* The same shape as the execution room's inputs page: a labelled row per declared input, with the
+   required marker and the type the document declares. */
+
+.tr-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tr-input-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr);
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.tr-input-row:first-of-type {
+  border-top: none;
+}
+
+.tr-input-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tr-input-label strong {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.95rem;
+}
+
+.tr-required {
+  align-self: flex-start;
+  font-size: 0.7rem;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a33;
+}
+
+.tr-optional {
+  align-self: flex-start;
+  font-size: 0.7rem;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #777;
+}
+
+.tr-input-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tr-input-row input[type="text"] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.tr-textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  resize: vertical;
+}

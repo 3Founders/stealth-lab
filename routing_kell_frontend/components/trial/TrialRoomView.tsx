@@ -19,9 +19,13 @@ import {
   getCanvasHtml,
   getDocument,
   getTrial,
+  isFileInput,
+  preflight as fetchPreflight,
   runTrial,
   saveDocuments,
   uploadBlob,
+  uploadInputFile,
+  type Preflight,
   type Trial,
   type TrialDocument,
   type TrialField,
@@ -57,6 +61,12 @@ export default function TrialRoomView({ roomId }: { roomId: string }) {
   const [conflict, setConflict] = useState<{ revision: number | null; message: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
+  // Before the first run: what the document declares, and what the person typed for it.
+  const [preflight, setPreflight] = useState<Preflight | null>(null)
+  const [preflightError, setPreflightError] = useState<string | null>(null)
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [files, setFiles] = useState<Record<string, { name: string; bb: string }>>({})
+  const [uploading, setUploading] = useState<string | null>(null)
   const alive = useRef(true)
 
   const refresh = useCallback(async () => {
@@ -85,6 +95,41 @@ export default function TrialRoomView({ roomId }: { roomId: string }) {
     return () => clearInterval(timer)
   }, [doc?.status, refresh])
 
+  // The form exists only before the first run: after that the blackboard is the place to correct a
+  // value, and the kernel has already seeded the fields from what was submitted.
+  useEffect(() => {
+    if (!trial || trial.way_run_id) return
+    let live = true
+    void (async () => {
+      const result = await fetchPreflight(roomId)
+      if (!live) return
+      if (result.kind === "ok") {
+        setPreflight(result.data)
+        setPreflightError(null)
+      } else if (result.kind === "error") {
+        setPreflightError(result.message)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [roomId, trial])
+
+  const required = useMemo(
+    () => (preflight?.inputs ?? []).filter((input) => input.required),
+    [preflight],
+  )
+  const missing = required.filter((input) => !(files[input.key]?.bb || values[input.key]?.trim()))
+  const canRun = Boolean(trial && !trial.way_run_id) ? missing.length === 0 : true
+
+  const onPickFile = async (key: string, file: File) => {
+    setUploading(key)
+    const result = await uploadInputFile(roomId, file)
+    setUploading(null)
+    if (result.kind === "ok") setFiles((prev) => ({ ...prev, [key]: { name: result.data.name, bb: result.data.bb } }))
+    else if (result.kind === "error") setError(result.message)
+  }
+
   const onEdit = async (key: string, value: unknown) => {
     if (!doc) return
     setConflict(null)
@@ -103,8 +148,16 @@ export default function TrialRoomView({ roomId }: { roomId: string }) {
   }
 
   const onRun = async () => {
+    if (!canRun) {
+      setError(`these inputs are needed first: ${missing.map((input) => input.key).join(", ")}`)
+      return
+    }
     setBusy(true)
-    const result = await runTrial(roomId)
+    // A file input is answered with the `bb://` name its upload returned; a text input with the
+    // text. The kernel seeds the blackboard from this map before the first step runs.
+    const submitted: Record<string, unknown> = { ...values }
+    for (const [key, file] of Object.entries(files)) submitted[key] = file.bb
+    const result = await runTrial(roomId, submitted)
     setBusy(false)
     if (result.kind === "ok") void refresh()
     else if (result.kind === "error") setError(result.message)
@@ -137,6 +190,7 @@ export default function TrialRoomView({ roomId }: { roomId: string }) {
         onView={(next) => (next === "raw" ? void onShowRaw() : setView(next))}
         onRun={onRun}
         onPublish={() => setPublishOpen(true)}
+        canRun={canRun}
       />
 
       {error ? (
@@ -165,6 +219,65 @@ export default function TrialRoomView({ roomId }: { roomId: string }) {
         </section>
       ) : (
         <div className={view === "split" ? "tr-split" : "tr-single"}>
+          {!trial?.way_run_id ? (
+            <section className="tr-card tr-inputs">
+              <h2>Inputs</h2>
+              {preflightError ? (
+                <p className="tr-banner tr-banner-bad" role="alert">
+                  {preflightError}
+                </p>
+              ) : null}
+              {preflight && preflight.inputs.length === 0 ? (
+                <p className="tr-muted">This procedure declares no inputs. Run it when you are ready.</p>
+              ) : null}
+              {(preflight?.inputs ?? []).map((input) => (
+                <label key={input.key} className="tr-input-row">
+                  <span className="tr-input-label">
+                    <strong>{input.key}</strong>
+                    <em className={input.required ? "tr-required" : "tr-optional"}>
+                      {input.required ? "required" : "optional"}
+                    </em>
+                    <small className="tr-muted">
+                      {input.type_name} · {input.sensitivity}
+                      {input.first_read_by ? ` · read by step ${input.first_read_by}` : ""}
+                    </small>
+                  </span>
+                  {isFileInput(input) ? (
+                    <span className="tr-input-file">
+                      <input
+                        type="file"
+                        disabled={uploading === input.key}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
+                          if (file) void onPickFile(input.key, file)
+                        }}
+                      />
+                      {uploading === input.key ? (
+                        <small className="tr-muted">uploading…</small>
+                      ) : files[input.key] ? (
+                        <small className="tr-muted">{files[input.key].name} · frozen</small>
+                      ) : null}
+                    </span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={values[input.key] ?? ""}
+                      placeholder={input.first_read_by ? `read by step ${input.first_read_by}` : ""}
+                      onChange={(event) =>
+                        setValues((prev) => ({ ...prev, [input.key]: event.target.value }))
+                      }
+                    />
+                  )}
+                </label>
+              ))}
+              {missing.length > 0 ? (
+                <p className="tr-muted">
+                  {missing.length} required {missing.length === 1 ? "input" : "inputs"} still empty.
+                </p>
+              ) : null}
+            </section>
+          ) : null}
+
           <section className="tr-card">
             <h2>Steps</h2>
             {doc ? (
@@ -225,6 +338,7 @@ function TrialHeader({
   onView,
   onRun,
   onPublish,
+  canRun,
 }: {
   trial: Trial | null
   doc: TrialDocument | null
@@ -233,6 +347,7 @@ function TrialHeader({
   onView: (view: "react" | "split" | "raw") => void
   onRun: () => void
   onPublish: () => void
+  canRun: boolean
 }) {
   const status = doc?.status ?? "—"
   const escrow = doc?.escrow

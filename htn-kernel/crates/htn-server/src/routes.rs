@@ -86,6 +86,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/runs/{run_id}/escrow", get(escrow_json))
         .route("/api/runs/{run_id}/dispute", post(dispute))
         .route("/api/rooms", post(create_room))
+        .route("/api/rooms/preflight", post(preflight))
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/fields", patch(room_field))
@@ -1209,6 +1210,46 @@ struct CreateRoom {
     parent_room_id: Option<String>,
     #[serde(default)]
     goal_id: Option<String>,
+}
+
+/// The body of `POST /api/rooms/preflight`: the documents, and the spellings the caller used for
+/// them (a `.goal` and a `.procedure.md` are told apart by their path, the same way `create_room`
+/// tells them apart).
+#[derive(Deserialize)]
+struct PreflightBody {
+    procedure: String,
+    #[serde(default)]
+    goal: Option<String>,
+    #[serde(default)]
+    procedure_path: Option<String>,
+    #[serde(default)]
+    goal_path: Option<String>,
+}
+
+/// What a document needs before it can run: its declared inputs, which are required, and its steps.
+///
+/// The UI asks this instead of parsing Markdown itself. A second parser for a format the kernel
+/// owns would disagree with this one the first time the format moved. A document the engine would
+/// refuse (a privacy violation, a budget overflow, a bad step) is refused here with the same
+/// message, so the form can show it before anyone presses Run.
+async fn preflight(Json(body): Json<PreflightBody>) -> ApiResult<Json<Value>> {
+    let procedure = match body.procedure_path.as_deref() {
+        Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
+        None => parse_document(&body.procedure).map_err(invalid)?,
+    };
+    let goal = match body.goal.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => Some(match body.goal_path.as_deref() {
+            Some(path) => parse_for_path(text, path).map_err(invalid)?,
+            None => parse_goal(text).map_err(invalid)?,
+        }),
+        None => None,
+    };
+    htn_core::ifc::validate_workflow(&procedure, goal.as_ref())
+        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    let report = htn_core::preflight::report(&procedure, goal.as_ref());
+    Ok(Json(
+        serde_json::to_value(report).unwrap_or_else(|_| json!({ "inputs": [], "steps": [] })),
+    ))
 }
 
 async fn create_room(

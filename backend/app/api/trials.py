@@ -9,16 +9,162 @@ the kernel to execute them.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
+import re
 from typing import Any, Optional
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.deps import require_authenticated_user
 from app.api.room_canvas import _forward, _kernel_call, _room_for_caller
+from app.services import rooms as rooms_service
 from app.services.auth_context import AuthContext
+from app.services.object_storage import get_store, store_blob
 
 router = APIRouter(prefix="/v1/trials", tags=["trial"])
+
+#: The largest file a trial accepts. A PDF or a LaTeX source is far under this; anything larger is
+#: a dataset, and a dataset belongs in the room's blob store with its own quota, not in a form post.
+MAX_FILE_BYTES = 10 * 1024 * 1024
+
+_CONTENT_TYPES = {
+    ".pdf": "application/pdf",
+    ".tex": "application/x-tex",
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _content_type(name: str) -> str:
+    lowered = name.lower()
+    for suffix, kind in _CONTENT_TYPES.items():
+        if lowered.endswith(suffix):
+            return kind
+    return "application/octet-stream"
+
+
+class NewTrial(BaseModel):
+    procedure_md: str = Field(min_length=20, max_length=200_000)
+    goal_md: Optional[str] = Field(default=None, max_length=200_000)
+    title: Optional[str] = Field(default=None, max_length=80)
+
+
+@router.post("")
+async def create_trial(
+    body: NewTrial,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Open a trial from documents, without a repository.
+
+    The GitHub importer is one way in; this is the other, and it is what makes a trial testable
+    without a commit: paste a `.procedure.md`, press Run. The documents are the trial's own
+    (`trial_documents`), not catalogue rows, so nothing here is listed or searchable.
+    """
+    pool = request.app.state.pool
+    slug = re.sub(r"[^a-z0-9]+", "-", (body.title or "trial").lower()).strip("-")[:40] or "trial"
+    room = await rooms_service.create_room(
+        pool, principal.subject, f"#trial-{slug}-{uuid4().hex[:6]}"
+    )
+    room_id = str(room["id"])
+    await pool.execute(
+        "INSERT INTO trial_documents (room_id, procedure_md, goal_md, sandbox) "
+        "VALUES ($1::uuid, $2, $3, 'agent37') "
+        "ON CONFLICT (room_id) DO UPDATE SET procedure_md = excluded.procedure_md, "
+        "goal_md = excluded.goal_md, updated_at = now()",
+        room_id,
+        body.procedure_md,
+        body.goal_md,
+    )
+    await pool.execute("UPDATE rooms SET room_type = 'trial' WHERE id = $1::uuid", room_id)
+    return {"room_id": room_id, "room_url": f"/trial/{room_id}", "title": room["title"]}
+
+
+class TrialFile(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    content_base64: str = Field(min_length=1, max_length=14_000_000)
+
+
+@router.post("/{room_id}/files")
+async def upload_file(
+    room_id: str,
+    body: TrialFile,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Store one input file and answer its `bb://sha256/<hex>` name.
+
+    The name is what goes into the run's `inputs`, and it is what the kernel's blob store already
+    uses for a field that holds bytes. The file is frozen here, before the run, so an input cannot
+    change under a running room.
+    """
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    if room.get("owner_sub") != principal.subject:
+        raise HTTPException(status_code=403, detail="only the room's owner may attach a file")
+    store = get_store()
+    if store is None:
+        raise HTTPException(
+            status_code=503,
+            detail="object storage is not configured, so a file cannot be frozen",
+        )
+    try:
+        raw = base64.b64decode(body.content_base64, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(status_code=400, detail=f"content_base64 is not base64: {error}") from error
+    if len(raw) > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=413, detail=f"a trial file is at most {MAX_FILE_BYTES // (1024 * 1024)} MB"
+        )
+    stored = await store_blob(pool, store, raw, content_type=_content_type(body.name))
+    return {
+        "bb": f"bb://sha256/{stored['sha256']}",
+        "name": body.name,
+        "sha256": stored["sha256"],
+        "size": stored["size"],
+    }
+
+
+@router.get("/{room_id}/preflight")
+async def preflight(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """What this trial needs before it can run: declared inputs, which are required, and its steps.
+
+    The kernel answers, not this module: it owns the document format, and a second parser here
+    would disagree with it. A document the kernel would refuse comes back as a 422 with its
+    message, so the form can show the problem before Run.
+    """
+    pool = request.app.state.pool
+    await _room_for_caller(pool, room_id, principal.subject)
+    document = await pool.fetchrow(
+        "SELECT procedure_md, goal_md FROM trial_documents WHERE room_id = $1::uuid", room_id
+    )
+    if document is None:
+        raise HTTPException(status_code=409, detail="this room has no documents to run")
+    response = await _kernel_call(
+        "POST",
+        "/api/rooms/preflight",
+        json_body={
+            "procedure": document["procedure_md"],
+            "procedure_path": "trial.procedure.md",
+            "goal": document["goal_md"],
+            "goal_path": "trial.goal.md" if document["goal_md"] else None,
+        },
+    )
+    return _forward(response)
+
 
 
 @router.get("/{room_id}")
@@ -78,10 +224,17 @@ async def edit_documents(
     return {"ok": True}
 
 
+class RunInputs(BaseModel):
+    """The values the procedure declares. Keys are the document's `## Inputs` keys."""
+
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
 @router.post("/{room_id}/run")
 async def run_trial(
     room_id: str,
     request: Request,
+    body: Optional[RunInputs] = None,
     principal: AuthContext = Depends(require_authenticated_user),
 ):
     """Enqueue the trial on the kernel and remember which run it is.
@@ -109,6 +262,10 @@ async def run_trial(
         "owner_id": principal.subject,
         "tenant_id": principal.tenant_id or principal.subject,
         "room_id": room_id,
+        # The values the form collected. The kernel seeds the blackboard from these before the
+        # first step runs, so a step that reads `$.invoice_text` finds it instead of failing with
+        # "no such path".
+        "inputs": (body.inputs if body else {}),
     }
     response = await _kernel_call("POST", "/api/rooms", json_body=payload)
     forwarded = _forward(response)

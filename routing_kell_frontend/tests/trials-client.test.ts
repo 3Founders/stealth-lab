@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/session", () => ({ getAccessToken: async () => "test-token" }));
 
-import { editField, importGithub, answerStep, runTrial } from "@/lib/trials";
+import { createTrial, editField, importGithub, answerStep, isFileInput, preflight, runTrial } from "@/lib/trials";
 
 const calls: { url: string; init: RequestInit }[] = [];
 
@@ -34,6 +34,11 @@ beforeEach(() => {
     if (path.includes("/human-callback")) return respond(200, { resumed: "1" });
     if (path.includes("/trials/") && path.endsWith("/run")) return respond(200, { way_run_id: "run-1" });
     if (path.includes("/import/github")) return respond(201, { room_id: "room-1", spdx: "MIT" });
+    if (path.endsWith("/preflight")) return respond(200, {
+      inputs: [{ key: "note", type_name: "text", sensitivity: "INTERNAL", required: true, first_read_by: "1" }],
+      steps: [], implements: null,
+    });
+    if (path.endsWith("/v1/trials")) return respond(200, { room_id: "room-9", room_url: "/trial/room-9", title: "#trial-x" });
     return respond(404, { detail: "not found" });
   });
 });
@@ -87,5 +92,35 @@ describe("the trial client", () => {
       mode: "publish_way",
       preferred_sandbox: "daytona",
     });
+  });
+});
+
+describe("inputs before a run", () => {
+  it("asks the kernel what the document declares instead of parsing it here", async () => {
+    const result = await preflight("room-1");
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.data.inputs[0]).toMatchObject({ key: "note", required: true, first_read_by: "1" });
+    }
+    expect(calls[0].url).toContain("/v1/trials/room-1/preflight");
+  });
+
+  it("sends the collected values with the run", async () => {
+    await runTrial("room-1", { note: "hello", contract: "bb://sha256/" + "a".repeat(64) });
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body.inputs).toEqual({ note: "hello", contract: "bb://sha256/" + "a".repeat(64) });
+  });
+
+  it("opens a trial from a pasted document", async () => {
+    const result = await createTrial("---\nhtn_type: procedure\n---\n# P\n");
+    expect(result.kind).toBe("ok");
+    expect(JSON.parse(String(calls[0].init.body)).procedure_md).toContain("htn_type: procedure");
+  });
+
+  it("treats a declared file type as a file field", () => {
+    const base = { key: "x", sensitivity: "INTERNAL", required: true, first_read_by: "1" };
+    expect(isFileInput({ ...base, key: "contract", type_name: "pdf" })).toBe(true);
+    expect(isFileInput({ ...base, key: "source_file", type_name: "string" })).toBe(true);
+    expect(isFileInput({ ...base, key: "note", type_name: "text" })).toBe(false);
   });
 });

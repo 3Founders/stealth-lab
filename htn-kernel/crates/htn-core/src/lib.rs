@@ -40,6 +40,7 @@ pub mod escrow;
 pub mod hal;
 pub mod ifc;
 pub mod parser;
+pub mod preflight;
 pub mod projection;
 
 pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};

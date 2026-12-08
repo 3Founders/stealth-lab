@@ -164,10 +164,73 @@ export const answerStep = (
     { method: "POST", body: JSON.stringify({ callback_id: callbackId, payload }) },
   );
 
-export const runTrial = (roomId: string) =>
+export const runTrial = (roomId: string, inputs: Record<string, unknown> = {}) =>
   call<{ room_id: string; way_run_id: string; status: string }>(
     `/v1/trials/${encodeURIComponent(roomId)}/run`,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ inputs }) },
+  );
+
+/** One input the kernel says the document declares. `required` is derived, not declared. */
+export type PreflightInput = {
+  key: string;
+  type_name: string;
+  sensitivity: string;
+  required: boolean;
+  first_read_by: string | null;
+};
+
+export type PreflightStep = {
+  coord: string;
+  label: string;
+  executor: string;
+  reads: string[];
+  produces: string[];
+};
+
+export type Preflight = {
+  inputs: PreflightInput[];
+  steps: PreflightStep[];
+  implements: string | null;
+};
+
+/**
+ * What the document needs before it can run. The kernel answers — the UI must not parse
+ * `.procedure.md` itself, or the two parsers disagree the first time the format moves. A document
+ * the kernel refuses comes back as `error` with the kernel's own message.
+ */
+export const preflight = (roomId: string) =>
+  call<Preflight>(`/v1/trials/${encodeURIComponent(roomId)}/preflight`);
+
+/** Open a trial from documents, without a repository. */
+export const createTrial = (procedure_md: string, goal_md?: string, title?: string) =>
+  call<{ room_id: string; room_url: string; title: string }>(`/v1/trials`, {
+    method: "POST",
+    body: JSON.stringify({ procedure_md, goal_md, title }),
+  });
+
+/** The declared type a form should render as a file picker. The kernel does not police types. */
+export const isFileInput = (input: PreflightInput): boolean =>
+  ["file", "pdf", "latex", "document", "binary", "image"].includes(input.type_name.trim().toLowerCase()) ||
+  /(_file|_pdf|_document)$/.test(input.key);
+
+async function toBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Freeze one input file and answer the `bb://sha256/<hex>` name that goes into the run's inputs.
+ * Uploaded before the run, so an input cannot change under a running room.
+ */
+export const uploadInputFile = async (roomId: string, file: File): Promise<TrialState<{ bb: string; name: string; sha256: string; size: number }>> =>
+  call<{ bb: string; name: string; sha256: string; size: number }>(
+    `/v1/trials/${encodeURIComponent(roomId)}/files`,
+    { method: "POST", body: JSON.stringify({ name: file.name, content_base64: await toBase64(file) }) },
   );
 
 export const saveDocuments = (roomId: string, procedure_md?: string, goal_md?: string) =>
