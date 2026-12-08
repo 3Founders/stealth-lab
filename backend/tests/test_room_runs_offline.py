@@ -33,7 +33,7 @@ class FakePool:
             return {"id": "purchase-1", "buyer": "11111111-1111-1111-1111-111111111111"}
         if "FROM goal_submissions" in sql:
             return {"id": str(args[0]), "goal_name": "Create a Research Report in neurips format",
-                    "description": "", "status": "ai_approved", "parent": "proc-1"}
+                    "description": "", "status": "ai_approved", "parent": "proc-1", "price_paise": None}
         if "FROM rooms" in sql and "way_submission_id = $2" in sql:
             return self.room
         if "FROM rooms WHERE id" in sql:
@@ -118,6 +118,12 @@ class _PaidPool(FakePool):
         super().__init__(run=run, steps=steps or [], room={"id": "room-1", "way": "sub-1"})
         self.price_paise = price_paise
         self.purchase = purchase
+
+    async def fetchrow(self, sql, *args):
+        # The price and the parent version now come from one query (room_runs._price_of).
+        if "price_paise" in sql and "FROM goal_submissions" in sql:
+            return {"parent": PROC, "price_paise": self.price_paise}
+        return await super().fetchrow(sql, *args)
 
     async def fetchval(self, sql, *args):
         if "price_paise FROM procedures" in sql:

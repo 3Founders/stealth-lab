@@ -392,11 +392,15 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
     `purchase` is the buyer's standing on THIS version: none | paid | used | refunded. `can_run` means a Start
     would be accepted right now. A free Way is always runnable; a paid one only while an output is unbought.
     """
-    needed = await inputs_needed(pool, submission_id=submission_id)
-    live = await _live_run(pool, room_id)
-
-    purchase, price = await _purchase_standing(pool, room_id=room_id, submission_id=submission_id,
-                                               owner_id=owner_id)
+    # Three independent reads, waited for together instead of one after another. Every query costs the full
+    # clientâ†”database latency (the database is in another region), so opening a room paid that latency three times
+    # for facts that do not depend on each other (measured 2026-12-08: ~2 s to open a room).
+    needed, live, (parent, price) = await asyncio.gather(
+        inputs_needed(pool, submission_id=submission_id),
+        _live_run(pool, room_id),
+        _price_of(pool, submission_id=submission_id),
+    )
+    purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
     # buyer -- 'nobody' and 'used' are both refusals the licence gate would make, so `can_run` mirrors it exactly.
     can_run = purchase == "paid" if price else True
@@ -423,6 +427,37 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
             "price_paise": price}
 
 
+async def _price_of(pool: Any, *, submission_id: str) -> tuple[Optional[str], Optional[int]]:
+    """(the procedure version this Way runs, its price in paise if it is priced), in one query.
+
+    The price lives on the procedure version; the submission only names it. Asking for both together saves a
+    round-trip on every room open (the database is in another region, so a query is ~0.5 s from here).
+    """
+    row = await pool.fetchrow(
+        """SELECT g.parent_procedure_id::text AS parent, p.price_paise
+           FROM goal_submissions g
+           LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+           WHERE g.id = $1::uuid""", str(submission_id))
+    if row is None or not row["parent"]:
+        return None, None
+    price = row["price_paise"] if "price_paise" in row else None
+    return str(row["parent"]), (int(price) if price and int(price) > 0 else None)
+
+
+async def _standing(pool: Any, *, parent: Optional[str], price: Optional[int],
+                    owner_id: Optional[str]) -> str:
+    """The buyer's standing on this version: none | paid | used | refunded | nobody."""
+    if not price:
+        return "none"
+    if not owner_id:
+        # A priced Way and nobody signed in: the licence gate refuses this, so say so rather than letting the pane
+        # draw a Start that is guaranteed to fail.
+        return "nobody"
+    from app.services import procedure_billing as pb
+
+    return await pb.purchase_status(pool, procedure_row_id=str(parent), buyer_user_id=str(owner_id))
+
+
 async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
                              owner_id: Optional[str]) -> tuple[str, Optional[int]]:
     """(purchase status for this buyer on this version, price in paise).
@@ -431,22 +466,8 @@ async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
     answer is "none": the pane then shows the normal Start, and the licence gate still refuses at the one place
     that matters rather than this function inventing a refusal.
     """
-    from app.services import procedure_billing as pb
-
-    parent = await pool.fetchval(
-        "SELECT parent_procedure_id::text FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
-    if not parent:
-        return "none", None
-    price = await pool.fetchval(
-        "SELECT price_paise FROM procedures WHERE id::text = $1 AND t_invalid IS NULL", str(parent))
-    if not price or int(price) <= 0:
-        return "none", None
-    if not owner_id:
-        # A priced Way and nobody signed in: the licence gate refuses this, so say so rather than letting the pane
-        # draw a Start that is guaranteed to fail.
-        return "nobody", int(price)
-    status = await pb.purchase_status(pool, procedure_row_id=parent, buyer_user_id=str(owner_id))
-    return status, int(price)
+    parent, price = await _price_of(pool, submission_id=submission_id)
+    return await _standing(pool, parent=parent, price=price, owner_id=owner_id), price
 
 
 async def _room_files(pool: Any, *, room_id: str, owner_id: str, file_ids: Any) -> list[dict[str, str]]:

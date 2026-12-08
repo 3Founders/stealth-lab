@@ -155,17 +155,24 @@ class Agent37:
         if user:
             body["user"] = user
         last = ""
-        for attempt in range(4):
+        # Agent37 places a fresh instance on a host asynchronously, and wakes a slept one when it is asked to exec.
+        # Until that lands it answers 503 "The instance is not on this host right now. Retry in a moment." A run
+        # paused on a person for over ten minutes has a slept sandbox, so the first exec after Continue can wait
+        # longer than the old 30 s window (2026-12-08: step 2 failed with exactly that 503). Retry for ~60 s.
+        attempts = max(1, int(os.environ.get("AGENT37_EXEC_ATTEMPTS") or "7"))
+        for attempt in range(attempts):
             try:
                 r = await (await self._client()).post(f"{self.host}/v1/instances/{iid}/exec",
                                                       headers={"X-Agent37-Key": self.key}, json=body)
             except httpx.HTTPError as exc:       # a wake that rebuilds the instance can drop the first request
                 last = f"{type(exc).__name__}: {exc}"
-                await asyncio.sleep(3 * (attempt + 1))
+                await asyncio.sleep(min(3 * (attempt + 1), 20))
                 continue
             if r.status_code in (502, 503, 504):    # try_again: busy, waking, or the wait window ended
                 last = f"{r.status_code}: {r.text[:160]}"
-                await asyncio.sleep(3 * (attempt + 1))
+                wait = min(3 * (attempt + 1), 20)
+                log.warning("sandbox %s: exec answered %s, retrying in %ss", iid, r.status_code, wait)
+                await asyncio.sleep(wait)
                 continue
             if r.status_code >= 400:
                 raise SandboxError(f"the sandbox refused a command ({r.status_code}): {r.text[:200]}")
