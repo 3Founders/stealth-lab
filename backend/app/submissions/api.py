@@ -490,9 +490,6 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                  "relation": relation,
                  "parent_procedure_id": r["parent"]} for r in rows]
 
-    async def none() -> list[dict]:
-        return []
-
     # The submission row and the "recent published Ways" fallback do not depend on each other; the two neighbour
     # lists do depend on the row. Each group is one round-trip instead of one per query: this rail is fetched on
     # every room switch, and the database is in another region, so each query pays the full latency.
@@ -531,7 +528,7 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid AND g.owner_id = $2
                ORDER BY g.created_at DESC LIMIT $3""",
             str(submission_id), row["owner_id"], int(limit), relation="by the same author")
-        if row["owner_id"] else none(),
+        if row["owner_id"] else [],
     )
 
     # One price query for every tile; the fallback fills whatever the two neighbour lists did not.
