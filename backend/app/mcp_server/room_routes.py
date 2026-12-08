@@ -252,9 +252,43 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         file_ids = data.get("file_ids") or []
         if not isinstance(file_ids, list):
             return _error(request, "file_ids must be a list of this room's upload ids", 400)
+        seq = data.get("seq")
+        if seq is not None and not isinstance(seq, int):
+            return _error(request, "seq must be the number readiness gave as addition_seq", 400)
         try:
             out = await rr.resume(pool, room_id=str(request.path_params["room_id"]),
-                                  note=(note or "").strip(), owner_id=subject, file_ids=file_ids)
+                                  note=(note or "").strip(), owner_id=subject, file_ids=file_ids,
+                                  submission_seq=seq)
+        except rr.RoomRunError as exc:
+            return _error(request, str(exc), exc.status_code)
+        return _json(request, out)
+
+    @server.custom_route("/v1/rooms/{room_id}/run/continue", methods=["POST", "OPTIONS"], include_in_schema=False)
+    @handler
+    async def room_run_continue(request: Request, pool: Any, subject: str) -> Response:
+        """Carry a FAILED run on from the step that did not produce, instead of starting the Way again from step 1.
+
+        The steps that produced are kept, only the step that did not runs, and the run may be continued a capped
+        number of times (room_runs.MAX_CONTINUES). 2026-12-08: a run that stopped on a sandbox error had to be
+        thrown away and its step 1 done again, which was neither the person's work nor a new run.
+        """
+        try:
+            out = await rr.continue_run(pool, room_id=str(request.path_params["room_id"]), owner_id=subject)
+        except rr.RoomRunError as exc:
+            return _error(request, str(exc), exc.status_code)
+        return _json(request, out)
+
+    @server.custom_route("/v1/rooms/{room_id}/run/retry", methods=["POST", "OPTIONS"], include_in_schema=False)
+    @handler
+    async def room_run_retry(request: Request, pool: Any, subject: str) -> Response:
+        """Run one step again: only a step that PRODUCED, and only a capped number of times (db/245)."""
+        data = await body_of(request)
+        try:
+            order = int(data.get("order") or 0)
+        except (TypeError, ValueError):
+            return _error(request, "order must be the step number", 400)
+        try:
+            out = await rr.retry_step(pool, room_id=str(request.path_params["room_id"]), order=order, owner_id=subject)
         except rr.RoomRunError as exc:
             return _error(request, str(exc), exc.status_code)
         return _json(request, out)
