@@ -26,7 +26,7 @@
 .dg-way-head { display: grid; gap: 8px; justify-items: center; }
 .dg-way-sub { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.5; }
 .dg-way-block { display: grid; gap: 10px; }
-.dg-way-block > h2 { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
+.dg-way-block > :is(h2, h3) { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
 .dg-way-note { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.6; max-width: 46em; }
 .dg-way-error { margin: 0; font-size: 14px; color: var(--ink); border-left: 2px solid var(--ink); padding-left: 12px;
   line-height: 1.5; }
