@@ -695,7 +695,10 @@ body:has(.dg-shell) { overscroll-behavior: none; }
   .dg-side { position: relative; }
   .dg-close { display: grid; place-items: center; position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; font-size: 20px; line-height: 1; background: none; border: 0; color: inherit; opacity: .55; cursor: pointer; border-radius: 8px; }
   .dg-close:hover, .dg-close:focus-visible { opacity: 1; background: rgba(127,127,127,.18); }
-  .dg-shell[data-panel="closed"] { grid-template-columns: 0 1fr; }
+  /* The rail is the grid's third child. Closing the room list must collapse only the first track;
+     dropping to two tracks made the rail wrap onto a second row, under the chat. Keep its track
+     (it is 0 wide when the rail is hidden below 1100px). */
+  .dg-shell[data-panel="closed"] { grid-template-columns: 0 1fr auto; }
   .dg-shell[data-panel="closed"] .dg-side { visibility: hidden; padding-left: 0; padding-right: 0; border-right-width: 0; overflow: hidden; box-shadow: none; }
   .dg-shell[data-panel="closed"] .dg-menu { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; font: inherit; font-size: 14px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong); border-radius: 8px; cursor: pointer; }
 }
