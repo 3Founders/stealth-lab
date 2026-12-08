@@ -122,6 +122,36 @@ describe("give a run anything", () => {
     expect(calls).toBeGreaterThan(1);
   });
 
+  it("continuing a failed run keeps what produced, and only a produced step is offered to re-run", async () => {
+    // Owner, 2026-12-08: a failed run should resume from the step that did not produce, not from step 1.
+    const state = {
+      ...FAILED,
+      resume: {
+        from_step: 2, can_continue: true, continues: 0, continues_left: 2, step_retries_left: 2,
+        retryable: [1], steps: [{ order: 1, title: "A", state: "produced", retries: 0, retryable: true },
+                                { order: 2, title: "B", state: "failed", retries: 0 }],
+      },
+    };
+    const seen = await mount(state);
+    await act(async () => { button(/Continue from step 2/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(seen.some((s) => s.url.endsWith("/run/continue") && s.method === "POST")).toBe(true);
+    await act(async () => { button(/^Step 1$/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const retry = seen.find((s) => s.url.endsWith("/run/retry"))!;
+    expect(JSON.parse(retry.body!)).toEqual({ order: 1 });
+  });
+
+  it("shows why a failed run cannot be continued once its cap is reached", async () => {
+    await mount({
+      ...FAILED,
+      resume: { from_step: 2, can_continue: false, why: "this run has already been continued 2 times, which is the limit",
+                continues: 2, continues_left: 0, step_retries_left: 2, retryable: [], steps: [] },
+    });
+    expect(host!.textContent).toContain("this run has already been continued 2 times");
+    expect([...host!.querySelectorAll("button")].some((b) => /Continue from step/.test(b.textContent || ""))).toBe(false);
+  });
+
   it("starting again clears the previous run's history and shows the form", async () => {
     // Owner, 2026-12-08: "why are there fields given along the way, when this is the first run?" The page drew the
     // failed run's additions and error around the new run's form. The double Continue is also shown once, not twice.

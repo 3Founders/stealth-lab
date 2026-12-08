@@ -63,6 +63,24 @@ type RunState = {
   can_start_again?: boolean
   /** The version's price in paise, or null for a free Way. */
   price_paise?: number | null
+  /** What each step of the run actually did, and what may be done next (backend room_runs._resume_plan). */
+  step_records?: StepRecord[]
+  retries?: Record<string, number>
+  /** A failed run can be carried on from the step that did not produce, a capped number of times. */
+  resume?: ResumePlan
+}
+/** One step attempt as the server recorded it: an output was produced, nothing came out, it failed, or it started. */
+type StepRecord = {
+  order: number; title?: string; kind?: string; via?: string
+  state: "started" | "produced" | "empty" | "failed" | string
+  attempt?: number; started_at?: string; finished_at?: string
+  output_chars?: number; files?: string[]; error?: string
+}
+type ResumePlan = {
+  from_step: number; can_continue: boolean; why?: string
+  continues: number; continues_left: number; step_retries_left: number
+  retryable: number[]
+  steps: { order: number; title?: string; state: string; retries: number }[]
 }
 type Output = { order: number; title: string; output: string; actor?: string; files?: FileOut[]
   files_refused?: Refused[] }
@@ -374,8 +392,34 @@ export default function WayRunPanel({
     try {
       const file_ids: string[] = []
       for (const chosen of answerFiles) file_ids.push((await uploadInput(roomId, chosen)).file_id)
-      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, { method: "POST", body: { note, file_ids } })
+      // `seq` is the number the server last accepted (readiness `addition_seq`). A retried request sends the same
+      // one and is acknowledged without storing the answer twice, which is how one Continue stored a PDF twice.
+      const seq = (view as RunState & { addition_seq?: number })?.addition_seq
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, {
+        method: "POST", body: { note, file_ids, ...(typeof seq === "number" ? { seq: seq + 1 } : {}) },
+      })
       setNote(""); setAnswerFiles([])
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Carry a failed run on from the step that did not produce: the steps that produced keep their output. */
+  async function continueRun() {
+    if (!roomId) return
+    setBusy(true); setError(null)
+    try {
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/continue`, { method: "POST", body: {} })
+      setShowAgain(false)
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Run one step again: only a step that produced, capped on the server. */
+  async function retryStep(order: number) {
+    if (!roomId) return
+    setBusy(true); setError(null)
+    try {
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/retry`, { method: "POST", body: { order } })
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
@@ -460,7 +504,22 @@ export default function WayRunPanel({
   const stepInfo = (order: number) => runSteps.find((r) => r.n === order)
   const answers = outputs.filter((o) => o.actor === "human")
   const shownAdditions = uniqueAdditions(additions)
+  // What each step actually did, from the server's own record (db/245), not inferred from a list length.
+  const recordOf = (order: number): StepRecord | undefined => {
+    const forStep = (view?.step_records ?? []).filter((r) => r.order === order)
+    return forStep.length ? forStep[forStep.length - 1] : undefined
+  }
+  const stepLabel = (order: number): string | null => {
+    const r = recordOf(order)
+    if (!r) return null
+    if (r.state === "produced") return r.files?.length ? `produced · ${r.files.length} file${r.files.length === 1 ? "" : "s"}` : "produced"
+    if (r.state === "empty") return "ran · no output"
+    if (r.state === "failed") return "did not produce"
+    return "started, not finished"
+  }
+  /** The failed run is being carried on rather than started again: the card tells the two apart. */
   const formOpen = (showAgain || (!running && !paused && !finished)) && canRun && Boolean(view)
+  const canContinue = Boolean(view?.resume?.can_continue) && !showAgain && !formOpen
   // The step that carries the form: the first one that declares an input, or the first step when the
   // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
   // used to be a page of its own before the steps, which made a 2-step Way look like 3 steps.
@@ -765,8 +824,8 @@ export default function WayRunPanel({
                     <>
                       {showAgain && finished && (
                         <p className="dg-way-note">
-                          This starts a new run. The previous run stopped; its steps and error are hidden until this
-                          one starts.
+                          This starts a new run. The previous run stopped; its record stays in the room and its
+                          history is hidden until this one starts.
                         </p>
                       )}
                       <h3>What do you want it to do?</h3>
@@ -798,7 +857,7 @@ export default function WayRunPanel({
                       <li key={`${a.at || ai}-${ai}`}>
                         <span className="wr-meta">
                           {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
-                            : a.kind === "given" ? `With step ${a.order}` : "Added"}
+                            : a.kind === "given" ? `Given with step ${a.order}` : "Added"}
                         </span>
                         {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
                         {a.text && <span className="dg-way-addition-text">{a.text}</span>}
@@ -807,6 +866,14 @@ export default function WayRunPanel({
                     ))}
                   </ul>
                 </section>
+              )}
+              {stepLabel(s.order) && (
+                <p className="wr-meta dg-way-stepstate" data-state={recordOf(s.order)?.state}>
+                  This step {stepLabel(s.order)}
+                  {recordOf(s.order)?.attempt && (recordOf(s.order)!.attempt ?? 1) > 1
+                    ? ` · attempt ${recordOf(s.order)!.attempt}` : ""}
+                  {recordOf(s.order)?.error ? ` · ${recordOf(s.order)!.error}` : ""}
+                </p>
               )}
               {st === "review" && pauseCard}
               {(question || gave.length > 0 || reads.length > 0) && (
@@ -931,13 +998,37 @@ export default function WayRunPanel({
           <p className="dg-way-note">
             {view?.state === "done"
               ? "Finished."
-              : "Stopped with a failure — the steps above show how far it got."}
+              : `Stopped with a failure — the steps above show how far it got. This run was continued ${
+                  view?.resume?.continues ?? 0} time${(view?.resume?.continues ?? 0) === 1 ? "" : "s"}; it can be ${
+                  view?.resume?.continues_left ?? 0} more.`}
           </p>
+          {/* The failed run keeps what it produced: continue from the step that did not, instead of doing step 1
+              again (owner, 2026-12-08). Capped on the server; the reason it is not offered is said here. */}
+          {view?.state !== "done" && (view?.resume?.retryable?.length ?? 0) > 0 && (
+            <div className="dg-way-act-row">
+              <span className="wr-meta">Re-run a step that produced:</span>
+              {view.resume!.retryable.map((order) => (
+                <button key={order} type="button" className="dg-way-swap" disabled={busy}
+                  onClick={() => void retryStep(order)}>
+                  Step {order}
+                </button>
+              ))}
+            </div>
+          )}
+          {view?.state !== "done" && !canContinue && view.resume?.why && (
+            <p className="dg-way-note">{view.resume.why}</p>
+          )}
+          {canRun && canContinue && (
+            <button type="button" className="dg-way-start" disabled={busy} onClick={() => void continueRun()}>
+              {busy ? "Continuing…" : `Continue from step ${view?.resume?.from_step}`}
+            </button>
+          )}
           {canRun ? (
             /* A finished room could never run again from the UI, and its declared inputs were never shown: the form
                is rendered for needs_inputs only, while readiness returns them whatever the state. */
-            <button type="button" className="dg-way-start" disabled={busy} onClick={() => { setShowAgain(true); }}>
-              Run again
+            <button type="button" className={canContinue ? "dg-way-swap" : "dg-way-start"} disabled={busy}
+              onClick={() => { setShowAgain(true); }}>
+              {canContinue ? "Start a new run instead" : "Run again"}
             </button>
           ) : (
             /* A one-run Way produces one output per purchase (db/217). Once it is spent, "Run again" would call the
