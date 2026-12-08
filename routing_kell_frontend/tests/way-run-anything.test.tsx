@@ -100,6 +100,24 @@ describe("give a run anything", () => {
     expect(host!.querySelector(".wr-compose")).toBeNull();
   });
 
+  it("retries a dropped request instead of declaring the server unreachable", async () => {
+    // A deploy restarts the container: the browser's next request can be reset before any HTTP answer exists.
+    // One dropped GET used to leave the room on "Could not reach the server" until a reload.
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("Failed to fetch");
+      const body = String(url).includes("/v1/rooms/") ? READY : { outputs: [], steps: [], additions: [] };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }));
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A Way" />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 700)); });
+    expect(host!.textContent).toContain("What do you want it to do?");
+    expect(host!.textContent).not.toContain("Could not reach");
+    expect(calls).toBeGreaterThan(1);
+  });
+
   it("adds a note while the run is going", async () => {
     const seen = await mount(RUNNING);
     // One line pinned under the page (owner, 2026-12-04), named for screen readers rather than by a heading.

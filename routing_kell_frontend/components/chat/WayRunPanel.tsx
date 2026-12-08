@@ -123,25 +123,42 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   const headers: Record<string, string> = { Accept: "application/json" }
   if (token) headers.Authorization = `Bearer ${token}`
   if (init?.body !== undefined) headers["Content-Type"] = "application/json"
-  let res: Response
-  try {
-    // The same request shape the rooms API uses (rooms-api.ts): no cookies, no referrer, no store. A bare fetch here
-    // was the one call in the room that could fail with the browser's raw "Failed to fetch" and say nothing useful
-    // (owner, 2026-11-26).
-    res = await fetch(`${MCP_ORIGIN}${path}`, {
-      method: init?.method || "GET",
-      headers,
-      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
-      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-    })
-  } catch (err) {
-    // A rejected fetch means the request never reached the server: blocked, offline, or the origin refused. Say which
-    // host, so it is actionable, and never pretend it was the server answering.
-    throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
+  // A deploy or a sleeping laptop can drop one request, and Railway answers 502/503 for a few seconds while a new
+  // container starts. Retry those before telling the person the server is unreachable (three attempts, ~1.2 s).
+  // Only a GET is retried: a POST may have reached the server even when its response was lost, and repeating it
+  // could start or continue a run twice. The person gets the "Try again" button for those instead.
+  const method = init?.method || "GET"
+  const attempts = method === "GET" ? 3 : 1
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let res: Response
+    try {
+      // The same request shape the rooms API uses (rooms-api.ts): no cookies, no referrer, no store. A bare fetch here
+      // was the one call in the room that could fail with the browser's raw "Failed to fetch" and say nothing useful
+      // (owner, 2026-11-26).
+      res = await fetch(`${MCP_ORIGIN}${path}`, {
+        method,
+        headers,
+        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+      })
+    } catch {
+      if (attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+        continue
+      }
+      // A rejected fetch means the request never reached the server: blocked, offline, or the origin refused. Say which
+      // host, so it is actionable, and never pretend it was the server answering.
+      throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
+    }
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < attempts - 1) {
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+      continue
+    }
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(String(body?.error?.message || body?.error || `the server answered ${res.status}`))
+    return body as T
   }
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(String(body?.error?.message || body?.error || `the server answered ${res.status}`))
-  return body as T
+  throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
 }
 
 function kb(n?: number): string {
@@ -229,6 +246,7 @@ export default function WayRunPanel({
     if (!roomId) { setView(null); return }
     try {
       const r = await call<RunState>(`/v1/rooms/${encodeURIComponent(roomId)}/run`)
+      setError(null)
       setView(r)
       if (r.run?.run_id) {
         // Loaded separately from the state, so a failure here cannot hide the run's state too: before, one throw
@@ -906,7 +924,12 @@ export default function WayRunPanel({
         </div>
       )}
 
-      {error && <p className="dg-way-error" role="alert">{error}</p>}
+      {error && (
+        <p className="dg-way-error" role="alert">
+          {error}{" "}
+          <button type="button" className="dg-way-swap" onClick={() => { setError(null); void load() }}>Try again</button>
+        </p>
+      )}
 
     </section>
   )
