@@ -11,8 +11,11 @@ the fallback provider, is a security regression that would otherwise look like a
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
+from app.execution import run_sandbox
 from app.submissions import sandbox
 
 
@@ -36,6 +39,73 @@ def test_modal_is_used_when_it_is_the_only_option(monkeypatch):
     monkeypatch.setenv("MODAL_TOKEN_ID", "x")
     monkeypatch.setenv("MODAL_TOKEN_SECRET", "y")
     assert sandbox.provider() == "modal"
+
+
+# --- the instance lifecycle: create/start are asynchronous ---------------------------------------------------
+
+class _WakeAgent:
+    """A fake Agent37 that reports the instance asleep, then starting, then running."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+        self.states = [{"status": "sleeping"}, {"status": "starting"}, {"status": "running"}]
+
+    async def get(self, iid):
+        self.calls.append("get")
+        return self.states.pop(0) if self.states else {"status": "running"}
+
+    async def start(self, iid):
+        self.calls.append("start")
+        return {"status": "starting"}
+
+
+def test_wait_running_wakes_a_sleeping_instance(monkeypatch):
+    """Agent37 says to poll GET until `running`; exec before that is the 503 "not on this host"."""
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr(run_sandbox.asyncio, "sleep", no_sleep)
+    a = _WakeAgent()
+    out = asyncio.run(run_sandbox.Agent37.wait_running(a, "iid", timeout_s=5))
+    assert out["status"] == "running"
+    assert a.calls == ["get", "start", "get", "get"]
+
+
+class _EnsureAgent:
+    def __init__(self, *, existing: bool):
+        self.existing = existing
+        self.created = 0
+        self.ready = 0
+
+    async def get(self, iid):
+        return {"status": "running"} if self.existing else None
+
+    async def create(self, *, run_id):
+        self.created += 1
+        return "new-instance"
+
+    async def wait_running(self, iid, **kw):
+        return {"status": "running"}
+
+    async def exec(self, iid, command, **kw):
+        self.ready += 1
+        return {"exit_code": 0, "stdout": "opencode 1.0"}
+
+
+def test_ensure_replaces_an_instance_deleted_outside_the_run():
+    run = {"id": "run-1", "sandbox": {"id": "old", "ready": True, "deleted": False}}
+    a = _EnsureAgent(existing=False)
+    iid = asyncio.run(run_sandbox.ensure(None, run, a))
+    assert iid == "new-instance"
+    assert run["sandbox"]["id"] == "new-instance" and run["sandbox"]["ready"] is True
+    assert a.created == 1
+
+
+def test_ensure_reuses_a_running_instance_without_reinstalling():
+    run = {"id": "run-1", "sandbox": {"id": "old", "ready": True, "deleted": False}}
+    a = _EnsureAgent(existing=True)
+    iid = asyncio.run(run_sandbox.ensure(None, run, a))
+    assert iid == "old" and a.created == 0 and a.ready == 0
 
 
 def test_switching_back_to_modal_is_one_variable(monkeypatch):
