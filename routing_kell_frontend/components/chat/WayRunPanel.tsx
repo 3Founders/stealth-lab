@@ -623,9 +623,6 @@ export default function WayRunPanel({
                         required={i.required}
                       />
                     )}
-                      <span className={i.required ? "dg-way-required" : "dg-way-optional"}>
-                        {i.required ? "required" : "optional"}
-                      </span>
                     {i.help && <span className="dg-way-note">{i.help}</span>}
                   </li>
                 ))}
