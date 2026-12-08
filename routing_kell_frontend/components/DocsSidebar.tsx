@@ -49,7 +49,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
         {active === "start" && (
           <section id="start" className="doc-sec">
             <h2>Getting started</h2>
-            <p>kell is a marketplace of <b>Ways</b>: tested procedures that turn what you give them into a finished result, such as a market research report, a research talk with slides, or a paper in NeurIPS format. You pay per run, and you are charged only when the result passes kell&rsquo;s quality check.</p>
+            <p>kell is a library of <b>Ways</b>: tested procedures that turn what you give them into a finished result, such as a market research report, a research talk with slides, or a paper in NeurIPS format. You pay per run, and you are charged only when the result passes kell&rsquo;s quality check.</p>
             <h3>Find a Way</h3>
             <p>The <Link href="/" style={{ textDecoration: "underline" }}>Ways page</Link> lists every published Way. Search by what you want done, or pick a suggestion. Each card shows the price and how many steps the Way has.</p>
             <h3>Read its page</h3>

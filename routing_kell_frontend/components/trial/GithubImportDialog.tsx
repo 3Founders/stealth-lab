@@ -11,11 +11,15 @@ import { useState } from "react"
 
 import { importGithub } from "@/lib/trials"
 
-export default function GithubImportDialog({ label = "Import from GitHub" }: { label?: string }) {
+export default function GithubImportDialog({ label = "Import from GitHub", defaultMode = "trial" }: {
+  label?: string
+  /** The page decides what an import is for: a trial from the catalogue, a publication from /submit. */
+  defaultMode?: "trial" | "publish_way"
+}) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [url, setUrl] = useState("")
-  const [mode, setMode] = useState<"trial" | "publish_way">("trial")
+  const [mode, setMode] = useState<"trial" | "publish_way">(defaultMode)
   const [sandbox, setSandbox] = useState<"agent37" | "daytona" | "docker">("agent37")
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
