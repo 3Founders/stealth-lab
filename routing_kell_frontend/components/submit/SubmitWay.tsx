@@ -1,8 +1,8 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  cleanInputs, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn, type StepInput,
-  type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
+  cleanInputs, pricingLabel, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn,
+  type StepInput, type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
 } from "@/lib/submissions-api";
 import LocatorField from "./LocatorField";
 import "./submit.css";
@@ -457,6 +457,7 @@ function Mine({ api, onOpen }: { api: SubmissionsApi; onOpen: (id: string) => vo
           <button type="button" onClick={() => onOpen(r.id)}>
             <span className="sw-name">{r.goal_name}</span>
             <span className="sw-pill" data-status={r.status} key={r.status}>{STATUS_LABEL[r.status]}</span>
+            {pricingLabel(r.pricing) && <span className="sw-dim" data-pricing={r.pricing?.state}>{pricingLabel(r.pricing)}</span>}
             <span className="sw-dim">{r.steps} step{r.steps === 1 ? "" : "s"}{r.rejected ? ` · ${r.rejected} to fix` : ""} · {new Date(r.created_at).toLocaleDateString()}</span>
           </button>
         </li>
@@ -564,6 +565,7 @@ function One({ api, id, onOpen }: { api: SubmissionsApi; id: string; onOpen: (id
         <h3>{sub.goal_name}</h3>
         <span className="sw-pill" data-status={sub.status} key={sub.status}>{STATUS_LABEL[sub.status]}</span>
         <span className="sw-dim">{sub.mode_label}</span>
+        {pricingLabel(sub.pricing) && <span className="sw-dim" data-pricing={sub.pricing?.state}>{pricingLabel(sub.pricing)}</span>}
       </div>
       {sub.description && <p className="sw-dim">{sub.description}</p>}
       <ol className="sw-steps">

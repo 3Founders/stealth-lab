@@ -22,6 +22,10 @@ from app.services import run_preflight, way_pricing
 
 log = logging.getLogger(__name__)
 
+#: How deep a chain of sub-Ways is followed when estimating. `way_runs.expand` uses 8 for execution;
+#: the estimate only needs enough to see the work, and a cycle must stop somewhere.
+MAX_EXPAND_DEPTH = 8
+
 # Words that point at the unit a Way's cost follows, checked in order (the first unit with a hit wins).
 _MEASURE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("rows", ("csv", "spreadsheet", "xlsx", "excel", "rows", "dataset", "table of")),
@@ -109,13 +113,56 @@ async def samples(pool: Any, row_id: str) -> tuple[list[tuple[float, float]], in
     return pts, sum(1 for r in rows if r["purpose"] == "sample")
 
 
+async def _expand_for_estimate(pool: Any, steps: list[dict], depth: int = 0) -> list[dict]:
+    """Replace every `subprocedure_ref` step with the steps of the Way it points at.
+
+    A parent Way's own steps are pointers (`{order, title, actor, subprocedure_ref}`), so feeding them
+    to `cost_estimate` sees only titles and returns near zero. Expanding first is what makes the
+    estimate describe the work rather than the table of contents. Depth-capped and cycle-safe: a Way
+    that points at itself stops at `MAX_EXPAND_DEPTH` instead of looping.
+    """
+    if depth >= MAX_EXPAND_DEPTH:
+        return steps
+    out: list[dict] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        ref = step.get("subprocedure_ref") or {}
+        pid = ref.get("procedure_id")
+        if not pid:
+            out.append(step)
+            continue
+        row = await pool.fetchrow(
+            "SELECT steps FROM procedures WHERE procedure_id = $1::uuid AND version = $2 "
+            "AND t_invalid IS NULL LIMIT 1",
+            str(pid), int(ref.get("version") or 0),
+        )
+        inner = (row or {}).get("steps")
+        if isinstance(inner, str):
+            inner = json.loads(inner)
+        if not inner:
+            # A ref we cannot read still costs something: keep the pointer so the step count is right.
+            out.append(step)
+            continue
+        out.extend(await _expand_for_estimate(pool, list(inner), depth + 1))
+    return out
+
+
 async def estimate_high(pool: Any, row_id: str) -> Optional[float]:
-    """The cost-estimate ceiling for one run, in rupees (cost_estimate.py's token-composition bound)."""
+    """The cost-estimate ceiling for one run, in rupees (cost_estimate.py's token-composition bound).
+
+    Sub-Ways are expanded first: a parent Way's steps are pointers, and an estimate over pointers is
+    an estimate of nothing.
+    """
     steps = await pool.fetchval("SELECT steps FROM procedures WHERE id = $1::uuid", str(row_id))
     if isinstance(steps, str):
         steps = json.loads(steps)
     if not steps:
         return None
+    try:
+        steps = await _expand_for_estimate(pool, list(steps))
+    except Exception:  # noqa: BLE001 -- a ref we cannot read falls back to the pointer itself
+        log.warning("way %s: expanding sub-Ways for the estimate failed", row_id, exc_info=True)
     from app.submissions.cost_estimate import estimate_cost
 
     try:

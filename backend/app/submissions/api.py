@@ -176,7 +176,36 @@ async def get(pool: Any, owner_id: str, submission_id: str) -> dict:
     out = await store.get(pool, submission_id, owner_id=owner_id)
     if out is None:
         raise LookupError("no submission of yours with that id")
+    out["pricing"] = await _pricing_for_parent(pool, out.get("parent_procedure_id"))
     return out
+
+
+def _pricing_view(price_paise: Any, measured_runs: Any) -> dict:
+    """What the author sees about the price. Derived, never typed (D3).
+
+    `pricing` is the honest state while the sample runs that measure a Way are still going: the Way
+    is free for those minutes, so the page says "pricing" rather than "free" and then charging.
+    """
+    runs = int(measured_runs or 0)
+    if price_paise is None:
+        return {"state": "pricing", "price_paise": None, "measured_runs": runs}
+    price = int(price_paise)
+    if price <= 0:
+        return {"state": "free", "price_paise": 0, "measured_runs": runs}
+    return {"state": "priced", "price_paise": price, "measured_runs": runs}
+
+
+async def _pricing_for_parent(pool: Any, parent_id: Optional[str]) -> dict:
+    """The price of the exact version this submission produced, or the reason there is none yet."""
+    if not parent_id:
+        return {"state": "not_approved", "price_paise": None, "measured_runs": 0}
+    row = await pool.fetchrow(
+        "SELECT price_paise, measured_runs FROM procedures WHERE id = $1::uuid AND t_invalid IS NULL",
+        parent_id,
+    )
+    if row is None:
+        return {"state": "not_approved", "price_paise": None, "measured_runs": 0}
+    return _pricing_view(row["price_paise"], row["measured_runs"])
 
 
 # Fields a stranger may see. Everything else in the row is either internal (ids that leak volume), the owner's
@@ -324,7 +353,10 @@ async def _thumb_view(pool: Any, row: dict, *, owner: bool) -> dict:
 
 
 async def mine(pool: Any, owner_id: str) -> list[dict]:
-    return await store.list_for_owner(pool, owner_id)
+    rows = await store.list_for_owner(pool, owner_id)
+    for row in rows:
+        row["pricing"] = _pricing_view(row.pop("price_paise", None), row.pop("measured_runs", None))
+    return rows
 
 
 async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 0) -> list[dict]:

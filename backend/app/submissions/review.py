@@ -500,6 +500,11 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         # Its steps' "done when" rules, drafted in the background (app/execution/step_checks.py).
         from app.execution import step_checks
         step_checks.draft_soon(pool, submission_id)
+        # Its price, measured: sample it, then price what was measured (app/services/auto_price.py).
+        # A Way that has never run stays free (pricing_discussions.md D6), so the order matters.
+        if parent:
+            from app.services import auto_price
+            auto_price.ensure_soon(pool, parent)
     emailed = False
     if status == "needs_changes" and notify:
         full = await store.get(pool, submission_id)

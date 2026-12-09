@@ -41,6 +41,7 @@ pub mod hal;
 pub mod ifc;
 pub mod parser;
 pub mod preflight;
+pub mod pricing;
 pub mod projection;
 
 pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};
@@ -90,6 +91,9 @@ pub enum KernelError {
 
     #[error("division by zero in `{0}`")]
     DivisionByZero(String),
+
+    #[error("pricing: {0}")]
+    Pricing(String),
 
     #[error("step {coord}: {detail}")]
     PrivacyViolation { coord: String, detail: String },

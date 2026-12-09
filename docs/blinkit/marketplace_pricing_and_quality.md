@@ -525,6 +525,81 @@ creator payable, refunds) does not.
 
 ---
 
+## 11. Forking a Way mid-run
+
+**2026-12-09.** A run can be most of the way through when the person sees that a step's prompt is
+the reason it is going wrong. Today the only options are to cancel and buy again, or live with it.
+A fork fixes the step and continues.
+
+### 11.1 What a fork is
+
+A fork is a **private, recorded change to the steps a run has not reached yet**, made by the person
+who owns the run.
+
+| | |
+|---|---|
+| Scope | steps with `order > next_step`; a completed step is never rewritten |
+| Owner | the run's owner. The fork is `visibility='private'` and is never listed |
+| Record | one `run_forks` row: run id, from step, changed coordinates, before/after, reason, author, at |
+| Purchase | **unchanged**. The same run continues, so the same purchase covers it |
+| Price | the remaining steps are re-priced; the purchase's cap still applies |
+| Published | never. Publishing a fork is a separate act with its own money story (11.4) |
+
+### 11.2 Why the run does not change underneath itself
+
+`way_runs.plan` is frozen at start (`db/206`) so a **creator** editing their Way cannot change a run
+someone already paid for. A fork is the opposite case: the **buyer** deliberately changes their own
+run. The two are kept apart by the record. A fork is an explicit row with an author, not a silent
+re-read of the Way, and nothing else can change a plan mid-run.
+
+### 11.3 The cost consequence
+
+A prompt change changes what the remaining steps cost. So a fork:
+
+1. recomputes the remaining steps' prices (`cost_estimate.per_step_prices`),
+2. checks the total against the purchase's `cap_rupees`,
+3. refuses the fork with the number when it would exceed the cap ("this fork needs about Rs X more;
+   the purchase covers Rs Y"),
+4. never silently raises what the buyer pays.
+
+Where the cap is `NULL` (a Way measured fewer than `MIN_SAMPLES` times, `way_tiers._tier_json`), the
+global per-run limit stands in, and the fork is still checked.
+
+### 11.4 Not the same as a public derivative
+
+A published fork is a different object with a different money story: the original creator's share
+has to follow the derived work (`upstream_licences.royalty_bps`, the causal-DAG royalty tree in
+`settlement.rs`). That path is designed and unwired. Until it is wired, a fork stays private, and a
+person who wants to publish an improvement submits it as their own Way.
+
+### 11.5 Limits
+
+- **One fork per run.** Otherwise a run becomes an unlimited series of edits on one purchase.
+- A fork is not a retry. A retry re-runs a step unchanged; a fork changes it first.
+- A fork does not reset the failure count (`procedure_purchases.failed_attempts`).
+- A completed step is never rewritten. If the problem is in step 2 and the run is at step 5, the
+  fork does not help - that is a new run.
+
+### 11.6 Status
+
+🔵 designed, not built.
+
+- `run_forks` table (run id, from step, changes, reason, author, at)
+- `way_runs.forked_from` (run id, nullable) for lineage
+- `POST /v1/goals/runs/{run_id}/fork`: validate, record, re-price, rewrite the remaining plan
+- kernel path: the same action is an edit to the step definition plus `invalidate_downstream`,
+  which the kernel already models as `STALE`
+- the room shows the fork as an event: "Anil changed step 3's prompt before it ran"
+
+### 11.7 Open questions
+
+- **Q5.** Does a fork that fixes the creator's mistake still earn the creator 25%? Proposed: yes.
+  The buyer paid for the output, and the run is built on the creator's work.
+- **Q6.** May a buyer fork any step, or only a child Way? Proposed: any step not yet run. The plan is
+  already flattened, so a fork is a run-local override and does not create a new child Way version.
+- **Q7.** Should a fork's improvement be offered back to the creator? Proposed: not automatically.
+  The creator can ask, and the fork's author decides.
+
 ## Sources
 
 - AesEval-Bench, *Can Vision-Language Models Assess Graphic Design Aesthetics?* (ICLR 2026): https://arxiv.org/abs/2603.01083 ·

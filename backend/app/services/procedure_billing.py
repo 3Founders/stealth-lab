@@ -35,7 +35,7 @@ import asyncpg
 log = logging.getLogger(__name__)
 
 RAZORPAY_LINKS = "https://api.razorpay.com/v1/payment_links"
-MAX_PRICE_PAISE = 100_000          # Rs 1,000; the brief's band is Rs 100-200
+MAX_PRICE_PAISE = 1_000_000         # Rs 10,000 (db/249); derived, never typed
 DEFAULT_CALLBACK = "https://www.kell.org.in"
 
 

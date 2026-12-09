@@ -292,7 +292,7 @@ async def test_refund_flips_the_purchase_to_refunded():
 async def test_set_price_bounds_and_update():
     pool = AsyncMock()
     with pytest.raises(pb.PurchaseError):
-        await pb.set_price(pool, procedure_row_id=ROW, price_paise=100_001)
+        await pb.set_price(pool, procedure_row_id=ROW, price_paise=1_000_001)
     # set_price reads the version first, to refuse a Way that has never run (docs/blinkit/pricing_discussions.md D6):
     # a measured Way prices, and the UPDATE still carries priced_at.
     pool.fetchrow.side_effect = [

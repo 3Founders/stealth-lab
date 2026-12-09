@@ -272,8 +272,12 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
 async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict]:
     rows = await pool.fetch(
         """SELECT g.id::text AS id, g.goal_name, g.mode, g.status, g.created_at,
+                  g.parent_procedure_id::text AS parent_procedure_id,
+                  max(p.price_paise) AS price_paise, max(p.measured_runs) AS measured_runs,
                   count(s.*) AS steps, count(s.*) FILTER (WHERE s.status = 'rejected') AS rejected
-           FROM goal_submissions g LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
+           FROM goal_submissions g
+           LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
+           LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
            WHERE g.owner_id = $1 GROUP BY g.id ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
     return [_plain(dict(r)) for r in rows]
 

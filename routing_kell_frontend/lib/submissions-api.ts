@@ -38,12 +38,14 @@ export interface Step {
 }
 /** A Way kell found for a rejected step. Searched when the panel asks, never stored (review.suggest_for_submission). */
 export interface Suggestion { name: string; goal: string; way_id?: string; why?: string; steps?: string[] }
-export interface Submission {
+export interface Submission { 
   id: string; goal_name: string; description: string; mode: string; mode_label: string;
   status: "reviewing" | "needs_changes" | "ai_approved" | "approved" | "withdrawn"; parent_procedure_id: string | null;
-  steps: Step[]; created_at?: string; message?: string;
+  steps: Step[]; created_at?: string; message?: string; pricing?: Pricing;
 }
-export interface SubmissionRow { id: string; goal_name: string; mode: string; status: Submission["status"]; created_at: string; steps: number; rejected: number }
+/** What the author sees about the price: derived from measured cost, never typed (marketplace_pricing_and_quality D3). */
+export interface Pricing { state: "not_approved" | "pricing" | "priced" | "free"; price_paise: number | null; measured_runs: number }
+export interface SubmissionRow { id: string; goal_name: string; mode: string; status: Submission["status"]; created_at: string; steps: number; rejected: number; pricing?: Pricing }
 export interface Run {
   id: string; status: "running" | "waiting_human" | "waiting_session" | "done" | "failed" | "cancelled"; next_step: number;
   steps?: number; error: string | null; mode?: "session" | "headless";
@@ -66,6 +68,16 @@ export const STATUS_LABEL: Record<Submission["status"] | Step["status"], string>
   rejected: "Rejected",
 };
 export const runnable = (s: Pick<Submission, "status">) => s.status === "ai_approved" || s.status === "approved";
+
+/** The author-facing price line. Empty until the Way is approved; "Pricing..." while it is being measured. */
+export const pricingLabel = (p?: Pricing): string => {
+  if (!p || p.state === "not_approved") return "";
+  if (p.state === "pricing") {
+    return p.measured_runs > 0 ? `Pricing... (${p.measured_runs} run${p.measured_runs === 1 ? "" : "s"} measured)` : "Pricing...";
+  }
+  if (p.state === "free") return "Free";
+  return `Rs ${Math.round((p.price_paise ?? 0) / 100).toLocaleString("en-IN")}`;
+};
 
 export class SubmissionsApiError extends Error {
   constructor(message: string, readonly status?: number) { super(message); this.name = "SubmissionsApiError"; }
