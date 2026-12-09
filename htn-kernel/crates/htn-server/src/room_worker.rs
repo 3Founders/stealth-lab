@@ -78,7 +78,10 @@ pub enum RoomOutcome {
     /// A step failed hard; everything unspent was refunded.
     RolledBack(String),
     /// The room stopped on purpose and will be woken again.
-    Parked { status: String, wake_at_ms: Option<i64> },
+    Parked {
+        status: String,
+        wake_at_ms: Option<i64>,
+    },
     /// The room could not be run at all.
     Failed(String),
     /// The lease was lost to another worker; this one wrote nothing more.
@@ -135,7 +138,11 @@ pub async fn drain_once(
     config: &WorkerConfig,
 ) -> Option<RoomOutcome> {
     let now = state.now() as i64;
-    let row = state.rooms.claim_due(worker, now, config.lease_ms).await.ok()??;
+    let row = state
+        .rooms
+        .claim_due(worker, now, config.lease_ms)
+        .await
+        .ok()??;
     Some(run_room(state, row, worker, config).await)
 }
 
@@ -150,50 +157,73 @@ pub async fn run_room(
     let room_id = row.room_id().to_string();
     let caller = row.owner_id.clone().unwrap_or_default();
 
+    // The fence. `claim_due` wrote both halves, so the row that came back is the proof of this
+    // claim; every write below presents it. It is an argument, not a task-local, so a write that
+    // forgot it does not compile - a `tokio::spawn`ed task cannot silently escape the fence.
+    let lease = db::Lease::new(worker.to_string(), row.lease_epoch);
+
     let procedure = match parse_for_path(&row.procedure_text, "room.procedure.md") {
         Ok(procedure) => procedure,
         Err(error) => {
-            return fail(state, &run_id, &error.to_string()).await;
+            return fail(state, &run_id, &error.to_string(), &lease).await;
         }
     };
-    let goal = match row.goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    let goal = match row
+        .goal_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
         Some(text) => match parse_document(text) {
             Ok(goal) => Some(goal),
-            Err(error) => return fail(state, &run_id, &error.to_string()).await,
+            Err(error) => return fail(state, &run_id, &error.to_string(), &lease).await,
         },
         None => None,
     };
     let mut doc = match BlackboardDoc::from_html(&row.workspace_html) {
         Ok(doc) => doc,
-        Err(error) => return fail(state, &run_id, &format!("workspace.html: {error}")).await,
+        Err(error) => {
+            return fail(state, &run_id, &format!("workspace.html: {error}"), &lease).await
+        }
     };
     let mut engine = match Engine::restore(&procedure, goal.as_ref(), &doc, 0, "0") {
         Ok(engine) => engine,
-        Err(error) => return fail(state, &run_id, &error.to_string()).await,
+        Err(error) => return fail(state, &run_id, &error.to_string(), &lease).await,
     };
     engine.human_ttl_ms = state.human_ttl_ms;
 
     // Answers that arrived while no worker was running are rows, so they are applied here — before
     // the engine is asked what to do — and consumed exactly once.
-    if let Ok(pending) = state.rooms.pending_callbacks(&run_id).await {
-        for (coord, payload) in pending {
+    //
+    // Order matters and is the whole point of the two markers: apply, **persist**, then mark
+    // consumed. A crash between persisting and marking re-delivers an answer the engine already
+    // accepted, which it refuses because the step is no longer suspended. That is at-least-once
+    // delivery with an idempotent effect - the only guarantee that survives a crash without a
+    // distributed transaction between the document and the callback row.
+    if let Ok(answered) = state.rooms.answered_callbacks(&run_id).await {
+        let mut applied: Vec<String> = Vec::new();
+        for (coord, callback_id, payload) in answered {
             let Ok(coord) = StepCoord::parse(&coord) else {
                 continue;
-            };
-            let callback = match doc.steps.get(&coord).map(|record| &record.status) {
-                Some(htn_core::StepStatus::Suspended { callback_id, .. }) => callback_id.clone(),
-                _ => {
-                    let _ = state.rooms.clear_callback(&run_id, &coord.raw_id).await;
-                    continue;
-                }
             };
             let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
             // Consumed either way. A callback that cannot be applied — a token that does not match
             // the step that is suspended — will never become applicable, and leaving it in the
             // table would re-wake the room on every claim.
-            let _ = engine.resume_human(&mut doc, &coord, &callback, value, state.now());
-            let _ = state.rooms.clear_callback(&run_id, &coord.raw_id).await;
+            let _ = engine.resume_human(&mut doc, &coord, &callback_id, value, state.now());
             state.forget_callback(&run_id, &coord.raw_id);
+            applied.push(coord.raw_id.clone());
+        }
+        if !applied.is_empty() {
+            if !persist(state, &doc, db::RUNNING, None, &lease).await {
+                return RoomOutcome::LeaseLost;
+            }
+            for coord in applied {
+                let _ = state
+                    .rooms
+                    .consume_callback(&run_id, &coord, state.now() as i64)
+                    .await;
+            }
         }
     }
 
@@ -201,12 +231,23 @@ pub async fn run_room(
     let heartbeat = tokio::spawn(heartbeat(
         state.rooms.clone(),
         run_id.clone(),
-        worker.to_string(),
+        lease.clone(),
         config.lease_ms,
         Arc::clone(&stop),
     ));
 
-    let outcome = drive(state, &mut engine, &mut doc, &row, &room_id, &caller, &stop, config).await;
+    let outcome = drive(
+        state,
+        &mut engine,
+        &mut doc,
+        &row,
+        &room_id,
+        &caller,
+        &lease,
+        &stop,
+        config,
+    )
+    .await;
 
     stop.store(true, Ordering::SeqCst);
     heartbeat.abort();
@@ -231,10 +272,11 @@ pub async fn run_room(
                 matches!(outcome, RoomOutcome::Verified),
             )
             .await;
-        }        RoomOutcome::Parked { status, wake_at_ms } => {
+        }
+        RoomOutcome::Parked { status, wake_at_ms } => {
             let now = state.now() as i64;
             let outputs = public_outputs(&doc);
-            let _ = state
+            let persisted = state
                 .rooms
                 .save_room_state(
                     &run_id,
@@ -246,9 +288,19 @@ pub async fn run_room(
                     htn_core::escrow::settled_inr(&doc),
                     None,
                     now,
+                    &lease,
                 )
                 .await;
-            let _ = state.rooms.park(&run_id, status, *wake_at_ms, now).await;
+            if matches!(persisted, Err(ref error) if error.is_lease_lost()) {
+                return RoomOutcome::LeaseLost;
+            }
+            let parked = state
+                .rooms
+                .park(&run_id, status, *wake_at_ms, now, &lease)
+                .await;
+            if matches!(parked, Err(ref error) if error.is_lease_lost()) {
+                return RoomOutcome::LeaseLost;
+            }
 
             // An answer that arrived while this claim was parking has already stored its row and
             // asked for a wake — and `park` just wrote over that. The row is the record, so look
@@ -257,7 +309,7 @@ pub async fn run_room(
             // until someone notices".
             let pending = state
                 .rooms
-                .pending_callbacks(&run_id)
+                .answered_callbacks(&run_id)
                 .await
                 .unwrap_or_default();
             if !pending.is_empty() {
@@ -275,7 +327,10 @@ pub async fn run_room(
         outcome,
         RoomOutcome::Verified | RoomOutcome::RolledBack(_) | RoomOutcome::Failed(_)
     ) {
-        let _ = state.rooms.release(&run_id, state.now() as i64).await;
+        let _ = state
+            .rooms
+            .release(&run_id, &lease, state.now() as i64)
+            .await;
     }
     outcome
 }
@@ -288,6 +343,7 @@ async fn drive(
     row: &RoomRow,
     room_id: &str,
     caller: &str,
+    lease: &db::Lease,
     stop: &AtomicBool,
     config: &WorkerConfig,
 ) -> RoomOutcome {
@@ -301,7 +357,7 @@ async fn drive(
         let now = state.now();
         let action = match engine.step(doc, now) {
             Ok(action) => action,
-            Err(error) => return fail(state, &run_id, &error.to_string()).await,
+            Err(error) => return fail(state, &run_id, &error.to_string(), lease).await,
         };
 
         match action {
@@ -319,26 +375,26 @@ async fn drive(
                             meter.cost_inr,
                             now,
                         ) {
-                            return fail(state, &run_id, &error.to_string()).await;
+                            return fail(state, &run_id, &error.to_string(), lease).await;
                         }
-                        persist(state, doc, db::RUNNING, None).await;
+                        if !persist(state, doc, db::RUNNING, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                     }
                     Ok(AdapterOutcome::AsyncPending {
                         task_handle,
                         poll_url,
                         ..
                     }) => {
-                        if let Err(error) = engine.mark_running(
-                            doc,
-                            &invocation.coord,
-                            task_handle,
-                            poll_url,
-                            now,
-                        ) {
-                            return fail(state, &run_id, &error.to_string()).await;
+                        if let Err(error) =
+                            engine.mark_running(doc, &invocation.coord, task_handle, poll_url, now)
+                        {
+                            return fail(state, &run_id, &error.to_string(), lease).await;
                         }
                         let wake = now as i64 + config.poll_backoff_ms;
-                        persist(state, doc, db::RUNNING, None).await;
+                        if !persist(state, doc, db::RUNNING, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                         return RoomOutcome::Parked {
                             status: db::RUNNING.to_string(),
                             wake_at_ms: Some(wake),
@@ -355,10 +411,22 @@ async fn drive(
                             expires_at_ms,
                             now,
                         ) {
-                            return fail(state, &run_id, &error.to_string()).await;
+                            return fail(state, &run_id, &error.to_string(), lease).await;
                         }
                         state.remember_callback(&run_id, &invocation.coord.raw_id, &callback_id);
-                        persist(state, doc, db::SUSPENDED, None).await;
+                        let _ = state
+                            .rooms
+                            .open_callback(
+                                &run_id,
+                                &invocation.coord.raw_id,
+                                &callback_id,
+                                expires_at_ms.map(|ms| ms as i64),
+                                now as i64,
+                            )
+                            .await;
+                        if !persist(state, doc, db::SUSPENDED, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                         return RoomOutcome::Parked {
                             status: db::SUSPENDED.to_string(),
                             wake_at_ms: None,
@@ -374,12 +442,13 @@ async fn drive(
                             "ADAPTER_ERROR",
                             &error.to_string(),
                             now,
+                            lease,
                         )
                         .await
                         {
                             Ok(Some(outcome)) => return outcome,
                             Ok(None) => {}
-                            Err(message) => return fail(state, &run_id, &message).await,
+                            Err(message) => return fail(state, &run_id, &message, lease).await,
                         }
                     }
                 }
@@ -412,29 +481,29 @@ async fn drive(
                                 "ADAPTER_ERROR",
                                 &error.to_string(),
                                 now,
+                                lease,
                             )
                             .await
                             {
                                 Ok(Some(outcome)) => return outcome,
                                 Ok(None) => {}
-                                Err(message) => return fail(state, &run_id, &message).await,
+                                Err(message) => return fail(state, &run_id, &message, lease).await,
                             }
                         }
                     }
                 }
                 if !results.is_empty() {
                     if let Err(error) = engine.complete_parallel_batch(doc, results, now) {
-                        return fail(state, &run_id, &error.to_string()).await;
+                        return fail(state, &run_id, &error.to_string(), lease).await;
                     }
                 }
-                persist(state, doc, db::RUNNING, None).await;
+                if !persist(state, doc, db::RUNNING, None, lease).await {
+                    return RoomOutcome::LeaseLost;
+                }
             }
 
             KernelAction::SpawnSubWorkflow {
-                coord,
-                url,
-                inputs,
-                ..
+                coord, url, inputs, ..
             } => {
                 let (trust, max_cost_inr, executor) = engine
                     .step_def(&coord)
@@ -457,9 +526,11 @@ async fn drive(
                         if let Err(error) =
                             engine.complete_step(doc, &coord, output, meter.cost_inr, now)
                         {
-                            return fail(state, &run_id, &error.to_string()).await;
+                            return fail(state, &run_id, &error.to_string(), lease).await;
                         }
-                        persist(state, doc, db::RUNNING, None).await;
+                        if !persist(state, doc, db::RUNNING, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                     }
                     Ok(_) => {
                         return RoomOutcome::Parked {
@@ -477,12 +548,13 @@ async fn drive(
                             "ADAPTER_ERROR",
                             &error.to_string(),
                             now,
+                            lease,
                         )
                         .await
                         {
                             Ok(Some(outcome)) => return outcome,
                             Ok(None) => {}
-                            Err(message) => return fail(state, &run_id, &message).await,
+                            Err(message) => return fail(state, &run_id, &message, lease).await,
                         }
                     }
                 }
@@ -506,12 +578,16 @@ async fn drive(
                         if let Err(error) =
                             engine.complete_step(doc, &coord, output, meter.cost_inr, now)
                         {
-                            return fail(state, &run_id, &error.to_string()).await;
+                            return fail(state, &run_id, &error.to_string(), lease).await;
                         }
-                        persist(state, doc, db::RUNNING, None).await;
+                        if !persist(state, doc, db::RUNNING, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                     }
                     Ok(_) => {
-                        persist(state, doc, db::RUNNING, None).await;
+                        if !persist(state, doc, db::RUNNING, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
                         return RoomOutcome::Parked {
                             status: db::RUNNING.to_string(),
                             wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
@@ -527,12 +603,13 @@ async fn drive(
                             "POLL_ERROR",
                             &error.to_string(),
                             now,
+                            lease,
                         )
                         .await
                         {
                             Ok(Some(outcome)) => return outcome,
                             Ok(None) => {}
-                            Err(message) => return fail(state, &run_id, &message).await,
+                            Err(message) => return fail(state, &run_id, &message, lease).await,
                         }
                     }
                 }
@@ -541,10 +618,26 @@ async fn drive(
             KernelAction::SuspendForHuman {
                 coord,
                 callback_id,
+                expires_at_ms,
                 ..
             } => {
                 state.remember_callback(&run_id, &coord.raw_id, &callback_id);
-                persist(state, doc, db::SUSPENDED, None).await;
+                // The row is the state a restart needs: the token, the expiry, and an empty
+                // payload meaning "nobody has answered". `AppState.issued` is a cache; this is the
+                // record.
+                let _ = state
+                    .rooms
+                    .open_callback(
+                        &run_id,
+                        &coord.raw_id,
+                        &callback_id,
+                        expires_at_ms.map(|ms| ms as i64),
+                        state.now() as i64,
+                    )
+                    .await;
+                if !persist(state, doc, db::SUSPENDED, None, lease).await {
+                    return RoomOutcome::LeaseLost;
+                }
                 return RoomOutcome::Parked {
                     status: db::SUSPENDED.to_string(),
                     wake_at_ms: None,
@@ -558,7 +651,7 @@ async fn drive(
             } => {
                 let now = state.now() as i64;
                 let outputs = public_outputs(doc);
-                let _ = state
+                match state
                     .rooms
                     .save_room_state(
                         &run_id,
@@ -570,12 +663,24 @@ async fn drive(
                         htn_core::escrow::settled_inr(doc),
                         None,
                         now,
+                        lease,
                     )
-                    .await;
-                let _ = state
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if error.is_lease_lost() => return RoomOutcome::LeaseLost,
+                    Err(error) => eprintln!("room {run_id}: could not record VERIFIED: {error}"),
+                }
+                if let Err(error) = state
                     .rooms
-                    .park(&run_id, db::VERIFIED, None, now)
-                    .await;
+                    .park(&run_id, db::VERIFIED, None, now, lease)
+                    .await
+                {
+                    if error.is_lease_lost() {
+                        return RoomOutcome::LeaseLost;
+                    }
+                    eprintln!("room {run_id}: could not park after VERIFIED: {error}");
+                }
                 state.broadcast(crate::RunEvent {
                     kind: "room_verified".to_string(),
                     run_id: run_id.clone(),
@@ -598,7 +703,7 @@ async fn drive(
                 ..
             } => {
                 let now = state.now() as i64;
-                let _ = state
+                match state
                     .rooms
                     .save_room_state(
                         &run_id,
@@ -610,9 +715,24 @@ async fn drive(
                         htn_core::escrow::settled_inr(doc),
                         Some(&message),
                         now,
+                        lease,
                     )
-                    .await;
-                let _ = state.rooms.park(&run_id, db::ROLLED_BACK, None, now).await;
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if error.is_lease_lost() => return RoomOutcome::LeaseLost,
+                    Err(error) => eprintln!("room {run_id}: could not record ROLLED_BACK: {error}"),
+                }
+                if let Err(error) = state
+                    .rooms
+                    .park(&run_id, db::ROLLED_BACK, None, now, lease)
+                    .await
+                {
+                    if error.is_lease_lost() {
+                        return RoomOutcome::LeaseLost;
+                    }
+                    eprintln!("room {run_id}: could not park after ROLLED_BACK: {error}");
+                }
                 state.broadcast(crate::RunEvent {
                     kind: "room_failed".to_string(),
                     run_id: run_id.clone(),
@@ -632,9 +752,11 @@ async fn drive(
                     return RoomOutcome::Verified;
                 }
                 if doc.status == "ROLLED_BACK" {
-                    return rollback(state, doc, room_id).await;
+                    return rollback(state, doc, room_id, lease).await;
                 }
-                persist(state, doc, db::RUNNING, None).await;
+                if !persist(state, doc, db::RUNNING, None, lease).await {
+                    return RoomOutcome::LeaseLost;
+                }
                 return RoomOutcome::Parked {
                     status: db::RUNNING.to_string(),
                     wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
@@ -645,17 +767,27 @@ async fn drive(
 
     // The claim ran out of transitions. Park it; the next claim continues from the document.
     let now = state.now() as i64;
-    persist(state, doc, db::RUNNING, None).await;
+    if !persist(state, doc, db::RUNNING, None, lease).await {
+        return RoomOutcome::LeaseLost;
+    }
     RoomOutcome::Parked {
         status: db::RUNNING.to_string(),
         wake_at_ms: Some(now + config.poll_backoff_ms),
     }
 }
 
-async fn persist(state: &AppState, doc: &BlackboardDoc, status: &str, error: Option<&str>) {
+/// Persist the document. `false` means the fence no longer matches: the room belongs to another
+/// worker, so the caller must stop writing and return `LeaseLost` rather than finish the run.
+async fn persist(
+    state: &AppState,
+    doc: &BlackboardDoc,
+    status: &str,
+    error: Option<&str>,
+    lease: &db::Lease,
+) -> bool {
     let now = state.now() as i64;
     let outputs = public_outputs(doc);
-    let _ = state
+    match state
         .rooms
         .save_room_state(
             &doc.run_id,
@@ -667,14 +799,25 @@ async fn persist(state: &AppState, doc: &BlackboardDoc, status: &str, error: Opt
             htn_core::escrow::settled_inr(doc),
             error,
             now,
+            lease,
         )
-        .await;
+        .await
+    {
+        Ok(()) => true,
+        Err(error) if error.is_lease_lost() => false,
+        Err(error) => {
+            // A database error is not a lost lease: the room is still ours, but the state did not
+            // land. Say so loudly and keep going; the next checkpoint tries again.
+            eprintln!("room {}: persist failed: {error}", doc.run_id);
+            true
+        }
+    }
 }
 
-async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
+async fn fail(state: &AppState, run_id: &str, message: &str, lease: &db::Lease) -> RoomOutcome {
     let now = state.now() as i64;
     if let Ok(Some(row)) = state.rooms.load(run_id).await {
-        let _ = state
+        match state
             .rooms
             .save_room_state(
                 run_id,
@@ -686,10 +829,21 @@ async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
                 row.escrow_spent_inr.unwrap_or(0.0),
                 Some(message),
                 now,
+                lease,
             )
-            .await;
+            .await
+        {
+            Ok(()) => {}
+            Err(error) if error.is_lease_lost() => return RoomOutcome::LeaseLost,
+            Err(error) => eprintln!("room {run_id}: could not record the failure: {error}"),
+        }
     }
-    let _ = state.rooms.park(run_id, db::FAILED, None, now).await;
+    if let Err(error) = state.rooms.park(run_id, db::FAILED, None, now, lease).await {
+        if error.is_lease_lost() {
+            return RoomOutcome::LeaseLost;
+        }
+        eprintln!("room {run_id}: could not park after a failure: {error}");
+    }
     state.broadcast(crate::RunEvent {
         kind: "room_failed".to_string(),
         run_id: run_id.to_string(),
@@ -702,6 +856,7 @@ async fn fail(state: &AppState, run_id: &str, message: &str) -> RoomOutcome {
 
 /// A step failed. `Ok(Some(RoomOutcome))` means the run rolled back and the caller must stop;
 /// `Ok(None)` means the engine handled it (a fallback was taken, or `on_error: continue`).
+#[allow(clippy::too_many_arguments)]
 async fn failed_step(
     state: &AppState,
     engine: &mut Engine,
@@ -711,13 +866,16 @@ async fn failed_step(
     code: &str,
     message: &str,
     now: u64,
+    lease: &db::Lease,
 ) -> Result<Option<RoomOutcome>, String> {
     match engine.fail_step(doc, coord, code, message, now) {
         Ok(Some(KernelAction::RollbackAndFail { .. })) => {
-            Ok(Some(rollback(state, doc, room_id).await))
+            Ok(Some(rollback(state, doc, room_id, lease).await))
         }
         Ok(_) => {
-            persist(state, doc, db::RUNNING, Some(message)).await;
+            if !persist(state, doc, db::RUNNING, Some(message), lease).await {
+                return Ok(Some(RoomOutcome::LeaseLost));
+            }
             Ok(None)
         }
         Err(error) => Err(error.to_string()),
@@ -727,11 +885,16 @@ async fn failed_step(
 /// Record a rolled-back run: the document says `ROLLED_BACK`, the row says the same, and the room
 /// holds no lease. This is the only place a rollback is written, so a room cannot be left claiming
 /// to run after its document has already failed.
-async fn rollback(state: &AppState, doc: &BlackboardDoc, room_id: &str) -> RoomOutcome {
+async fn rollback(
+    state: &AppState,
+    doc: &BlackboardDoc,
+    room_id: &str,
+    lease: &db::Lease,
+) -> RoomOutcome {
     let now = state.now() as i64;
     let message = failure_message(doc);
     let refund_inr = htn_core::escrow::refunded_inr(doc);
-    let _ = state
+    match state
         .rooms
         .save_room_state(
             &doc.run_id,
@@ -743,9 +906,30 @@ async fn rollback(state: &AppState, doc: &BlackboardDoc, room_id: &str) -> RoomO
             htn_core::escrow::settled_inr(doc),
             Some(&message),
             now,
+            lease,
         )
-        .await;
-    let _ = state.rooms.park(&doc.run_id, db::ROLLED_BACK, None, now).await;
+        .await
+    {
+        Ok(()) => {}
+        Err(error) if error.is_lease_lost() => return RoomOutcome::LeaseLost,
+        Err(error) => eprintln!(
+            "room {}: could not record the rollback: {error}",
+            doc.run_id
+        ),
+    }
+    if let Err(error) = state
+        .rooms
+        .park(&doc.run_id, db::ROLLED_BACK, None, now, lease)
+        .await
+    {
+        if error.is_lease_lost() {
+            return RoomOutcome::LeaseLost;
+        }
+        eprintln!(
+            "room {}: could not park after a rollback: {error}",
+            doc.run_id
+        );
+    }
     state.broadcast(crate::RunEvent {
         kind: "room_failed".to_string(),
         run_id: doc.run_id.clone(),
@@ -782,7 +966,7 @@ fn public_outputs(doc: &BlackboardDoc) -> Value {
 async fn heartbeat(
     rooms: Arc<dyn db::RoomStore>,
     run_id: String,
-    worker: String,
+    lease: db::Lease,
     lease_ms: i64,
     stop: Arc<AtomicBool>,
 ) {
@@ -796,12 +980,19 @@ async fn heartbeat(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as i64)
             .unwrap_or(0);
-        match rooms.renew_lease(&run_id, &worker, now, lease_ms).await {
-            Ok(true) => {}
-            // The lease is gone: another worker owns the room. Tell the run loop to stop.
-            _ => {
+        match rooms.renew_lease(&run_id, &lease, now, lease_ms).await {
+            Ok(()) => {}
+            Err(error) if error.is_lease_lost() => {
+                // Name the loss. A worker that stops silently is the failure nobody can debug at
+                // 3am: the log has to say which run, which worker, and which epoch it held.
+                eprintln!("lease lost: {error}; stopping run {run_id}");
                 stop.store(true, Ordering::SeqCst);
                 return;
+            }
+            Err(error) => {
+                // The database is unhappy, not the lease. Keep trying: giving up here would throw
+                // away a room this worker still owns.
+                eprintln!("room {run_id}: lease renewal failed: {error}");
             }
         }
     }
@@ -810,7 +1001,11 @@ async fn heartbeat(
 /// Call the room's webhook once, at a terminal state. Fire-and-forget: a webhook that is down must
 /// not hold a worker or fail a run that already verified.
 async fn notify(state: &AppState, row: &RoomRow, doc: &BlackboardDoc) {
-    let Some(url) = row.webhook_url.as_deref().filter(|url| !url.trim().is_empty()) else {
+    let Some(url) = row
+        .webhook_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+    else {
         return;
     };
     let body = json!({
@@ -836,8 +1031,6 @@ async fn notify(state: &AppState, row: &RoomRow, doc: &BlackboardDoc) {
 pub fn suspended_coord(doc: &BlackboardDoc) -> Option<StepCoord> {
     doc.steps
         .iter()
-        .find(|(_, record)| {
-            matches!(record.status, htn_core::StepStatus::Suspended { .. })
-        })
+        .find(|(_, record)| matches!(record.status, htn_core::StepStatus::Suspended { .. }))
         .map(|(coord, _)| coord.clone())
 }

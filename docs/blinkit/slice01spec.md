@@ -1,5 +1,7 @@
 # Slice S01 — Kernel execution safety and identity foundations
 
+**Last edited:** 2026-12-09 20:26:44
+
 > Source: `docs/agents.md` §4. Deepened with Exa + Parallel research on lease fencing,
 > durable callbacks, and MCP-era identity forwarding.
 
@@ -122,6 +124,33 @@ through `POST /v1/rooms/{id}/blobs` therefore cannot be downloaded through
 `GET /v1/rooms/{id}/blobs/{sha}` - the two halves of the same route pair disagree about where the
 bytes live. One writer, one reader, one table.
 
+### 3.6 Contracts this slice also locks
+
+**Two callback markers.** `way_run_callbacks` carries `answered_at` (the route accepted an answer; a
+second POST for the same coord is `409`) and `consumed_at` (the worker applied it and persisted the
+document). The apply path is apply -> persist -> consume, so a crash between the two re-delivers an
+answer the engine already accepted, which it refuses because the step is no longer suspended:
+at-least-once delivery with an idempotent effect.
+
+**The non-worker write has its own fence.** A person editing a field and the inline runner hold no
+lease, so they write through `save_room_state_unleased` / `save_workspace_unleased`, whose predicate
+is `lease_owner IS NULL`. An edit lands only while no worker owns the room, enforced by the statement
+rather than between two statements.
+
+**The blob key is resolved, not assumed.** `room_blobs.room_key` is the product's `rooms.id`, because
+a trial file is attached before a run exists. The kernel knows only its own key
+(`rooms.way_run_id`), so `GET /internal/blobs/{key}/{digest}` resolves either to `rooms.id` before
+checking the grant.
+
+**`/internal/` is exempt from the blanket auth gate.** `backend/app/services/authn.py` adds
+`/internal/` to `EXEMPT_PATH_PREFIXES`: every route under it enforces its own shared secret
+(`internal_sandbox._require_token`, `internal_blobs._require_kernel`) and refuses closed when none is
+configured, so the "is there a Supabase user?" gate would only `401` the kernel before its real check
+ran.
+
+**A wrong token and a replay are different answers.** `401` for a token that does not match, `409`
+for a step already answered.
+
 ## 4. Allowed Files
 
 - `backend/db/250_lease_epoch_and_durable_callbacks.sql` *(new)*
@@ -193,3 +222,14 @@ cd ..\backend; python -m pytest tests\test_room_*_offline.py tests\test_rooms_e2
 - `gantry` multi-worker execution: one lease row per claim attempt, worker identity with a boot
   nonce.
 - *Durable Execution for AI Agent Backends, Part 3*: `FOR UPDATE SKIP LOCKED` for claiming.
+- `backbone_outbox::inbox::once` (docs.rs): claim an event for a consumer exactly once, inside the
+  consumer's transaction and committed with the effect — "marked consumed" and "effect applied"
+  atomic. This is the guarantee the callback path could not have without a distributed
+  transaction, which is why it uses at-least-once delivery plus an idempotent effect instead.
+- Azure Architecture Center, *Multitenancy and Azure Blob Storage*; storacha/smelt `ARCHITECTURE.md`
+  ("the delegator manages authorization"); nostr-blossom (kind-24242 auth): content-addressed bytes
+  and the permission to read them are separate concerns. A digest is an address, never a capability.
+- QueryStack, *Securing Internal Endpoints with Shared Secrets* and Connectum's
+  `SharedSecretTrustOptions`: a single shared secret is not per-service, and one compromise forges
+  all callers. Used here as a bearer header on a private link, with that limit stated rather than
+  implied away.

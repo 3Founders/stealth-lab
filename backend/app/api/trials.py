@@ -126,6 +126,20 @@ async def upload_file(
             status_code=413, detail=f"a trial file is at most {MAX_FILE_BYTES // (1024 * 1024)} MB"
         )
     stored = await store_blob(pool, store, raw, content_type=_content_type(body.name))
+    # The digest is an address, not a permission: the room gets its own `room_blobs` row so the
+    # kernel can read these bytes during the run, and no other room can read them by guessing the
+    # SHA-256.
+    await pool.execute(
+        "INSERT INTO room_blobs (room_key, sha256, display_name, content_type, size_bytes, created_by) "
+        "VALUES ($1, $2, $3, $4, $5, $6) "
+        "ON CONFLICT (room_key, sha256) DO UPDATE SET display_name = excluded.display_name",
+        str(room["id"]),
+        stored["sha256"],
+        body.name[:200],
+        _content_type(body.name)[:200],
+        int(stored["size"]),
+        principal.subject[:200],
+    )
     return {
         "bb": f"bb://sha256/{stored['sha256']}",
         "name": body.name,
@@ -156,6 +170,8 @@ async def preflight(
     response = await _kernel_call(
         "POST",
         "/api/rooms/preflight",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
         json_body={
             "procedure": document["procedure_md"],
             "procedure_path": "trial.procedure.md",
@@ -267,7 +283,13 @@ async def run_trial(
         # "no such path".
         "inputs": (body.inputs if body else {}),
     }
-    response = await _kernel_call("POST", "/api/rooms", json_body=payload)
+    response = await _kernel_call(
+        "POST",
+        "/api/rooms",
+        json_body=payload,
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
     forwarded = _forward(response)
     if forwarded.status_code >= 400:
         return forwarded

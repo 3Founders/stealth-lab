@@ -16,7 +16,7 @@ from app.api import runs
 from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
-from app.api import github_import, internal_sandbox, room_canvas, trials
+from app.api import github_import, internal_blobs, internal_sandbox, room_canvas, trials
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
 from app.api import profile as profile_api
@@ -165,6 +165,7 @@ app.include_router(github_import.router)
 app.include_router(room_canvas.router)
 app.include_router(trials.router)
 app.include_router(internal_sandbox.router)
+app.include_router(internal_blobs.router)
 app.include_router(approval.router)
 app.include_router(admin.router)
 app.include_router(trajectories.router)

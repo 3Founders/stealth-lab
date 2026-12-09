@@ -549,6 +549,18 @@ EXEMPT_PATH_PREFIXES = (
     # caught testing the Goal detail page anonymously, which calls
     # /v1/economy/goals/{id}/procedures/ranked and .../contributors.
     "/v1/economy",
+    # /internal/* is the kernel's side door, and it has no Supabase session
+    # to present: it authenticates with a shared secret instead. Every route
+    # under this prefix enforces that secret itself
+    # (app/api/internal_sandbox.py::_require_token,
+    # app/api/internal_blobs.py::_require_kernel), and refuses closed when
+    # the secret is not configured -- so the blanket "is there a user token?"
+    # check here is not just redundant, it is wrong: it 401s the kernel
+    # before the route can check the secret that is the actual gate.
+    # Found 2026-12-09 while wiring the blob bridge (slice S01): with
+    # PRIVATE_VISIBILITY_ENABLED=true, /internal/sandbox was already
+    # unreachable for the same reason.
+    "/internal/",
 )
 
 

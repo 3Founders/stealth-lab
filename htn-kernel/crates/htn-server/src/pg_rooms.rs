@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::Row;
 
-use crate::db::{RoomRole, RoomRow, RoomStore};
+use crate::db::{Lease, RoomResult, RoomRole, RoomRow, RoomStore, RoomStoreError};
 
 pub struct PgRooms {
     pool: PgPool,
@@ -40,10 +40,7 @@ pub struct PgRooms {
 
 impl PgRooms {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(url)
-            .await?;
+        let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
         Ok(Self { pool })
     }
 
@@ -75,6 +72,7 @@ const ROOM_COLUMNS: &str = "
     escrow_locked_inr::float8                       AS escrow_locked_inr,
     escrow_spent_inr::float8                        AS escrow_spent_inr,
     lease_owner,
+    lease_epoch,
     lease_expires_at_ms,
     next_wake_at_ms,
     COALESCE(attempt_count, 0)::bigint              AS attempt_count,
@@ -140,6 +138,19 @@ fn uuid_text(text: &str) -> Option<&str> {
     }
 }
 
+/// A zero-row fenced write means the room moved on. That is not an I/O error and must not be
+/// retried: the worker stops at its next checkpoint.
+fn fenced(rows: u64, run_id: &str, lease: &Lease) -> RoomResult<()> {
+    if rows == 1 {
+        return Ok(());
+    }
+    Err(RoomStoreError::LeaseLost {
+        run_id: run_id.to_string(),
+        owner: lease.owner.clone(),
+        epoch: lease.epoch,
+    })
+}
+
 fn room_from(row: &PgRow) -> RoomRow {
     let owner: String = row.get("owner_id");
     RoomRow {
@@ -160,6 +171,7 @@ fn room_from(row: &PgRow) -> RoomRow {
         escrow_locked_inr: row.get("escrow_locked_inr"),
         escrow_spent_inr: row.get("escrow_spent_inr"),
         lease_owner: row.get("lease_owner"),
+        lease_epoch: row.get("lease_epoch"),
         lease_expires_at_ms: row.get("lease_expires_at_ms"),
         next_wake_at_ms: row.get("next_wake_at_ms"),
         attempt_count: row.get("attempt_count"),
@@ -242,8 +254,9 @@ impl RoomStore for PgRooms {
         spent_inr: f64,
         last_error: Option<&str>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
             "UPDATE way_runs SET
                 room_workspace_html = $2,
                 status = $3,
@@ -253,7 +266,76 @@ impl RoomStore for PgRooms {
                 escrow_spent_inr = $7,
                 last_error = $8,
                 updated_at = to_timestamp($9::bigint / 1000.0)
-              WHERE id = $1::uuid",
+              WHERE id = $1::uuid AND lease_owner = $10 AND lease_epoch = $11",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(html)
+        .bind(status_to_db(status))
+        .bind(revision)
+        .bind(outputs_json)
+        .bind(locked_inr)
+        .bind(spent_inr)
+        .bind(last_error)
+        .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
+        .execute(&self.pool)
+        .await?;
+        fenced(result.rows_affected(), run_id, lease)
+    }
+
+    async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
+            "UPDATE way_runs SET
+                room_workspace_html = $2,
+                status = $3,
+                updated_at = to_timestamp($4::bigint / 1000.0)
+              WHERE id = $1::uuid AND lease_owner = $5 AND lease_epoch = $6",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(html)
+        .bind(status_to_db(status))
+        .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
+        .execute(&self.pool)
+        .await?;
+        fenced(result.rows_affected(), run_id, lease)
+    }
+
+    async fn save_room_state_unleased(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        // `lease_owner IS NULL` is the fence for a non-worker write: a person may edit a room no
+        // worker owns, and may not write over a worker that took one between the route's check and
+        // this statement.
+        let result = sqlx::query(
+            "UPDATE way_runs SET
+                room_workspace_html = $2,
+                status = $3,
+                current_revision = $4,
+                outputs_json = COALESCE($5::jsonb, outputs_json),
+                escrow_locked_inr = $6,
+                escrow_spent_inr = $7,
+                last_error = $8,
+                updated_at = to_timestamp($9::bigint / 1000.0)
+              WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
         .bind(html)
@@ -266,22 +348,22 @@ impl RoomStore for PgRooms {
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
-    async fn save_workspace(
+    async fn save_workspace_unleased(
         &self,
         run_id: &str,
         html: &str,
         status: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
             "UPDATE way_runs SET
                 room_workspace_html = $2,
                 status = $3,
                 updated_at = to_timestamp($4::bigint / 1000.0)
-              WHERE id = $1::uuid",
+              WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
         .bind(html)
@@ -289,7 +371,29 @@ impl RoomStore for PgRooms {
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn put_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE way_run_callbacks
+                SET payload = $3, at_ms = $4, answered_at = now()
+              WHERE run_id = $1 AND coord = $2
+                AND answered_at IS NULL AND consumed_at IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .bind(payload)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
@@ -313,16 +417,15 @@ impl RoomStore for PgRooms {
     }
 
     async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
-        let sql = select_room(
-            "room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended')",
-        ) + " ORDER BY started_at ASC";
+        let sql =
+            select_room("room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended')")
+                + " ORDER BY started_at ASC";
         let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
         Ok(rows.iter().map(room_from).collect())
     }
 
     async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error> {
-        let sql = select_room("room_key IS NOT NULL AND status = 'verified'")
-            .to_string()
+        let sql = select_room("room_key IS NOT NULL AND status = 'verified'").to_string()
             + " ORDER BY updated_at DESC LIMIT $1";
         let rows = sqlx::query(&sql)
             .bind(limit as i64)
@@ -334,7 +437,7 @@ impl RoomStore for PgRooms {
     async fn claim_due(
         &self,
         worker: &str,
-        now_ms: i64,
+        _now_ms: i64,
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error> {
         // `FOR UPDATE SKIP LOCKED` inside the subquery is what makes two workers racing safe: the
@@ -344,15 +447,18 @@ impl RoomStore for PgRooms {
         let sql = format!(
             "UPDATE way_runs SET
                 lease_owner = $1,
-                lease_expires_at_ms = $2,
+                lease_epoch = lease_epoch + 1,
+                lease_expires_at_ms = (EXTRACT(EPOCH FROM now()) * 1000)::bigint + $2,
                 attempt_count = attempt_count + 1,
                 status = 'running'
               WHERE id = (
                 SELECT id FROM way_runs
                  WHERE room_key IS NOT NULL
                    AND status IN ('queued', 'running')
-                   AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms <= $3)
-                   AND (next_wake_at_ms IS NULL OR next_wake_at_ms <= $3)
+                   AND (lease_expires_at_ms IS NULL
+                        OR lease_expires_at_ms <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint)
+                   AND (next_wake_at_ms IS NULL
+                        OR next_wake_at_ms <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint)
                  ORDER BY COALESCE(next_wake_at_ms, 0) ASC, started_at ASC
                  LIMIT 1
                  FOR UPDATE SKIP LOCKED
@@ -361,8 +467,7 @@ impl RoomStore for PgRooms {
         );
         let row = sqlx::query(&sql)
             .bind(worker)
-            .bind(now_ms + lease_ms)
-            .bind(now_ms)
+            .bind(lease_ms)
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.as_ref().map(room_from))
@@ -371,20 +476,22 @@ impl RoomStore for PgRooms {
     async fn renew_lease(
         &self,
         run_id: &str,
-        worker: &str,
-        now_ms: i64,
+        lease: &Lease,
+        _now_ms: i64,
         lease_ms: i64,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> RoomResult<()> {
         let result = sqlx::query(
-            "UPDATE way_runs SET lease_expires_at_ms = $3
-              WHERE id = $1::uuid AND lease_owner = $2",
+            "UPDATE way_runs
+                SET lease_expires_at_ms = (EXTRACT(EPOCH FROM now()) * 1000)::bigint + $3
+              WHERE id = $1::uuid AND lease_owner = $2 AND lease_epoch = $4",
         )
         .bind(run_uuid(run_id)?)
-        .bind(worker)
-        .bind(now_ms + lease_ms)
+        .bind(&lease.owner)
+        .bind(lease_ms)
+        .bind(lease.epoch)
         .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() == 1)
+        fenced(result.rows_affected(), run_id, lease)
     }
 
     async fn park(
@@ -393,23 +500,26 @@ impl RoomStore for PgRooms {
         status: &str,
         next_wake_at_ms: Option<i64>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
             "UPDATE way_runs SET
                 status = $2,
                 next_wake_at_ms = $3,
                 lease_owner = NULL,
                 lease_expires_at_ms = NULL,
                 updated_at = to_timestamp($4::bigint / 1000.0)
-              WHERE id = $1::uuid",
+              WHERE id = $1::uuid AND lease_owner = $5 AND lease_epoch = $6",
         )
         .bind(run_uuid(run_id)?)
         .bind(status_to_db(status))
         .bind(next_wake_at_ms)
         .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        fenced(result.rows_affected(), run_id, lease)
     }
 
     async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
@@ -427,16 +537,22 @@ impl RoomStore for PgRooms {
         Ok(())
     }
 
-    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+    async fn release(&self, run_id: &str, lease: &Lease, now_ms: i64) -> RoomResult<()> {
+        // Fenced but tolerant: this runs after `park` has already cleared the lease in the normal
+        // terminal path, so no row means "already released", not "somebody took it". There is no
+        // state left for a stale worker to corrupt here.
         let sql = "UPDATE way_runs SET
                 lease_owner = NULL,
                 lease_expires_at_ms = NULL,
                 updated_at = to_timestamp($2::bigint / 1000.0)
-              WHERE ($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3";
+              WHERE (($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3)
+                AND lease_owner = $4 AND lease_epoch = $5";
         sqlx::query(sql)
             .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
             .bind(now_ms)
             .bind(run_id)
+            .bind(&lease.owner)
+            .bind(lease.epoch)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -460,48 +576,102 @@ impl RoomStore for PgRooms {
         room_id: &str,
         subject: &str,
     ) -> Result<Option<RoomRole>, sqlx::Error> {
-        let row = sqlx::query(
-            "SELECT role FROM way_run_acl WHERE room_key = $1 AND subject = $2",
-        )
-        .bind(room_id)
-        .bind(subject)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = sqlx::query("SELECT role FROM way_run_acl WHERE room_key = $1 AND subject = $2")
+            .bind(room_id)
+            .bind(subject)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.and_then(|row| RoomRole::parse(row.get::<String, _>("role").as_str())))
     }
 
-    async fn put_callback(
+    async fn open_callback(
         &self,
         run_id: &str,
         coord: &str,
-        payload: &str,
+        callback_id: &str,
+        expires_at_ms: Option<i64>,
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
+        // `payload` stays empty until somebody answers: that is what separates "waiting" from
+        // "answered", and it is why a restart needs nothing but this row.
         sqlx::query(
-            "INSERT INTO way_run_callbacks (run_id, coord, payload, at_ms) VALUES ($1, $2, $3, $4)
+            "INSERT INTO way_run_callbacks (run_id, coord, payload, at_ms, callback_id, expires_at_ms)
+             VALUES ($1, $2, '', $3, $4, $5)
              ON CONFLICT (run_id, coord) DO UPDATE
-                SET payload = excluded.payload, at_ms = excluded.at_ms",
+                SET callback_id = excluded.callback_id,
+                    expires_at_ms = excluded.expires_at_ms
+              WHERE way_run_callbacks.consumed_at IS NULL",
         )
         .bind(run_id)
         .bind(coord)
-        .bind(payload)
         .bind(now_ms)
+        .bind(callback_id)
+        .bind(expires_at_ms)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
+    async fn answer_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        // One answer per step, ever. The guard is `answered_at IS NULL`, so a double submit (or two
+        // browser tabs) leaves the first answer intact and the route answers 409 to the second.
+        let result = sqlx::query(
+            "UPDATE way_run_callbacks
+                SET payload = $4, at_ms = $5, answered_at = now()
+              WHERE run_id = $1 AND coord = $2 AND callback_id = $3
+                AND answered_at IS NULL AND consumed_at IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .bind(callback_id)
+        .bind(payload)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn answered_callbacks(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT coord, payload FROM way_run_callbacks WHERE run_id = $1 ORDER BY at_ms ASC",
+            "SELECT coord, COALESCE(callback_id, '') AS callback_id, payload
+               FROM way_run_callbacks
+              WHERE run_id = $1 AND consumed_at IS NULL AND payload <> ''
+              ORDER BY at_ms ASC",
         )
         .bind(run_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .iter()
-            .map(|row| (row.get("coord"), row.get("payload")))
+            .map(|row| (row.get("coord"), row.get("callback_id"), row.get("payload")))
             .collect())
+    }
+
+    async fn consume_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        _now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE way_run_callbacks SET consumed_at = now()
+              WHERE run_id = $1 AND coord = $2 AND consumed_at IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {

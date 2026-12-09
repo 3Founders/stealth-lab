@@ -657,9 +657,12 @@ fn apply(
 
 async fn persist(state: &AppState, run_id: &str, doc: &BlackboardDoc) {
     let html = doc.to_html();
+    // The inline runner has no lease: it owns the run through `AppState.runners`, not through the
+    // room pool. `lease_owner IS NULL` is the correct fence for it - it must not write over a room
+    // the pool has claimed.
     let _ = state
         .rooms
-        .save_workspace(run_id, &html, &doc.status, state.now() as i64)
+        .save_workspace_unleased(run_id, &html, &doc.status, state.now() as i64)
         .await;
 }
 

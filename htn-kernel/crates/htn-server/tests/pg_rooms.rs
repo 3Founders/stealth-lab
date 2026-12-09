@@ -112,6 +112,7 @@ impl Fixture {
             escrow_locked_inr: Some(5.0),
             escrow_spent_inr: Some(0.0),
             lease_owner: None,
+            lease_epoch: 0,
             lease_expires_at_ms: None,
             next_wake_at_ms: Some(now),
             attempt_count: 0,
@@ -207,6 +208,8 @@ async fn a_room_lives_in_way_runs() {
     assert_eq!(claimed.status, "RUNNING");
     assert_eq!(claimed.lease_owner.as_deref(), Some("worker-a"));
     assert_eq!(claimed.attempt_count, 1);
+    let lease_a = htn_server::db::Lease::new("worker-a", claimed.lease_epoch);
+    assert_eq!(claimed.lease_epoch, 1, "the first claim takes epoch 1");
 
     // The lease is held, so nobody else may take it.
     assert!(rooms
@@ -215,15 +218,16 @@ async fn a_room_lives_in_way_runs() {
         .expect("second claim")
         .is_none());
 
-    assert!(rooms
-        .renew_lease(&fixture.run_id, "worker-a", now_ms(), 30_000)
+    rooms
+        .renew_lease(&fixture.run_id, &lease_a, now_ms(), 30_000)
         .await
-        .expect("renew"));
+        .expect("renew");
+    let stranger = htn_server::db::Lease::new("worker-b", 1);
     assert!(
-        !rooms
-            .renew_lease(&fixture.run_id, "worker-b", now_ms(), 30_000)
+        rooms
+            .renew_lease(&fixture.run_id, &stranger, now_ms(), 30_000)
             .await
-            .expect("renew by a stranger"),
+            .is_err(),
         "a worker that does not hold the lease cannot extend it"
     );
 
@@ -239,6 +243,7 @@ async fn a_room_lives_in_way_runs() {
             1.5,
             Some("a note"),
             now_ms(),
+            &lease_a,
         )
         .await
         .expect("save_room_state");
@@ -247,7 +252,10 @@ async fn a_room_lives_in_way_runs() {
         .await
         .expect("load")
         .expect("exists");
-    assert_eq!(saved.workspace_html, "<html><body>after step 1</body></html>");
+    assert_eq!(
+        saved.workspace_html,
+        "<html><body>after step 1</body></html>"
+    );
     assert_eq!(saved.current_revision, 4);
     // `jsonb` is not byte-preserving: it normalises whitespace and key order. Compare values.
     let outputs: serde_json::Value =
@@ -260,7 +268,13 @@ async fn a_room_lives_in_way_runs() {
     // ---- a parked room is not claimable until it is due ------------------
     let far = now_ms() + 60_000;
     rooms
-        .park(&fixture.run_id, htn_server::db::SUSPENDED, Some(far), now_ms())
+        .park(
+            &fixture.run_id,
+            htn_server::db::SUSPENDED,
+            Some(far),
+            now_ms(),
+            &lease_a,
+        )
         .await
         .expect("park");
     let parked = rooms
@@ -281,31 +295,83 @@ async fn a_room_lives_in_way_runs() {
     );
 
     // ---- an answer and a blob survive while it is parked ----------------
+    // A suspended step writes a token and no payload; the answer fills the payload once; the
+    // worker marks it consumed after it applies it. Three states, three assertions.
     rooms
-        .put_callback(&fixture.run_id, "1", "{\"approved\":true}", now_ms())
+        .open_callback(
+            &fixture.run_id,
+            "1",
+            "tok-1",
+            Some(now_ms() + 60_000),
+            now_ms(),
+        )
         .await
-        .expect("put_callback");
+        .expect("open_callback");
+    assert!(
+        rooms
+            .answered_callbacks(&fixture.run_id)
+            .await
+            .expect("answered")
+            .is_empty(),
+        "a step nobody has answered is not an answer"
+    );
+    assert!(
+        rooms
+            .answer_callback(
+                &fixture.run_id,
+                "1",
+                "tok-1",
+                "{\"approved\":true}",
+                now_ms()
+            )
+            .await
+            .expect("answer"),
+        "the first answer is accepted"
+    );
+    assert!(
+        !rooms
+            .answer_callback(
+                &fixture.run_id,
+                "1",
+                "tok-1",
+                "{\"approved\":false}",
+                now_ms()
+            )
+            .await
+            .expect("second answer"),
+        "a second answer for the same step is refused"
+    );
     assert_eq!(
         rooms
-            .pending_callbacks(&fixture.run_id)
+            .answered_callbacks(&fixture.run_id)
             .await
-            .expect("pending"),
-        vec![("1".to_string(), "{\"approved\":true}".to_string())]
+            .expect("answered"),
+        vec![(
+            "1".to_string(),
+            "tok-1".to_string(),
+            "{\"approved\":true}".to_string()
+        )]
     );
     rooms
-        .clear_callback(&fixture.run_id, "1")
+        .consume_callback(&fixture.run_id, "1", now_ms())
         .await
-        .expect("clear");
+        .expect("consume");
     assert!(rooms
-        .pending_callbacks(&fixture.run_id)
+        .answered_callbacks(&fixture.run_id)
         .await
-        .expect("pending")
+        .expect("answered")
         .is_empty());
 
     let digest = "d".repeat(64);
     let ciphertext = vec![0u8, 1, 2, 3, 254, 255];
     rooms
-        .put_blob(&digest, &fixture.room_key, &ciphertext, "text/plain", now_ms())
+        .put_blob(
+            &digest,
+            &fixture.room_key,
+            &ciphertext,
+            "text/plain",
+            now_ms(),
+        )
         .await
         .expect("put_blob");
     let (read_back, content_type) = rooms
@@ -359,16 +425,16 @@ async fn a_room_lives_in_way_runs() {
     );
 
     // ---- wake brings it back --------------------------------------------
-    rooms
-        .wake(&fixture.run_id, now_ms())
-        .await
-        .expect("wake");
+    rooms.wake(&fixture.run_id, now_ms()).await.expect("wake");
     let woken = rooms
         .load(&fixture.run_id)
         .await
         .expect("load")
         .expect("exists");
-    assert_eq!(woken.status, "QUEUED", "a suspended room is requeued by a wake");
+    assert_eq!(
+        woken.status, "QUEUED",
+        "a suspended room is requeued by a wake"
+    );
     assert!(
         rooms
             .claim_due("worker-b", now_ms(), 30_000)
@@ -379,8 +445,47 @@ async fn a_room_lives_in_way_runs() {
     );
 
     // ---- terminal state, and the queries that read it -------------------
+    // The wake made the room due and the claim above took it, which BUMPS the epoch: a lease from
+    // before the wake is stale by design, and parking with it must be refused. The termination uses
+    // the lease the new claim handed out. (Found 2026-12-09: this test parked with `lease_a` and
+    // passed only because nobody had run the `#[ignore]`d set against a database since the epoch
+    // landed — the refusal it got was correct, and the test was asserting the old behaviour.)
+    assert!(
+        rooms
+            .park(
+                &fixture.run_id,
+                htn_server::db::VERIFIED,
+                None,
+                now_ms(),
+                &lease_a,
+            )
+            .await
+            .is_err(),
+        "the pre-wake lease is fenced out: its epoch no longer matches the row"
+    );
+    let reclaimed = rooms
+        .load(&fixture.run_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(
+        reclaimed.lease_owner.as_deref(),
+        Some("worker-b"),
+        "the woken room is the claimant's"
+    );
+    let lease_b = htn_server::db::Lease::new("worker-b", reclaimed.lease_epoch);
+    assert!(
+        reclaimed.lease_epoch > lease_a.epoch,
+        "the second claim carries a higher fencing token"
+    );
     rooms
-        .park(&fixture.run_id, htn_server::db::VERIFIED, None, now_ms())
+        .park(
+            &fixture.run_id,
+            htn_server::db::VERIFIED,
+            None,
+            now_ms(),
+            &lease_b,
+        )
         .await
         .expect("park verified");
     let verified = rooms
@@ -424,12 +529,216 @@ async fn two_workers_never_claim_the_same_room() {
     let b = b.expect("claim b");
     let winners = [a.as_ref(), b.as_ref()]
         .iter()
-        .filter(|claimed| claimed.as_ref().map(|row| row.run_id == fixture.run_id).unwrap_or(false))
+        .filter(|claimed| {
+            claimed
+                .as_ref()
+                .map(|row| row.run_id == fixture.run_id)
+                .unwrap_or(false)
+        })
         .count();
     assert_eq!(
         winners, 1,
         "`FOR UPDATE SKIP LOCKED` must hand the room to exactly one worker, got {winners}"
     );
+
+    fixture.cleanup(&rooms).await;
+}
+
+/// S01, exit test 1 and 2: a worker that lost its lease writes **nothing**.
+///
+/// A claims at epoch 1. The lease is then expired out from under it (the only way to simulate a
+/// GC pause, a hypervisor migration, or a `SIGSTOP` without actually pausing a process) and B
+/// claims at epoch 2. Every write A attempts now must modify zero rows and return `LeaseLost` -
+/// not a serialisation error, not a silent no-op, and above all not a successful write that would
+/// overwrite B's document.
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_stale_worker_writes_nothing() {
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+
+    let fixture = Fixture::new("kernel-fence-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+
+    let first = rooms
+        .claim_due("worker-a", now_ms(), 30_000)
+        .await
+        .expect("claim a")
+        .expect("our room is due");
+    assert_eq!(first.run_id, fixture.run_id);
+    assert_eq!(first.lease_epoch, 1);
+    let stale = htn_server::db::Lease::new("worker-a", first.lease_epoch);
+
+    // Expire A's lease the way a crash would: the row says the lease is over.
+    sqlx::query("UPDATE way_runs SET lease_expires_at_ms = 1 WHERE id = $1::uuid")
+        .bind(fixture.run_id.trim_start_matches("run-"))
+        .execute(rooms.pool())
+        .await
+        .expect("expire the lease");
+
+    let second = rooms
+        .claim_due("worker-b", now_ms(), 30_000)
+        .await
+        .expect("claim b")
+        .expect("the room is due again");
+    assert_eq!(second.run_id, fixture.run_id);
+    assert_eq!(second.lease_epoch, 2, "a takeover takes the next epoch");
+
+    // A wakes up and writes. Every one of these must be refused.
+    let save = rooms
+        .save_room_state(
+            &fixture.run_id,
+            "<html><body>stale worker</body></html>",
+            htn_server::db::RUNNING,
+            99,
+            None,
+            5.0,
+            0.0,
+            Some("stale"),
+            now_ms(),
+            &stale,
+        )
+        .await;
+    assert!(
+        matches!(save, Err(ref error) if error.is_lease_lost()),
+        "a stale save must be LeaseLost, got {save:?}"
+    );
+
+    let park = rooms
+        .park(
+            &fixture.run_id,
+            htn_server::db::SUSPENDED,
+            None,
+            now_ms(),
+            &stale,
+        )
+        .await;
+    assert!(
+        matches!(park, Err(ref error) if error.is_lease_lost()),
+        "a stale park must be LeaseLost, got {park:?}"
+    );
+
+    let renew = rooms
+        .renew_lease(&fixture.run_id, &stale, now_ms(), 30_000)
+        .await;
+    assert!(
+        matches!(renew, Err(ref error) if error.is_lease_lost()),
+        "a stale renewal must be LeaseLost, got {renew:?}"
+    );
+
+    // And nothing A wrote landed: the row still holds B's claim and the original document.
+    let after = rooms
+        .load(&fixture.run_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(after.lease_owner.as_deref(), Some("worker-b"));
+    assert_eq!(after.lease_epoch, 2);
+    assert_ne!(
+        after.workspace_html, "<html><body>stale worker</body></html>",
+        "the stale worker's document must not have landed"
+    );
+
+    fixture.cleanup(&rooms).await;
+}
+
+/// S01, exit test 4 and 5: an answer survives a restart, and a second answer is refused.
+///
+/// "Restart" here is a second `PgRooms` over the same database - which is exactly what a restarted
+/// kernel is, because the callback lives in a row and the process holds nothing. Before this slice
+/// the token lived in `AppState.issued`, so the second instance could not tell a valid answer from
+/// a forged one and answered `409` to the person it had just asked.
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn an_answer_survives_a_restart() {
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+
+    let fixture = Fixture::new("kernel-callback-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+
+    // The first process suspends a step: token, expiry, no payload.
+    rooms
+        .open_callback(
+            &fixture.run_id,
+            "2.1",
+            "token-from-the-first-process",
+            Some(now_ms() + 60_000),
+            now_ms(),
+        )
+        .await
+        .expect("open_callback");
+
+    // It dies. A second process opens its own pool and sees only what is in the database.
+    let restarted = PgRooms::connect(&std::env::var("HTN_TEST_DATABASE_URL").expect("url"))
+        .await
+        .expect("reconnect");
+    assert!(
+        restarted
+            .answered_callbacks(&fixture.run_id)
+            .await
+            .expect("answered")
+            .is_empty(),
+        "nothing has been answered yet"
+    );
+
+    // The person answers against the restarted process, with the token the first one issued.
+    assert!(
+        restarted
+            .answer_callback(
+                &fixture.run_id,
+                "2.1",
+                "token-from-the-first-process",
+                "{\"ok\":true}",
+                now_ms()
+            )
+            .await
+            .expect("answer"),
+        "a token from a previous process is still valid"
+    );
+
+    // A replay is refused, whatever token it carries.
+    assert!(
+        !restarted
+            .answer_callback(
+                &fixture.run_id,
+                "2.1",
+                "token-from-the-first-process",
+                "{\"ok\":false}",
+                now_ms()
+            )
+            .await
+            .expect("replay"),
+        "one answer per step, ever"
+    );
+
+    // The worker applies it once and marks it consumed.
+    let answered = restarted
+        .answered_callbacks(&fixture.run_id)
+        .await
+        .expect("answered");
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].0, "2.1");
+    assert_eq!(answered[0].1, "token-from-the-first-process");
+    restarted
+        .consume_callback(&fixture.run_id, "2.1", now_ms())
+        .await
+        .expect("consume");
+    assert!(restarted
+        .answered_callbacks(&fixture.run_id)
+        .await
+        .expect("answered")
+        .is_empty());
 
     fixture.cleanup(&rooms).await;
 }

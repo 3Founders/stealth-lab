@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS runs (
     escrow_locked_inr   REAL,
     escrow_spent_inr    REAL,
     lease_owner         TEXT,
+    lease_epoch         INTEGER NOT NULL DEFAULT 0,
     lease_expires_at_ms INTEGER,
     next_wake_at_ms     INTEGER,
     attempt_count       INTEGER NOT NULL DEFAULT 0,
@@ -58,6 +59,10 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_due
     ON runs (status, next_wake_at_ms);
 
+-- Sealed blob bytes for a standalone kernel (no Postgres, no object storage). The hosted
+-- deployment does not use this table: there the bytes live in object storage indexed by
+-- `raw_objects`, and authorization lives in Postgres `room_blobs` (db/250). Same name, different
+-- job — this one is the bytes, that one is the permission.
 CREATE TABLE IF NOT EXISTS room_blobs (
     digest          TEXT PRIMARY KEY,
     room_id         TEXT NOT NULL,
@@ -71,6 +76,10 @@ CREATE TABLE IF NOT EXISTS room_callbacks (
     coord       TEXT NOT NULL,
     payload     TEXT NOT NULL,
     at_ms       INTEGER NOT NULL,
+    callback_id TEXT,
+    expires_at_ms INTEGER,
+    answered_at_ms INTEGER,
+    consumed_at_ms INTEGER,
     PRIMARY KEY (run_id, coord)
 );
 
@@ -206,6 +215,7 @@ const ROOM_COLUMNS: &[(&str, &str)] = &[
     ("escrow_locked_inr", "REAL"),
     ("escrow_spent_inr", "REAL"),
     ("lease_owner", "TEXT"),
+    ("lease_epoch", "INTEGER NOT NULL DEFAULT 0"),
     ("lease_expires_at_ms", "INTEGER"),
     ("next_wake_at_ms", "INTEGER"),
     ("attempt_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -258,6 +268,93 @@ pub struct Db {
     pool: SqlitePool,
 }
 
+/// The fence a worker carries for the room it holds.
+///
+/// `owner` says who, `epoch` says *which claim*. The epoch is a monotonic integer that the claim
+/// increments, and every write the worker makes carries both:
+///
+/// ```sql
+/// UPDATE way_runs SET ... WHERE id = $1 AND lease_owner = $2 AND lease_epoch = $3
+/// ```
+///
+/// A timestamp cannot serve as the token: a worker paused past its lease wakes up with a clock that
+/// still looks valid, and a renewal that committed in between makes its next write a serialisation
+/// error rather than a clean refusal. The epoch makes "somebody else owns this now" a fact the
+/// database states, not one the worker infers.
+///
+/// The fence is deliberately **not** a task-local. `pg_fenced_lease` puts it in a `task_local` and
+/// warns that a `tokio::spawn`ed task escapes it; here it is an ordinary argument, so a write that
+/// forgot it does not compile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    pub owner: String,
+    pub epoch: i64,
+}
+
+impl Lease {
+    pub fn new(owner: impl Into<String>, epoch: i64) -> Self {
+        Self {
+            owner: owner.into(),
+            epoch,
+        }
+    }
+}
+
+/// Why a store call failed.
+///
+/// `LeaseLost` is not an I/O error and must not be retried: the room belongs to another worker now,
+/// and the correct response is to stop writing. Keeping it a distinct variant is what lets the
+/// worker tell "the database is down" (retry) from "I am stale" (stop).
+#[derive(Debug)]
+pub enum RoomStoreError {
+    /// The fence matched no row: another worker claimed the room.
+    LeaseLost {
+        run_id: String,
+        owner: String,
+        epoch: i64,
+    },
+    Db(sqlx::Error),
+}
+
+impl std::fmt::Display for RoomStoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RoomStoreError::LeaseLost {
+                run_id,
+                owner,
+                epoch,
+            } => write!(
+                f,
+                "lease lost for {run_id}: {owner} at epoch {epoch} no longer owns the room"
+            ),
+            RoomStoreError::Db(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for RoomStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RoomStoreError::LeaseLost { .. } => None,
+            RoomStoreError::Db(error) => Some(error),
+        }
+    }
+}
+
+impl From<sqlx::Error> for RoomStoreError {
+    fn from(error: sqlx::Error) -> Self {
+        RoomStoreError::Db(error)
+    }
+}
+
+impl RoomStoreError {
+    pub fn is_lease_lost(&self) -> bool {
+        matches!(self, RoomStoreError::LeaseLost { .. })
+    }
+}
+
+pub type RoomResult<T> = Result<T, RoomStoreError>;
+
 /// One execution room, as the store sees it.
 #[derive(Clone, Debug)]
 pub struct RoomRow {
@@ -281,6 +378,8 @@ pub struct RoomRow {
     pub escrow_locked_inr: Option<f64>,
     pub escrow_spent_inr: Option<f64>,
     pub lease_owner: Option<String>,
+    /// The claim's fence token. Incremented by every `claim_due`; carried by every worker write.
+    pub lease_epoch: i64,
     pub lease_expires_at_ms: Option<i64>,
     pub next_wake_at_ms: Option<i64>,
     pub attempt_count: i64,
@@ -397,6 +496,7 @@ impl Db {
             .await?;
         sqlx::query(SCHEMA).execute(&pool).await?;
         ensure_room_columns(&pool).await?;
+        ensure_callback_columns(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -450,6 +550,11 @@ impl Db {
     }
 
     /// Persist the document and the room's own view of it.
+    ///
+    /// Fenced: the write only lands if this worker still holds the room at this epoch. A zero-row
+    /// update is `LeaseLost`, not a silent no-op, because a stale worker must stop rather than
+    /// keep believing it is running the room.
+    #[allow(clippy::too_many_arguments)]
     pub async fn save_room_state(
         &self,
         run_id: &str,
@@ -461,8 +566,9 @@ impl Db {
         spent_inr: f64,
         last_error: Option<&str>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
             "UPDATE runs SET
                 workspace_html = ?2,
                 status = ?3,
@@ -472,7 +578,72 @@ impl Db {
                 escrow_spent_inr = ?7,
                 last_error = ?8,
                 updated_at_ms = ?9
-              WHERE run_id = ?1",
+              WHERE run_id = ?1 AND lease_owner = ?10 AND lease_epoch = ?11",
+        )
+        .bind(run_id)
+        .bind(html)
+        .bind(status)
+        .bind(revision)
+        .bind(outputs_json)
+        .bind(locked_inr)
+        .bind(spent_inr)
+        .bind(last_error)
+        .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
+        .execute(&self.pool)
+        .await?;
+        fenced(result.rows_affected(), run_id, lease)
+    }
+
+    pub async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
+            "UPDATE runs SET workspace_html = ?2, status = ?3, updated_at_ms = ?4
+              WHERE run_id = ?1 AND lease_owner = ?5 AND lease_epoch = ?6",
+        )
+        .bind(run_id)
+        .bind(html)
+        .bind(status)
+        .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
+        .execute(&self.pool)
+        .await?;
+        fenced(result.rows_affected(), run_id, lease)
+    }
+
+    /// A write by somebody who is not the worker. Lands only while no worker owns the room.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_room_state_unleased(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE runs SET
+                workspace_html = ?2,
+                status = ?3,
+                current_revision = ?4,
+                outputs_json = COALESCE(?5, outputs_json),
+                escrow_locked_inr = ?6,
+                escrow_spent_inr = ?7,
+                last_error = ?8,
+                updated_at_ms = ?9
+              WHERE run_id = ?1 AND lease_owner IS NULL",
         )
         .bind(run_id)
         .bind(html)
@@ -485,18 +656,19 @@ impl Db {
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
-    pub async fn save_workspace(
+    pub async fn save_workspace_unleased(
         &self,
         run_id: &str,
         html: &str,
         status: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "UPDATE runs SET workspace_html = ?2, status = ?3, updated_at_ms = ?4 WHERE run_id = ?1",
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE runs SET workspace_html = ?2, status = ?3, updated_at_ms = ?4
+              WHERE run_id = ?1 AND lease_owner IS NULL",
         )
         .bind(run_id)
         .bind(html)
@@ -504,7 +676,29 @@ impl Db {
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// A device's result: the same row a person's answer writes, without a token.
+    pub async fn put_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE room_callbacks SET payload = ?3, at_ms = ?4, answered_at_ms = ?4
+              WHERE run_id = ?1 AND coord = ?2
+                AND answered_at_ms IS NULL AND consumed_at_ms IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .bind(payload)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     pub async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
@@ -559,9 +753,13 @@ impl Db {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error> {
+        // `lease_epoch = lease_epoch + 1` is the whole fence: the claim that wins is the only one
+        // whose epoch any later write can match. The SQLite store has one process and one clock, so
+        // the caller's `now_ms` is the database clock here; the Postgres store uses `now()`.
         let row = sqlx::query(
             "UPDATE runs SET
                 lease_owner = ?1,
+                lease_epoch = lease_epoch + 1,
                 lease_expires_at_ms = ?2,
                 attempt_count = attempt_count + 1,
                 status = 'RUNNING'
@@ -584,51 +782,59 @@ impl Db {
         Ok(row.map(room_from))
     }
 
-    /// Extend a lease this worker still holds. `false` means the lease was lost and the worker
-    /// must stop: another worker has already taken the room.
+    /// Extend a lease this worker still holds. `Err(LeaseLost)` means another worker has already
+    /// taken the room and this one must stop.
     pub async fn renew_lease(
         &self,
         run_id: &str,
-        worker: &str,
+        lease: &Lease,
         now_ms: i64,
         lease_ms: i64,
-    ) -> Result<bool, sqlx::Error> {
+    ) -> RoomResult<()> {
         let result = sqlx::query(
-            "UPDATE runs SET lease_expires_at_ms = ?3
-              WHERE run_id = ?1 AND lease_owner = ?2",
+            "UPDATE runs SET lease_expires_at_ms = ?2
+              WHERE run_id = ?1 AND lease_owner = ?3 AND lease_epoch = ?4",
         )
         .bind(run_id)
-        .bind(worker)
         .bind(now_ms + lease_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
         .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() == 1)
+        fenced(result.rows_affected(), run_id, lease)
     }
 
     /// Give the room back: persist the state, set the wake time, and drop the lease.
+    ///
+    /// Fenced. A parked room must stay unclaimable by its own ex-owner, so the write is refused
+    /// when the lease moved on — which is the case that matters, because the *other* worker is the
+    /// one entitled to decide when this room sleeps.
     pub async fn park(
         &self,
         run_id: &str,
         status: &str,
         next_wake_at_ms: Option<i64>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        let result = sqlx::query(
             "UPDATE runs SET
                 status = ?2,
                 next_wake_at_ms = ?3,
                 lease_owner = NULL,
                 lease_expires_at_ms = NULL,
                 updated_at_ms = ?4
-              WHERE run_id = ?1",
+              WHERE run_id = ?1 AND lease_owner = ?5 AND lease_epoch = ?6",
         )
         .bind(run_id)
         .bind(status)
         .bind(next_wake_at_ms)
         .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        fenced(result.rows_affected(), run_id, lease)
     }
 
     /// Make a suspended or parked room due immediately. Called when a person answers, edits a
@@ -650,7 +856,12 @@ impl Db {
 
     // -------------------------------------------------------------------- acl
 
-    pub async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error> {
+    pub async fn grant(
+        &self,
+        room_id: &str,
+        subject: &str,
+        role: RoomRole,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO room_acl (room_id, subject, role) VALUES (?1, ?2, ?3)
              ON CONFLICT(room_id, subject) DO UPDATE SET role = excluded.role",
@@ -664,7 +875,11 @@ impl Db {
     }
 
     /// The role a subject holds on a room, if any.
-    pub async fn role_for(&self, room_id: &str, subject: &str) -> Result<Option<RoomRole>, sqlx::Error> {
+    pub async fn role_for(
+        &self,
+        room_id: &str,
+        subject: &str,
+    ) -> Result<Option<RoomRole>, sqlx::Error> {
         let row = sqlx::query("SELECT role FROM room_acl WHERE room_id = ?1 AND subject = ?2")
             .bind(room_id)
             .bind(subject)
@@ -675,22 +890,104 @@ impl Db {
 
     // -------------------------------------------------------------- callbacks
 
-    /// Record a person's or a device's answer. It is a row, not a channel message, so an answer
-    /// that arrives while no worker is running survives until one claims the room.
-    pub async fn put_callback(
+    /// Record that a step is suspended and what a valid answer must present.
+    ///
+    /// This is the row a restart reads. Before it existed, the callback token lived in
+    /// `AppState.issued`, so a restarted process could not tell a valid answer from a forged one
+    /// and answered `409` to the person it had just asked. `payload` stays empty until somebody
+    /// answers, which is what separates "waiting" from "answered".
+    pub async fn open_callback(
         &self,
         run_id: &str,
         coord: &str,
-        payload: &str,
+        callback_id: &str,
+        expires_at_ms: Option<i64>,
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO room_callbacks (run_id, coord, payload, at_ms) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(run_id, coord) DO UPDATE SET payload = excluded.payload, at_ms = excluded.at_ms",
+            "INSERT INTO room_callbacks (run_id, coord, payload, at_ms, callback_id, expires_at_ms)
+             VALUES (?1, ?2, '', ?3, ?4, ?5)
+             ON CONFLICT(run_id, coord) DO UPDATE SET
+                callback_id = excluded.callback_id,
+                expires_at_ms = excluded.expires_at_ms
+              WHERE room_callbacks.consumed_at_ms IS NULL",
         )
         .bind(run_id)
         .bind(coord)
+        .bind(now_ms)
+        .bind(callback_id)
+        .bind(expires_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A person's answer. `false` means it was already answered (or the token is wrong), which the
+    /// route turns into a `409` so a double submit cannot apply twice.
+    pub async fn answer_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE room_callbacks SET payload = ?4, at_ms = ?5, answered_at_ms = ?5
+              WHERE run_id = ?1 AND coord = ?2 AND callback_id = ?3
+                AND answered_at_ms IS NULL AND consumed_at_ms IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .bind(callback_id)
         .bind(payload)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Answers a worker has not applied yet, oldest first.
+    pub async fn answered_callbacks(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT coord, COALESCE(callback_id, '') AS callback_id, payload
+               FROM room_callbacks
+              WHERE run_id = ?1 AND consumed_at_ms IS NULL AND payload <> ''
+              ORDER BY at_ms ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("coord"),
+                    row.get::<String, _>("callback_id"),
+                    row.get::<String, _>("payload"),
+                )
+            })
+            .collect())
+    }
+
+    /// Mark an answer applied. Called **after** the document is persisted, so a crash in between
+    /// re-delivers an answer the engine already accepted — which it refuses, because the step is no
+    /// longer suspended. At-least-once delivery, idempotent effect.
+    pub async fn consume_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE room_callbacks SET consumed_at_ms = ?3
+              WHERE run_id = ?1 AND coord = ?2 AND consumed_at_ms IS NULL",
+        )
+        .bind(run_id)
+        .bind(coord)
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
@@ -726,13 +1023,19 @@ impl Db {
     /// Drop the lease without touching the status. A terminal room has no worker, and the edit
     /// endpoint refuses while a lease is live — so a verified room that kept its lease would look
     /// "running" to the person trying to correct it.
-    pub async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+    ///
+    /// Fenced, but tolerant: this runs *after* `park` has already cleared the lease in the normal
+    /// terminal path, so finding no row means "already released", not "somebody took it". There is
+    /// no state left for a stale worker to corrupt at this point.
+    pub async fn release(&self, run_id: &str, lease: &Lease, now_ms: i64) -> RoomResult<()> {
         sqlx::query(
             "UPDATE runs SET lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?2
-              WHERE run_id = ?1",
+              WHERE run_id = ?1 AND lease_owner = ?3 AND lease_epoch = ?4",
         )
         .bind(run_id)
         .bind(now_ms)
+        .bind(&lease.owner)
+        .bind(lease.epoch)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -995,10 +1298,7 @@ impl Db {
         }))
     }
 
-    pub async fn put_knowledge_source(
-        &self,
-        row: &KnowledgeSourceRow,
-    ) -> Result<(), sqlx::Error> {
+    pub async fn put_knowledge_source(&self, row: &KnowledgeSourceRow) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO knowledge_sources
                  (source_id, tenant_id, source_bb_uri, title, mime_type, sensitivity,
@@ -1220,11 +1520,7 @@ impl Db {
 
     /// One attempt, and whether it passed. Two counters, one statement, so a pass can never be
     /// counted without the attempt that produced it.
-    pub async fn record_attempt(
-        &self,
-        problem_id: &str,
-        passed: bool,
-    ) -> Result<(), sqlx::Error> {
+    pub async fn record_attempt(&self, problem_id: &str, passed: bool) -> Result<(), sqlx::Error> {
         sqlx::query(
             "UPDATE problem_bank
                 SET attempt_count = attempt_count + 1,
@@ -1277,13 +1573,19 @@ impl Db {
 /// Those are the kernel's own tables and stay in SQLite even when rooms move to Postgres — a
 /// standalone kernel has no Postgres at all, and none of them is a room.
 ///
-/// Errors are `sqlx::Error` in both implementations because both are sqlx. A caller that needs to
-/// tell "not found" from "the database is down" already can: the former is `Ok(None)`.
+/// ## Two error types, on purpose
+///
+/// The fenced writes ([`save_room_state`](RoomStore::save_room_state),
+/// [`save_workspace`](RoomStore::save_workspace), [`renew_lease`](RoomStore::renew_lease),
+/// [`park`](RoomStore::park), [`release`](RoomStore::release)) return [`RoomResult`], because
+/// `LeaseLost` is a different instruction from a database error: one says *stop*, the other says
+/// *retry*. Everything else returns `sqlx::Error`, because "not found" is `Ok(None)` and there is
+/// nothing else a caller needs to distinguish.
 #[async_trait::async_trait]
 pub trait RoomStore: Send + Sync {
     async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error>;
 
-    /// Persist the document and the room's own view of it.
+    /// Persist the document and the room's own view of it. Fenced.
     #[allow(clippy::too_many_arguments)]
     async fn save_room_state(
         &self,
@@ -1296,15 +1598,47 @@ pub trait RoomStore: Send + Sync {
         spent_inr: f64,
         last_error: Option<&str>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error>;
+        lease: &Lease,
+    ) -> RoomResult<()>;
 
+    /// Fenced.
     async fn save_workspace(
         &self,
         run_id: &str,
         html: &str,
         status: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error>;
+        lease: &Lease,
+    ) -> RoomResult<()>;
+
+    /// A write by somebody who is **not** the worker: a person editing a field, or the inline
+    /// runner (which has no lease at all).
+    ///
+    /// The fence is `lease_owner IS NULL`, which is the honest predicate: the write lands only when
+    /// no worker owns the room. A route already refuses an edit while a lease is live; this makes
+    /// the database agree, so a lease taken between the check and the write cannot be written over.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_room_state_unleased(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error>;
+
+    /// The inline runner's workspace write. `lease_owner IS NULL`, same as above.
+    async fn save_workspace_unleased(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error>;
 
     /// A room by run id *or* by the id a person sees. Both are accepted because both are what a
     /// caller has: the pool has the run id, a route has the room id from the URL.
@@ -1318,7 +1652,8 @@ pub trait RoomStore: Send + Sync {
     /// The most recent verified documents, newest first. Stage 0 replays these.
     async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error>;
 
-    /// Atomically claim one due room, or `None` when nothing is due.
+    /// Atomically claim one due room, or `None` when nothing is due. Increments `lease_epoch`, so
+    /// the returned row carries the fence every later write must present.
     async fn claim_due(
         &self,
         worker: &str,
@@ -1326,48 +1661,81 @@ pub trait RoomStore: Send + Sync {
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error>;
 
-    /// Extend a lease this worker still holds. `false` means the lease was lost and the worker
-    /// must stop.
+    /// Extend a lease this worker still holds. `Err(LeaseLost)` means another worker has the room.
     async fn renew_lease(
         &self,
         run_id: &str,
-        worker: &str,
+        lease: &Lease,
         now_ms: i64,
         lease_ms: i64,
-    ) -> Result<bool, sqlx::Error>;
+    ) -> RoomResult<()>;
 
-    /// Give the room back: persist the state, set the wake time, and drop the lease.
+    /// Give the room back: persist the state, set the wake time, and drop the lease. Fenced.
     async fn park(
         &self,
         run_id: &str,
         status: &str,
         next_wake_at_ms: Option<i64>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error>;
+        lease: &Lease,
+    ) -> RoomResult<()>;
 
-    /// Make a suspended or parked room due immediately.
+    /// Make a suspended or parked room due immediately. Not fenced: a person answering must be able
+    /// to wake a room whether or not a worker happens to hold it.
     async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error>;
 
-    /// Drop the lease without touching the status.
-    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error>;
+    /// Drop the lease without touching the status. Fenced, but a zero-row result is `Ok(())`: this
+    /// runs after `park` in the normal terminal path, where the lease is already gone.
+    async fn release(&self, run_id: &str, lease: &Lease, now_ms: i64) -> RoomResult<()>;
 
     async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error>;
 
-    async fn role_for(
-        &self,
-        room_id: &str,
-        subject: &str,
-    ) -> Result<Option<RoomRole>, sqlx::Error>;
+    async fn role_for(&self, room_id: &str, subject: &str)
+        -> Result<Option<RoomRole>, sqlx::Error>;
 
+    /// Record that a step is suspended and what a valid answer must present.
+    async fn open_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        expires_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    /// A person's answer. `false` = already answered, or the token does not match.
+    async fn answer_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error>;
+
+    /// A device's result: the same row, no token, because the device holds the step handle rather
+    /// than a callback token. `false` = already answered.
     async fn put_callback(
         &self,
         run_id: &str,
         coord: &str,
         payload: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error>;
+    ) -> Result<bool, sqlx::Error>;
 
-    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error>;
+    /// Answers a worker has not applied yet, oldest first.
+    async fn answered_callbacks(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(String, String, String)>, sqlx::Error>;
+
+    /// Mark an answer applied, after the document is persisted.
+    async fn consume_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
 
     async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error>;
 
@@ -1414,8 +1782,48 @@ impl RoomStore for Db {
         spent_inr: f64,
         last_error: Option<&str>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
+        lease: &Lease,
+    ) -> RoomResult<()> {
         Db::save_room_state(
+            self,
+            run_id,
+            html,
+            status,
+            revision,
+            outputs_json,
+            locked_inr,
+            spent_inr,
+            last_error,
+            now_ms,
+            lease,
+        )
+        .await
+    }
+
+    async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        Db::save_workspace(self, run_id, html, status, now_ms, lease).await
+    }
+
+    async fn save_room_state_unleased(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        Db::save_room_state_unleased(
             self,
             run_id,
             html,
@@ -1430,14 +1838,14 @@ impl RoomStore for Db {
         .await
     }
 
-    async fn save_workspace(
+    async fn save_workspace_unleased(
         &self,
         run_id: &str,
         html: &str,
         status: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        Db::save_workspace(self, run_id, html, status, now_ms).await
+    ) -> Result<bool, sqlx::Error> {
+        Db::save_workspace_unleased(self, run_id, html, status, now_ms).await
     }
 
     async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
@@ -1468,11 +1876,11 @@ impl RoomStore for Db {
     async fn renew_lease(
         &self,
         run_id: &str,
-        worker: &str,
+        lease: &Lease,
         now_ms: i64,
         lease_ms: i64,
-    ) -> Result<bool, sqlx::Error> {
-        Db::renew_lease(self, run_id, worker, now_ms, lease_ms).await
+    ) -> RoomResult<()> {
+        Db::renew_lease(self, run_id, lease, now_ms, lease_ms).await
     }
 
     async fn park(
@@ -1481,16 +1889,17 @@ impl RoomStore for Db {
         status: &str,
         next_wake_at_ms: Option<i64>,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
-        Db::park(self, run_id, status, next_wake_at_ms, now_ms).await
+        lease: &Lease,
+    ) -> RoomResult<()> {
+        Db::park(self, run_id, status, next_wake_at_ms, now_ms, lease).await
     }
 
     async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
         Db::wake(self, run_id, now_ms).await
     }
 
-    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
-        Db::release(self, run_id, now_ms).await
+    async fn release(&self, run_id: &str, lease: &Lease, now_ms: i64) -> RoomResult<()> {
+        Db::release(self, run_id, lease, now_ms).await
     }
 
     async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error> {
@@ -1505,18 +1914,52 @@ impl RoomStore for Db {
         Db::role_for(self, room_id, subject).await
     }
 
+    async fn open_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        expires_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::open_callback(self, run_id, coord, callback_id, expires_at_ms, now_ms).await
+    }
+
+    async fn answer_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        Db::answer_callback(self, run_id, coord, callback_id, payload, now_ms).await
+    }
+
     async fn put_callback(
         &self,
         run_id: &str,
         coord: &str,
         payload: &str,
         now_ms: i64,
-    ) -> Result<(), sqlx::Error> {
+    ) -> Result<bool, sqlx::Error> {
         Db::put_callback(self, run_id, coord, payload, now_ms).await
     }
 
-    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
-        Db::pending_callbacks(self, run_id).await
+    async fn answered_callbacks(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+        Db::answered_callbacks(self, run_id).await
+    }
+
+    async fn consume_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::consume_callback(self, run_id, coord, now_ms).await
     }
 
     async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {
@@ -1602,7 +2045,9 @@ fn problem_from(row: sqlx::sqlite::SqliteRow) -> ProblemRow {
 
 /// Add the room columns to a `runs` table created before they existed.
 async fn ensure_room_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    let rows = sqlx::query("PRAGMA table_info(runs)").fetch_all(pool).await?;
+    let rows = sqlx::query("PRAGMA table_info(runs)")
+        .fetch_all(pool)
+        .await?;
     let mut columns: Vec<String> = rows
         .iter()
         .map(|row| row.get::<String, _>("name"))
@@ -1617,6 +2062,50 @@ async fn ensure_room_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         }
     }
     Ok(())
+}
+
+/// The callback columns a restart needs (slice S01). `callback_id` and `expires_at_ms` are what
+/// make a suspended step answerable after the process that suspended it is gone; `answered_at_ms`
+/// and `consumed_at_ms` are the two markers that make "answered" and "applied" separate facts.
+async fn ensure_callback_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    const COLUMNS: &[(&str, &str)] = &[
+        ("callback_id", "TEXT"),
+        ("expires_at_ms", "INTEGER"),
+        ("answered_at_ms", "INTEGER"),
+        ("consumed_at_ms", "INTEGER"),
+    ];
+    let rows = sqlx::query("PRAGMA table_info(room_callbacks)")
+        .fetch_all(pool)
+        .await?;
+    let mut columns: Vec<String> = rows
+        .iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect();
+
+    for (name, kind) in COLUMNS {
+        if !columns.iter().any(|column| column == name) {
+            sqlx::query(&format!(
+                "ALTER TABLE room_callbacks ADD COLUMN {name} {kind}"
+            ))
+            .execute(pool)
+            .await?;
+            columns.push(name.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// A zero-row fenced write means the room moved on. That is not an I/O error and must not be
+/// retried: the worker stops at its next checkpoint.
+fn fenced(rows: u64, run_id: &str, lease: &Lease) -> RoomResult<()> {
+    if rows == 1 {
+        return Ok(());
+    }
+    Err(RoomStoreError::LeaseLost {
+        run_id: run_id.to_string(),
+        owner: lease.owner.clone(),
+        epoch: lease.epoch,
+    })
 }
 
 fn room_from(row: sqlx::sqlite::SqliteRow) -> RoomRow {
@@ -1638,6 +2127,7 @@ fn room_from(row: sqlx::sqlite::SqliteRow) -> RoomRow {
         escrow_locked_inr: row.get("escrow_locked_inr"),
         escrow_spent_inr: row.get("escrow_spent_inr"),
         lease_owner: row.get("lease_owner"),
+        lease_epoch: row.try_get("lease_epoch").unwrap_or(0),
         lease_expires_at_ms: row.get("lease_expires_at_ms"),
         next_wake_at_ms: row.get("next_wake_at_ms"),
         attempt_count: row.try_get("attempt_count").unwrap_or(0),
