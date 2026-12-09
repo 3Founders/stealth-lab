@@ -6,7 +6,6 @@ import "@fontsource-variable/inter";
 import "./globals.css";
 import "./trial/trial.css";
 import Header from "@/components/Header";
-import BackButton from "@/components/BackButton";
 import OnboardingGate from "@/components/OnboardingGate";
 import PhotoPrompt from "@/components/PhotoPrompt";
 import Footer from "@/components/Footer";
@@ -48,7 +47,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <OnboardingGate />
         <PhotoPrompt />
         <Header />
-        <BackButton />
         <main id="main">
           {children}
         </main>
