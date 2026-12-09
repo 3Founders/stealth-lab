@@ -2254,6 +2254,44 @@ span.dg-replyq { cursor: default; }
 .dg-way-main[data-run] > .dg-way-head { justify-items: start; }
 .dg-way-main[data-run] > :is(.dg-way-block, .dg-way-act) { flex: none; }
 .wr-meta { font-size: 12.5px; color: var(--grey); }
+
+/* --- the two views of one snapshot (S02 §3.5) and the workspace inspector ------------------------------- */
+.dg-way-pane-switch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 999px;
+  background: var(--paper); align-self: flex-start; flex: none; }
+.dg-way-pane-tab { font: inherit; font-size: 12.5px; padding: 3px 12px; border: 0; border-radius: 999px; background: none;
+  color: var(--grey); cursor: pointer; }
+.dg-way-pane-tab[data-on] { background: var(--ink); color: var(--paper); }
+.dg-way-pane-tab:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.dg-way-workspace { display: flex; flex-direction: column; gap: 18px; overflow-y: auto; min-height: 0; flex: 1 1 auto;
+  padding-block: 2px 8px; }
+.dg-way-ws-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dg-way-ws-head .wr-meta { margin: 0; }
+.dg-way-ws-block { display: grid; gap: 8px; }
+.dg-way-ws-block h3 { margin: 0; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--ink); }
+.dg-way-fields { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dg-way-fields th, .dg-way-fields td { text-align: left; vertical-align: top; padding: 7px 10px 7px 0;
+  border-bottom: 1px solid var(--rule); }
+.dg-way-fields thead th { font-size: 11.5px; font-weight: 500; color: var(--grey); text-transform: uppercase;
+  letter-spacing: .04em; }
+.dg-way-fields tbody th { font-weight: 400; display: grid; gap: 2px; }
+.dg-way-fields tr[data-pinned] { background: color-mix(in srgb, var(--yellow) 10%, transparent); }
+.dg-way-ws-label { font-size: 11.5px; color: var(--grey); }
+.dg-way-ws-sens { font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--grey); }
+.dg-way-ws-sens[data-sensitivity="PRIVATE"] { color: var(--yellow); }
+.dg-way-ws-value { display: block; max-width: 42ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  cursor: text; }
+.dg-way-ws-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.dg-way-ws-edit input { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--rule-strong);
+  border-radius: 6px; background: var(--surface); color: var(--ink); min-width: 12ch; }
+.dg-way-dag { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dg-way-dag li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 0;
+  border-bottom: 1px solid var(--rule); }
+.dg-way-dag-title { font-size: 13px; color: var(--ink); }
+.dg-way-ws-state { font-size: 11.5px; color: var(--grey); text-transform: lowercase; }
+.dg-way-dag li[data-status="failed"] .dg-way-ws-state, .dg-way-dag li[data-status="rolled_back"] .dg-way-ws-state { color: var(--yellow); }
+.dg-way-ws-source summary { cursor: pointer; font-size: 13px; color: var(--grey); }
+.dg-way-ws-source pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--rule);
+  border-radius: 8px; background: var(--paper); font-size: 12px; }
 .wr-banner { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 10px 14px; flex: none;
   border: 1px solid var(--yellow); border-radius: 8px; background: var(--soft); color: var(--ink); font-size: 14px; cursor: pointer; }
 .wr-banner:hover { border-color: var(--ink); }

@@ -367,10 +367,10 @@ cd ..\routing_kell_frontend; npx vitest run; npx tsc --noEmit; npm run build
 
 ## 6. Status
 
-**Where the slice is.** Last updated 2026-12-09, at commit `aa820688` (pushed to `origin/main`, backend deployed to
-`kell-mcp`, `/readyz` 200). The room can now say what every step is doing, reconnect after a closed laptop without
-losing events, and play a video the Way made. It cannot yet let a person **pin** a value, and the deck's richer intake
-controls from §3.8 are not built.
+**Where the slice is.** Last updated 2026-12-09 (Part B), at `main` after `7feab210`. The room now has one UI with a
+`Guided | Workspace` toggle, a live stream that resumes, a person can **pin and unpin** a field, a field edit is
+**replayable**, and a video the Way made plays in place. Step §3.8 (typed intake controls, the action triad) is the one
+contract still open.
 
 ### 6.1 Exit tests
 
@@ -381,8 +381,8 @@ controls from §3.8 are not built.
 | 5 | membership first: a non-member gets `404` and the kernel is never called; no session -> `401` | ✅ | `backend/tests/test_room_events_offline.py` |
 | 6 | the parser keeps `id` and `event`, joins multi-line `data:`, and resumes / gives up correctly | ✅ | `routing_kell_frontend/lib/__tests__/sse.test.ts` (10 tests) |
 | 7 | a reconnect storm of ten clients | ⬜ | needs a live kernel; the ring is bounded and lock-guarded, and 1–3 cover the failure it guards |
-| 8 | `/trial/<id>` -> `308 /chat?room=<id>` | ✅ | `app/trial/[id]/page.tsx`; `npm run build` lists it as a 148 B stub. The Guided Deck / Workspace Inspector toggle is **not** built (§3.5) |
-| 9, 10 | pin, then unpin, and a downstream re-run | ⬜ | `FieldEdit.pinned` (`room_canvas.py`) and `RoomFieldEdit` (`routes.rs`) are unchanged: the kernel already pins, but a person cannot unpin |
+| 8 | `/trial/<id>` -> `308 /chat?room=<id>`, and the `Guided \| Workspace` toggle reads the same snapshot | ✅ | `app/trial/[id]/page.tsx`; `tests/way-workspace-pin.test.tsx` (both views, the DAG, the field table) |
+| 9, 10 | pin a field so a later step cannot overwrite it; unpin so the next automated write lands | ✅ | `htn-core/tests/conformance.rs` (`unpinning_keeps_the_value_and_lets_the_next_step_write_it`, `a_pin_still_carries_the_revision_and_an_unpin_invalidates_readers`); `backend/tests/test_room_field_edits_offline.py` (the three cases reach the kernel); `tests/way-workspace-pin.test.tsx` (the buttons) |
 | 11, 12 | `<video>` plays, `Range: bytes=0-1023` -> `206`, a range past the end -> `416` | ✅ | `backend/tests/test_http_range_offline.py`; `artifactKind` -> `video`/`audio`; `<video>`/`<audio>` in `ArtifactView`; `Rendered \| Source` in `RunFilePanel` |
 | 13 | inputs recorded, never claimed -> `inputs_recorded`, `attempt == 0`, "ready to run", the same answers offered again | ✅ | `backend/tests/test_way_step_states_offline.py` |
 | 14 | `queued` is not `running`: a crash between claim and start reads `queued` (live) or `interrupted` (not live) | ✅ | same file — the fold, and `advance`'s claim-before-dispatch |
@@ -391,8 +391,8 @@ controls from §3.8 are not built.
 | 17 | the per-step cap is counted from the journal, and a spliced lookup does not spend an attempt | ✅ | same file |
 | 18 | no SQL drift: `db/245` is untouched and nothing is pending | ✅ | no migration was added |
 
-Counts at this commit: backend **141 passed, 14 skipped** across the way/room/blob/run suites (35 of them new);
-`cargo test -p htn-server` **48 passed, 4 ignored** (6 new); frontend **852 passed / 116 files** (10 new), `tsc` clean,
+Counts at this change: backend **109 passed** across the room/step/range suites (5 of them new); `cargo test -p htn-core
+-p htn-server` all green, including the two pin/unpin cases; frontend **848 passed / 116 files** (6 new);
 `npm run build` green.
 
 ### 6.2 What is built, by contract
@@ -403,25 +403,22 @@ Counts at this commit: backend **141 passed, 14 skipped** across the way/room/bl
 | 3.2 | ring, then snapshot, never silence | ✅ `EventRing`, 256 events / 2 MiB, dropped when a run reaches `done` |
 | 3.3 | a proxy that streams | ✅ `GET /v1/rooms/{id}/events`, no read timeout, `X-Accel-Buffering: no` |
 | 3.4 | the client resumes | ✅ `createSseParser` returns `{id, event, data}`; `openRoomStream` backs off 0.5 s→15 s and gives up after five drops; `WayRunPanel` subscribes while a run is going and keeps its 3 s poll as the fallback |
-| 3.5 | one UI, `/trial` retired | 🟡 the 308 and the deletion are done; the `Guided \| Workspace` toggle is not |
-| 3.6 | pin and unpin | ⬜ |
+| 3.5 | one UI, `/trial` retired, two views | ✅ the 308, the deletion, and the `Guided \| Workspace` toggle |
+| 3.6 | pin and unpin | ✅ `apply_human_edit_pinned` (None pins / `true` pins unchanged / `false` unpins), `pinned` on both edit routes, a pin affordance on the step page and in the field table |
 | 3.7 | video, PDF, HTML, source toggle, Range | ✅ |
 | 3.8 | typed intake, action triad, side-by-side | ⬜ |
 | 3.9 | step-level lifecycle | ✅ |
+| 3.9.4 | a replay key on a field edit | ✅ `edit_key` on `PATCH /canvas/fields`, answered from the first result and scoped to caller + room |
 
 ### 6.3 What is left, in the order it should be done
 
-1. **Pin / unpin (§3.6, exit tests 9–10).** `pinned: Optional[bool]` on `FieldEdit` (`None` keeps today's "an edit
-   pins", `false` unpins without changing the value), a pin control on each field in `WayRunPanel`, and a test that a
-   pinned field survives a later step writing it. The kernel's `invalidate_readers` already does the re-run.
-2. **A replay key on field edits (§3.9.4).** A multi-edit reconcile applies several edits at one `base_revision`; a
-   30 s proxy timeout then turns a retry into a `409` or a double-apply. One client-minted `edit_key`, deduped
-   server-side, is the fix. This is the last write path without a key.
-3. **Typed intake and the action triad (§3.8).** Choice chips, URL and repo validation, the size meter against the
-   purchased tier, and `Accept / Edit inline / Redo with note` on a paused review step.
-4. **The Workspace Inspector toggle (§3.5).** A second view of the same snapshot: the DAG, the `fields{}` table with
-   `sensitivity` / `pinned` / `author`, and the workspace source. It is a view, not a second state model.
-5. **The live reconnect storm (exit test 7).** Ten clients drop and reconnect against a deployed kernel.
+1. **§3.8, the typed intake and the action triad.** Choice chips, URL and repo validation, the size meter against
+   the purchased tier, and `Accept / Edit inline / Redo with note` on a paused review step. This is the last
+   contract in the slice.
+2. **The live reconnect storm (exit test 7).** Ten clients drop and reconnect against a deployed kernel.
+3. **`edit_key` durability across a restart.** The map is per process (`room_canvas._EDITS_SEEN`, 256 entries): a
+   restart degrades to a `409` on a stale base, never to a double-apply, because the kernel's revision check is the
+   backstop. A table would make the replay survive a deploy, at the cost of a row per keystroke.
 
 ### 6.4 Known risks and failures outside this slice
 

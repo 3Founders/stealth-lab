@@ -563,12 +563,16 @@ async fn state_json(
 #[derive(Deserialize)]
 struct FieldEdit {
     key: String,
+    #[serde(default)]
     value: Value,
     #[serde(default)]
     editor: Option<String>,
     /// The revision the editor was looking at. Absent means "apply it anyway".
     #[serde(default)]
     base_revision: Option<u32>,
+    /// `None` pins, `false` unpins, `true` pins an unchanged value (docs/blinkit/slice02spec.md §3.6).
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 async fn patch_field(
@@ -586,6 +590,7 @@ async fn patch_field(
             value: body.value,
             editor: body.editor.unwrap_or_else(|| "human:canvas".to_string()),
             base_revision: body.base_revision,
+            pinned: body.pinned,
             reply: tx,
         })
         .await
@@ -1646,11 +1651,16 @@ fn sse_frame(event: &crate::RunEvent) -> Option<Result<Event, Infallible>> {
 #[derive(Deserialize)]
 struct RoomFieldEdit {
     key: String,
+    #[serde(default)]
     value: Value,
     #[serde(default)]
     editor: Option<String>,
     #[serde(default)]
     base_revision: Option<u32>,
+    /// `None` pins (an ordinary edit), `false` unpins without changing the value, `true` pins an unchanged value
+    /// (docs/blinkit/slice02spec.md §3.6). `value` is optional so an unpin can say exactly that and nothing else.
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 /// Edit a field, then wake the worker so the steps downstream of it re-run.
@@ -1684,9 +1694,10 @@ async fn room_field(
     }
 
     let mut doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
-    doc.apply_human_edit_checked(
+    doc.apply_human_edit_pinned(
         &body.key,
         body.value,
+        body.pinned,
         body.editor.as_deref().unwrap_or("human:room"),
         body.base_revision,
         now as u64,

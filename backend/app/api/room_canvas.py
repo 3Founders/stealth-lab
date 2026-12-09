@@ -17,6 +17,7 @@ Two rules this file exists to enforce:
 from __future__ import annotations
 
 import os
+from collections import OrderedDict
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -224,12 +225,34 @@ class FieldEdit(BaseModel):
     value: Any = None
     base_revision: Optional[int] = Field(default=None, ge=0)
     editor: Optional[str] = Field(default=None, max_length=80)
+    #: `None` pins (an ordinary edit), `False` unpins without changing the value, `True` pins an unchanged value.
+    pinned: Optional[bool] = None
 
 
 class FieldEdits(BaseModel):
     #: One edit, or several applied in order against the same base revision.
     edits: list[FieldEdit] = Field(min_length=1, max_length=20)
     base_revision: Optional[int] = Field(default=None, ge=0)
+    #: The client's own id for this request, minted when the button was pressed (a uuid). A retry — the phone
+    #: switched networks, the 30 s proxy gave up on a request that then applied — carries the SAME key and is
+    #: answered with what the first attempt already did, instead of being applied a second time (S02 §3.9.4).
+    edit_key: Optional[str] = Field(default=None, min_length=8, max_length=64)
+
+
+#: `edit_key -> the answer already given`. In process, and deliberately not a table: the kernel is the one writer,
+#: the window a duplicate can arrive in is the length of one HTTP timeout, and a row per keystroke is not a thing
+#: this database should hold. A restart loses the map, which degrades to today's behaviour (a stale base is a 409),
+#: never to a double-apply — because the kernel's revision check is still the backstop.
+_EDITS_SEEN: "OrderedDict[str, tuple[int, bytes, dict[str, str]]]" = OrderedDict()
+_EDITS_SEEN_MAX = 256
+
+
+def _remember_edit(key: Optional[str], result: tuple[int, bytes, dict[str, str]]) -> None:
+    if not key:
+        return
+    _EDITS_SEEN[key] = result
+    while len(_EDITS_SEEN) > _EDITS_SEEN_MAX:
+        _EDITS_SEEN.popitem(last=False)
 
 
 @router.patch("/{room_id}/canvas/fields")
@@ -239,20 +262,34 @@ async def canvas_fields(
     request: Request,
     principal: AuthContext = Depends(require_authenticated_user),
 ):
-    """Apply edits against a base revision. A stale base is the kernel's 409, passed through."""
+    """Apply edits against a base revision. A stale base is the kernel's 409, passed through.
+
+    `edit_key` makes the request replayable: the same key twice returns the first answer and applies nothing a second
+    time. It is scoped to the caller and the room, so one person's key can never replay another's edit.
+    """
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
     if room.get("owner_sub") != principal.subject:
         raise HTTPException(status_code=403, detail="only the room's owner may edit the blackboard")
 
+    # The same key only ever replays for the room and person that sent it first.
+    scoped = f"{principal.subject}:{room['id']}:{body.edit_key}" if body.edit_key else None
+    earlier = _EDITS_SEEN.get(scoped) if scoped else None
+    if earlier is not None:
+        status, content, headers = earlier
+        return Response(content=content, status_code=status, media_type="application/json", headers=headers)
+
     last: Optional[httpx.Response] = None
     for edit in body.edits:
-        payload = {
+        payload: dict[str, Any] = {
             "key": edit.key,
             "value": edit.value,
             "base_revision": edit.base_revision if edit.base_revision is not None else body.base_revision,
             "editor": edit.editor or f"human:{principal.subject[:24]}",
         }
+        # Absent means "pin", which is what every edit did before this: only a caller that says otherwise changes it.
+        if edit.pinned is not None:
+            payload["pinned"] = edit.pinned
         last = await _kernel_call(
             "PATCH",
             f"/api/rooms/{quote(run_id)}/fields",
@@ -261,8 +298,10 @@ async def canvas_fields(
             tenant=principal.tenant_id or principal.subject,
         )
         if last.status_code >= 400:
+            _remember_edit(scoped, (last.status_code, last.content, dict(last.headers)))
             return _forward(last)
     assert last is not None
+    _remember_edit(scoped, (last.status_code, last.content, dict(last.headers)))
     return _forward(last)
 
 

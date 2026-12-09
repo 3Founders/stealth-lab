@@ -325,6 +325,71 @@ impl BlackboardDoc {
         self.apply_human_edit_at(key, new_value, editor, at_ms)
     }
 
+    /// A human edited `key` and said, explicitly, whether it stays pinned.
+    ///
+    /// Three cases, and the difference between the second and the third is the whole reason this
+    /// exists (docs/blinkit/slice02spec.md §3.6):
+    ///
+    ///   * `None` — the caller did not say, so this is an ordinary edit: pin it, as every edit has
+    ///     always pinned, so a step that writes the field next does not overwrite what a person decided;
+    ///   * `Some(true)` — pin without changing the value: the value is written back as it already is,
+    ///     which re-authors the field to this person and records a revision;
+    ///   * `Some(false)` — UNPIN, the value unchanged. After this the next step to write the field
+    ///     lands: the person is handing it back to the run.
+    ///
+    /// An unpin is still an edit, so it still carries `base_revision`, still bumps the revision, and
+    /// still invalidates the steps that read the key — they are about to be overwritten by a field
+    /// whose value is going to change, and a stale "Done" would claim otherwise.
+    pub fn apply_human_edit_pinned(
+        &mut self,
+        key: &str,
+        new_value: Value,
+        pinned: Option<bool>,
+        editor: &str,
+        base_revision: Option<u32>,
+        at_ms: u64,
+    ) -> Result<()> {
+        if let Some(base) = base_revision {
+            if base != self.revision {
+                return Err(KernelError::StaleEdit {
+                    expected: self.revision,
+                    actual: base,
+                });
+            }
+        }
+        if pinned != Some(false) {
+            if pinned == Some(true) {
+                // Pinning without an edit: the value the document holds is the value the person means.
+                let current = self
+                    .fields
+                    .get(key)
+                    .ok_or_else(|| KernelError::UnknownPath(key.to_string()))?
+                    .value
+                    .clone();
+                return self.apply_human_edit_at(key, current, editor, at_ms);
+            }
+            return self.apply_human_edit_at(key, new_value, editor, at_ms);
+        }
+        {
+            let entry = self
+                .fields
+                .get_mut(key)
+                .ok_or_else(|| KernelError::UnknownPath(key.to_string()))?;
+            // `Value::Null` from the caller means "I am not editing the value, only the flag": an
+            // unpin that silently blanked the field would be the worst possible reading of it.
+            if !new_value.is_null() {
+                entry.value = new_value;
+            }
+            entry.pinned = false;
+            entry.author = editor.to_string();
+        }
+        self.revision += 1;
+        let revision = self.revision;
+        self.push_snapshot(format!("{editor} unpinned `{key}`"), at_ms);
+        self.invalidate_readers(key, revision);
+        Ok(())
+    }
+
     /// Mark every `Done` step that read `key` — or read a field such a step wrote — stale.
     ///
     /// Transitive on purpose: editing the invoice id invalidates the totals *and* the summary

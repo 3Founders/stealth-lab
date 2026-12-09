@@ -19,6 +19,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
+import { editField, getCanvasHtml, getDocument, type TrialDocument } from "@/lib/trials"
 import Markdown from "@/components/chat/Markdown"
 import FilePick from "@/components/chat/FilePick"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
@@ -161,6 +162,156 @@ function Attach({ id, files, onChange, label = "Attach files" }: {
   )
 }
 
+/** One value as a cell shows it: a scalar as itself, a structure as compact JSON. */
+function renderValue(value: unknown): string {
+  if (value === null || value === undefined) return "—"
+  if (typeof value === "string") return value
+  try { return JSON.stringify(value) } catch { return String(value) }
+}
+
+/**
+ * The Workspace view (docs/blinkit/slice02spec.md §3.5): the same kernel snapshot the deck reads, shown as the things
+ * an author needs when a run misbehaves — the step graph, every field with who wrote it and whether it is pinned, and
+ * the workspace source. It creates no state of its own: `board` is `snapshot_json()` and every action goes through the
+ * same `setField` the deck's pin uses, so the two views can never disagree.
+ */
+function WorkspaceInspector({ board, revision, busy, editing, onEditing, onField, onReload, roomId }: {
+  board: TrialDocument | null
+  revision?: number
+  busy: boolean
+  editing: { key: string; text: string } | null
+  onEditing: (next: { key: string; text: string } | null) => void
+  onField: (key: string, value: unknown, pinned?: boolean) => Promise<void>
+  onReload: () => void
+  roomId?: string
+}) {
+  const [source, setSource] = useState<string | null>(null)
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!roomId) return
+    let gone = false
+    void getCanvasHtml(roomId).then((html) => {
+      if (gone) return
+      setSource(html)
+      setSourceError(html ? null : "the workspace document could not be read")
+    }).catch((e) => { if (!gone) setSourceError(String((e as Error)?.message || e)) })
+    return () => { gone = true }
+  }, [roomId])
+
+  if (!board) {
+    return (
+      <section className="dg-way-workspace" aria-label="Workspace">
+        <p className="dg-way-note" aria-busy="true">Reading this run's workspace…</p>
+      </section>
+    )
+  }
+  const fields = Object.entries(board.fields || {})
+  const steps = board.steps || []
+  return (
+    <section className="dg-way-workspace" aria-label="Workspace">
+      <header className="dg-way-ws-head">
+        <p className="wr-meta">
+          revision {revision ?? board.revision} · {fields.length} field{fields.length === 1 ? "" : "s"} · {steps.length} step{steps.length === 1 ? "" : "s"}
+        </p>
+        <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+      </header>
+
+      <section className="dg-way-ws-block" aria-label="Fields">
+        <h3>Fields</h3>
+        <p className="wr-meta">
+          A pinned field is never overwritten by a step. Unpin one to hand it back to the run.
+        </p>
+        <table className="dg-way-fields">
+          <thead>
+            <tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Written by</th><th scope="col">Pin</th></tr>
+          </thead>
+          <tbody>
+            {fields.map(([key, f]) => (
+              <tr key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
+                <th scope="row">
+                  <code>{key}</code>
+                  <span className="dg-way-ws-label">{f.label}</span>
+                  {f.sensitivity && f.sensitivity !== "INTERNAL" && (
+                    <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
+                  )}
+                </th>
+                <td>
+                  {editing?.key === key ? (
+                    <div className="dg-way-ws-edit">
+                      <input aria-label={`New value for ${key}`} value={editing.text} autoFocus
+                        onChange={(e) => onEditing({ key, text: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") void onField(key, parseValue(editing.text))
+                          if (e.key === "Escape") onEditing(null)
+                        }} />
+                      <button type="button" className="dg-way-swap" disabled={busy}
+                        onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
+                      <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <span className="dg-way-ws-value" title={renderValue(f.value)}
+                      onDoubleClick={() => onEditing({ key, text: renderValue(f.value) })}>
+                      {renderValue(f.value)}
+                    </span>
+                  )}
+                </td>
+                <td><span className="wr-meta align-keep">{f.author || "—"}</span></td>
+                <td>
+                  <button type="button" className="dg-way-swap" disabled={busy}
+                    aria-pressed={f.pinned}
+                    title={f.pinned ? "Unpin: let the run write this field again" : "Pin: keep this value whatever the run writes"}
+                    onClick={() => void onField(key, null, !f.pinned)}>
+                    {f.pinned ? "Pinned" : "Pin"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {fields.length === 0 && <p className="dg-way-note">This run has no fields yet.</p>}
+      </section>
+
+      <section className="dg-way-ws-block" aria-label="Steps">
+        <h3>Steps</h3>
+        <ol className="dg-way-dag">
+          {steps.map((s) => (
+            <li key={s.coord} data-status={String(s.status).toLowerCase()}>
+              <span className="dg-way-dag-title">{s.label}</span>
+              <span className="dg-way-ws-state">{String(s.status).toLowerCase()}</span>
+              {(s.depends_on?.length ?? 0) > 0 && (
+                <span className="wr-meta">after {s.depends_on.join(", ")}</span>
+              )}
+              {(s.reads?.length ?? 0) > 0 && <span className="wr-meta">reads {s.reads!.join(", ")}</span>}
+              {(s.writes?.length ?? 0) > 0 && <span className="wr-meta">writes {s.writes!.join(", ")}</span>}
+            </li>
+          ))}
+        </ol>
+        {steps.length === 0 && <p className="dg-way-note">This run has no steps in the kernel yet.</p>}
+      </section>
+
+      <section className="dg-way-ws-block" aria-label="Workspace source">
+        <h3>Workspace source</h3>
+        {sourceError && <p className="dg-way-viewerr" role="alert">{sourceError}</p>}
+        {source && <details className="dg-way-ws-source"><summary>workspace.html</summary><pre><code>{source}</code></pre></details>}
+      </section>
+    </section>
+  )
+}
+
+/** An edit typed into the field table is a value, not a string: `42` and `true` stay numbers and booleans. */
+function parseValue(text: string): unknown {
+  const t = text.trim()
+  if (!t) return ""
+  if (t === "null") return null
+  if (t === "true") return true
+  if (t === "false") return false
+  if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t)
+  if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) {
+    try { return JSON.parse(t) } catch { return text }
+  }
+  return text
+}
+
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const token = await getAccessToken()
   const headers: Record<string, string> = { Accept: "application/json" }
@@ -259,6 +410,12 @@ export default function WayRunPanel({
    *  the run's OUTPUT files in this component.) */
   const [pickedFiles, setPickedFiles] = useState<Record<string, { file: File; name: string }>>({})
   const [busy, setBusy] = useState(false)
+  /** The kernel's blackboard (fields, revision, DAG), for the Workspace view and for pin/unpin. Null until loaded. */
+  const [board, setBoard] = useState<TrialDocument | null>(null)
+  /** `Guided` is the deck (default); `Workspace` is the same snapshot read as a DAG, a field table and the source. */
+  const [pane, setPane] = useState<"guided" | "workspace">("guided")
+  /** A field the person is editing, by key, and what they have typed. */
+  const [editing, setEditing] = useState<{ key: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [note, setNote] = useState("")
   /** What the person wants and the files they attach for the whole run -- asked on EVERY Way, declared inputs or not
@@ -321,6 +478,14 @@ export default function WayRunPanel({
           setOutputsError(null)
         } catch (e) {
           setOutputsError(String((e as Error)?.message || e))
+        }
+        // The kernel's blackboard, for the Workspace view and the pin affordance. Loaded separately and allowed to
+        // fail: a room whose kernel is unreachable must still show its steps and files, not an error page.
+        try {
+          const board = await getDocument(roomId)
+          if (board.kind === "ok") setBoard(board.data)
+        } catch {
+          /* the workspace view says "not available" when `board` is null, and the rest of the panel is unaffected */
         }
       }
       if (r.submission_id) {
@@ -489,6 +654,32 @@ export default function WayRunPanel({
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/retry`, { method: "POST", body: { order } })
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /**
+   * Edit one blackboard field, or change only its pin.
+   *
+   * A pinned field is one the run must not overwrite: the kernel already skips it (`engine.rs`), so this only tells
+   * the kernel what the person decided (S02 §3.6). Every edit carries the revision the person was looking at, so a
+   * run that moved underneath is a `409` shown as "the run moved on — reload and try again", never a silent re-pin of
+   * a value the run has since replaced.
+   */
+  async function setField(key: string, value: unknown, pinned?: boolean) {
+    if (!roomId || !board) return
+    setBusy(true); setError(null)
+    const result = await editField(roomId, key, value, board.revision, undefined, pinned)
+    setBusy(false)
+    if (result.kind === "ok") {
+      setBoard(result.data)
+      setEditing(null)
+      await load()                       // a pin or an edit re-runs the steps that read it: show them moving
+      return
+    }
+    if (result.kind === "conflict") {
+      setError(`The run moved on since you opened this (it is at revision ${result.revision ?? "?"}). Reload to see it, then try again.`)
+      return
+    }
+    setError(result.kind === "unauthenticated" ? "Sign in again to change this." : result.message)
   }
 
   /** Anything the person adds while the run is going; every step that has not run yet reads it. */
@@ -748,8 +939,22 @@ export default function WayRunPanel({
   }, [idx, pages.length])
 
   return (
-    <section className="dg-way-main" data-run={pages.length > 0 ? "on" : undefined}
+    <section className="dg-way-main" data-run={pages.length > 0 ? "on" : undefined} data-pane={pane}
       aria-label={title ? `${title}: steps and run` : "Way run"}>
+      {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
+          `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
+      <div className="dg-way-pane-switch" role="tablist" aria-label="How to read this run">
+        {(["guided", "workspace"] as const).map((p) => (
+          <button key={p} type="button" role="tab" aria-selected={pane === p} className="dg-way-pane-tab"
+            data-on={pane === p ? "on" : undefined} onClick={() => setPane(p)}>
+            {p === "guided" ? "Guided" : "Workspace"}
+          </button>
+        ))}
+      </div>
+      {pane === "workspace" ? (
+        <WorkspaceInspector board={board} revision={board?.revision} busy={busy} editing={editing}
+          onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
+      ) : (<>
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
@@ -759,8 +964,7 @@ export default function WayRunPanel({
         <header className="dg-way-head">
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
-      )}
-      {/* If the step list has not arrived (or the Way has none), the form still has to be reachable. It is
+      )}      {/* If the step list has not arrived (or the Way has none), the form still has to be reachable. It is
           not a page of the deck: this is the fallback for a deck with nothing to page through. */}
       {formOpen && steps.length === 0 && (
         <section className="dg-way-block" aria-label="What this Way needs">
@@ -1000,6 +1204,29 @@ export default function WayRunPanel({
                   </section>
                 ) : null
               })()}
+              {/* The fields this run is holding fixed (S02 §3.6). A pin is the person's decision, and it belongs on the
+                  step's own page — this is where they read what the step used. Unpin hands the field back to the run. */}
+              {(() => {
+                const pinned = Object.entries(board?.fields || {}).filter(([, f]) => f.pinned)
+                return pinned.length > 0 ? (
+                  <section className="dg-way-used" aria-label="Pinned values">
+                    <h3>Pinned values</h3>
+                    <dl className="dg-way-given">
+                      {pinned.map(([key, f]) => (
+                        <div key={key}>
+                          <dt>{f.label || key}</dt>
+                          <dd>
+                            <span>{renderValue(f.value)}</span>
+                            <button type="button" className="dg-way-swap" disabled={busy}
+                              title="Unpin: let the run write this field again"
+                              onClick={() => void setField(key, null, false)}>Unpin</button>
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                ) : null
+              })()}
               {st === "review" && pauseCard}
               {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
               {wrote?.output
@@ -1223,7 +1450,7 @@ export default function WayRunPanel({
           <button type="button" className="dg-way-swap" onClick={() => { setError(null); void load() }}>Try again</button>
         </p>
       )}
-
+      </>)}
     </section>
   )
 }

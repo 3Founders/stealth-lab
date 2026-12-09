@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+// The two views of one snapshot (S02 §3.5) and pin/unpin (§3.6). The panel now reads the kernel's blackboard
+// (`/canvas/document`) and writes it through the same edit path the old trial screen used; these pin the behaviour the
+// owner asked for: an author can see the graph and the fields, and a person can take a field back from the run.
+import React, { act } from "react";
+// @ts-ignore this app does not install @types/react-dom
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock("@/lib/session", () => ({ getAccessToken: async () => "test-token" }));
+
+import WayRunPanel from "@/components/chat/WayRunPanel";
+
+const STEPS = [
+  { order: 1, title: "Scope the talk", price_low_paise: 0, price_high_paise: 0 },
+  { order: 2, title: "Build the slides", price_low_paise: 0, price_high_paise: 0 },
+];
+
+const RUN = { state: "done", run: { run_id: "run-1", status: "done" }, inputs: [], submission_id: "way-1",
+  purchase: "none", can_run: true };
+
+const FULL = {
+  outputs: [
+    { order: 1, title: "Scope the talk", output: "The brief is set." },
+    { order: 2, title: "Build the slides", output: "The deck was built." },
+  ],
+  artifacts: [], artifacts_refused: [],
+};
+
+const BOARD = {
+  run_id: "run-1", status: "VERIFIED", revision: 12, title: "A talk",
+  fields: {
+    topic: { value: "Graph memory", label: "Topic", section: "inputs", sensitivity: "INTERNAL",
+             author: "human:founder", pinned: true },
+    slides: { value: 14, label: "Slides", section: "outputs", sensitivity: "INTERNAL",
+              author: "step:2.1", pinned: false },
+  },
+  steps: [
+    { coord: "1.1", label: "Scope the talk", status: "DONE", depends_on: [], reads: ["topic"], writes: [] },
+    { coord: "2.1", label: "Build the slides", status: "DONE", depends_on: ["1.1"], reads: ["topic"], writes: ["slides"] },
+  ],
+  suspended: [], escrow: { available_inr: 0, locked_inr: 0, settled_inr: 0, refunded_inr: 0 },
+  outputs_json: null,
+};
+
+let host: HTMLElement | null = null;
+let root: { render(n: React.ReactNode): void; unmount(): void } | null = null;
+let calls: Array<{ url: string; body: unknown }> = [];
+afterEach(() => { act(() => root?.unmount()); host?.remove(); host = null; root = null; vi.unstubAllGlobals(); calls = []; });
+
+async function mount() {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    calls.push({ url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    let body: unknown = FULL;
+    if (u.includes("/canvas/document")) body = BOARD;
+    else if (u.includes("/canvas")) body = "<html><body>ws</body></html>";
+    else if (u.includes("/steps/cost")) body = { steps: STEPS };
+    else if (u.endsWith("/run")) body = RUN;
+    else if (u.includes("/canvas/fields")) body = { ...BOARD, revision: 13 };
+    return { ok: true, json: async () => body, text: async () => String(body) } as unknown as Response;
+  }));
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" />); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+}
+
+const click = async (el: Element | null) => { await act(async () => { (el as HTMLElement).click(); }); };
+
+describe("the [ Guided | Workspace ] toggle", () => {
+  it("opens on the deck, and the workspace shows the graph and the fields", async () => {
+    await mount();
+    const tabs = Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
+    expect(tabs.map((t) => t.textContent)).toEqual(["Guided", "Workspace"]);
+    expect(host!.querySelector(".dg-way-workspace")).toBeNull();
+
+    await click(tabs[1]);
+    const ws = host!.querySelector(".dg-way-workspace");
+    expect(ws).not.toBeNull();
+    expect(ws!.textContent).toContain("revision 12");
+    // The DAG: both steps, with what they read and write.
+    const dag = ws!.querySelectorAll(".dg-way-dag li");
+    expect(dag.length).toBe(2);
+    expect(dag[1].textContent).toContain("after 1.1");
+    expect(dag[1].textContent).toContain("writes slides");
+    // The field table: the pinned one says so.
+    const topicRow = ws!.querySelector('tr[data-pinned="true"]');
+    expect(topicRow!.textContent).toContain("human:founder");
+  });
+
+  it("the deck is still there when you come back", async () => {
+    await mount();
+    const tabs = () => Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
+    await click(tabs()[1]);
+    await click(tabs()[0]);
+    expect(host!.querySelector(".dg-way-workspace")).toBeNull();
+    expect(host!.querySelector(".wr-page")).not.toBeNull();
+  });
+});
+
+describe("pin / unpin", () => {
+  it("an unpin says pinned:false and sends NO value, so the field is never blanked", async () => {
+    await mount();
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    const unpin = Array.from(host!.querySelectorAll(".dg-way-fields button")).find((b) => b.textContent === "Pinned");
+    await click(unpin!);
+    const edit = calls.find((c) => c.url.includes("/canvas/fields"));
+    expect(edit).toBeTruthy();
+    const body = edit!.body as { edits: Array<{ key: string; value: unknown; pinned?: boolean }>; edit_key?: string; base_revision?: number };
+    expect(body.edits[0].key).toBe("topic");
+    expect(body.edits[0].pinned).toBe(false);
+    expect(body.edits[0].value).toBeNull();
+    expect(body.base_revision).toBe(12);
+    expect(typeof body.edit_key).toBe("string");
+    expect(body.edit_key!.length).toBeGreaterThan(7);
+  });
+
+  it("a pin says pinned:true for a field that was not", async () => {
+    await mount();
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    const pin = Array.from(host!.querySelectorAll(".dg-way-fields button")).find((b) => b.textContent === "Pin");
+    await click(pin!);
+    const body = calls.find((c) => c.url.includes("/canvas/fields"))!.body as { edits: Array<{ key: string; pinned?: boolean }> };
+    expect(body.edits[0]).toEqual(expect.objectContaining({ key: "slides", pinned: true }));
+  });
+
+  it("every edit carries a fresh edit_key, so two presses are two edits", async () => {
+    await mount();
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    const buttons = () => Array.from(host!.querySelectorAll(".dg-way-fields button"))
+      .filter((b) => b.textContent === "Pin" || b.textContent === "Pinned");
+    await click(buttons()[0]);
+    await click(buttons()[0]);
+    const keys = calls.filter((c) => c.url.includes("/canvas/fields"))
+      .map((c) => (c.body as { edit_key?: string }).edit_key);
+    expect(keys.length).toBe(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it("a pinned value is offered for unpinning on the step's own page too", async () => {
+    await mount();
+    const section = Array.from(host!.querySelectorAll(".dg-way-used")).find((s) => s.textContent?.includes("Pinned values"));
+    expect(section).toBeTruthy();
+    expect(section!.textContent).toContain("Graph memory");
+  });
+});

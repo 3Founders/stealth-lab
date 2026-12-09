@@ -147,11 +147,27 @@ export const editField = (
   value: unknown,
   baseRevision: number,
   editor = "human:you",
+  /** `undefined` pins (an ordinary edit), `false` unpins without changing the value, `true` pins an unchanged value. */
+  pinned?: boolean,
 ) =>
   call<TrialDocument>(`/v1/rooms/${encodeURIComponent(roomId)}/canvas/fields`, {
     method: "PATCH",
-    body: JSON.stringify({ base_revision: baseRevision, edits: [{ key, value, base_revision: baseRevision, editor }] }),
+    body: JSON.stringify({
+      base_revision: baseRevision,
+      // Minted here, at the press, and reused by every retry of this same press: a request that applied and whose
+      // answer was lost is replayed rather than applied twice (backend/app/api/room_canvas.py, S02 §3.9.4).
+      edit_key: newEditKey(),
+      edits: [{ key, value, base_revision: baseRevision, editor, ...(pinned === undefined ? {} : { pinned }) }],
+    }),
   });
+
+/** A client id for one edit. `crypto.randomUUID` exists in every browser this site targets; the fallback keeps a test
+ *  or an old runtime working rather than throwing on a button press. */
+export function newEditKey(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return `edit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 export const answerStep = (
   roomId: string,

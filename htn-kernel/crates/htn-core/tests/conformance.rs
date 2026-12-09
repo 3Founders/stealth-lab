@@ -494,6 +494,51 @@ fn workspace_html_async_running_handle_persistence_and_poll_resume() {
 // ================================================ 8. human edit and staleness
 
 #[test]
+fn unpinning_keeps_the_value_and_lets_the_next_step_write_it() {
+    // docs/blinkit/slice02spec.md §3.6, exit tests 9-10. Today an edit can only ever PIN, so a person who
+    // takes a field back from the run has no way to say so.
+    let mut doc = BlackboardDoc::new("run-pin", "Pin", "p.md", None);
+    doc.fields
+        .insert("topic".into(), field(json!("mine"), Sensitivity::Internal, "outputs", true));
+
+    // An ordinary edit still pins, so today's behaviour is untouched.
+    doc.apply_human_edit_pinned("topic", json!("edited"), None, "human:founder", None, 0)
+        .expect("an ordinary edit");
+    assert!(doc.fields["topic"].pinned);
+    assert_eq!(doc.fields["topic"].value, json!("edited"));
+
+    // `true` pins an UNCHANGED value: the value the document holds is the one the person means.
+    let revision = doc.revision;
+    doc.apply_human_edit_pinned("topic", json!("ignored"), Some(true), "human:founder", None, 0)
+        .expect("pin without an edit");
+    assert!(doc.fields["topic"].pinned);
+    assert_eq!(doc.fields["topic"].value, json!("edited"));
+    assert!(doc.revision > revision, "a pin is still an edit: it records a revision");
+
+    // `false` unpins and does not change the value.
+    doc.apply_human_edit_pinned("topic", Value::Null, Some(false), "human:founder", None, 0)
+        .expect("unpin");
+    assert!(!doc.fields["topic"].pinned, "the flag is cleared");
+    assert_eq!(doc.fields["topic"].value, json!("edited"), "an unpin never blanks the value");
+}
+
+#[test]
+fn a_pin_still_carries_the_revision_and_an_unpin_invalidates_readers() {
+    let mut doc = BlackboardDoc::new("run-pin2", "Pin", "p.md", None);
+    doc.fields
+        .insert("topic".into(), field(json!("t"), Sensitivity::Internal, "inputs", false));
+    doc.steps.insert(coord("1"), record("1", &[], &["topic"], &["deck"], done()));
+    let base = doc.revision;
+    doc.apply_human_edit_pinned("topic", Value::Null, Some(false), "human:founder", Some(base), 0)
+        .expect("unpin at the current revision");
+    assert!(matches!(doc.steps[&coord("1")].status, StepStatus::Stale { .. }),
+            "the step that read it is about to be overwritten, so a stale Done would lie");
+
+    let stale = doc.apply_human_edit_pinned("topic", Value::Null, Some(false), "human:founder", Some(base), 0);
+    assert!(stale.is_err(), "an unpin is an edit, and still refuses a stale base revision");
+}
+
+#[test]
 fn human_edit_pins_field_and_marks_only_downstream_steps_stale() {
     let mut doc = BlackboardDoc::new("run-edit", "Edit", "p.md", None);
     doc.fields

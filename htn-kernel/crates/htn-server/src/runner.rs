@@ -43,6 +43,9 @@ pub enum RunCommand {
         editor: String,
         /// The revision the editor was looking at. `None` means "apply it anyway".
         base_revision: Option<u32>,
+        /// `None` pins (an ordinary edit), `Some(false)` unpins without changing the value, `Some(true)` pins an
+        /// unchanged value (docs/blinkit/slice02spec.md §3.6).
+        pinned: Option<bool>,
         reply: oneshot::Sender<Result<u32, EditFailure>>,
     },
     /// A whole `workspace.html` came back from a person. Folded in by the actor, so the
@@ -572,10 +575,11 @@ fn apply(
             value,
             editor,
             base_revision,
+            pinned,
             reply,
         } => {
             let result = doc
-                .apply_human_edit_checked(&key, value, &editor, base_revision, state.now())
+                .apply_human_edit_pinned(&key, value, pinned, &editor, base_revision, state.now())
                 .map(|_| doc.revision)
                 .map_err(edit_failure);
             let accepted = result.is_ok();
