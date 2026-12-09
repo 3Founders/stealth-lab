@@ -9,14 +9,19 @@ local user). The subject scopes every row: a room you are not in is "no such roo
 CORS: the same explicit origin allow-list as the delegate and chat routes (``allowed_origins``), never ``*``, never with
 credentials. These routes also use PUT and PATCH, so they answer for those methods.
 
-Live updates are Server-Sent Events that poll the room every two seconds for about 50 s and then end with a cursor, so the
-client reconnects with ``?after=<cursor>`` (the same shape as /v1/delegate/events). A browser's EventSource cannot send an
-Authorization header; the site reads the stream with fetch(). Honest limit: one polling loop per open stream per worker.
+Live updates are Server-Sent Events. One asyncpg connection per worker runs ``LISTEN room_events`` and fans
+each ``pg_notify`` out to the rooms' open streams, so an idle stream costs no queries and a new message
+arrives in milliseconds instead of up to two seconds. ``rooms.append_events`` emits the notify in the same
+statement that stores the event, so a wake-up cannot exist for a row that did not commit. When ``LISTEN``
+cannot be established (a transaction pooler, a driver without ``add_listener``), the stream falls back to
+the older 2 s read rather than failing. A browser's EventSource cannot send an Authorization header; the
+site reads the stream with fetch().
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any, AsyncIterator, Callable, Optional
 
 from starlette.requests import Request
@@ -26,8 +31,17 @@ from app.mcp_server.delegate_routes import Gate, allowed_origins
 from app.services import rooms as rm
 from app.services import room_runs as rr
 
-STREAM_SECONDS = 50
+#: How long an idle stream may go without a byte before it says `: keepalive`. Proxies close a silent
+#: connection at 30-60 s; 20 s leaves room for one lost frame.
+KEEPALIVE_SECONDS = 20.0
+#: The fallback's read interval, used only when `LISTEN` is unavailable.
 POLL_SECONDS = 2.0
+#: Even with a listener, re-read this often. `LISTEN` is session state: behind a transaction pooler it can be
+#: accepted and then never deliver (the backend that holds the subscription is not the one that notifies), and
+#: that failure is silence — indistinguishable from a quiet room. One read a minute makes it slow, not broken.
+SAFETY_SECONDS = 60.0
+#: The notify channel. One name for every room: the payload carries the room, so a worker needs one listener.
+ROOM_CHANNEL = "room_events"
 
 
 def cors_headers(request: Request) -> dict[str, str]:
@@ -107,7 +121,13 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         if request.method == "DELETE":
             return _json(request, await rm.delete_room(pool, subject, rid))
         data = await body_of(request)
-        return _json(request, await rm.rename_room(pool, subject, rid, str(data.get("title", ""))))
+        # Two different labels, two different rules. `title` is the room's unique `#slug` and stays the
+        # owner's operation; `display_name` is the name a person reads, and any member may set it.
+        if "title" in data:
+            return _json(request, await rm.rename_room(pool, subject, rid, str(data.get("title", ""))))
+        if "display_name" in data:
+            return _json(request, await rm.set_display_name(pool, subject, rid, data.get("display_name")))
+        return _error(request, "send {title} to rename the room, or {display_name} to name the run", 400)
 
     @server.custom_route("/v1/rooms/{room_id}/members", methods=["GET", "OPTIONS"], include_in_schema=False)
     @handler
@@ -159,7 +179,7 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         rid = request.path_params["room_id"]
         after = _int(request.query_params.get("after"))
         await rm.list_events(pool, subject, rid, after, 1)          # membership is checked before streaming starts
-        return StreamingResponse(_stream(pool, subject, rid, after), media_type="text/event-stream",
+        return StreamingResponse(_stream(pool, subject, rid, after, _hub()), media_type="text/event-stream",
                                  headers={**cors_headers(request), "Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     # -- a Way running inside a room, as a presentation (docs/blinkit/presentation_rooms.md) ---------------------
@@ -321,22 +341,204 @@ def _sse(event: str, data: Any) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n".encode("utf-8")
 
 
-async def _stream(pool: Any, subject: str, room_id: str, after: int) -> AsyncIterator[bytes]:
-    """Events after `after`, then new ones, for about STREAM_SECONDS. Each ``event`` carries one stored event with its seq, so a
-    client applies it by id and a replay after a reconnect never duplicates a message. Ends with the cursor to resume from."""
-    yield b": kell rooms stream\n\n"
-    start = asyncio.get_event_loop().time()
-    cursor = after
-    while asyncio.get_event_loop().time() - start < STREAM_SECONDS:
-        try:
-            page = await rm.list_events(pool, subject, room_id, cursor, rm.MAX_PAGE)
-        except rm.RoomError as exc:                       # removed from the room, or it was deleted
-            yield _sse("error", {"error": str(exc), "status": exc.status})
+class RoomHub:
+    """One `LISTEN room_events` connection per worker, fanned out to each open room stream.
+
+    Why one: `LISTEN` is session state on a single connection, so a listener per stream would put a
+    database connection behind every open browser tab. The payload is `<room_id>:<seq>`; the hub only
+    wakes the right queues, and the stream re-reads the room, so a lost notification costs at most one
+    poll interval and can never reorder or duplicate a message.
+    """
+
+    def __init__(self, dsn: Optional[str], *, connect: Optional[Callable[[str], Any]] = None) -> None:
+        self._dsn = dsn
+        self._connect = connect
+        self._subs: dict[str, set[asyncio.Queue[int]]] = {}
+        self._conn: Any = None
+        self._task: Optional[asyncio.Task[None]] = None
+        self._first = asyncio.Event()
+        self._ready = False
+
+    @property
+    def available(self) -> bool:
+        return self._ready
+
+    def subscriber_count(self, room_id: str) -> int:
+        return len(self._subs.get(room_id, ()))
+
+    def subscribe(self, room_id: str) -> asyncio.Queue[int]:
+        q: asyncio.Queue[int] = asyncio.Queue(maxsize=256)
+        self._subs.setdefault(room_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, room_id: str, q: asyncio.Queue[int]) -> None:
+        subs = self._subs.get(room_id)
+        if not subs:
             return
-        for e in page["events"]:
-            yield _sse("event", e)
-        cursor = page["next"]
-        if not page["more"]:
-            yield b": keepalive\n\n"
-            await asyncio.sleep(POLL_SECONDS)
-    yield _sse("end", {"cursor": cursor})
+        subs.discard(q)
+        if not subs:
+            self._subs.pop(room_id, None)
+
+    def dispatch(self, payload: str) -> None:
+        """`"<room>:<seq>"` -> every stream watching that room. Anything else is ignored, never raised:
+        the channel is shared, and one malformed sender must not take the listener down for everyone."""
+        room, sep, seq = (payload or "").partition(":")
+        if not sep or not room or not seq.isdigit():
+            return
+        for q in list(self._subs.get(room, ())):
+            try:
+                q.put_nowait(int(seq))
+            except asyncio.QueueFull:
+                pass                     # a stream this far behind catches up on its next wake
+
+    async def ensure_started(self, timeout: float = 1.0) -> bool:
+        """Start the listener and say whether it is up. False means "poll instead", not "fail"."""
+        if self._ready:
+            return True
+        if not self._dsn:
+            return False
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
+        try:
+            await asyncio.wait_for(self._first.wait(), timeout)
+        except asyncio.TimeoutError:
+            return False
+        return self._ready
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 -- shutdown must not raise
+                pass
+        conn, self._conn = self._conn, None
+        self._ready = False
+        if conn is not None:
+            try:
+                await conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _open(self) -> Any:
+        if self._connect is not None:
+            return await self._connect(self._dsn or "")
+        import asyncpg
+
+        return await asyncpg.connect(self._dsn or "")
+
+    async def _run(self) -> None:
+        while True:
+            try:
+                conn = await self._open()
+                await conn.add_listener(ROOM_CHANNEL, self._on_notify)
+                self._conn, self._ready = conn, True
+                self._first.set()
+                while True:
+                    await conn.wait_for_notification()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- a dropped listener is reconnected; callers poll meanwhile
+                self._ready = False
+                self._first.set()
+                await asyncio.sleep(2.0)
+
+    def _on_notify(self, _conn: Any, _pid: int, _channel: str, payload: str) -> None:
+        self.dispatch(payload)
+
+
+def _listen_dsn() -> Optional[str]:
+    """A DIRECT (session) DSN for LISTEN, preferring one over the pooled URL the app otherwise uses.
+
+    A transaction pooler (PgBouncer, Supabase's :6543, a Neon pooled host) hands a different backend to
+    each transaction, and LISTEN is session state, so a notification sent on one backend never reaches a
+    listener holding another. `DATABASE_URL_DIRECT` is the session URL; when it is absent the pooled one
+    is tried anyway, and the stream falls back to polling if the listener cannot be established.
+    """
+    for key in ("ROOM_LISTEN_DSN", "DATABASE_URL_DIRECT", "DATABASE_URL"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            return value
+    return None
+
+
+_HUB: Optional[RoomHub] = None
+
+
+def _hub() -> RoomHub:
+    """The worker's one hub, created on first use so importing this module does not open a connection."""
+    global _HUB
+    if _HUB is None:
+        _HUB = RoomHub(_listen_dsn())
+    return _HUB
+
+
+async def _stream(pool: Any, subject: str, room_id: str, after: int, hub: Optional[RoomHub] = None, *,
+                  poll_seconds: float = POLL_SECONDS, keepalive: float = KEEPALIVE_SECONDS) -> AsyncIterator[bytes]:
+    """Events after `after`, then new ones as they happen.
+
+    Each `event` carries one stored event with its seq, so a client applies it by id and a replay after a
+    reconnect never duplicates a message. The backlog is read once; after that, with a hub, the room is asked
+    nothing until a notification arrives — except one safety read a minute, because a `LISTEN` that is
+    accepted but never delivers would otherwise look exactly like a quiet room. A `: keepalive` every
+    `keepalive` seconds keeps a proxy from closing an idle stream. Without a hub (no LISTEN available) it
+    falls back to reading on a timer.
+    """
+    queue: Optional[asyncio.Queue[int]] = None
+    if hub is not None:
+        try:
+            if await hub.ensure_started():
+                # Subscribe BEFORE the first read: an event committed while the backlog is being drained
+                # must be queued, or it would sit unseen until the next unrelated message.
+                queue = hub.subscribe(room_id)
+        except Exception:  # noqa: BLE001 -- a hub that cannot start means polling, not a broken room
+            queue = None
+    try:
+        yield b": kell rooms stream\n\n"
+        cursor = after
+        while True:                                   # the backlog, once
+            try:
+                page = await rm.list_events(pool, subject, room_id, cursor, rm.MAX_PAGE)
+            except rm.RoomError as exc:               # removed from the room, or it was deleted
+                yield _sse("error", {"error": str(exc), "status": exc.status})
+                return
+            for e in page["events"]:
+                yield _sse("event", e)
+            cursor = page["next"]
+            if not page["more"]:
+                break
+        idle = 0
+        while True:                                   # live
+            if queue is None:
+                await asyncio.sleep(poll_seconds)
+            else:
+                try:
+                    await asyncio.wait_for(queue.get(), timeout=keepalive)
+                    idle = 0
+                except asyncio.TimeoutError:
+                    idle += 1
+                    yield b": keepalive\n\n"
+                    if idle * keepalive < SAFETY_SECONDS:
+                        continue
+                    # Enough quiet beats that a listener which accepts but never delivers would have hidden a
+                    # message by now: read once, then go back to waiting.
+            try:
+                page = await rm.list_events(pool, subject, room_id, cursor, rm.MAX_PAGE)
+            except rm.RoomError as exc:
+                yield _sse("error", {"error": str(exc), "status": exc.status})
+                return
+            if page["events"]:
+                for e in page["events"]:
+                    yield _sse("event", e)
+                idle = 0
+            else:
+                # A notify for a seq another stream already consumed: say something, so an idle
+                # connection is never silent for longer than one interval.
+                yield b": keepalive\n\n"
+            cursor = page["next"]
+    finally:
+        if queue is not None and hub is not None:
+            hub.unsubscribe(room_id, queue)

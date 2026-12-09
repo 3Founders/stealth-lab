@@ -58,6 +58,22 @@ def pool():
         p = await asyncpg.create_pool(_swap_db(ADMIN_DSN, name), min_size=1, max_size=8)
         for f in ("155_delegate_relay.sql", "157_rooms.sql", "159_room_admin_role.sql"):
             await p.execute((ROOT / "db" / f).read_text(encoding="utf-8"))
+        # What later migrations add to `rooms` (226) and the tables `list_rooms` joins to name the creator
+        # (slice02spec §3.8 #4). Only the columns the room SQL touches, so this stays a real-Postgres test of the
+        # statements that ship without pulling in the whole catalogue schema.
+        await p.execute(
+            """
+            ALTER TABLE rooms ADD COLUMN IF NOT EXISTS display_name text;
+            ALTER TABLE rooms ADD COLUMN IF NOT EXISTS way_submission_id uuid;
+            CREATE TABLE IF NOT EXISTS goal_submissions (
+                id uuid PRIMARY KEY, owner_id text, parent_procedure_id uuid);
+            CREATE TABLE IF NOT EXISTS users (
+                id uuid PRIMARY KEY, external_subject text UNIQUE, display_name text);
+            CREATE TABLE IF NOT EXISTS contributor_profiles (user_id uuid PRIMARY KEY, username text);
+            CREATE TABLE IF NOT EXISTS procedures (
+                id uuid PRIMARY KEY, t_invalid timestamptz, approval_status text);
+            """
+        )
         return p
 
     async def down(p):
@@ -446,3 +462,29 @@ def test_the_run_route_is_a_member_s_route(pool):
     assert c.get("/v1/rooms/00000000-0000-0000-0000-00000000dead/run", headers=alice).status_code == 404
     mine = c.get(f"/v1/rooms/{rid}/run", headers=alice)
     assert mine.status_code == 200 and mine.json()["state"] == "no_way"
+
+
+def test_a_way_room_names_its_creator_and_a_member_can_name_the_run(pool):
+    """§3.8 #4 against the real SQL: the creator join, and `display_name` without touching the slug."""
+    proc, submission, uid = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    run(pool, pool.execute("INSERT INTO users (id, external_subject, display_name) VALUES ($1, $2, $3)",
+                           uid, "sub-anuj", "Anuj Kell"))
+    run(pool, pool.execute("INSERT INTO contributor_profiles (user_id, username) VALUES ($1, $2)", uid, "anuj"))
+    run(pool, pool.execute("INSERT INTO procedures (id, t_invalid, approval_status) VALUES ($1, NULL, $2)",
+                           proc, "approved"))
+    run(pool, pool.execute(
+        "INSERT INTO goal_submissions (id, owner_id, parent_procedure_id) VALUES ($1, $2, $3)",
+        submission, "sub-anuj", proc))
+    a = room(pool, title="#biotech-check")
+    run(pool, pool.execute("UPDATE rooms SET way_submission_id = $1 WHERE id = $2",
+                           submission, uuid.UUID(a["id"])))
+    join(pool, a, BOB)
+
+    listed = run(pool, rm.list_rooms(pool, ALICE))[0]
+    assert listed["creator"] == {"sub": "sub-anuj", "name": "Anuj Kell",
+                                 "username": "anuj", "badge": "reviewed"}
+
+    named = run(pool, rm.set_display_name(pool, BOB, a["id"], "  Biotech Series A Check — Q3 "))
+    assert named["display_name"] == "Biotech Series A Check — Q3"
+    assert named["title"] == "#biotech-check", "the unique #slug is not what a run name changes"
+    assert run(pool, rm.list_rooms(pool, BOB))[0]["display_name"] == "Biotech Series A Check — Q3"

@@ -126,7 +126,8 @@ async def test_an_author_can_ask_for_a_file_not_just_an_answer():
 
 @pytest.mark.asyncio
 async def test_an_unknown_input_kind_is_refused_rather_than_guessed():
-    with pytest.raises(api.intake.SubmissionError, match="kind 'text'"):
+    # The refusal names the kinds that exist, so the author can pick one instead of guessing why it failed.
+    with pytest.raises(api.intake.SubmissionError, match="input kind must be one of"):
         await api.set_step_inputs(DeclaringPool(), "owner", "sub-1", 1,
                                   [{"key": "brief", "label": "x", "kind": "video"}])
 

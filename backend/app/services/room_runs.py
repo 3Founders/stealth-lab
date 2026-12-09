@@ -150,6 +150,54 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
             "error": (row["error"] or None) if "error" in keys else None}
 
 
+#: What an author may declare an input to be. Closed on purpose: the pane draws one control per kind, and an
+#: unknown one would silently fall back to a text box while the author believed otherwise.
+INPUT_KINDS = ("text", "file", "choice", "multi", "url", "repo", "number", "json")
+MAX_CHOICES = 20
+MAX_CHOICE_LEN = 80
+
+
+def normalize_declared_input(item: Mapping[str, Any]) -> dict[str, Any]:
+    """One author-declared input, in the single shape the authoring route stores and the run hands the form.
+
+    Only the fields a kind uses are kept. Raises ValueError on a declaration that cannot be drawn, so the
+    authoring route can refuse it with a sentence instead of storing something the form must guess at.
+    """
+    key = str(item.get("key") or "").strip()
+    if not key:
+        raise ValueError("each input needs a key")
+    kind = str(item.get("kind") or "text").strip().lower()
+    if kind not in INPUT_KINDS:
+        raise ValueError(f"input kind must be one of {', '.join(INPUT_KINDS)}")
+    out: dict[str, Any] = {
+        "key": key,
+        "label": str(item.get("label") or key)[:120],
+        "kind": kind,
+        "required": bool(item.get("required", True)),
+        "help": str(item.get("help") or "")[:300],
+    }
+    if kind == "file":
+        accept = str(item.get("accept") or "").strip()[:200]
+        if accept:
+            out["accept"] = accept
+    if kind in ("choice", "multi"):
+        choices = [str(c).strip()[:MAX_CHOICE_LEN] for c in (item.get("choices") or [])]
+        choices = [c for c in choices if c][:MAX_CHOICES]
+        if not choices:
+            raise ValueError("a choice input needs at least one option")
+        out["choices"] = choices
+        if kind == "multi":
+            out["multiple"] = True
+    if kind == "number":
+        # `step_by`, not `step`: every input already carries the step's own order as `step`, and a numeric
+        # input's increment must not overwrite it.
+        for field, out_key in (("min", "min"), ("max", "max"), ("step", "step_by")):
+            value = item.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                out[out_key] = value
+    return out
+
+
 async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]]:
     """The inputs the buyer must supply before the run can start, flattened across steps, in step order.
 
@@ -170,18 +218,13 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
         for item in declared or []:
             if not isinstance(item, Mapping) or not item.get("key"):
                 continue
-            out.append({
-                "step": int(r["step_order"]),
-                "step_title": r["title"],
-                "key": str(item["key"]),
-                "label": str(item.get("label") or item["key"]),
-                # What the person gives: an answer they type, or a file they upload (owner, 2026-12-01). The pane draws
-                # a text box or a drop zone from this, and `resolve_supplied` reads the upload instead of the text.
-                "kind": "file" if str(item.get("kind") or "text") == "file" else "text",
-                "accept": str(item.get("accept") or ""),
-                "required": bool(item.get("required", True)),
-                "help": str(item.get("help") or ""),
-            })
+            try:
+                clean = normalize_declared_input(item)
+            except ValueError:
+                # An older or hand-written declaration with an unknown kind is skipped: a room must open,
+                # and the step simply asks nothing rather than 500ing the panel.
+                continue
+            out.append({"step": int(r["step_order"]), "step_title": r["title"], **clean})
     return out
 
 
@@ -438,10 +481,11 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
     # Three independent reads, waited for together instead of one after another. Every query costs the full
     # client↔database latency (the database is in another region), so opening a room paid that latency three times
     # for facts that do not depend on each other (measured 2026-12-08: ~2 s to open a room).
-    needed, live, (parent, price) = await asyncio.gather(
+    needed, live, (parent, price), tier = await asyncio.gather(
         inputs_needed(pool, submission_id=submission_id),
         _live_run(pool, room_id),
         _price_of(pool, submission_id=submission_id),
+        _tier_of(pool, submission_id=submission_id, owner_id=owner_id),
     )
     purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
@@ -462,15 +506,46 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
                 "can_start_again": bool(finished and can_run),
                 **({"resume": _resume_plan(live, needed)} if state == "failed" else {}),
-                "price_paise": price}
+                "price_paise": price, "tier": tier}
     if needed:
         return {"state": "needs_inputs", "run": None, "inputs": needed,
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
-                "price_paise": price}
+                "price_paise": price, "tier": tier}
     # No declared inputs: the person still presses Start, because a run must never begin from a page they landed on.
     return {"state": "ready", "run": None, "inputs": [],
             "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
-            "price_paise": price}
+            "price_paise": price, "tier": tier}
+
+
+async def _tier_of(pool: Any, *, submission_id: str, owner_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """The size the buyer paid for: `{measure, limit}`, or None when nothing was bought.
+
+    The intake meter (`WayRunPanel`, slice02spec §3.8 #1) shows "14 / 25 pages" only when a limit exists;
+    a free Way has none and the meter shows the count alone. One query, in the same `gather` as the rest of
+    readiness, so it costs no extra round trip.
+    """
+    if not owner_id:
+        return None
+    row = await pool.fetchrow(
+        """SELECT pp.measure, pp.size_limit
+             FROM procedure_purchases pp
+             JOIN goal_submissions g ON g.id = $1::uuid
+            WHERE pp.procedure_row_id = g.parent_procedure_id
+              AND pp.buyer_user_id = $2::uuid
+              AND pp.status = 'paid'
+              AND pp.consumed_at IS NULL
+            ORDER BY pp.created_at DESC LIMIT 1""",
+        str(submission_id), str(owner_id))
+    if row is None:
+        return None
+    # `dict(...)` + `.get`: a purchase row from an older database (or a caller's fake) need not carry the
+    # tier columns, and a missing limit is "no meter", never a 500 on the room's first paint.
+    row = dict(row)
+    if not row.get("measure"):
+        return None
+    limit = row.get("size_limit")
+    return {"measure": str(row["measure"]),
+            "limit": None if limit is None else float(limit)}
 
 
 def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:

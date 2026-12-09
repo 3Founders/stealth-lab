@@ -40,6 +40,9 @@ MAX_MEMBERS = 100
 MAX_EVENTS_PER_ROOM = 100_000
 MAX_BATCH = 50
 MAX_PAGE = 500
+#: A run's own name (`rooms.display_name`), not its `#slug` title. Long enough for
+#: "Biotech Series A Check — Q3 (revised by counsel)", short enough to stay one line in the rail.
+DISPLAY_NAME_MAX = 80
 INVITE_MAX_DAYS = 30
 INVITE_MAX_USES = 100
 EVENTS_PER_MINUTE = 120
@@ -126,22 +129,49 @@ async def _member_room(pool: Any, sub: str, room_id: Any) -> Any:
     return row
 
 
+def _creator_badge(approval_status: Any) -> Optional[str]:
+    """How the Way behind this room was checked, in the two words a badge can honestly use.
+
+    `procedures.approval_status` is the only column that distinguishes them today (`verification_state`
+    is `candidate` for every row in the database): a human approved it, or a model did. Anything else
+    (submitted, rejected, absent) gets no badge rather than a claim.
+    """
+    if approval_status == "approved":
+        return "reviewed"
+    if approval_status == "ai_approved":
+        return "ai_reviewed"
+    return None
+
+
 def _room_json(row: Any, extra: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    # One `set(...)` for every guard below: asyncpg's `Record.keys()` is a one-shot iterator, and asking it
+    # three times walked past the columns the third test needed (the same bug that made every run read back
+    # ownerless in `room_runs._live_run`).
+    keys = set(row.keys())
     out = {"id": str(row["id"]), "title": row["title"], "mode": row["mode"], "role": row["my_role"],
            # The human title. `title` is a slug by CHECK constraint (no spaces), so a Way's room would otherwise be
            # shown as "#create-a-research-report-in-neurips-format-2". None for an ordinary room, which keeps the
            # client's existing behaviour of prettifying the slug.
-           "display_name": row["display_name"] if "display_name" in row.keys() else None,
+           "display_name": row["display_name"] if "display_name" in keys else None,
            # Which kind of room this is, so the client can show it before it is opened (owner, 2026-11-26: "there's
            # no difference between a chat room and an execution room"). A room that runs a Way has `way_submission_id`
            # set; an ordinary room does not. This is derived from the row, not a new stored flag: the Way IS the
            # difference, and a second column could disagree with it.
-           "kind": "execution" if ("way_submission_id" in row.keys() and row["way_submission_id"]) else "chat",
+           "kind": "execution" if ("way_submission_id" in keys and row["way_submission_id"]) else "chat",
            # The Way itself, so the room's rail can show other Ways for the same goal without the URL carrying it
            # (owner, 2026-11-30: no related Way was shown when the room was opened from the sidebar, where there is no
            # `?way=`). Same column the `kind` above is derived from, so the two can never disagree.
-           "way_id": str(row["way_submission_id"]) if ("way_submission_id" in row.keys() and row["way_submission_id"]) else None,
+           "way_id": str(row["way_submission_id"]) if ("way_submission_id" in keys and row["way_submission_id"]) else None,
            "created_at": _iso(row["created_at"]), "last_seq": row["next_seq"]}
+    # Who built the Way this room runs (slice02spec §3.8 #4). Only `list_rooms` selects these columns, and only a
+    # member ever receives a room row, so the name/username never leaves the room.
+    if "creator_sub" in keys and row["creator_sub"]:
+        out["creator"] = {
+            "sub": row["creator_sub"],
+            "name": row["creator_name"] if "creator_name" in keys else None,
+            "username": row["creator_username"] if "creator_username" in keys else None,
+            "badge": _creator_badge(row["creator_badge"] if "creator_badge" in keys else None),
+        }
     out.update(extra or {})
     return out
 
@@ -191,10 +221,18 @@ async def list_rooms(pool: Any, sub: str) -> list[dict[str, Any]]:
         "   AND e.sender_sub <> $1 AND e.kind IN ('msg', 'system')) AS unread, "
         "(SELECT count(*) FROM room_members mm WHERE mm.room_id = r.id AND mm.removed_at IS NULL) AS members, "
         "last.sender_handle AS last_handle, last.sender_kind AS last_kind, "
-        "last.preview AS last_preview, last.created_at AS last_at "
+        "last.preview AS last_preview, last.created_at AS last_at, "
+        # Who built the Way this room runs (slice02spec §3.8 #4). Only a member receives a row from here,
+        # so the creator's name and username never leave the room.
+        "gs.owner_id AS creator_sub, cu.display_name AS creator_name, "
+        "cp.username AS creator_username, wp.approval_status AS creator_badge "
         "FROM rooms r "
         "JOIN room_members m ON m.room_id = r.id AND m.member_sub = $1 AND m.removed_at IS NULL "
         "LEFT JOIN room_reads rd ON rd.room_id = r.id AND rd.member_sub = $1 "
+        "LEFT JOIN goal_submissions gs ON gs.id = r.way_submission_id "
+        "LEFT JOIN users cu ON cu.external_subject = gs.owner_id "
+        "LEFT JOIN contributor_profiles cp ON cp.user_id = cu.id "
+        "LEFT JOIN procedures wp ON wp.id = gs.parent_procedure_id AND wp.t_invalid IS NULL "
         "LEFT JOIN LATERAL ("
         "   SELECT sender_handle, sender_kind, left(body, 140) AS preview, created_at FROM room_events e2 "
         "    WHERE e2.room_id = r.id AND e2.kind = 'msg' ORDER BY e2.seq DESC LIMIT 1) last ON TRUE "
@@ -224,6 +262,36 @@ async def rename_room(pool: Any, sub: str, room_id: str, title: str) -> dict[str
             raise RoomError(f"you already have a room named {t}", 409) from exc
         raise
     return _room_json(row)
+
+
+def normalize_display_name(raw: Any) -> Optional[str]:
+    """A run's name: one line, printable, bounded. Empty means "no name", never the empty string."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise RoomError("display_name must be text")
+    clean = " ".join(raw.replace("\r", " ").replace("\n", " ").split())
+    clean = "".join(ch for ch in clean if ch.isprintable()).strip()
+    if len(clean) > DISPLAY_NAME_MAX:
+        raise RoomError(f"a run name is at most {DISPLAY_NAME_MAX} characters")
+    return clean or None
+
+
+async def set_display_name(pool: Any, sub: str, room_id: Any, display_name: Any) -> dict[str, Any]:
+    """Name or rename a run. Any member may do it; `rooms.title` (the `#slug`) is not touched.
+
+    A room's `title` is unique per owner and is the room's identity in URLs and in the sync engine, so it
+    stays the owner's older operation (`rename_room`). `display_name` is the label a person reads, and a
+    reviewer or an expert working in the room needs to be able to label it too (slice02spec §3.8 #4).
+    """
+    room = await _member_room(pool, sub, room_id)
+    name = normalize_display_name(display_name)
+    row = await pool.fetchrow(
+        "UPDATE rooms SET display_name = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING *",
+        room["id"], name)
+    if row is None:                                   # deleted between the membership check and the write
+        raise RoomError("no such room", 404)
+    return _room_json({**dict(row), "my_role": room["my_role"]})
 
 
 async def delete_room(pool: Any, sub: str, room_id: str) -> dict[str, Any]:
@@ -800,10 +868,16 @@ async def append_events(pool: Any, sub: str, room_id: str, events: Any) -> dict[
             rejected.append({"id": eid, "reason": "slow down: too many messages in a minute", "retry": True})
             continue
         row = await pool.fetchrow(
-            "WITH bump AS (UPDATE rooms SET next_seq = next_seq + 1 WHERE id = $1 AND deleted_at IS NULL RETURNING next_seq) "
-            "INSERT INTO room_events (id, room_id, seq, sender_sub, sender_kind, sender_handle, kind, body, target, reply_to, "
-            "lamport, mentions, depth, device_id) SELECT $2, $1, bump.next_seq, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 "
-            "FROM bump ON CONFLICT (id) DO NOTHING RETURNING seq",
+            "WITH bump AS (UPDATE rooms SET next_seq = next_seq + 1 WHERE id = $1 AND deleted_at IS NULL RETURNING next_seq), "
+            "ins AS ("
+            "  INSERT INTO room_events (id, room_id, seq, sender_sub, sender_kind, sender_handle, kind, body, target, reply_to, "
+            "  lamport, mentions, depth, device_id) SELECT $2, $1, bump.next_seq, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 "
+            "  FROM bump ON CONFLICT (id) DO NOTHING RETURNING seq), "
+            # The notify rides the SAME statement, so it commits with the row or not at all: a subscriber can never
+            # be woken for an event that rolled back, and can never miss one that committed. `note` is referenced
+            # by the final SELECT because a plain CTE is only evaluated when something reads it.
+            "note AS (SELECT pg_notify('room_events', $1::text || ':' || seq::text) FROM ins) "
+            "SELECT ins.seq FROM ins, note",
             room["id"], ev["id"], sub, ev["sender_kind"], ev["handle"], ev["kind"], ev["body"], ev["target"], ev["reply_to"],
             ev["lamport"], ev["mentions"], ev["depth"], ev["device_id"])
         if row is None:  # lost a race with an identical retry, or the room was just deleted

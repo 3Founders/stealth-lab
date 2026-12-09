@@ -160,3 +160,30 @@ def test_owner_labels_is_handle_safe_and_never_empty():
 
     assert labels["Anuj Kell"] == "anuj-kell"       # lowercased, spaces become dashes
     assert labels["nobody"] == "agent"              # never an empty handle
+
+
+# --------------------------------------------------------------------------- the "Built by" card
+
+
+def test_a_way_room_carries_its_creator():
+    pool = _ListPool([_room_row(creator_sub="sub-anuj", creator_name="Anuj Kell",
+                                creator_username="anuj", creator_badge="approved")])
+
+    room = _run(rm.list_rooms(pool, "sub-me"))[0]
+
+    assert room["creator"] == {"sub": "sub-anuj", "name": "Anuj Kell",
+                               "username": "anuj", "badge": "reviewed"}
+
+
+def test_an_ordinary_room_has_no_creator():
+    room = _run(rm.list_rooms(_ListPool([_room_row()]), "sub-me"))[0]
+
+    assert "creator" not in room, "a chat room was not built by anyone"
+
+
+def test_an_ai_approval_says_so_and_a_rejected_way_says_nothing():
+    approved = _run(rm.list_rooms(_ListPool([_room_row(creator_sub="s", creator_badge="ai_approved")]), "sub-me"))[0]
+    rejected = _run(rm.list_rooms(_ListPool([_room_row(creator_sub="s", creator_badge="rejected")]), "sub-me"))[0]
+
+    assert approved["creator"]["badge"] == "ai_reviewed"
+    assert rejected["creator"]["badge"] is None, "no badge is better than a claim the row cannot support"
