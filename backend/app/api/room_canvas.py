@@ -23,16 +23,30 @@ from urllib.parse import quote
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from starlette.responses import StreamingResponse
 
 from app.api.deps import require_authenticated_user
+from app.api.http_range import ranged_response
 from app.services.auth_context import AuthContext
-from app.services.object_storage import get_store, sha256_hex
+from app.services.object_storage import get_store, sha256_hex, store_blob
 
 router = APIRouter(prefix="/v1/rooms", tags=["trial-canvas"])
 
 
 def _kernel() -> str:
     return (os.environ.get("HTN_KERNEL_URL") or "http://127.0.0.1:8080").rstrip("/")
+
+
+def _internal_token() -> Optional[str]:
+    """The shared secret the kernel requires before it believes a caller's subject.
+
+    Both sides read `HTN_INTERNAL_TOKEN`. Unset on both = the old posture (a private network where
+    the kernel trusts `X-HTN-Subject`), which is fine for one machine and is not fine for anything
+    that can reach the kernel's port. Sending it when it is set is not optional: the kernel answers
+    `401` to every room call without it.
+    """
+    token = (os.environ.get("HTN_INTERNAL_TOKEN") or "").strip()
+    return token or None
 
 
 async def _room_for_caller(pool: Any, room_id: str, subject: str) -> dict[str, Any]:
@@ -62,12 +76,37 @@ def _run_id(room: dict[str, Any]) -> str:
 
 
 async def _kernel_call(
-    method: str, path: str, *, json_body: Optional[dict] = None, accept: str = "application/json"
+    method: str,
+    path: str,
+    *,
+    json_body: Optional[dict] = None,
+    accept: str = "application/json",
+    subject: Optional[str] = None,
+    tenant: Optional[str] = None,
 ) -> httpx.Response:
+    """Call the kernel as the authenticated caller, never as an anonymous one.
+
+    Three headers, and each one closes a hole:
+
+    * `X-HTN-Subject` — who is asking. Without it the kernel treats the request as the owner, so
+      every room was editable by anyone who reached this bridge.
+    * `X-HTN-Tenant` — which tenant. The kernel refuses a room whose `tenant_key` differs.
+    * `X-HTN-Internal-Token` — proof that the subject came from the gateway rather than from a
+      client that guessed the kernel's port. When the kernel has a token configured it refuses a
+      request that does not present it, so this is not decoration.
+    """
+    headers = {"Accept": accept}
+    if subject:
+        headers["X-HTN-Subject"] = subject
+    if tenant:
+        headers["X-HTN-Tenant"] = tenant
+    token = _internal_token()
+    if token:
+        headers["X-HTN-Internal-Token"] = token
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             return await client.request(
-                method, f"{_kernel()}{path}", json=json_body, headers={"Accept": accept}
+                method, f"{_kernel()}{path}", json=json_body, headers=headers
             )
     except httpx.HTTPError as error:
         raise HTTPException(
@@ -92,7 +131,13 @@ async def canvas(
     """The kernel's `workspace.html` for this room's run, as the raw document."""
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    response = await _kernel_call("GET", f"/rooms/{quote(run_id)}", accept="text/html")
+    response = await _kernel_call(
+        "GET",
+        f"/rooms/{quote(run_id)}",
+        accept="text/html",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
     return _forward(response)
 
 
@@ -105,8 +150,73 @@ async def canvas_document(
     """`snapshot_json()` — the blackboard as data, for the React editor."""
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    response = await _kernel_call("GET", f"/api/rooms/{quote(run_id)}")
+    response = await _kernel_call(
+        "GET",
+        f"/api/rooms/{quote(run_id)}",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
     return _forward(response)
+
+
+@router.get("/{room_id}/events")
+async def room_events(room_id: str, request: Request, principal: AuthContext = Depends(require_authenticated_user)):
+    """The room's live execution events, streamed and resumable by `Last-Event-ID` (S02 §3.3).
+
+    `_kernel_call` cannot serve this: its 30 s read timeout kills a stream mid-run, and `_forward` reads the whole body
+    before responding, which is the one thing a stream must not do. So this holds its own client.
+
+    Membership is checked HERE, first, exactly as every other route in this file does — the stream is the easiest place
+    to forget it, and the kernel's ACL is a second line, not the first. The response is then relayed byte for byte:
+    `id:` (the resume token), `event:` (the kind) and `data:` are the kernel's, and rewriting them in the gateway is
+    how the two sides drift.
+    """
+    room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
+    run_id = _run_id(room)
+    headers = {"Accept": "text/event-stream"}
+    if request.headers.get("last-event-id"):
+        headers["Last-Event-ID"] = request.headers["last-event-id"]
+    if principal.subject:
+        headers["X-HTN-Subject"] = principal.subject
+    headers["X-HTN-Tenant"] = principal.tenant_id or principal.subject
+    token = _internal_token()
+    if token:
+        headers["X-HTN-Internal-Token"] = token
+
+    # No read timeout: a stream is idle between events by design. Connect and pool timeouts stay short so a dead kernel
+    # is a fast, honest error rather than a spinner.
+    timeout = httpx.Timeout(connect=5.0, read=None, write=10.0, pool=5.0)
+    client = httpx.AsyncClient(timeout=timeout)
+    try:
+        upstream = await client.send(
+            client.build_request("GET", f"{_kernel()}/rooms/{quote(run_id)}/events", headers=headers),
+            stream=True)
+    except httpx.HTTPError as error:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"the execution kernel is unreachable: {error}") from error
+    if upstream.status_code >= 400:
+        detail = (await upstream.aread()).decode("utf-8", "replace")[:400]
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=detail or f"the kernel refused the stream ({upstream.status_code})")
+
+    async def relay():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                if await request.is_disconnected():
+                    break
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    # `no-transform` and `X-Accel-Buffering: no` are load-bearing: without them a proxy buffers the stream and the
+    # browser sees nothing until the run ends, which looks exactly like a broken feature.
+    return StreamingResponse(relay(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    })
 
 
 class FieldEdit(BaseModel):
@@ -143,7 +253,13 @@ async def canvas_fields(
             "base_revision": edit.base_revision if edit.base_revision is not None else body.base_revision,
             "editor": edit.editor or f"human:{principal.subject[:24]}",
         }
-        last = await _kernel_call("PATCH", f"/api/rooms/{quote(run_id)}/fields", json_body=payload)
+        last = await _kernel_call(
+            "PATCH",
+            f"/api/rooms/{quote(run_id)}/fields",
+            json_body=payload,
+            subject=principal.subject,
+            tenant=principal.tenant_id or principal.subject,
+        )
         if last.status_code >= 400:
             return _forward(last)
     assert last is not None
@@ -169,6 +285,8 @@ async def canvas_callback(
         "POST",
         f"/api/rooms/{quote(run_id)}/steps/{quote(coord)}/human-callback",
         json_body={"callback_id": body.callback_id, "payload": body.payload},
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
     )
     return _forward(response)
 
@@ -180,11 +298,13 @@ async def put_blob(
     principal: AuthContext = Depends(require_authenticated_user),
     name: str = "upload.bin",
 ):
-    """Upload an arbitrary file into the room's blob space.
+    """Upload a file into the room's blob space.
 
-    The bytes go to object storage, the digest is the name (`bb://sha256/<hex>`), and a
-    `generated_files` row records who put it there — so the same file uploaded twice costs one
-    object and one row.
+    The bytes go to object storage and are indexed in `raw_objects` by their SHA-256; a `room_blobs`
+    row records that **this room** may read them. The two are separate on purpose: content
+    addressing means two rooms uploading the same PDF share one object, so the digest is an address,
+    not a permission. Writing only `generated_files` here (which is what this route used to do)
+    meant the matching `GET` could never find the bytes.
     """
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     store = get_store()
@@ -197,25 +317,50 @@ async def put_blob(
         raise HTTPException(status_code=413, detail="the file is over 25 MB")
 
     content_type = request.headers.get("content-type") or "application/octet-stream"
-    sha, locator = await store.put(data, content_type=content_type)
-    if sha256_hex(data) != sha:
-        raise HTTPException(status_code=500, detail="the store returned a digest that does not match")
     pool = request.app.state.pool
-    await pool.execute(
-        "INSERT INTO generated_files (disk_path, display_name, content_type, scope_key) "
-        "VALUES ($1, $2, $3, $4)",
-        locator,
-        name[:200],
-        content_type,
-        f"room:{room['id']}",
+    stored = await store_blob(pool, store, data, content_type=content_type)
+    if stored["sha256"] != sha256_hex(data):
+        raise HTTPException(status_code=500, detail="the store returned a digest that does not match")
+    await _authorise_blob(
+        pool,
+        room_key=str(room["id"]),
+        sha256=stored["sha256"],
+        display_name=name,
+        content_type=content_type,
+        size_bytes=len(data),
+        created_by=principal.subject,
     )
     return {
-        "bb_uri": f"bb://sha256/{sha}",
-        "sha256": sha,
+        "bb_uri": f"bb://sha256/{stored['sha256']}",
+        "sha256": stored["sha256"],
         "size": len(data),
         "content_type": content_type,
-        "url": f"/v1/rooms/{room_id}/blobs/{sha}",
+        "url": f"/v1/rooms/{room_id}/blobs/{stored['sha256']}",
     }
+
+
+async def _authorise_blob(
+    pool: Any,
+    *,
+    room_key: str,
+    sha256: str,
+    display_name: str,
+    content_type: str,
+    size_bytes: int,
+    created_by: str,
+) -> None:
+    """Record that one room may read one object. Idempotent: the same upload twice is one row."""
+    await pool.execute(
+        "INSERT INTO room_blobs (room_key, sha256, display_name, content_type, size_bytes, created_by) "
+        "VALUES ($1, $2, $3, $4, $5, $6) "
+        "ON CONFLICT (room_key, sha256) DO UPDATE SET display_name = excluded.display_name",
+        room_key,
+        sha256,
+        display_name[:200],
+        content_type[:200],
+        int(size_bytes),
+        created_by[:200],
+    )
 
 
 @router.get("/{room_id}/blobs/{sha}")
@@ -230,12 +375,30 @@ async def get_blob(
     if store is None:
         raise HTTPException(status_code=503, detail="object storage is not configured")
     pool = request.app.state.pool
-    locator = await pool.fetchval(
-        "SELECT locator FROM raw_objects WHERE sha256 = $1", sha
+    # Two checks, both required. `room_blobs` is the permission: a room that never uploaded this
+    # digest may not read it, even though `raw_objects` has it. `raw_objects` is the address.
+    allowed = await pool.fetchval(
+        "SELECT 1 FROM room_blobs WHERE room_key = $1 AND sha256 = $2",
+        str(room["id"]),
+        sha,
     )
+    if not allowed:
+        raise HTTPException(status_code=404, detail="no such blob")
+    locator = await pool.fetchval("SELECT locator FROM raw_objects WHERE sha256 = $1", sha)
     if locator is None:
         raise HTTPException(status_code=404, detail="no such blob")
     data = await store.get(locator)
     if sha256_hex(data) != sha:
         raise HTTPException(status_code=500, detail="the stored bytes do not match their digest")
-    return Response(content=data, media_type="application/octet-stream")
+    # The name and type this room uploaded it with, so a video plays and a PDF opens instead of both arriving as
+    # opaque bytes. `room_blobs` is the permission and `raw_objects` the address; neither carries a media type.
+    row = await pool.fetchrow(
+        "SELECT display_name, content_type FROM room_blobs WHERE room_key = $1 AND sha256 = $2",
+        str(room["id"]), sha)
+    media_type = (row["content_type"] if row else None) or "application/octet-stream"
+    # A blob is read as itself, so a browser may seek it (a video's Range request). Permission was checked above.
+    return ranged_response(data, header=request.headers.get("range"), media_type=media_type, headers={
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": f"inline; filename=\"{sha[:16]}\"",
+        "X-Content-Type-Options": "nosniff",
+    })

@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 
 import { MCP_ORIGIN } from "@/lib/connector"
+import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
@@ -83,6 +84,13 @@ type ResumePlan = {
   /** A step that did not run (or ran and nothing came out) because the ENVIRONMENT stopped it: run it again, same inputs. */
   keeps?: number[]
   steps: { order: number; title?: string; state: string; retries: number; keeps?: boolean
+    /** Where the step is right now (§3.9.1): inputs_recorded | queued | running | retrying | produced | empty |
+     *  failed | interrupted. `state` above is the strength of its OUTPUT; this is its own lifecycle. */
+    stage?: string
+    /** The attempt in flight or last settled, how many it has had, and what opened it (inputs|worker|retry|keep). */
+    attempt?: number; attempts?: number; source?: string
+    /** For a re-run: the attempt this one redoes. */
+    rerun_of?: number
     /** The run's stored answers for the step, keyed by the label the form used. */
     given?: Record<string, string | { name?: string; sha256?: string }>
     /** The `{step}.{key}` pointers among `given` that the Way declared, so a page does not draw them twice. */
@@ -343,6 +351,54 @@ export default function WayRunPanel({
     return () => { if (timer.current) clearTimeout(timer.current) }
   }, [view, load])
 
+  /**
+   * The live stream (S02 §3.2, §7). The 3 s poll above is still the source of truth — a reload redraws everything from
+   * the server — but a run takes minutes, and polling is how a finished step sits on screen for three seconds after it
+   * happened. While this room's run is going, the stream says when anything moved and the page reloads at once.
+   *
+   * The poll is not removed on purpose: `openRoomStream` resolves after five failed reconnects or a refusal it cannot
+   * heal (a signed-out session, a room that is not ours), and when it does, the poll carries on alone. Degraded is not
+   * broken. The stream is also re-opened after each local `load()`, reusing the newest event id, so it resumes rather
+   * than replaying.
+   */
+  const watch = useRef<AbortController | null>(null)
+  const lastEvent = useRef<string | undefined>(undefined)
+  const loadRef = useRef(load)
+  loadRef.current = load
+  useEffect(() => {
+    const runId = view?.run?.run_id
+    watch.current?.abort()
+    watch.current = null
+    if (!roomId || view?.state !== "running" || !runId) return
+    const ctrl = new AbortController()
+    watch.current = ctrl
+    let reloading = 0
+    void (async () => {
+      const token = await getAccessToken()
+      if (!token || ctrl.signal.aborted) return
+      try {
+        await openRoomStream(roomId, token, {
+          lastEventId: lastEvent.current,
+          signal: ctrl.signal,
+          onId: (id) => { lastEvent.current = id },
+          onEvent: (e) => {
+            // A snapshot or a step update means the run has moved; `revision_updated` means a person edited a value.
+            // Four a second at most: a fast run emits many, and each reload is a round trip.
+            if (e.event === "done") return
+            const now = Date.now()
+            if (now - reloading < 250) return
+            reloading = now
+            void loadRef.current()
+          },
+        })
+      } catch {
+        // The stream gave up; the poll above is the fallback and says nothing, because nothing is broken for the person.
+      }
+    })()
+    return () => { ctrl.abort(); watch.current = null }
+    // Restarting on the run's status is what re-subscribes after a pause, and what keeps the cursor across reloads.
+  }, [roomId, view?.state, view?.run?.run_id])
+
   const noWay = view?.state === "no_way"
   useEffect(() => { if (noWay) onNothing?.() }, [noWay, onNothing])
   /** Whether a Start would be accepted. Defaults to true so an older server, or a free Way, keeps working. */
@@ -524,8 +580,22 @@ export default function WayRunPanel({
     const forStep = (view?.step_records ?? []).filter((r) => r.order === order)
     return forStep.length ? forStep[forStep.length - 1] : undefined
   }
+  /** The step's own lifecycle, as the server folded it (S02 §3.9). `state` is about its OUTPUT; `stage` is about it. */
+  const stageOf = (order: number) => view?.resume?.steps?.find((r) => r.order === order)
+  /** The pill under a step's title, in the words a person uses: what it is doing now, and on which attempt. */
   const stepLabel = (order: number): string | null => {
+    const s = stageOf(order)
     const r = recordOf(order)
+    const attempt = s?.attempt ?? r?.attempt ?? 1
+    const again = attempt > 1 ? ` · attempt ${attempt}` : ""
+    switch (s?.stage) {
+      case "inputs_recorded": return "has your answers, ready to run"
+      case "queued": return "queued, not started yet"
+      case "running": return `running${again}`
+      case "retrying": return `re-running${again}`
+      case "interrupted": return `was cut off${again}`
+      default: break
+    }
     if (!r) return null
     if (r.state === "produced") return r.files?.length ? `produced · ${r.files.length} file${r.files.length === 1 ? "" : "s"}` : "produced"
     if (r.state === "empty") return "ran · no output"
@@ -904,7 +974,7 @@ export default function WayRunPanel({
                 </section>
               )}
               {stepLabel(s.order) && (
-                <p className="wr-meta dg-way-stepstate" data-state={recordOf(s.order)?.state}>
+                <p className="wr-meta dg-way-stepstate" data-state={stageOf(s.order)?.stage ?? recordOf(s.order)?.state}>
                   This step {stepLabel(s.order)}
                   {recordOf(s.order)?.attempt && (recordOf(s.order)!.attempt ?? 1) > 1
                     ? ` · attempt ${recordOf(s.order)!.attempt}` : ""}

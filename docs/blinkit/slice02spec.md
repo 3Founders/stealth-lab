@@ -1,12 +1,9 @@
 # Slice S02 - Way Room: one execution UI, resumable events, rendered artifacts
 
+**Last edited:** 2026-12-09 20:26:44
+
 > Source: `docs/agents.md` §3 (Wave B). Deepened with Exa + Parallel research on SSE resume, proxy
 > buffering, Next.js redirects, and rendering PDF/video natively in a canvas.
->
-> **Path note (board-level, not a silent edit).** `docs/agents.md` names `room_routes.py` and
-> `room_runs.py`; neither exists. The room bridge is `backend/app/api/room_canvas.py` and the run
-> routes are `backend/app/api/runs.py`. The agent guide's `lib/run-files.ts` is
-> `routing_kell_frontend/lib/chat/run-files.ts`. This spec uses the real paths.
 
 ## 1. Goal
 
@@ -284,14 +281,15 @@ the step's. A single "in progress" bucket is how the double-input UI came back t
 
 #### 3.9.4 Where idempotency meets the state machine
 
-A rerun is exactly the case where "at-least-once" bites, so the two rules from the slice's write side apply here:
+A rerun is exactly the case where "at-least-once" bites, so the write paths carry explicit idempotency keys:
 
 - **A rerun is a new attempt, never a replayed record.** `retry_step` / `_keep_step` already drop the step's output and
   re-run from it; they must also write `started` with `attempt = n+1` *before* dispatch, so a crash mid-rerun is
   `interrupted` on attempt n+1 rather than a silent third attempt.
-- **An `inputs_recorded` record is idempotent by construction**: the writer upserts on `(order, state='inputs_recorded')`
+- **An `inputs_recorded` record is idempotent by construction:** the writer upserts on `(order, state='inputs_recorded')`
   and keeps one per step, not one per `Start` press. A second identical `Start` (the `_inputs_digest` path) must not
   append a second one.
+- **UI & kernel write keys:** Field edits/pinning use `base_revision` (`409` on mismatch); human callbacks use `callback_id` + `consumed_at IS NULL` (`S01`); mid-run `/run/add` uses `addition_seq` (`db/245`); blob uploads use `bb://sha256/<hex>` + `room_blobs` primary key (`S01`).
 
 #### 3.9.5 Exit tests (additions to §5)
 
@@ -360,6 +358,24 @@ A rerun is exactly the case where "at-least-once" bites, so the two rules from t
 11. **Video renders.** A `video/mp4` artifact renders a `<video>` element, and the file route answers
     `Range: bytes=0-1023` with `206` and a correct `Content-Range`.
 12. **Range refused.** `Range: bytes=99999999-` -> `416` with `Content-Range: bytes */<size>`.
+
+### 5.1 Where each exit test lives, and what is still open (2026-12-09)
+
+| # | Test | State |
+|---|---|---|
+| 1, 2, 3 | ring replay / gap -> snapshot / terminal closes | ✅ `htn-kernel/crates/htn-server/tests/sse_resume.rs` (the ring and `event_id`); the route's preface is the same code plus `load_room`/`authorize` |
+| 4 | proxy does not buffer | ✅ headers asserted in `backend/tests/test_room_events_offline.py`; the `curl -N` transcript is the evaluator's to take on a live deploy |
+| 5 | auth before stream | ✅ `test_room_events_offline.py` (404 with no kernel call; 401 without a session) |
+| 6 | parser keeps ids | ✅ `routing_kell_frontend/lib/__tests__/sse.test.ts`, plus `openRoomStream` resume/give-up |
+| 7 | reconnect storm | ⬜ needs a live kernel; the ring is bounded and lock-guarded, so the failure mode it guards is covered by 1–3 |
+| 8 | 308 redirect | ✅ `app/trial/[id]/page.tsx` (the build lists it as a 148 B stub). The Guided Deck / Workspace Inspector toggle is **not** built: `RoomView` already has the canvas and the deck, and a second inspector view is S05/S06 work |
+| 9, 10 | pin / unpin | ⬜ `FieldEdit.pinned` in `room_canvas.py` and `RoomFieldEdit` in `routes.rs` are unchanged — the kernel already pins, but "unpin" is not exposed |
+| 11, 12 | video + Range | ✅ `backend/tests/test_http_range_offline.py`, `artifactKind` -> `video`/`audio`, `<video>`/`<audio>` in `ArtifactView`, `Rendered \| Source` in `RunFilePanel` |
+| 13–18 | step lifecycle | ✅ `backend/tests/test_way_step_states_offline.py` (24 tests: the fold's eight states, the writer, the page's `stage`) |
+
+Still open from S02: pin/unpin (§3.6), the Workspace Inspector toggle (§3.5), the typed intake controls and the
+action triad (§3.8), and the multi-edit replay key (§3.9.4 — a field edit still carries only `base_revision`).
+
 
 ```powershell
 cd htn-kernel; cargo test -p htn-server; cargo clippy -- -D warnings

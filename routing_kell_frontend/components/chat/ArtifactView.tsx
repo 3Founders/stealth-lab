@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";
 import Markdown from "@/components/chat/Markdown";
-import { artifactKind, asDocument, fetchArtifact, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
+import { artifactKind, asDocument, fetchArtifact, isBinaryKind, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
 
 /** A CSV as a table. Deliberately a small reader, not a CSV library: Way outputs are machine-written, so quoted commas
  *  and doubled quotes are handled and anything stranger falls back to the raw text rather than guessing. */
@@ -68,7 +68,7 @@ export default function ArtifactView({ file, variant = "deck" }: {
       try {
         const { blob, text } = await fetchArtifact(file);
         if (gone) return;
-        if (kind === "image" || kind === "pdf") {
+        if (isBinaryKind(kind)) {
           if (!blob) throw new Error("the file came back empty");
           url = URL.createObjectURL(blob);
           setState({ src: url, text: "", error: null });
@@ -97,6 +97,18 @@ export default function ArtifactView({ file, variant = "deck" }: {
   if (kind === "pdf") {
     return state.src
       ? <embed className="dg-way-viewpdf" src={state.src} type="application/pdf" title={file.name} />
+      : <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
+  }
+  // A video or a voice-over plays in place (S02 §3.7). The bytes come from the licence-checked route as a Blob, so the
+  // element never needs a header the browser cannot send; seeking works because the route answers HTTP Range.
+  if (kind === "video") {
+    return state.src
+      ? <video className="dg-way-viewvideo" src={state.src} controls playsInline preload="metadata">{file.name}</video>
+      : <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
+  }
+  if (kind === "audio") {
+    return state.src
+      ? <audio className="dg-way-viewaudio" src={state.src} controls preload="metadata" aria-label={file.name} />
       : <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
   }
   if (!state.text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;

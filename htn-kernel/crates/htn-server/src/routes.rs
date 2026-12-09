@@ -23,7 +23,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use htn_core::blackboard::{BlackboardDoc, StepStatus};
 use htn_core::parser::{parse_document, parse_for_path, parse_goal, parse_procedure};
-use htn_core::{escrow, Engine};
+use htn_core::{escrow, Engine, StepCoord};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -73,7 +73,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/runs/{run_id}/state", get(state_json))
         .route("/api/runs/{run_id}/document", get(document_json))
         .route("/api/runs/{run_id}/fields", patch(patch_field))
-        .route("/api/runs/{run_id}/workspace.html", get(get_workspace).put(put_workspace))
+        .route(
+            "/api/runs/{run_id}/workspace.html",
+            get(get_workspace).put(put_workspace),
+        )
         .route(
             "/api/runs/{run_id}/steps/{coord}/human-callback",
             post(human_callback),
@@ -192,7 +195,11 @@ async fn create_run(
         Some(path) => parse_for_path(&procedure_text, path).map_err(invalid)?,
         None => parse_document(&procedure_text).map_err(invalid)?,
     };
-    let goal = match goal_text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    let goal = match goal_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
         Some(text) => Some(match goal_path.as_deref() {
             Some(path) => parse_for_path(text, path).map_err(invalid)?,
             None => parse_goal(text).map_err(invalid)?,
@@ -200,7 +207,8 @@ async fn create_run(
         None => None,
     };
 
-    let (_, doc) = Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(invalid)?;
+    let (_, doc) =
+        Engine::init(&procedure, goal.as_ref(), inputs, &run_id, now).map_err(invalid)?;
 
     let row = RoomRow {
         run_id: run_id.clone(),
@@ -222,6 +230,7 @@ async fn create_run(
         escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
         escrow_spent_inr: Some(0.0),
         lease_owner: None,
+        lease_epoch: 0,
         lease_expires_at_ms: None,
         next_wake_at_ms: None,
         attempt_count: 0,
@@ -328,15 +337,26 @@ async fn canvas(
     Ok(Html(render_canvas(&state, &row)))
 }
 
-fn render_canvas(state: &AppState, row: &RoomRow) -> String {
+/// The token a suspended step was issued, read from the document rather than from memory.
+///
+/// `AppState.issued` is a cache of "this process asked this question"; the document is persisted
+/// with the room. After a restart the cache is empty and the document is not, so this is what the
+/// canvas and the JSON view must use — otherwise a restarted server renders a button that cannot
+/// answer.
+fn suspended_token(doc: &BlackboardDoc, coord: &StepCoord) -> Option<String> {
+    match doc.steps.get(coord).map(|record| &record.status) {
+        Some(StepStatus::Suspended { callback_id, .. }) => Some(callback_id.clone()),
+        _ => None,
+    }
+}
+
+fn render_canvas(_state: &AppState, row: &RoomRow) -> String {
     let doc = BlackboardDoc::from_html(&row.workspace_html).unwrap_or_default();
 
     let mut actions = String::new();
     for (coord, record) in &doc.steps {
         if matches!(record.status, StepStatus::Suspended { .. }) {
-            let token = state
-                .issued_callback(&row.run_id, &coord.raw_id)
-                .unwrap_or_default();
+            let token = suspended_token(&doc, coord).unwrap_or_default();
             actions.push_str(&format!(
                 "<div class=\"htn-action\"><p>{label}</p>\
                  <button data-approve=\"{coord}\" data-token=\"{token}\" data-approved=\"true\">Approve</button>\
@@ -350,9 +370,8 @@ fn render_canvas(state: &AppState, row: &RoomRow) -> String {
 
     let mut html = row.workspace_html.clone();
     if !actions.is_empty() {
-        let section = format!(
-            "<section id=\"human-actions\"><h2>Waiting for you</h2>{actions}</section>\n"
-        );
+        let section =
+            format!("<section id=\"human-actions\"><h2>Waiting for you</h2>{actions}</section>\n");
         html = html.replacen("</main>", &format!("{section}</main>"), 1);
     }
     html.replacen(
@@ -509,10 +528,12 @@ async fn state_json(
         .steps
         .iter()
         .filter_map(|(coord, record)| match &record.status {
-            StepStatus::Suspended { .. } => Some(json!({
+            StepStatus::Suspended { callback_id, .. } => Some(json!({
                 "coord": coord.raw_id,
                 "label": record.label,
-                "callback_id": state.issued_callback(&run_id, &coord.raw_id),
+                // From the document, which is persisted with the room, so a restarted server still
+                // hands the person the token they were issued.
+                "callback_id": callback_id,
             })),
             _ => None,
         })
@@ -555,7 +576,9 @@ async fn patch_field(
     Path(run_id): Path<String>,
     Json(body): Json<FieldEdit>,
 ) -> ApiResult<Json<Value>> {
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
+    let sender = state
+        .sender(&run_id)
+        .ok_or_else(|| not_found("no live runner"))?;
     let (tx, rx) = oneshot::channel();
     sender
         .send(RunCommand::EditField {
@@ -606,10 +629,15 @@ async fn put_workspace(
     Path(run_id): Path<String>,
     body: String,
 ) -> ApiResult<Json<Value>> {
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
+    let sender = state
+        .sender(&run_id)
+        .ok_or_else(|| not_found("no live runner"))?;
     let (tx, rx) = oneshot::channel();
     sender
-        .send(RunCommand::SyncWorkspace { html: body, reply: tx })
+        .send(RunCommand::SyncWorkspace {
+            html: body,
+            reply: tx,
+        })
         .await
         .map_err(bad)?;
     match rx.await.map_err(bad)? {
@@ -641,12 +669,14 @@ async fn document_json(
             json!(doc
                 .steps
                 .iter()
-                .filter(|(_, record)| matches!(record.status, StepStatus::Suspended { .. }))
-                .map(|(coord, record)| json!({
-                    "coord": coord.raw_id,
-                    "label": record.label,
-                    "callback_id": state.issued_callback(&run_id, &coord.raw_id),
-                }))
+                .filter_map(|(coord, record)| match &record.status {
+                    StepStatus::Suspended { callback_id, .. } => Some(json!({
+                        "coord": coord.raw_id,
+                        "label": record.label,
+                        "callback_id": callback_id,
+                    })),
+                    _ => None,
+                })
                 .collect::<Vec<_>>()),
         );
     }
@@ -665,30 +695,70 @@ struct Callback {
 async fn human_callback(
     State(state): State<Arc<AppState>>,
     Path((run_id, coord)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<Callback>,
 ) -> ApiResult<Json<Value>> {
-    let issued = state
-        .issued_callback(&run_id, &coord)
-        .ok_or_else(|| (StatusCode::CONFLICT, "no callback is outstanding".to_string()))?;
-    if !tokens_match(&issued, &body.callback_id) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "the callback token does not match".to_string(),
-        ));
+    // Authorize against the room, not against an in-memory token map. A person answering a step is
+    // a `reviewer` at minimum: the owner may answer their own run, a reviewer may answer a step
+    // they were invited to, and a viewer may not.
+    let row = load_room(&state, &run_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
+
+    // Fast path: a live runner in this process owns the run (an inline run, or a room this process
+    // is executing). It has the callback token in memory and the channel is the shortest route.
+    if let Some(sender) = state.sender(&row.run_id) {
+        let issued = state.issued_callback(&row.run_id, &coord).ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                "no callback is outstanding".to_string(),
+            )
+        })?;
+        if !tokens_match(&issued, &body.callback_id) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "the callback token does not match".to_string(),
+            ));
+        }
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(RunCommand::HumanCallback {
+                coord: coord.clone(),
+                payload: body.payload,
+                reply: tx,
+            })
+            .await
+            .map_err(bad)?;
+        rx.await.map_err(bad)?.map_err(bad)?;
+        return Ok(Json(json!({ "resumed": coord })));
     }
 
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
-    let (tx, rx) = oneshot::channel();
-    sender
-        .send(RunCommand::HumanCallback {
-            coord: coord.clone(),
-            payload: body.payload,
-            reply: tx,
-        })
+    // Durable path: nobody in this process is running the room — a restart, another container, or
+    // a room the pool has not claimed yet. The answer becomes a row and the pool is woken. This is
+    // the case that used to answer `409 no live runner` to a person who had just been asked a
+    // question, and it is the whole point of the slice.
+    let payload = serde_json::to_string(&body.payload).unwrap_or_else(|_| "null".to_string());
+    let answered = state
+        .rooms
+        .answer_callback(
+            &row.run_id,
+            &coord,
+            &body.callback_id,
+            &payload,
+            state.now() as i64,
+        )
         .await
         .map_err(bad)?;
-    rx.await.map_err(bad)?.map_err(bad)?;
-    Ok(Json(json!({ "resumed": coord })))
+    if !answered {
+        // Already answered, already applied, or the token is wrong. One answer per step, ever.
+        return Err((
+            StatusCode::CONFLICT,
+            "this step has already been answered, or the callback token does not match".to_string(),
+        ));
+    }
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+    Ok(Json(
+        json!({ "answered": coord, "status": crate::db::QUEUED }),
+    ))
 }
 
 async fn hybrid_tasks(
@@ -703,7 +773,9 @@ async fn hybrid_result(
     Path((run_id, coord)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
+    let sender = state
+        .sender(&run_id)
+        .ok_or_else(|| not_found("no live runner"))?;
     let output = body.get("output").cloned().unwrap_or_else(|| body.clone());
     let ok = body.get("ok").and_then(Value::as_bool).unwrap_or(true);
     let detail = body
@@ -786,7 +858,9 @@ async fn dispute(
     Path(run_id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    let sender = state.sender(&run_id).ok_or_else(|| not_found("no live runner"))?;
+    let sender = state
+        .sender(&run_id)
+        .ok_or_else(|| not_found("no live runner"))?;
     let reason = body
         .get("reason")
         .and_then(Value::as_str)
@@ -827,8 +901,12 @@ async fn register_manifest(
     State(state): State<Arc<AppState>>,
     Json(body): Json<RegisterManifest>,
 ) -> ApiResult<Json<Value>> {
-    let origin = htn_runtime_native::adapters::origin_of(&body.manifest_url)
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "`manifest_url` must be absolute".to_string()))?;
+    let origin = htn_runtime_native::adapters::origin_of(&body.manifest_url).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            "`manifest_url` must be absolute".to_string(),
+        )
+    })?;
 
     let (manifest, jws) = htn_runtime_native::manifest::fetch_verified_with_jws(
         state.hal.client(),
@@ -840,13 +918,12 @@ async fn register_manifest(
 
     let mut assets = Vec::new();
     for (url, digest) in &manifest.assets {
-        let kind = htn_runtime_native::manifest::asset_kind(url)
-            .ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    format!("`{url}` is not a procedure, a goal or a wasm module"),
-                )
-            })?;
+        let kind = htn_runtime_native::manifest::asset_kind(url).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("`{url}` is not a procedure, a goal or a wasm module"),
+            )
+        })?;
         assets.push((url.clone(), digest.clone(), kind.label().to_string()));
     }
 
@@ -922,7 +999,8 @@ async fn register_procedure(
     }
     let challenger =
         crate::clearinghouse::Challenger::new(&body.procedure_id, &body.goal_uri, &body.url);
-    state.db
+    state
+        .db
         .upsert_procedure(&crate::db::ProcedureRow {
             procedure_id: challenger.procedure_id.clone(),
             goal_uri: challenger.goal_uri.clone(),
@@ -1030,13 +1108,8 @@ async fn shadow_replay(
         .filter_map(|html| BlackboardDoc::from_html(html).ok())
         .collect();
 
-    let report = crate::clearinghouse::shadow_replay(
-        &workflow,
-        goal.as_ref(),
-        &snapshots,
-        &state.hal,
-    )
-    .await;
+    let report =
+        crate::clearinghouse::shadow_replay(&workflow, goal.as_ref(), &snapshots, &state.hal).await;
 
     let incumbent = body.incumbent_pass_rate.unwrap_or(1.0);
     state
@@ -1140,7 +1213,11 @@ async fn ranked_procedures(
         .map(|c| c.goal_uri.clone())
         .unwrap_or_else(|| goal_id.clone());
     for challenger in &challengers {
-        let volumes_for = state.db.buyer_volumes(&challenger.procedure_id).await.map_err(bad)?;
+        let volumes_for = state
+            .db
+            .buyer_volumes(&challenger.procedure_id)
+            .await
+            .map_err(bad)?;
         volumes.insert(challenger.procedure_id.clone(), volumes_for);
     }
     let rows = state.clearinghouse.ranked(&goal_uri, &volumes);
@@ -1237,7 +1314,12 @@ async fn preflight(Json(body): Json<PreflightBody>) -> ApiResult<Json<Value>> {
         Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
         None => parse_document(&body.procedure).map_err(invalid)?,
     };
-    let goal = match body.goal.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    let goal = match body
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
         Some(text) => Some(match body.goal_path.as_deref() {
             Some(path) => parse_for_path(text, path).map_err(invalid)?,
             None => parse_goal(text).map_err(invalid)?,
@@ -1260,7 +1342,12 @@ async fn create_room(
         Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
         None => parse_document(&body.procedure).map_err(invalid)?,
     };
-    let goal = match body.goal.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+    let goal = match body
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
         Some(text) => Some(match body.goal_path.as_deref() {
             Some(path) => parse_for_path(text, path).map_err(invalid)?,
             None => parse_goal(text).map_err(invalid)?,
@@ -1296,6 +1383,7 @@ async fn create_room(
         escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
         escrow_spent_inr: Some(0.0),
         lease_owner: None,
+        lease_epoch: 0,
         lease_expires_at_ms: None,
         next_wake_at_ms: Some(now as i64),
         attempt_count: 0,
@@ -1352,6 +1440,27 @@ async fn authorize(
     headers: &axum::http::HeaderMap,
     need: crate::db::RoomRole,
 ) -> ApiResult<crate::db::RoomRole> {
+    // The trust gate. `X-HTN-Subject` is a claim, not a fact: the kernel has no user
+    // authentication of its own, and its whole model is "the gateway authenticated, this server
+    // enforces what it is told". That only holds if the thing doing the telling is the gateway.
+    //
+    // With a token configured, every room request must present it, so a client that reaches this
+    // port directly cannot name somebody else's subject and cannot fall back to "no subject, so
+    // owner". With no token configured (a single process, a private network, a test) the header is
+    // trusted as before — and that posture is stated in the README rather than implied away.
+    if let Some(expected) = state.internal_token.as_deref() {
+        let presented = headers
+            .get("x-htn-internal-token")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        if !tokens_match(expected, presented) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "this room endpoint requires X-HTN-Internal-Token".to_string(),
+            ));
+        }
+    }
+
     let (subject, tenant) = room_caller(headers);
 
     if let (Some(tenant), Some(row_tenant)) = (&tenant, row.tenant_id.as_deref()) {
@@ -1377,10 +1486,7 @@ async fn authorize(
     if role < need {
         return Err((
             StatusCode::FORBIDDEN,
-            format!(
-                "a {} may not do that to this room",
-                role.label()
-            ),
+            format!("a {} may not do that to this room", role.label()),
         ));
     }
     Ok(role)
@@ -1421,12 +1527,14 @@ async fn room_json(
             json!(doc
                 .steps
                 .iter()
-                .filter(|(_, record)| matches!(record.status, StepStatus::Suspended { .. }))
-                .map(|(coord, record)| json!({
-                    "coord": coord.raw_id,
-                    "label": record.label,
-                    "callback_id": state.issued_callback(&row.run_id, &coord.raw_id),
-                }))
+                .filter_map(|(coord, record)| match &record.status {
+                    StepStatus::Suspended { callback_id, .. } => Some(json!({
+                        "coord": coord.raw_id,
+                        "label": record.label,
+                        "callback_id": callback_id,
+                    })),
+                    _ => None,
+                })
                 .collect::<Vec<_>>()),
         );
     }
@@ -1462,15 +1570,77 @@ async fn room_events(
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
     let run_id = row.run_id.clone();
+    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+
+    // The resume point (docs/blinkit/slice02spec.md §3.2). `Last-Event-ID` is the browser's own header,
+    // and the id we send is the revision (§3.1), so "after N" means "the events since revision N".
+    let after: Option<u32> = headers
+        .get("last-event-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| text.trim().parse::<u32>().ok());
+    let (replay, gap) = match after {
+        // No cursor: a fresh subscriber wants the current document, not a history it has no frame for.
+        None => (Vec::new(), true),
+        Some(revision) => {
+            let held = state
+                .ring
+                .lock()
+                .map(|ring| ring.replay(&run_id, revision))
+                .unwrap_or_default();
+            // The window is complete for this cursor when it still holds the event AT the cursor (so
+            // nothing between it and now was evicted), or when nothing at all has happened since.
+            let mut complete = held.iter().any(|e| e.revision == revision);
+            if !complete {
+                // The cursor's own event may have been evicted while later ones remain: then the
+                // replay starts EXACTLY one revision after the cursor and no event is missing.
+                let oldest = held.iter().map(|e| e.revision).min();
+                complete = oldest == Some(revision.saturating_add(1));
+            }
+            if complete {
+                (held, false)
+            } else {
+                (Vec::new(), true)
+            }
+        }
+    };
+
+    let terminal = matches!(row.status.as_str(), "DONE" | "VERIFIED" | "ROLLED_BACK" | "FAILED");
+    let mut preface: Vec<Event> = Vec::new();
+    if gap {
+        preface.push(
+            Event::default()
+                .id(doc.revision.to_string())
+                .event("snapshot")
+                .data(doc.snapshot_json().to_string()),
+        );
+    } else {
+        preface.extend(replay.iter().filter_map(|e| sse_frame(e).and_then(|frame| frame.ok())));
+    }
+    if terminal {
+        preface.push(
+            Event::default()
+                .id(doc.revision.to_string())
+                .event("done")
+                .data(json!({ "status": row.status, "revision": doc.revision }).to_string()),
+        );
+    }
+
     let receiver = state.events.subscribe();
     let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
-        Ok(event) if event.run_id == run_id => {
-            let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
-            Some(Ok(Event::default().event(event.kind).data(data)))
-        }
+        Ok(event) if !terminal && event.run_id == run_id => sse_frame(&event),
         _ => None,
     });
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Ok(Sse::new(tokio_stream::iter(preface.into_iter().map(Ok)).chain(stream)).keep_alive(KeepAlive::default()))
+}
+
+/// One run event as an SSE frame: the revision is the `id` (so a reconnect can resume from it) and the
+/// kind is the `event` (so a client can tell `done` from a `revision_updated`).
+fn sse_frame(event: &crate::RunEvent) -> Option<Result<Event, Infallible>> {
+    let data = serde_json::to_string(event).ok()?;
+    Some(Ok(Event::default()
+        .id(crate::event_id(event))
+        .event(event.kind.clone())
+        .data(data)))
 }
 
 #[derive(Deserialize)]
@@ -1532,9 +1702,12 @@ async fn room_field(
         doc.status = "RUNNING".to_string();
     }
 
-    state
+    // A person's edit is not a worker's write: the fence is `lease_owner IS NULL`, so it lands
+    // only while no worker owns the room - which is the same rule the check above applies, now
+    // enforced by the statement rather than between two statements.
+    let written = state
         .rooms
-        .save_room_state(
+        .save_room_state_unleased(
             &row.run_id,
             &doc.to_html(),
             crate::db::QUEUED,
@@ -1547,6 +1720,12 @@ async fn room_field(
         )
         .await
         .map_err(bad)?;
+    if !written {
+        return Err((
+            StatusCode::CONFLICT,
+            "a worker claimed this room while the edit was being written; retry".to_string(),
+        ));
+    }
     state.wake_room(&row.run_id).await.map_err(bad)?;
 
     Ok(Json(json!({
@@ -1556,8 +1735,13 @@ async fn room_field(
     })))
 }
 
-/// A person answered a `htn://human` step. The answer is stored, then the room is woken; the
-/// worker applies it before it asks the engine what to do next.
+/// A person answered a `htn://human` step. The answer is a row, then the room is woken; the worker
+/// applies it before it asks the engine what to do next.
+///
+/// This is the route the product's gateway calls, and it is the one that has to survive a restart.
+/// The token is validated **by the write** (`answer_callback` matches `callback_id` and requires
+/// `answered_at IS NULL`), not against `AppState.issued`: after a restart that map is empty, and
+/// the old code answered `409 no live runner` to the person it had just asked a question.
 async fn room_callback(
     State(state): State<Arc<AppState>>,
     Path((room_id, coord)): Path<(String, String)>,
@@ -1567,21 +1751,43 @@ async fn room_callback(
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
 
-    let issued = state
-        .issued_callback(&row.run_id, &coord)
-        .ok_or_else(|| (StatusCode::CONFLICT, "no callback is outstanding".to_string()))?;
-    if !tokens_match(&issued, &body.callback_id) {
+    // The token comes from the document, not from memory: the document is persisted with the room,
+    // so this works after a restart. A wrong token is 401 (an authentication failure); a token that
+    // is right but already used is 409 (a replay). The two must not be the same answer.
+    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let parsed = StepCoord::parse(&coord).map_err(bad)?;
+    let expected = suspended_token(&doc, &parsed).ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            "no callback is outstanding".to_string(),
+        )
+    })?;
+    if !tokens_match(&expected, &body.callback_id) {
         return Err((
             StatusCode::UNAUTHORIZED,
             "the callback token does not match".to_string(),
         ));
     }
 
-    state
+    let payload = serde_json::to_string(&body.payload).unwrap_or_else(|_| "null".to_string());
+    let answered = state
         .rooms
-        .put_callback(&row.run_id, &coord, &body.payload.to_string(), state.now() as i64)
+        .answer_callback(
+            &row.run_id,
+            &coord,
+            &body.callback_id,
+            &payload,
+            state.now() as i64,
+        )
         .await
         .map_err(bad)?;
+    if !answered {
+        // The right token, but this step was already answered. One answer per step, ever.
+        return Err((
+            StatusCode::CONFLICT,
+            "this step has already been answered".to_string(),
+        ));
+    }
     state.wake_room(&row.run_id).await.map_err(bad)?;
 
     Ok(Json(json!({
@@ -1614,16 +1820,32 @@ async fn room_hybrid_result(
         ));
     }
     let output = body.get("output").cloned().unwrap_or_else(|| body.clone());
-    state
+    // A device's result is not a person's answer: the step was delegated to the device, so the
+    // device holds the handle rather than a callback token. It writes the same row, with
+    // `answered_at` set, so the worker applies it through the one path it has.
+    let stored = state
         .rooms
         .put_callback(&row.run_id, &coord, &output.to_string(), state.now() as i64)
         .await
         .map_err(bad)?;
+    if !stored {
+        return Err((
+            StatusCode::CONFLICT,
+            "this step has already been answered".to_string(),
+        ));
+    }
     state.wake_room(&row.run_id).await.map_err(bad)?;
-    Ok(Json(json!({ "completed": coord, "status": crate::db::QUEUED })))
+    Ok(Json(
+        json!({ "completed": coord, "status": crate::db::QUEUED }),
+    ))
 }
 
 /// Store a blob. The body is the bytes; the reply's `uri` is what a field holds.
+///
+/// Two destinations, one per deployment shape. With `HTN_BLOB_GATEWAY` set, the bytes go to the
+/// product, which owns object storage and records the room's authorization in `room_blobs`; the
+/// kernel stores nothing. Without it, the bytes are sealed into `way_run_blobs` — the standalone
+/// kernel with no Postgres and no object storage.
 async fn room_put_blob(
     State(state): State<Arc<AppState>>,
     Path(room_id): Path<String>,
@@ -1643,17 +1865,60 @@ async fn room_put_blob(
         ));
     }
 
-    let digest = crate::blobs::digest_of(&body);
-    let sealed = crate::blobs::encrypt(&state.blob_key, &body)
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let content_type = headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_string();
+
+    if let Some(base) = state.blob_gateway.as_deref() {
+        let url = format!(
+            "{}/internal/blobs/{}",
+            base.trim_end_matches('/'),
+            urlencoding(row.room_id())
+        );
+        let mut request = state
+            .hal
+            .client()
+            .post(&url)
+            .header(axum::http::header::CONTENT_TYPE, content_type.clone())
+            .body(body.to_vec());
+        if let Some(token) = state.internal_token.as_deref() {
+            request = request.header("x-htn-internal-token", token);
+        }
+        let response = request.send().await.map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("the blob gateway failed: {error}"),
+            )
+        })?;
+        if !response.status().is_success() {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("the blob gateway answered {}", response.status()),
+            ));
+        }
+        let stored: Value = response.json().await.map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("the blob gateway answered with something else: {error}"),
+            )
+        })?;
+        return Ok((StatusCode::CREATED, Json(stored)));
+    }
+
+    let digest = crate::blobs::digest_of(&body);
+    let sealed = crate::blobs::encrypt(&state.blob_key, &body)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     state
         .rooms
-        .put_blob(&digest, row.room_id(), &sealed, &content_type, state.now() as i64)
+        .put_blob(
+            &digest,
+            row.room_id(),
+            &sealed,
+            &content_type,
+            state.now() as i64,
+        )
         .await
         .map_err(bad)?;
 
@@ -1661,6 +1926,7 @@ async fn room_put_blob(
         StatusCode::CREATED,
         Json(json!({
             "uri": format!("bb://sha256/{digest}"),
+            "sha256": digest,
             "digest": digest,
             "size": body.len(),
             "content_type": content_type,
@@ -1668,6 +1934,11 @@ async fn room_put_blob(
     ))
 }
 
+/// Read a blob. With a gateway configured the bytes come from the product, which has already
+/// checked `room_blobs`; without one they are unsealed from `way_run_blobs`.
+///
+/// The digest is an address, not a capability: the product's endpoint is what enforces that this
+/// room may read these bytes, and the kernel does not second-guess it.
 async fn room_get_blob(
     State(state): State<Arc<AppState>>,
     Path((room_id, digest)): Path<(String, String)>,
@@ -1675,6 +1946,58 @@ async fn room_get_blob(
 ) -> ApiResult<([(&'static str, String); 1], Vec<u8>)> {
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+
+    if let Some(base) = state.blob_gateway.as_deref() {
+        let url = format!(
+            "{}/internal/blobs/{}/{}",
+            base.trim_end_matches('/'),
+            urlencoding(row.room_id()),
+            urlencoding(&digest)
+        );
+        let mut request = state.hal.client().get(&url);
+        if let Some(token) = state.internal_token.as_deref() {
+            request = request.header("x-htn-internal-token", token);
+        }
+        let response = request.send().await.map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("the blob gateway failed: {error}"),
+            )
+        })?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(not_found("no such blob"));
+        }
+        if !response.status().is_success() {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("the blob gateway answered {}", response.status()),
+            ));
+        }
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("the blob gateway cut the body short: {error}"),
+                )
+            })?
+            .to_vec();
+        // The digest is the name, so a gateway that returns different bytes is corrupt, not clever.
+        if crate::blobs::digest_of(&bytes) != digest {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                "the blob gateway returned bytes that do not match their digest".to_string(),
+            ));
+        }
+        return Ok(([("content-type", content_type)], bytes));
+    }
 
     let (sealed, content_type) = state
         .rooms
@@ -1686,6 +2009,21 @@ async fn room_get_blob(
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(([("content-type", content_type)], bytes))
+}
+
+/// Percent-encode a path segment. Room ids and digests are `[A-Za-z0-9-]` in practice, but a room
+/// id is whatever the product chose, and a `/` in it must not become a second path segment.
+fn urlencoding(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 // ==================================================== Milestone 7: knowledge & problems
@@ -1939,10 +2277,8 @@ async fn mcp_knowledge(
                             "error": { "code": -32602, "message": "`query` is required" },
                         })));
                     }
-                    let top_k = arguments
-                        .get("top_k")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(5) as usize;
+                    let top_k =
+                        arguments.get("top_k").and_then(Value::as_u64).unwrap_or(5) as usize;
                     let source = arguments
                         .get("source_bb_uri")
                         .and_then(Value::as_str)
@@ -2132,10 +2468,12 @@ async fn problem_attempt(
     let goal = parse_for_path(&goal_row.body_md, "problem.goal.md").map_err(invalid)?;
 
     let procedure_md = match body.mode.as_str() {
-        "procedure" => body
-            .procedure_md
-            .clone()
-            .ok_or_else(|| (StatusCode::BAD_REQUEST, "`procedure_md` is required for a procedure attempt".to_string()))?,
+        "procedure" => body.procedure_md.clone().ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "`procedure_md` is required for a procedure attempt".to_string(),
+            )
+        })?,
         "specialist" => crate::problem_bank::specialist_procedure(&problem, &goal),
         other => {
             return Err((
@@ -2156,8 +2494,8 @@ async fn problem_attempt(
 
     let run_id = format!("run-{}", uuid::Uuid::new_v4());
     let now = state.now();
-    let (_, doc) = Engine::init(&procedure, Some(&goal), inputs.clone(), &run_id, now)
-        .map_err(invalid)?;
+    let (_, doc) =
+        Engine::init(&procedure, Some(&goal), inputs.clone(), &run_id, now).map_err(invalid)?;
 
     let row = RoomRow {
         run_id: run_id.clone(),
@@ -2172,13 +2510,12 @@ async fn problem_attempt(
         updated_at_ms: now as i64,
         room_id: Some(run_id.clone()),
         current_revision: doc.revision as i64,
-        inputs_json: Some(
-            serde_json::to_string(&inputs).unwrap_or_else(|_| "{}".to_string()),
-        ),
+        inputs_json: Some(serde_json::to_string(&inputs).unwrap_or_else(|_| "{}".to_string())),
         outputs_json: None,
         escrow_locked_inr: Some(htn_core::escrow::locked_inr(&doc)),
         escrow_spent_inr: Some(0.0),
         lease_owner: None,
+        lease_epoch: 0,
         lease_expires_at_ms: None,
         next_wake_at_ms: Some(now as i64),
         attempt_count: 0,

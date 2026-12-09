@@ -61,6 +61,76 @@ pub struct RunEvent {
     pub detail: Value,
 }
 
+/// The SSE `id:` of one event. The revision IS the resume token (docs/blinkit/slice02spec.md
+/// §3.1): it is monotonic per run because every write bumps it, so "send me what is after 5" needs
+/// no second counter and no second table.
+pub fn event_id(event: &RunEvent) -> String {
+    event.revision.to_string()
+}
+
+/// A bounded replay window per run (§3.2): 256 events or 2 MiB, oldest evicted first.
+///
+/// A reconnect after a closed laptop asks for "what came after revision N"; the ring answers it
+/// when N is still here, and the caller falls back to a `snapshot` when it is not. Some replay is
+/// what makes a reconnect honest without an unbounded log — replaying an endless history into a
+/// React tree is how a reconnect after lunch freezes the tab. A finished run's window is dropped,
+/// or the ring is a leak with a nice name.
+const RING_MAX_EVENTS: usize = 256;
+const RING_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+pub struct EventRing {
+    per_run: HashMap<String, std::collections::VecDeque<RunEvent>>,
+    bytes: usize,
+}
+
+impl EventRing {
+    fn event_bytes(event: &RunEvent) -> usize {
+        event.kind.len() + event.detail.to_string().len() + 64
+    }
+
+    pub fn record(&mut self, event: RunEvent) {
+        let size = Self::event_bytes(&event);
+        let run_id = event.run_id.clone();
+        let queue = self.per_run.entry(run_id.clone()).or_default();
+        queue.push_back(event);
+        self.bytes += size;
+        while queue.len() > RING_MAX_EVENTS || self.bytes > RING_MAX_BYTES {
+            match queue.pop_front() {
+                Some(old) => self.bytes = self.bytes.saturating_sub(Self::event_bytes(&old)),
+                None => break,
+            }
+        }
+        // A run that has finished is never replayed again: its window would only ever be evicted, and
+        // holding it is the leak this bound exists to prevent.
+        let terminal = queue
+            .back()
+            .map(|e| e.kind == "done" || e.kind == "run_completed" || e.kind == "run_failed")
+            .unwrap_or(false);
+        if terminal {
+            if let Some(dropped) = self.per_run.remove(&run_id) {
+                for old in dropped {
+                    self.bytes = self.bytes.saturating_sub(Self::event_bytes(&old));
+                }
+            }
+        }
+    }
+
+    /// Every recorded event for this run whose revision is greater than `after`, oldest first.
+    pub fn replay(&self, run_id: &str, after: u32) -> Vec<RunEvent> {
+        self.per_run
+            .get(run_id)
+            .map(|q| q.iter().filter(|e| e.revision > after).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether this run is still being recorded at all (a terminal run is not).
+    pub fn holds(&self, run_id: &str) -> bool {
+        self.per_run.contains_key(run_id)
+    }
+}
+
+
 pub struct AppState {
     /// The kernel's own SQLite file: the registry, the knowledge base, the problem bank and the
     /// goal contracts. It also holds the rooms when no Postgres is configured.
@@ -86,6 +156,13 @@ pub struct AppState {
     /// The embedder a deployment configured: HTTP when `HTN_EMBEDDING_URL` is set, deterministic
     /// otherwise. Shared because the HTTP client inside it is worth keeping.
     pub knowledge: Arc<dyn crate::knowledge::EmbeddingProvider>,
+    /// The shared secret a gateway presents. See [`ServerConfig::internal_token`].
+    pub internal_token: Option<String>,
+    /// Where `bb://` bytes come from when the product owns them. See [`ServerConfig::blob_gateway`].
+    pub blob_gateway: Option<String>,
+    /// The bounded replay window each run's events go into (§3.2 of the room slice), so a client that
+    /// reconnects with `Last-Event-ID: N` gets what happened after N rather than silence.
+    pub ring: Mutex<EventRing>,
 }
 
 impl AppState {
@@ -97,6 +174,10 @@ impl AppState {
     }
 
     pub fn broadcast(&self, event: RunEvent) {
+        // Recorded before it is sent: a subscriber that connects a millisecond later still sees it in the replay.
+        if let Ok(mut ring) = self.ring.lock() {
+            ring.record(event.clone());
+        }
         let _ = self.events.send(event);
     }
 
@@ -226,6 +307,15 @@ pub struct ServerConfig {
     /// `model` step runs unauthenticated, which is right for a public endpoint.
     pub model_endpoint: Option<String>,
     pub model_token: Option<String>,
+    /// The shared secret a gateway must present before this server believes the subject a request
+    /// names. `None` = no token configured, and the server trusts `X-HTN-Subject` as it always has
+    /// (a private network, a single process, a test). Set in any deployment where the kernel is
+    /// reachable by anything other than its own gateway.
+    pub internal_token: Option<String>,
+    /// The product's blob endpoint. When set, `bb://sha256/<hex>` is fetched from
+    /// `{base}/internal/blobs/{room}/{digest}` instead of the sealed `way_run_blobs` table, so the
+    /// bytes live once, in object storage, and authorization is the product's `room_blobs`.
+    pub blob_gateway: Option<String>,
 }
 
 impl ServerConfig {
@@ -244,6 +334,8 @@ impl ServerConfig {
             script_runner_token: None,
             model_endpoint: None,
             model_token: None,
+            internal_token: std::env::var("HTN_INTERNAL_TOKEN").ok(),
+            blob_gateway: std::env::var("HTN_BLOB_GATEWAY").ok(),
         }
     }
 }
@@ -309,6 +401,9 @@ impl Server {
             blob_key,
             wake: Arc::new(Notify::new()),
             knowledge: Arc::from(crate::knowledge::provider_from_env()),
+            internal_token: config.internal_token,
+            blob_gateway: config.blob_gateway,
+            ring: Mutex::new(EventRing::default()),
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the

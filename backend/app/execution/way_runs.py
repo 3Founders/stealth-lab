@@ -226,15 +226,105 @@ def _step_via(step: dict, run: dict) -> str:
     return "model"
 
 
+#: A step's own lifecycle (docs/blinkit/slice02spec.md §3.9.1). The first five are written or folded at a known
+#: moment; the last three are terminal and close an attempt.
+#:
+#:   inputs_recorded  the person answered; no worker has claimed the step (attempt 0 — an answer is not an attempt)
+#:   queued           claimed by advance/continue/retry; the worker has not written `started` yet
+#:   running          `started` written; attempt N in flight (this was the old `started`)
+#:   retrying         `started` with attempt > 1 — a prior attempt of this step did not settle (folded, never stored)
+#:   interrupted      claimed or started, no outcome, and the run is no longer live (folded, never stored)
+#:   produced | empty | failed   terminal: an output exists / it ran and produced nothing / its own work failed
+STEP_SOURCES = ("inputs", "worker", "continue", "retry", "keep")
+
+
+def _as_attempt(record: dict) -> int:
+    """The attempt a record belongs to. Absent = 1: every record written before §3.9 has no field, and none of them
+    may read as attempt 0 (which means "a person answered")."""
+    try:
+        return max(0, int(record.get("attempt") or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def fold_step_states(records: Any, *, run_live: bool) -> dict[int, dict[str, Any]]:
+    """The per-step view of a run's journal: `{order: {state, attempt, attempts, source, error, rerun_of, ...}}`.
+
+    A fold and not a lookup, because two of the eight facts are not in any single record: `retrying` needs the
+    attempt history (`started` at attempt 2 while an earlier attempt failed) and `interrupted` needs the run's
+    liveness (a claim or start with no outcome, after the run stopped). Mirrors the AWS orchestrator's
+    `derivedStepState`, and is a pure function of the ordered journal so two readers never disagree
+    (docs/blinkit/slice02spec.md §3.9.2).
+
+    A malformed entry is skipped rather than raised on: one bad row must not blind a page.
+    """
+    by_order: dict[int, list[dict[str, Any]]] = {}
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        try:
+            order = int(record.get("order") or 0)
+        except (TypeError, ValueError):
+            continue
+        if order <= 0:
+            continue
+        by_order.setdefault(order, []).append(record)
+
+    out: dict[int, dict[str, Any]] = {}
+    for order in sorted(by_order):
+        entries = by_order[order]
+        attempts = [e for e in entries if str(e.get("state") or "") != "inputs_recorded"]
+        # The step's state is its newest ATTEMPT. An `inputs_recorded` entry is not one: a late answer never turns a
+        # step that produced into one that only has inputs, and one with no attempt at all is "ready, not run".
+        last = attempts[-1] if attempts else entries[-1]
+        stored = str(last.get("state") or "") if attempts else "inputs_recorded"
+        attempt = _as_attempt(last) if attempts else 0
+        # `retrying` is sticky over the in-flight portion of an attempt and settles with it: only the newest record
+        # can be `started` for it to apply, and a terminal record after it ends it.
+        if stored == "started" and attempt > 1:
+            state = "retrying"
+        elif stored in ("started", "queued") and not run_live:
+            state = "interrupted"
+        elif stored == "started":
+            state = "running"
+        elif stored in ("inputs_recorded", "queued", "produced", "empty", "failed", "interrupted"):
+            state = stored
+        else:                                   # an unknown word from an older writer: the step has no honest state
+            state = "interrupted" if not run_live and attempts else "empty"
+        error = next((str(e["error"]) for e in reversed(entries)
+                      if str(e.get("error") or "").strip()), None)
+        entry: dict[str, Any] = {
+            "state": state,
+            "attempt": attempt,
+            "attempts": len({_as_attempt(e) for e in attempts}),
+            "source": str(last.get("source") or ("inputs" if state == "inputs_recorded" else "worker")),
+            "started_at": last.get("started_at"),
+            "finished_at": last.get("finished_at"),
+        }
+        if last.get("rerun_of_attempt") is not None:
+            entry["rerun_of"] = int(last["rerun_of_attempt"])
+        if error:
+            entry["error"] = error
+        out[order] = entry
+    return out
+
+
+def run_is_live(run: Mapping[str, Any]) -> bool:
+    """Whether a worker may still reach the run: anything but a terminal status. A run with no status at all is
+    read as live, so an older caller's row is not turned into a pile of `interrupted` steps."""
+    return str(run.get("status") or "running") not in ("done", "failed", "cancelled")
+
+
 def _step_state(run: dict, order: int) -> Optional[str]:
-    """The latest recorded state of one step: produced | empty | failed | started, or None when it never ran.
+    """The folded state of one step (see `fold_step_states`), or None when it never ran.
 
     A run whose steps have no record at all (started before db/245) is read from its outputs instead, so an old run
     that really did produce is not turned into a failure by the stricter check below.
     """
-    records = [r for r in (run.get("step_records") or []) if isinstance(r, dict) and int(r.get("order") or 0) == int(order)]
-    if records:
-        return str(records[-1].get("state") or "")
+    folded = fold_step_states(run.get("step_records"), run_live=run_is_live(run)).get(int(order))
+    if folded is not None:
+        state = str(folded.get("state") or "")
+        return "" if state == "inputs_recorded" else state   # an answer is not an attempt at the step
     if run.get("step_records") is None:
         # No record list at all (a run started before db/245): its outputs are the evidence, so a step it never
         # reported is read as produced rather than turned into a failure by the stricter check.
@@ -245,42 +335,93 @@ def _step_state(run: dict, order: int) -> Optional[str]:
     return "produced" if str(out.get("output") or "").strip() else "empty"
 
 
-def _record_step(run: dict, step: dict, *, state: str, error: Optional[str] = None) -> None:
+def _record_step(run: dict, step: dict, *, state: str, error: Optional[str] = None,
+                 source: Optional[str] = None) -> None:
     """One entry per step attempt in `run["step_records"]`: what started, what came out, and whether it failed.
 
     The run's `status` alone cannot say whether a step ran — a "done" run with an empty step reads the same as a
     full one (owner, 2026-12-08). This is the evidence: an entry is written BEFORE the step runs (`started`), so a
     crash leaves a trace; on completion it becomes `produced` (an accepted output exists), `empty` (it ran and
     produced nothing — a different fact from not running) or `failed`.
+
+    Three more words exist for the person's own question ("why is this step where it is?", §3.9.1):
+
+      * `inputs_recorded` — written when a step's answer is stored; one per step, not one per Start press, and
+        attempt 0 because an answer is not an attempt;
+      * `queued` — written before dispatch, so a crash between the claim and the start is honest;
+      * `source` — `inputs | worker | continue | retry | keep`, the provenance of the attempt. A re-run also
+        records `rerun_of_attempt`, which answers "which attempt" to complement `run["retries"]`'s "how many left".
     """
     import hashlib
 
     order = int(step["order"])
     records = [r for r in run.get("step_records") or [] if isinstance(r, dict)]
     prev = [r for r in records if int(r.get("order") or 0) == order]
-    if state == "started":
-        attempt = max((int(r.get("attempt") or 0) for r in prev), default=0) + 1
+    attempts = [r for r in prev if str(r.get("state") or "") != "inputs_recorded"]
+    if state == "inputs_recorded":
+        first = next((i for i, r in enumerate(records)
+                      if int(r.get("order") or 0) == order and str(r.get("state") or "") == "inputs_recorded"), None)
+        if first is not None:
+            return                             # one per step: a second Start is acknowledged, not appended
+        run["step_records"] = [*records, {
+            "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
+            "via": (attempts[-1] if attempts else {}).get("via") or _step_via(step, run),
+            "state": "inputs_recorded", "attempt": 0, "source": "inputs",
+        }]
+        return
+    if state in ("started", "queued"):
+        last_attempt = max((_as_attempt(r) for r in attempts), default=0)
+        is_rerun = state == "started" and last_attempt >= 1
         entry: dict[str, Any] = {
             "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
-            "via": _step_via(step, run), "state": "started", "attempt": attempt,
-            "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
+            "via": _step_via(step, run), "state": state, "attempt": last_attempt + 1,
+            "source": source or "worker",
         }
-    else:
-        last = prev[-1] if prev else None
-        out = next((o for o in run.get("outputs") or [] if int(o.get("order") or 0) == order), None)
-        text = str((out or {}).get("output") or "")
-        entry = {
-            "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
-            "via": (last or {}).get("via") or _step_via(step, run),
-            "state": state, "attempt": int((last or {}).get("attempt") or 1),
-            "started_at": (last or {}).get("started_at"), "finished_at": datetime.now(timezone.utc).isoformat(),
-            "output_chars": len(text),
-            "output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else "",
-            "files": [f.get("name") for f in ((out or {}).get("files") or []) if isinstance(f, dict)],
-        }
-        if error:
-            entry["error"] = str(error)[:600]
+        if is_rerun:
+            entry["rerun_of_attempt"] = last_attempt
+        if state == "started":
+            entry["started_at"] = datetime.now(timezone.utc).isoformat()
+            entry["finished_at"] = None
+        run["step_records"] = [*records, entry]
+        return
+    last = attempts[-1] if attempts else None
+    out = next((o for o in run.get("outputs") or [] if int(o.get("order") or 0) == order), None)
+    text = str((out or {}).get("output") or "")
+    entry = {
+        "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
+        "via": (last or {}).get("via") or _step_via(step, run),
+        "state": state, "attempt": _as_attempt(last) if last else 1,
+        "source": source or "worker",
+        "started_at": (last or {}).get("started_at"), "finished_at": datetime.now(timezone.utc).isoformat(),
+        "output_chars": len(text),
+        "output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else "",
+        "files": [f.get("name") for f in ((out or {}).get("files") or []) if isinstance(f, dict)],
+    }
+    if (last or {}).get("rerun_of_attempt") is not None:
+        entry["rerun_of_attempt"] = last["rerun_of_attempt"]
+    if error:
+        entry["error"] = str(error)[:600]
     run["step_records"] = [*records, entry]
+
+
+def _record_supplied(run: dict, answers: Optional[Mapping[str, Any]]) -> None:
+    """Mark every step the person answered as `inputs_recorded`, so "I gave inputs" is never confused with "it ran".
+
+    The keys are `"{step}.{key}"` (room_runs) or a run-wide value with no step (run_additions.split_start takes those
+    out before the plan is made). Only a step that is in the plan and has not been claimed yet gets the record; a step
+    that already has attempts keeps its journal, and `_record_step` upserts so a second Start cannot add a second one.
+    """
+    plan_orders = {int(s["order"]) for s in run.get("plan") or [] if isinstance(s, Mapping) and s.get("order")}
+    folded = fold_step_states(run.get("step_records"), run_live=True)
+    for key in dict(answers or {}):
+        head = str(key).partition(".")[0]
+        if not head.isdigit() or int(head) not in plan_orders:
+            continue
+        order = int(head)
+        if folded.get(order, {}).get("attempts", 0) > 0:
+            continue                                   # it has been tried: the journal already says what happened
+        step = next(s for s in run["plan"] if int(s["order"]) == order)
+        _record_step(run, step, state="inputs_recorded")
 
 
 # --------------------------------------------------------------------------------------------------- the run row
@@ -590,6 +731,9 @@ def view(run: dict) -> dict:
            # What each step actually did: one record per attempt (state, attempt, output_chars/sha256, files,
            # error), so the page can say "produced" from evidence instead of inferring it from a list length.
            "step_records": list(run.get("step_records") or []),
+           # And the same journal folded per step (§3.9.2): the eight states, including the two that no single record
+           # carries (`retrying` needs the attempt history, `interrupted` needs the run's liveness).
+           "step_states": fold_step_states(run.get("step_records"), run_live=run_is_live(run)),
            "retries": dict(run.get("retries") or {}),
            # What the person started it with, shown on the run's first page (their own words, never a secret).
            "input": run.get("input") or "",
@@ -1075,11 +1219,23 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             break
         await _emit(on_progress, {"event": "step", "status": "running", "order": step["order"], "of": len(plan),
                                   "title": step["title"], "kind": step["kind"]})
-        # Evidence that this step STARTED, written before it runs: a crash mid-step leaves a trace, and "started but
-        # never finished" is a different fact from "did not run" (owner, 2026-12-08; Temporal/Restate journal the same
-        # way). It becomes produced/empty/failed as soon as the step has an outcome.
-        _record_step(run, step, state="started")
-        await _save(pool, run)
+        # A lookup can replace this step with another Way's steps (`continue` below), and the next pass would record
+        # the SAME attempt twice. Attempts are counted from this journal (§3.9.5 test 17), so that would spend a
+        # re-run the person never asked for. The guard is per pass, and cleared when a step reaches an outcome.
+        claimed = fold_step_states(run.get("step_records"), run_live=True).get(int(step["order"]), {})
+        if claimed.get("state") in ("running", "retrying"):
+            await _save(pool, run)
+        else:
+            # The CLAIM, before the worker is reached (§3.9.1 rule 2): a crash between here and `started` reads as
+            # "claimed, never started" rather than as a step that never existed. One save covers both records — a
+            # `queued` visible only for the length of an HTTP round trip would be noise, and the row says it either way.
+            _record_step(run, step, state="queued", source="worker")
+            # Evidence that this step STARTED, written before it runs: a crash mid-step leaves a trace, and "started
+            # but never finished" is a different fact from "did not run" (owner, 2026-12-08; Temporal and Restate
+            # journal the same way). It becomes produced/empty/failed once the step has an outcome, and an attempt
+            # above the first is what the fold reports as `retrying`.
+            _record_step(run, step, state="started")
+            await _save(pool, run)
         # What the person supplied for THIS step, attached to the runtime copy (docs/blinkit/presentation_rooms.md).
         # The stored plan is untouched, so a Way's prompts stay frozen; only what the buyer gives is added.
         answers = _answers_for(run, step)
@@ -1344,6 +1500,12 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
             await pool.execute("DELETE FROM way_runs WHERE id = $1::uuid", rid)
             raise
     run = await _load(pool, rid, owner_id)
+    # The answers are now frozen in the run, so each step that DECLARED one is "ready to run" — the state a person
+    # means by "I answered, did it run?" (§3.9.1 rule 1). Written here, by the writer, rather than inferred by the
+    # page: `step_inputs` alone cannot say whether the step it belongs to was ever claimed.
+    _record_supplied(run, step_inputs)
+    if run.get("step_records"):
+        await _save(pool, run)
     if _in_background(run, on_progress):
         if finder is None and settings.way_run_queue:
             return await _enqueue(pool, run)
@@ -1649,7 +1811,7 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
             if given_files:
                 await _append_addition(pool, run, run_additions.entry(
                     "given", text="", files=given_files, order=int(step["order"])))
-            _record_step(run, step, state="produced" if note.strip() else "empty")
+            _record_step(run, step, state="produced" if note.strip() else "empty", source="inputs")
             run["next_step"] += 1
         # A sign-in or an answered question: the same step is tried again (in a session run it goes back to the session
         # as a fresh turn, its context now carrying the answer).

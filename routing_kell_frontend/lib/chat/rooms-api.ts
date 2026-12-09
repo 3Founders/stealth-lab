@@ -1,11 +1,11 @@
-/**
+﻿/**
  * The rooms API on the hosted server (backend/app/mcp_server/room_routes.py; tables in db/157_rooms.sql): rooms and chats that
  * follow you across devices. Calls carry your website-session token as a Bearer, to the hosted MCP origin only, no cookies.
- * Rooms are OPEN rooms: keळ's server can read them (that is what lets connectors such as Claude and ChatGPT join), so they are
+ * Rooms are OPEN rooms: keà¤³'s server can read them (that is what lets connectors such as Claude and ChatGPT join), so they are
  * not end-to-end encrypted, and the room says so.
  */
 import { MCP_ORIGIN } from "@/lib/connector";
-import { readSse } from "@/lib/sse";
+import { readSseFrames } from "@/lib/sse";
 
 export interface ServerRoom {
   id: string; title: string; mode: "open" | "private"; role: "owner" | "admin" | "member"; created_at: string; last_seq: number;
@@ -59,7 +59,7 @@ export function roomsApi(deps: RoomsDeps) {
       });
     } catch (err) {
       if ((err as { name?: string })?.name === "AbortError") throw err;
-      throw new RoomsApiError("Couldn't reach the keळ server.");
+      throw new RoomsApiError("Couldn't reach the keà¤³ server.");
     }
     let json: unknown = null;
     try { json = await res.json(); } catch { /* no body */ }
@@ -95,7 +95,11 @@ export function roomsApi(deps: RoomsDeps) {
       });
       if (!res.ok || !res.body) throw new RoomsApiError(`The server answered ${res.status}.`, res.status);
       onOpen();
-      await readSse(res.body, (ev) => { if ((ev as { error?: unknown } | null)?.error === undefined) onEvent(); });
+      await readSseFrames(res.body, (frame) => {
+        // Room-chat frames are `data: <payload>` from `/stream`; the frame's kind is a second signal, not the only one.
+        const ev = frame.data as { error?: unknown } | null;
+        if (ev?.error === undefined) onEvent();
+      });
     },
     markRead: (id: string, seq: number) => call<{ last_read_seq: number }>("PUT", `/${e(id)}/read`, { seq }),
     /** Ask the built-in room agent (@kell) to answer in this room. The server posts the answer as a room event, so it
@@ -126,7 +130,7 @@ export function roomsApi(deps: RoomsDeps) {
         });
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") throw err;
-        throw new RoomsApiError("Couldn't reach the keळ server.");
+        throw new RoomsApiError("Couldn't reach the keà¤³ server.");
       }
       if (!res.ok || !res.body) {
         let json: unknown = null;
@@ -136,8 +140,8 @@ export function roomsApi(deps: RoomsDeps) {
       }
       let final: { posted: boolean; text: string; event: { id: string; seq: number } | null; view: WayRunView | null } | null = null;
       let failure: RoomsApiError | null = null;
-      await readSse(res.body, (event) => {
-        const o = event as Record<string, unknown>;
+      await readSseFrames(res.body, (event) => {
+        const o = event.data as Record<string, unknown>;
         const kind = String(o.event ?? "");
         if (kind === "step") {
           onEvent({ type: "step", status: String(o.status ?? "running"), order: Number(o.order ?? 0), of: Number(o.of ?? 0),
@@ -224,7 +228,7 @@ export function roomsApi(deps: RoomsDeps) {
         });
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") throw err;
-        throw new RoomsApiError("Couldn't reach the keळ server.");
+        throw new RoomsApiError("Couldn't reach the keà¤³ server.");
       }
       if (!res.ok || !res.body) {
         let json: unknown = null;
@@ -234,8 +238,8 @@ export function roomsApi(deps: RoomsDeps) {
       }
       let final: { posted: boolean; text: string; tools: string[]; event: { id: string; seq: number } | null; consent: string[]; sign_in: string[]; sign_in_tools: ToolSignIn[]; memory: { used: string[]; remembered: string[] } } | null = null;
       let failure: RoomsApiError | null = null;
-      await readSse(res.body, (event) => {
-        const o = event as { delta?: unknown; done?: unknown; error?: unknown; text?: unknown; tools?: unknown; event?: unknown; consent?: unknown; sign_in?: unknown; sign_in_tool?: unknown; sign_in_tools?: unknown; memory?: unknown };
+      await readSseFrames(res.body, (event) => {
+        const o = event.data as { delta?: unknown; done?: unknown; error?: unknown; text?: unknown; tools?: unknown; event?: unknown; consent?: unknown; sign_in?: unknown; sign_in_tool?: unknown; sign_in_tools?: unknown; memory?: unknown };
         if (typeof o.error === "string" && o.error) failure = new RoomsApiError(o.error);
         if (typeof o.delta === "string" && o.delta) onDelta(o.delta);
         const asked = toSignIn(o.sign_in_tool);       // a tool asked for the person's sign-in: its button shows now, mid-answer

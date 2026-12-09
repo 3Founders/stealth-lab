@@ -17,7 +17,8 @@ export type ArtifactFile = {
   text?: boolean
 }
 
-export type ArtifactKind = "image" | "pdf" | "html" | "markdown" | "latex" | "csv" | "json" | "text" | "binary"
+export type ArtifactKind =
+  | "image" | "pdf" | "html" | "markdown" | "latex" | "csv" | "json" | "text" | "video" | "audio" | "binary"
 
 /** Extensions that are text even when the server sends no media type (outputs are often `octet-stream`). */
 const TEXT_EXT = new Set([
@@ -26,11 +27,18 @@ const TEXT_EXT = new Set([
   "srt", "vtt", "bib", "ris", "org", "rst", "adoc",
 ])
 
-/** What to render a file as. The name is the fallback: a Way can write a `.tex` and store it as octet-stream. */
+/** Media a browser can play, so a Way that makes a video or a voice-over ends by playing it (S02 §3.7). */
+const VIDEO_EXT = new Set(["mp4", "webm", "mov", "m4v", "ogv", "mkv"])
+const AUDIO_EXT = new Set(["mp3", "m4a", "wav", "ogg", "oga", "flac", "aac"])
+
+/** What to render a file as. The name is the fallback: a Way can write a `.tex` and store it as octet-stream. A
+ *  server-sent media type wins over the extension, which is what an `application/octet-stream` `.mov` needs. */
 export function artifactKind(file: Pick<ArtifactFile, "name" | "media_type" | "text">): ArtifactKind {
   const type = (file.media_type || "").toLowerCase().split(";")[0].trim()
   const ext = (file.name.match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase()
   if (type.startsWith("image/")) return "image"
+  if (type.startsWith("video/")) return "video"
+  if (type.startsWith("audio/")) return "audio"
   if (type === "application/pdf" || ext === "pdf") return "pdf"
   if (type === "text/html" || ext === "html" || ext === "htm") return "html"
   if (type === "text/markdown" || ext === "md" || ext === "markdown") return "markdown"
@@ -38,7 +46,15 @@ export function artifactKind(file: Pick<ArtifactFile, "name" | "media_type" | "t
   if (type === "application/json" || ext === "json") return "json"
   if (type.includes("latex") || type.includes("x-tex") || ext === "tex" || ext === "latex") return "latex"
   if (type.startsWith("text/") || file.text || TEXT_EXT.has(ext)) return "text"
+  // No media type worth trusting: the extension decides whether it is playable, before it falls back to a download.
+  if (VIDEO_EXT.has(ext)) return "video"
+  if (AUDIO_EXT.has(ext)) return "audio"
   return "binary"
+}
+
+/** Whether a kind is shown from a Blob object URL (an `<img>`, `<embed>`, `<video>`, `<audio>`) rather than as text. */
+export function isBinaryKind(kind: ArtifactKind): boolean {
+  return kind === "image" || kind === "pdf" || kind === "video" || kind === "audio"
 }
 
 /** The file's bytes, fetched as the signed-in session. A picture or a PDF comes back as a Blob (the page shows it from
@@ -60,7 +76,7 @@ export async function fetchArtifact(file: ArtifactFile): Promise<{ blob: Blob | 
   if (res.status === 402) throw new Error("this Way has not been bought on this account")
   if (!res.ok) throw new Error(`the file could not be read (${res.status})`)
   const kind = artifactKind(file)
-  if (kind === "image" || kind === "pdf") return { blob: await res.blob(), text: null }
+  if (isBinaryKind(kind)) return { blob: await res.blob(), text: null }
   return { blob: null, text: await res.text() }
 }
 

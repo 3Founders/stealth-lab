@@ -12,6 +12,7 @@ import logging
 import re
 from typing import Any, Mapping, Optional
 
+from app.api.http_range import ranged_response
 from app.submissions import intake, public_catalog, review, runs, store
 
 log = logging.getLogger(__name__)
@@ -768,8 +769,17 @@ async def download_artifact(pool: Any, owner_id: str, run_id: str, name: str, re
         # Files stored before the sandbox path applied the document rule are still JSON inside a `.md` (no backfill:
         # legacy rows stay as they are). The view is a reading aid, so the same rule is applied when the bytes are
         # read: the canvas shows the document, while the stored file and a download keep their exact bytes.
+        # Prose is re-written, so its byte offsets are no longer the file's: a rendered text is sent whole. A video, a
+        # PDF or an image is sent exactly as stored, which is what lets a browser seek it (Range, S02 §3.7).
+        media = match.get("media_type") or "text/plain"
+        if not _is_prose(media, match.get("name") or wanted):
+            return ranged_response(data, header=request.headers.get("range"), media_type=media, headers={
+                **cors_headers(request), "Cache-Control": "private, no-store",
+                "Content-Disposition": "inline",   # read in place, not saved
+                "X-Content-Type-Options": "nosniff",
+            })
         data = art.document_bytes(data, match.get("name") or wanted)
-        return Response(data, media_type=match.get("media_type") or "text/plain", headers={
+        return Response(data, media_type=media, headers={
             **cors_headers(request), "Cache-Control": "private, no-store",
             "Content-Disposition": "inline",   # read in place, not saved
             "X-Content-Type-Options": "nosniff",
@@ -779,10 +789,20 @@ async def download_artifact(pool: Any, owner_id: str, run_id: str, name: str, re
     if signed:
         return _redirect(signed, request)
     data = await _artifact_bytes(match)
-    return Response(data, media_type=match.get("media_type") or "application/octet-stream", headers={
+    # The licence check has already run (`_run_artifacts`), so a range narrows a response the caller may read — it is
+    # never a way in. Every download says `Accept-Ranges`, so a client that asks for a slice of a video gets a `206`.
+    return ranged_response(data, header=request.headers.get("range"),
+                           media_type=match.get("media_type") or "application/octet-stream", headers={
         **cors_headers(request), "Content-Disposition": art.content_disposition(wanted),
         "Cache-Control": "private, max-age=0, must-revalidate",   # a paid file is never cached publicly
     })
+
+
+def _is_prose(media_type: str, name: str) -> bool:
+    """Whether a rendered file is re-written (and so has no meaningful byte offsets to range over)."""
+    kind = (media_type or "").lower().split(";")[0].strip()
+    return kind.startswith("text/") or kind in ("application/json", "application/javascript") or \
+        name.lower().endswith((".md", ".markdown", ".txt", ".csv", ".json", ".tex"))
 
 
 async def download_artifacts_zip(pool: Any, owner_id: str, run_id: str, request: Any) -> Any:

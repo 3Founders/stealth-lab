@@ -495,6 +495,9 @@ def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] 
     records = [r for r in (run.get("step_records") or []) if isinstance(r, dict)]
     # A record list is what `_step_state` reads; an old run has none and is read from its outputs instead.
     view_run = {**run, "step_records": records}
+    # The journal folded per step (docs/blinkit/slice02spec.md §3.9): the eight states, `attempt`, `attempts` and the
+    # attempt's `source`, so the rail can read "ready to run" / "running · attempt 2" / "failed" from one place.
+    folded = way_runs.fold_step_states(records, run_live=way_runs.run_is_live(run))
     retries = {str(k): int(v or 0) for k, v in (run.get("retries") or {}).items()}
     continues = int(run.get("continues") or 0)
     # The answers this run was started with, per step, by NAME only (a file's bytes never leave the row for the page).
@@ -515,6 +518,13 @@ def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] 
         keeps = (environment and keeps_step(run) == order and retries.get(str(order), 0) < MAX_STEP_RETRIES)
         step = {"order": order, "title": s.get("title"), "state": state or "not_run",
                 "retries": retries.get(str(order), 0),
+                # The folded journal for this step (§3.9.3): its own lifecycle, not the run's status. `state` above
+                # stays the strength of the OUTPUT (produced/empty/failed) for the retry rules; `stage` is where the
+                # step is right now, including `inputs_recorded`, `queued`, `retrying` and `interrupted`.
+                **({"stage": folded[order]["state"], "attempt": folded[order]["attempt"],
+                    "attempts": folded[order]["attempts"], "source": folded[order]["source"],
+                    **({"rerun_of": folded[order]["rerun_of"]} if folded[order].get("rerun_of") else {})}
+                   if order in folded else {}),
                 **({"retryable": True} if retryable else {}),
                 **({"keeps": keeps} if keeps else {})}
         # The answers this run holds for a step, by the step's own key (`venue`, not `1.venue`). Shown on every step,
@@ -867,7 +877,9 @@ async def retry_step(pool: Any, *, room_id: str, order: int, owner_id: str) -> d
     run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001
     # Everything before the step keeps its output; the step and after it run again (advance reads next_step).
     run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
-    way_runs._record_step(run, run["plan"][int(order) - 1], state="started")   # noqa: SLF001
+    # The attempt opens BEFORE dispatch (§3.9.4): a crash mid-rerun then reads as `interrupted` on attempt n+1, not as
+    # a silent extra try.
+    way_runs._record_step(run, run["plan"][int(order) - 1], state="started", source="retry")   # noqa: SLF001
     await way_runs._save(pool, run)                                    # noqa: SLF001
     if way_runs._in_background(run, None):                             # noqa: SLF001
         out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
@@ -900,6 +912,9 @@ async def _keep_step(pool: Any, live: Mapping[str, Any], order: int, owner_id: s
     run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001
     # A step that produced keeps its record until the new attempt; one that never did has nothing to drop.
     run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
+    # The attempt opens BEFORE dispatch (§3.9.4): a crash mid-rerun then reads as `interrupted` on this attempt.
+    way_runs._record_step(run, run["plan"][int(order) - 1], state="started", source="keep")   # noqa: SLF001
+    await way_runs._save(pool, run)                                    # noqa: SLF001
     if way_runs._in_background(run, None):                             # noqa: SLF001
         out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
     else:

@@ -229,7 +229,9 @@ def test_a_step_that_ran_is_recorded_with_what_it_produced(monkeypatch, quiet):
     pool = Pool(PLAN)
     run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
     states = [(r["state"], r["order"]) for r in pool.row["step_records"]]
-    assert states == [("started", 1), ("produced", 1)]
+    # `queued` is the claim written just before dispatch (§3.9.1 rule 2), so a crash between claim and start is
+    # honest; the attempt's own evidence is still `started` then what came out.
+    assert states == [("queued", 1), ("started", 1), ("produced", 1)]
     produced = pool.row["step_records"][-1]
     assert produced["output_chars"] == len("a real answer, several hundred characters of it")
     assert produced["output_sha256"] and produced["via"]
