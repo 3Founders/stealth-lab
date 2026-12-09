@@ -204,6 +204,79 @@ def fallback_models(header: Optional[str]) -> list[str]:
     return [m.strip() for m in (header or "").split(",") if m.strip()][:5]
 
 
+async def _service_caller(pool: Any, request: Request) -> tuple[Optional[tuple[str, str]], Optional[tuple[int, str]]]:
+    """-> ((run_id, owner_id), None) when a verified service calls for one run, else (None, refusal|None).
+
+    None/None means "not a service call", which is the website path. A service credential that is
+    present but wrong is a refusal, never a fallthrough to the anonymous path.
+    """
+    raw = (request.headers.get("x-stealth-service-token") or "").strip()
+    if not raw:
+        return None, None
+    from app.config import settings
+    from app.services.service_identity import PgServiceRegistry, ServiceTokenConfig, verify_service_token
+
+    cfg = ServiceTokenConfig.from_settings(settings)
+    if cfg is None:
+        return None, (401, "service authentication is not configured")
+    try:
+        ctx = await verify_service_token(raw, config=cfg, registry=PgServiceRegistry(pool))
+    except Exception:  # noqa: BLE001 -- any verifier failure is a 401, never anonymous
+        log.warning("service credential rejected at the chat gateway", exc_info=True)
+        return None, (401, "invalid service credential")
+    if "execution:run" not in (getattr(ctx, "scopes", ()) or ()):
+        return None, (403, "this service may not make model calls for a run")
+    run_id = (request.headers.get("x-htn-run-id") or "").strip()
+    if not run_id:
+        return None, (400, "a service model call must name the run it is for (X-HTN-Run-Id)")
+    row = await pool.fetchrow("SELECT owner_id FROM way_runs WHERE id = $1::uuid",
+                              run_id[4:] if run_id.startswith("run-") else run_id)
+    if row is None or not row["owner_id"]:
+        return None, (404, "no such run")
+    return (run_id, str(row["owner_id"])), None
+
+
+def _service_refusal(request: Request, exc: BaseException) -> Response:
+    status = int(getattr(exc, "status", 403) or 403)
+    kind = "permission_error" if status in (401, 402, 403) else "invalid_request_error"
+    return _error(request, status, str(exc), kind)
+
+
+async def _record_run_attempt(pool: Any, request: Request, params: Any, resolved: Any,
+                              outcome: Any, failure: Optional[BaseException], run_id: str) -> None:
+    """One `model_attempts` row per attempt, against the run and its step (never raises)."""
+    from app.providers import attempts
+
+    if params is None:
+        return
+    try:
+        tier = getattr(resolved, "tier", "platform") or "platform"
+        mode = params.mode or _chat_mode(params.unit)
+        if outcome is not None:
+            rows = attempts.attempts_for(
+                outcome.fell_back, requested=params.unit, mode=mode, tier=tier,
+                final={"connection_id": outcome.connection_id, "provider": outcome.provider,
+                       "model": outcome.model, "latency_ms": outcome.usage.get("latency_ms"),
+                       "cost_usd": outcome.usage.get("cost_usd")})
+        else:
+            rows = [attempts.Attempt(
+                requested=params.unit, mode=mode, tier=tier, connection="(none answered)", provider="",
+                model=params.unit,
+                outcome="refused" if isinstance(failure, ProviderCallDenied) else "failed",
+                reason=str(failure or "")[:400])]
+        step = (request.headers.get("x-htn-step-coord") or "").strip() or None
+        rows = [attempts.Attempt(**{**row.__dict__, "run_id": run_id, "step_coord": step}) for row in rows]
+        await attempts.record(pool, rows)
+    except Exception:  # noqa: BLE001 -- the record must never change the answer
+        log.warning("could not record this run's model attempts", exc_info=True)
+
+
+def _chat_mode(unit: str) -> str:
+    from app.providers import chat as _provider_chat
+
+    return _provider_chat.chat_mode(unit)
+
+
 def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_local: Callable[[Request], bool]) -> None:
     """Attach the routes to the MCP server's custom-route table."""
 
@@ -252,9 +325,21 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
     async def completions(request: Request) -> Response:
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=cors_headers(request))
-        who, refusal = await authed(request)
-        if refusal is not None:
-            return _error(request, refusal[1], refusal[0], _kind(refusal[1]))
+        # A kernel run's model step arrives as a SERVICE, not as a person: it carries the run's id and
+        # the gateway decides whose credential pays (docs/blinkit/slice03spec.md §3.2). A request with
+        # no service credential takes the website path exactly as before.
+        service, service_refusal = await _service_caller(pool_getter(), request)
+        if service_refusal is not None:
+            return _error(request, service_refusal[1], service_refusal[0], _kind(service_refusal[1]))
+        if service is not None:
+            run_id, owner = service
+            from app.services.access import AccessScope
+
+            who = Identity(owner, AccessScope.for_user(owner), ())
+        else:
+            who, refusal = await authed(request)
+            if refusal is not None:
+                return _error(request, refusal[1], refusal[0], _kind(refusal[1]))
         if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
             return _error(request, 413, "the request body is too large", "invalid_request_error", "request_too_large")
         try:
@@ -275,16 +360,36 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return _error(request, 400, "X-Stealthlab-Max-Cost-Usd must be a number", "invalid_request_error", "invalid_request")
         fallbacks = fallback_models(request.headers.get("x-stealthlab-fallback-models"))
         pool = pool_getter()
+        resolved = None
+        connections = None
+        params = None
         try:
             params = _chat.parse_chat_body(raw)
+            if service is not None and run_id:
+                from app.services import user_models
+
+                resolved = await user_models.resolve_for_run(pool, run_id=run_id, model=params.unit)
+                if resolved.key is not None:
+                    from app.providers import secrets as _secrets
+
+                    _secrets.register_secret_resolver("userkey", user_models.UserKeyResolver(pool))
+                    conn, spec = user_models.connection_for_key(resolved.key, model=params.unit,
+                                                                listing=resolved.listing)
+                    connections = [(conn, spec)]
             outcome = await _chat.chat(
                 pool, who.scope, params, fallback_models=fallbacks, actor=who.actor_id,
                 tenant_id=org or (who.org_ids[0] if who.org_ids else None), org_id=org,
                 governed=settings.deployment_mode == "shared",
                 data_class=request.headers.get("x-stealthlab-data-class") or "USER_PRIVATE",
-                max_cost_usd=max_cost, tool=TOOL_NAME)
+                max_cost_usd=max_cost, tool=TOOL_NAME, mode=params.mode, connections=connections)
+        except user_models.UserModelError as exc:
+            return _service_refusal(request, exc)
         except (_chat.ChatRequestInvalid, ProviderCallDenied, ProviderCallFailed) as exc:
+            if service is not None:
+                await _record_run_attempt(pool, request, params, resolved, None, exc, run_id)
             return _failure(request, exc)
+        if service is not None:
+            await _record_run_attempt(pool, request, params, resolved, outcome, None, run_id)
         headers = {**cors_headers(request), "x-stealthlab-unit": outcome.unit, "x-stealthlab-connection": outcome.connection_id,
                    "x-stealthlab-ai-generated": "true"}
         if outcome.fell_back:
