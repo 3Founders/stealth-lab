@@ -150,6 +150,9 @@ async fn start_server(
 ) -> htn_server::Server {
     let mut config = htn_server::ServerConfig::new(database);
     config.store = Some(Arc::new(store));
+    // The test is the gateway: it calls the room endpoints directly, with no HTN_INTERNAL_TOKEN, which the kernel now
+    // refuses by default (slice01spec §7). This is the same explicit opt-in a single-process deployment makes.
+    config.trust_subject_header = true;
     config.workers = WorkerConfig {
         workers,
         lease_ms: 5_000,

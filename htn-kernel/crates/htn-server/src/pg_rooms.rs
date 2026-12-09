@@ -594,13 +594,24 @@ impl RoomStore for PgRooms {
     ) -> Result<(), sqlx::Error> {
         // `payload` stays empty until somebody answers: that is what separates "waiting" from
         // "answered", and it is why a restart needs nothing but this row.
+        //
+        // This is a SUSPENSION, not a re-ask: the step is being asked afresh, so the row is reset
+        // to "waiting" whatever it held before. A step can be suspended more than once in its life
+        // — a person pins a field, the step re-runs, and it pauses again — and the old guard
+        // (`... WHERE consumed_at IS NULL`) silently skipped that second suspension, so the worker
+        // parked the room with the PREVIOUS callback id and token while the person was handed a new
+        // one. Clearing `answered_at`/`consumed_at` is what makes the new token the live one; a
+        // stale answer cannot be replayed because `answer_callback` also matches `callback_id`.
         sqlx::query(
             "INSERT INTO way_run_callbacks (run_id, coord, payload, at_ms, callback_id, expires_at_ms)
              VALUES ($1, $2, '', $3, $4, $5)
              ON CONFLICT (run_id, coord) DO UPDATE
                 SET callback_id = excluded.callback_id,
-                    expires_at_ms = excluded.expires_at_ms
-              WHERE way_run_callbacks.consumed_at IS NULL",
+                    expires_at_ms = excluded.expires_at_ms,
+                    payload = '',
+                    at_ms = excluded.at_ms,
+                    answered_at = NULL,
+                    consumed_at = NULL",
         )
         .bind(run_id)
         .bind(coord)

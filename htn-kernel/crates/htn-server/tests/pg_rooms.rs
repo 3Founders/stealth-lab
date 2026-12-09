@@ -742,3 +742,68 @@ async fn an_answer_survives_a_restart() {
 
     fixture.cleanup(&rooms).await;
 }
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_step_suspended_a_second_time_gets_the_new_token_and_can_be_answered_again() {
+    // The review's finding (2026-12-09): `open_callback` upserted with `WHERE consumed_at IS NULL`. A step can be
+    // suspended more than once in its life — a person pins a field, the step re-runs, and it pauses again — and that
+    // guard silently skipped the SECOND suspension, so the row kept the previous token while the person was handed a
+    // fresh one. The room then showed "waiting on you" over a token nothing backed, and the answer 409'd forever.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+    let fixture = Fixture::new("kernel-resuspend-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+
+    // First suspension, answered and consumed (the step ran).
+    rooms
+        .open_callback(&fixture.run_id, "3.1", "token-first", Some(now_ms() + 60_000), now_ms())
+        .await
+        .expect("first open");
+    assert!(rooms
+        .answer_callback(&fixture.run_id, "3.1", "token-first", "{\"ok\":1}", now_ms())
+        .await
+        .expect("first answer"));
+    rooms
+        .consume_callback(&fixture.run_id, "3.1", now_ms())
+        .await
+        .expect("consume");
+
+    // The step runs again and suspends afresh, with a NEW token.
+    rooms
+        .open_callback(&fixture.run_id, "3.1", "token-second", Some(now_ms() + 60_000), now_ms())
+        .await
+        .expect("second open");
+
+    // The row is waiting again (not "answered" from the first time), and it holds the new token.
+    assert!(
+        rooms
+            .answered_callbacks(&fixture.run_id)
+            .await
+            .expect("answered")
+            .is_empty(),
+        "a fresh suspension is not an answer"
+    );
+    assert!(
+        rooms
+            .answer_callback(&fixture.run_id, "3.1", "token-second", "{\"ok\":2}", now_ms())
+            .await
+            .expect("second answer"),
+        "the new token is the live one"
+    );
+    // And the first token cannot be replayed now that the row has moved on.
+    assert!(
+        !rooms
+            .answer_callback(&fixture.run_id, "3.1", "token-first", "{\"ok\":3}", now_ms())
+            .await
+            .expect("stale token"),
+        "the token from the earlier suspension no longer answers this step"
+    );
+
+    fixture.cleanup(&rooms).await;
+}

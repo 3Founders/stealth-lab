@@ -1451,17 +1451,31 @@ async fn authorize(
     //
     // With a token configured, every room request must present it, so a client that reaches this
     // port directly cannot name somebody else's subject and cannot fall back to "no subject, so
-    // owner". With no token configured (a single process, a private network, a test) the header is
-    // trusted as before — and that posture is stated in the README rather than implied away.
-    if let Some(expected) = state.internal_token.as_deref() {
-        let presented = headers
-            .get("x-htn-internal-token")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or("");
-        if !tokens_match(expected, presented) {
+    // owner". With NO token configured the same rule applies in reverse — the server refuses every
+    // room request — because a kernel reachable without a token is reachable by everyone who can
+    // find its port. A single process, a private network or a test opts back in explicitly with
+    // HTN_TRUST_SUBJECT_HEADER=1, and that posture is stated in the README rather than implied away
+    // (docs/blinkit/slice01spec.md §7).
+    match state.internal_token.as_deref() {
+        Some(expected) => {
+            let presented = headers
+                .get("x-htn-internal-token")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if !tokens_match(expected, presented) {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    "this room endpoint requires X-HTN-Internal-Token".to_string(),
+                ));
+            }
+        }
+        None if state.trust_subject_header => {}
+        None => {
             return Err((
                 StatusCode::UNAUTHORIZED,
-                "this room endpoint requires X-HTN-Internal-Token".to_string(),
+                "this kernel has no HTN_INTERNAL_TOKEN, so it cannot tell the gateway from a stranger; set it, or \
+                 set HTN_TRUST_SUBJECT_HEADER=1 to trust X-HTN-Subject on a private network"
+                    .to_string(),
             ));
         }
     }
@@ -1477,10 +1491,18 @@ async fn authorize(
         }
     }
 
-    let role = match subject.as_deref() {
-        None => crate::db::RoomRole::Owner,
-        Some(subject) if row.owner_id.as_deref() == Some(subject) => crate::db::RoomRole::Owner,
-        Some(subject) => state
+    // "No subject" is the owner only on a token-less private network, where the caller is the operator's own process.
+    // Behind a token it can only mean the gateway forgot to say who is asking, which is a refusal, not an owner.
+    let role = match (subject.as_deref(), state.internal_token.is_some()) {
+        (None, true) => {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "the gateway did not say who is asking (X-HTN-Subject is missing)".to_string(),
+            ))
+        }
+        (None, false) => crate::db::RoomRole::Owner,
+        (Some(subject), _) if row.owner_id.as_deref() == Some(subject) => crate::db::RoomRole::Owner,
+        (Some(subject), _) => state
             .rooms
             .role_for(row.room_id(), subject)
             .await

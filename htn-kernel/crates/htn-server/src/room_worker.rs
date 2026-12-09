@@ -275,25 +275,10 @@ pub async fn run_room(
         }
         RoomOutcome::Parked { status, wake_at_ms } => {
             let now = state.now() as i64;
-            let outputs = public_outputs(&doc);
-            let persisted = state
-                .rooms
-                .save_room_state(
-                    &run_id,
-                    &doc.to_html(),
-                    status,
-                    doc.revision as i64,
-                    Some(&outputs.to_string()),
-                    htn_core::escrow::locked_inr(&doc),
-                    htn_core::escrow::settled_inr(&doc),
-                    None,
-                    now,
-                    &lease,
-                )
-                .await;
-            if matches!(persisted, Err(ref error) if error.is_lease_lost()) {
-                return RoomOutcome::LeaseLost;
-            }
+            // The document was already persisted by `drive` with this exact html — every `RoomOutcome::Parked` is
+            // returned immediately after its `persist(..., RUNNING | SUSPENDED, ...)`. Writing it again here was a
+            // second full `workspace.html` UPDATE per stop (a 158-step deck is not small), and the second write could
+            // also land a revision older than one a concurrent answer had already caused.
             let parked = state
                 .rooms
                 .park(&run_id, status, *wake_at_ms, now, &lease)
@@ -414,7 +399,10 @@ async fn drive(
                             return fail(state, &run_id, &error.to_string(), lease).await;
                         }
                         state.remember_callback(&run_id, &invocation.coord.raw_id, &callback_id);
-                        let _ = state
+                        // The row is what a restart and the gateway both read. If it cannot be written the room must NOT
+                        // park: it would show "waiting on you" with a token that no row backs, and the answer would be a
+                        // 409 forever. `persist` has not run yet here, so failing the room is the honest outcome.
+                        if let Err(error) = state
                             .rooms
                             .open_callback(
                                 &run_id,
@@ -423,7 +411,15 @@ async fn drive(
                                 expires_at_ms.map(|ms| ms as i64),
                                 now as i64,
                             )
-                            .await;
+                            .await
+                        {
+                            let message = format!("could not record the question for this step: {error}");
+                            let _ = state
+                                .rooms
+                                .park(&run_id, db::FAILED, None, now as i64, lease)
+                                .await;
+                            return RoomOutcome::Failed(message);
+                        }
                         if !persist(state, doc, db::SUSPENDED, None, lease).await {
                             return RoomOutcome::LeaseLost;
                         }
@@ -624,8 +620,8 @@ async fn drive(
                 state.remember_callback(&run_id, &coord.raw_id, &callback_id);
                 // The row is the state a restart needs: the token, the expiry, and an empty
                 // payload meaning "nobody has answered". `AppState.issued` is a cache; this is the
-                // record.
-                let _ = state
+                // record. A room that parked without it would offer a token no row backs.
+                if let Err(error) = state
                     .rooms
                     .open_callback(
                         &run_id,
@@ -634,7 +630,15 @@ async fn drive(
                         expires_at_ms.map(|ms| ms as i64),
                         state.now() as i64,
                     )
-                    .await;
+                    .await
+                {
+                    let message = format!("could not record the question for this step: {error}");
+                    let _ = state
+                        .rooms
+                        .park(&run_id, db::FAILED, None, state.now() as i64, lease)
+                        .await;
+                    return RoomOutcome::Failed(message);
+                }
                 if !persist(state, doc, db::SUSPENDED, None, lease).await {
                     return RoomOutcome::LeaseLost;
                 }

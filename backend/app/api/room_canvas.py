@@ -414,27 +414,24 @@ async def get_blob(
     if store is None:
         raise HTTPException(status_code=503, detail="object storage is not configured")
     pool = request.app.state.pool
-    # Two checks, both required. `room_blobs` is the permission: a room that never uploaded this
-    # digest may not read it, even though `raw_objects` has it. `raw_objects` is the address.
-    allowed = await pool.fetchval(
-        "SELECT 1 FROM room_blobs WHERE room_key = $1 AND sha256 = $2",
-        str(room["id"]),
-        sha,
-    )
-    if not allowed:
+    # Two checks, one query: `room_blobs` is the permission (a room that never uploaded this digest may not read it,
+    # even though `raw_objects` has it) and `raw_objects` is the address. They were three round trips — the permission,
+    # the locator, then the media type again — which is three times the client↔database latency for every frame of a
+    # video seek. One INNER JOIN answers all three, and its emptiness is the same 404 for "not yours" and "not there",
+    # so a digest is still not an oracle.
+    row = await pool.fetchrow(
+        "SELECT o.locator, b.display_name, b.content_type "
+        "  FROM room_blobs b JOIN raw_objects o ON o.sha256 = b.sha256 "
+        " WHERE b.room_key = $1 AND b.sha256 = $2",
+        str(room["id"]), sha)
+    if row is None:
         raise HTTPException(status_code=404, detail="no such blob")
-    locator = await pool.fetchval("SELECT locator FROM raw_objects WHERE sha256 = $1", sha)
-    if locator is None:
-        raise HTTPException(status_code=404, detail="no such blob")
-    data = await store.get(locator)
+    data = await store.get(row["locator"])
     if sha256_hex(data) != sha:
         raise HTTPException(status_code=500, detail="the stored bytes do not match their digest")
     # The name and type this room uploaded it with, so a video plays and a PDF opens instead of both arriving as
-    # opaque bytes. `room_blobs` is the permission and `raw_objects` the address; neither carries a media type.
-    row = await pool.fetchrow(
-        "SELECT display_name, content_type FROM room_blobs WHERE room_key = $1 AND sha256 = $2",
-        str(room["id"]), sha)
-    media_type = (row["content_type"] if row else None) or "application/octet-stream"
+    # opaque bytes.
+    media_type = row["content_type"] or "application/octet-stream"
     # A blob is read as itself, so a browser may seek it (a video's Range request). Permission was checked above.
     return ranged_response(data, header=request.headers.get("range"), media_type=media_type, headers={
         "Cache-Control": "private, no-store",

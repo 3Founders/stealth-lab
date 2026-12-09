@@ -160,6 +160,10 @@ pub struct AppState {
     pub internal_token: Option<String>,
     /// Where `bb://` bytes come from when the product owns them. See [`ServerConfig::blob_gateway`].
     pub blob_gateway: Option<String>,
+    /// Trust `X-HTN-Subject` when NO `HTN_INTERNAL_TOKEN` is configured. Off unless `HTN_TRUST_SUBJECT_HEADER=1`: a
+    /// kernel with neither a token nor this flag refuses every room request rather than treating an anonymous caller
+    /// as the owner (docs/blinkit/slice01spec.md §7).
+    pub trust_subject_header: bool,
     /// The bounded replay window each run's events go into (§3.2 of the room slice), so a client that
     /// reconnects with `Last-Event-ID: N` gets what happened after N rather than silence.
     pub ring: Mutex<EventRing>,
@@ -316,6 +320,9 @@ pub struct ServerConfig {
     /// `{base}/internal/blobs/{room}/{digest}` instead of the sealed `way_run_blobs` table, so the
     /// bytes live once, in object storage, and authorization is the product's `room_blobs`.
     pub blob_gateway: Option<String>,
+    /// Trust `X-HTN-Subject` with no `HTN_INTERNAL_TOKEN` configured. Off by default: see
+    /// [`AppState::trust_subject_header`].
+    pub trust_subject_header: bool,
 }
 
 impl ServerConfig {
@@ -336,6 +343,10 @@ impl ServerConfig {
             model_token: None,
             internal_token: std::env::var("HTN_INTERNAL_TOKEN").ok(),
             blob_gateway: std::env::var("HTN_BLOB_GATEWAY").ok(),
+            trust_subject_header: matches!(
+                std::env::var("HTN_TRUST_SUBJECT_HEADER").as_deref(),
+                Ok("1") | Ok("true") | Ok("yes")
+            ),
         }
     }
 }
@@ -403,6 +414,7 @@ impl Server {
             knowledge: Arc::from(crate::knowledge::provider_from_env()),
             internal_token: config.internal_token,
             blob_gateway: config.blob_gateway,
+            trust_subject_header: config.trust_subject_header,
             ring: Mutex::new(EventRing::default()),
         });
 

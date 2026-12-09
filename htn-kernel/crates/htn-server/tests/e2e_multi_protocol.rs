@@ -223,6 +223,10 @@ fn invocation(url: &str, inputs: Value, trust: TrustLevel, max_cost_inr: f64) ->
 async fn start_server(database: &Path, human_ttl_ms: u64) -> htn_server::Server {
     let mut config = htn_server::ServerConfig::new(database);
     config.human_ttl_ms = human_ttl_ms;
+    // These tests ARE the gateway: they speak to the room endpoints with no `HTN_INTERNAL_TOKEN`, which the kernel
+    // now refuses by default (slice01spec §7). Opting in here is the same explicit choice a single-process deployment
+    // makes with HTN_TRUST_SUBJECT_HEADER=1, and it keeps the test's subject header trusted as before.
+    config.trust_subject_header = true;
     htn_server::Server::start(config).await.expect("the server starts")
 }
 
