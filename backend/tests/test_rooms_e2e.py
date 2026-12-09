@@ -429,3 +429,20 @@ def test_the_agent_reads_another_room_only_when_everyone_here_is_there_too(pool)
     assert kept.value.status == 403                                                         # #design's messages are not shown to Bob
     with pytest.raises(rm.RoomError):
         run(pool, rm.other_room_events(pool, BOB, shared["id"], "design"))                  # and Bob can never reach Alice's room
+
+
+def test_the_run_route_is_a_member_s_route(pool):
+    """`GET /v1/rooms/{id}/run` used to select the room by id alone.
+
+    A room id must not be an oracle: the answer carries the run's plan, step records, inputs, outputs and price,
+    so a caller who is not in the room gets the same 404 as a room that does not exist. A member still gets the
+    room's state (here `no_way`, because this room runs no Way).
+    """
+    c = _client(pool)
+    alice, bob = {"x-test-sub": ALICE}, {"x-test-sub": BOB}
+    rid = c.post("/v1/rooms", json={"title": "#way"}, headers=alice).json()["id"]
+
+    assert c.get(f"/v1/rooms/{rid}/run", headers=bob).status_code == 404
+    assert c.get("/v1/rooms/00000000-0000-0000-0000-00000000dead/run", headers=alice).status_code == 404
+    mine = c.get(f"/v1/rooms/{rid}/run", headers=alice)
+    assert mine.status_code == 200 and mine.json()["state"] == "no_way"

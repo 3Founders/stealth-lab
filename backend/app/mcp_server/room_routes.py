@@ -181,13 +181,20 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
     @server.custom_route("/v1/rooms/{room_id}/run", methods=["GET", "OPTIONS"], include_in_schema=False)
     @handler
     async def room_run(request: Request, pool: Any, subject: str) -> Response:
-        """What the main pane shows: the inputs to ask for, or the steps already running."""
-        rid = request.path_params["room_id"]
-        room = await pool.fetchrow(
-            "SELECT way_submission_id::text AS way FROM rooms WHERE id = $1::uuid AND deleted_at IS NULL", str(rid))
-        if room is None or not room["way"]:
+        """What the main pane shows: the inputs to ask for, or the steps already running.
+
+        Membership first, like every other room route. Until 2026-12-10 this selected the room by id alone and
+        answered with the run's plan, step records, inputs, outputs and price to any signed-in caller who knew or
+        guessed the id. `_member_room` returns the row as well as refusing a non-member, so the Way comes from the
+        same query that proves the caller may see it.
+        """
+        room = await rm._member_room(pool, subject, request.path_params["room_id"])
+        # `set(...)`: an asyncpg Record's keys() is a one-shot iterator, and a database older than migration 239 has
+        # no `way_submission_id` at all — treat that as "this room runs no Way" rather than a 500.
+        way = room["way_submission_id"] if "way_submission_id" in set(room.keys()) else None
+        if not way:
             return _json(request, {"state": "no_way", "run": None, "inputs": []})
-        out = await rr.readiness(pool, room_id=str(rid), submission_id=room["way"], owner_id=subject)
+        out = await rr.readiness(pool, room_id=str(room["id"]), submission_id=str(way), owner_id=subject)
         return _json(request, out)
 
     @server.custom_route("/v1/rooms/{room_id}/run/start", methods=["POST", "OPTIONS"], include_in_schema=False)

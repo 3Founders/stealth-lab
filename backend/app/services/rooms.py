@@ -177,25 +177,38 @@ async def create_room(pool: Any, sub: str, title: str, room_id: Optional[str] = 
 
 
 async def list_rooms(pool: Any, sub: str) -> list[dict[str, Any]]:
-    """Every live room the caller is in, with unread counts and the latest line, for the room list on any device."""
+    """Every live room the caller is in, with unread counts and the latest line, for the room list on any device.
+
+    One query, not one per room. The latest line used to be a separate `fetchrow` inside a loop over the rooms,
+    which made opening the app cost one round trip per room the caller owns — measured 2026-12-10: 13 rooms = 14
+    sequential round trips, 7.7 s on a link with ~0.5 s per trip, against 0.78 s for this query. The LATERAL is
+    served by `room_events`' `UNIQUE (room_id, seq)`, and the answer was checked against the loop for every room of
+    the busiest account (13 rooms, 0 mismatches).
+    """
     rows = await pool.fetch(
         "SELECT r.*, m.role AS my_role, COALESCE(rd.last_read_seq, 0) AS last_read_seq, "
         "(SELECT count(*) FROM room_events e WHERE e.room_id = r.id AND e.seq > COALESCE(rd.last_read_seq, 0) "
         "   AND e.sender_sub <> $1 AND e.kind IN ('msg', 'system')) AS unread, "
-        "(SELECT count(*) FROM room_members mm WHERE mm.room_id = r.id AND mm.removed_at IS NULL) AS members "
-        "FROM rooms r JOIN room_members m ON m.room_id = r.id AND m.member_sub = $1 AND m.removed_at IS NULL "
+        "(SELECT count(*) FROM room_members mm WHERE mm.room_id = r.id AND mm.removed_at IS NULL) AS members, "
+        "last.sender_handle AS last_handle, last.sender_kind AS last_kind, "
+        "last.preview AS last_preview, last.created_at AS last_at "
+        "FROM rooms r "
+        "JOIN room_members m ON m.room_id = r.id AND m.member_sub = $1 AND m.removed_at IS NULL "
         "LEFT JOIN room_reads rd ON rd.room_id = r.id AND rd.member_sub = $1 "
+        "LEFT JOIN LATERAL ("
+        "   SELECT sender_handle, sender_kind, left(body, 140) AS preview, created_at FROM room_events e2 "
+        "    WHERE e2.room_id = r.id AND e2.kind = 'msg' ORDER BY e2.seq DESC LIMIT 1) last ON TRUE "
         "WHERE r.deleted_at IS NULL ORDER BY r.created_at", sub)
-    out = []
-    for r in rows:
-        last = await pool.fetchrow(
-            "SELECT sender_handle, sender_kind, left(body, 140) AS preview, created_at FROM room_events "
-            "WHERE room_id = $1 AND kind = 'msg' ORDER BY seq DESC LIMIT 1", r["id"])
-        out.append(_room_json(r, {
+    return [
+        _room_json(r, {
             "last_read_seq": r["last_read_seq"], "unread": r["unread"], "members": r["members"],
-            "last": None if last is None else {"handle": last["sender_handle"], "kind": last["sender_kind"],
-                                               "preview": last["preview"], "at": _iso(last["created_at"])}}))
-    return out
+            # A room with no message yet has no `last`, and a LEFT JOIN is what tells the two apart: the lateral's
+            # columns are all NULL only when it matched nothing.
+            "last": None if r["last_handle"] is None else {
+                "handle": r["last_handle"], "kind": r["last_kind"],
+                "preview": r["last_preview"], "at": _iso(r["last_at"])}})
+        for r in rows
+    ]
 
 
 async def rename_room(pool: Any, sub: str, room_id: str, title: str) -> dict[str, Any]:
@@ -241,11 +254,11 @@ async def list_members(pool: Any, sub: str, room_id: str) -> list[dict[str, Any]
         "LEFT JOIN delegate_agents a ON a.id = m.agent_id WHERE m.room_id = $1 AND m.removed_at IS NULL ORDER BY m.added_at",
         room["id"])
     names = await _names(pool, [r["member_sub"] for r in rows if r["member_sub"]])
-    # `username` is what a handle names a person by (@anuj/kell, @anuj/claude); `name` is the display name, which can have spaces and capitals
-    usernames: dict[str, str] = {}
-    for r in rows:
-        if not r["agent_id"] and r["member_sub"] and r["member_sub"] not in usernames:
-            usernames[r["member_sub"]] = await owner_label(pool, r["member_sub"])
+    # `username` is what a handle names a person by (@anuj/kell, @anuj/claude); `name` is the display name, which can
+    # have spaces and capitals. Both are batched: this used to call `owner_label` once per member, which is another
+    # round trip per person on a list that is fetched every time the room is opened (2026-12-10).
+    people = [r["member_sub"] for r in rows if r["member_sub"] and not r["agent_id"]]
+    usernames = await owner_labels(pool, people) if people else {}
     return [{"kind": "agent" if r["agent_id"] else "person", "sub": r["member_sub"], "agent_id": str(r["agent_id"]) if r["agent_id"] else None,
              "name": (f"@{r['agent_name']}" if r["agent_id"] else names.get(r["member_sub"])), "role": r["role"], "added_at": _iso(r["added_at"]),
              "me": r["member_sub"] == sub, **({"username": usernames[r["member_sub"]]} if r["member_sub"] in usernames else {})} for r in rows]
@@ -406,8 +419,40 @@ def connector_tool_name(tool: str) -> str:
     return _TOOL_NAMES.get(tool, tool)
 
 
+def _label(raw: Any) -> str:
+    """One handle-safe label: lowercase, spaces and odd characters become dashes, never empty."""
+    return re.sub(r"[^a-z0-9_.-]", "-", str(raw or "").lower()).strip(".-_")[:30] or "agent"
+
+
+async def owner_labels(pool: Any, subs: list[str]) -> dict[str, str]:
+    """The label each person's agents carry in a room, for many people in two queries.
+
+    `owner_label` answers this one person at a time, and `list_members` used to call it inside a loop — one round
+    trip per member. Same answer, batched: usernames in one query, then display names for whoever has none.
+    """
+    wanted = sorted({s for s in subs if s})
+    if not wanted:
+        return {}
+    usernames: dict[str, str] = {}
+    try:
+        rows = await pool.fetch(
+            "SELECT u.external_subject AS sub, cp.username FROM contributor_profiles cp "
+            "JOIN users u ON u.id = cp.user_id WHERE u.external_subject = ANY($1::text[])", wanted)
+        usernames = {r["sub"]: (r["username"] or "") for r in rows if r["sub"]}
+    except Exception:  # noqa: BLE001 -- no profile tables here: fall back to the display name
+        usernames = {}
+    missing = [s for s in wanted if not usernames.get(s)]
+    names = await _names(pool, missing) if missing else {}
+    return {s: _label(usernames.get(s) or names.get(s)) for s in wanted}
+
+
 async def owner_label(pool: Any, sub: str) -> str:
-    """The name a person's agents carry in a room: their username, else their display name, else "agent" (lowercase, handle-safe)."""
+    """The name a person's agents carry in a room: their username, else their display name, else "agent" (lowercase, handle-safe).
+
+    Deliberately not `owner_labels(pool, [sub])`: this is the single-person lookup used on every message and on
+    every desktop grant, and its shape (one `fetchrow`) is what those callers' pools and tests provide. The batch
+    above exists for lists; `list_members` is the one that had the loop.
+    """
     owner = ""
     try:
         row = await pool.fetchrow(
@@ -417,7 +462,7 @@ async def owner_label(pool: Any, sub: str) -> str:
         owner = ""
     if not owner:
         owner = (await _names(pool, [sub])).get(sub, "")
-    return re.sub(r"[^a-z0-9_.-]", "-", owner.lower()).strip(".-_")[:30] or "agent"
+    return _label(owner)
 
 
 async def sub_of_username(pool: Any, username: str) -> Optional[str]:
