@@ -85,6 +85,10 @@ pub struct NativeHal {
     /// point a model step at a stranger's host and be handed the deployment's key.
     model_endpoint: Option<String>,
     model_token: Option<String>,
+    /// The header the model token rides in. `Authorization: Bearer` for a provider; a deployment
+    /// whose gateway authenticates services with its own header (kell's `x-stealth-service-token`)
+    /// names that instead, and the token is sent as-is (no scheme to guess).
+    model_auth_header: String,
 }
 
 impl NativeHal {
@@ -115,6 +119,7 @@ impl NativeHal {
             script_runner_token: None,
             model_endpoint: None,
             model_token: None,
+            model_auth_header: "Authorization".to_string(),
         })
     }
 
@@ -137,6 +142,16 @@ impl NativeHal {
     pub fn with_model_endpoint(mut self, url: impl Into<String>, token: Option<String>) -> Self {
         self.model_endpoint = Some(url.into());
         self.model_token = token;
+        self
+    }
+
+    /// Which header the model token is sent in. Default `Authorization` (a `Bearer` scheme); any
+    /// other name means a gateway that authenticates services with its own header, sent verbatim.
+    pub fn with_model_auth_header(mut self, header: impl Into<String>) -> Self {
+        let header = header.into();
+        if !header.trim().is_empty() {
+            self.model_auth_header = header.trim().to_string();
+        }
         self
     }
 
@@ -524,6 +539,7 @@ impl NativeHal {
             self.model_endpoint.as_deref(),
             self.model_token.as_deref(),
             &invocation.url,
+            &self.model_auth_header,
         ) {
             headers.push((name, value));
         }
@@ -1300,13 +1316,19 @@ fn model_auth_header(
     endpoint: Option<&str>,
     token: Option<&str>,
     url: &str,
+    header: &str,
 ) -> Option<(String, String)> {
     let token = token.filter(|value| !value.trim().is_empty())?;
     let endpoint = endpoint?;
     if endpoint != url {
         return None;
     }
-    Some(("Authorization".to_string(), format!("Bearer {token}")))
+    if header.eq_ignore_ascii_case("authorization") {
+        return Some((header.to_string(), format!("Bearer {token}")));
+    }
+    // A named gateway header carries the token as it is: there is no scheme to invent, and a
+    // `Bearer ` prefix would be part of the secret rather than part of the protocol.
+    Some((header.to_string(), token.to_string()))
 }
 
 #[cfg(test)]
@@ -1314,10 +1336,26 @@ mod tests {
     use super::model_auth_header;
 
     #[test]
+    fn a_gateway_header_carries_the_token_verbatim() {
+        // kell's gateway authenticates SERVICES with its own header and no scheme. The token must
+        // arrive exactly as minted, or the verifier sees a secret nobody issued.
+        let endpoint = "https://mcp.example/v1/chat/completions";
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("service-token"), endpoint, "x-stealth-service-token"),
+            Some(("x-stealth-service-token".to_string(), "service-token".to_string()))
+        );
+        // And it still only goes to the configured endpoint.
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("service-token"), "https://elsewhere.example/v1", "x-stealth-service-token"),
+            None
+        );
+    }
+
+    #[test]
     fn the_model_token_goes_to_the_configured_endpoint_and_nowhere_else() {
         let endpoint = "https://api.example/v1/chat/completions";
         assert_eq!(
-            model_auth_header(Some(endpoint), Some("secret"), endpoint),
+            model_auth_header(Some(endpoint), Some("secret"), endpoint, "Authorization"),
             Some((
                 "Authorization".to_string(),
                 "Bearer secret".to_string()
@@ -1325,12 +1363,12 @@ mod tests {
         );
         // A document may name any URL; the key must not follow it there.
         assert_eq!(
-            model_auth_header(Some(endpoint), Some("secret"), "https://attacker.example/v1/chat"),
+            model_auth_header(Some(endpoint), Some("secret"), "https://attacker.example/v1/chat", "Authorization"),
             None
         );
         // A prefix is not the endpoint, and neither is a different path on the same host.
         assert_eq!(
-            model_auth_header(Some(endpoint), Some("secret"), "https://api.example/v1/chat"),
+            model_auth_header(Some(endpoint), Some("secret"), "https://api.example/v1/chat", "Authorization"),
             None
         );
     }
@@ -1338,15 +1376,15 @@ mod tests {
     #[test]
     fn no_token_or_no_endpoint_means_no_header() {
         assert_eq!(
-            model_auth_header(None, Some("secret"), "https://api.example/v1/chat"),
+            model_auth_header(None, Some("secret"), "https://api.example/v1/chat", "Authorization"),
             None
         );
         assert_eq!(
-            model_auth_header(Some("https://api.example/v1/chat"), None, "https://api.example/v1/chat"),
+            model_auth_header(Some("https://api.example/v1/chat"), None, "https://api.example/v1/chat", "Authorization"),
             None
         );
         assert_eq!(
-            model_auth_header(Some("https://api.example/v1/chat"), Some("   "), "https://api.example/v1/chat"),
+            model_auth_header(Some("https://api.example/v1/chat"), Some("   "), "https://api.example/v1/chat", "Authorization"),
             None
         );
     }

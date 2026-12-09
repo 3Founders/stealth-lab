@@ -316,6 +316,9 @@ pub struct ServerConfig {
     /// `model` step runs unauthenticated, which is right for a public endpoint.
     pub model_endpoint: Option<String>,
     pub model_token: Option<String>,
+    /// The header the model token rides in (`HTN_MODEL_AUTH_HEADER`). Default `Authorization`
+    /// (`Bearer`); a gateway that authenticates services with its own header names it here.
+    pub model_auth_header: Option<String>,
     /// The shared secret a gateway must present before this server believes the subject a request
     /// names. `None` = no token configured, and the server trusts `X-HTN-Subject` as it always has
     /// (a private network, a single process, a test). Set in any deployment where the kernel is
@@ -349,6 +352,7 @@ impl ServerConfig {
             script_runner_token: None,
             model_endpoint: None,
             model_token: None,
+            model_auth_header: std::env::var("HTN_MODEL_AUTH_HEADER").ok(),
             internal_token: std::env::var("HTN_INTERNAL_TOKEN").ok(),
             subject_signing_key: std::env::var("HTN_SUBJECT_SIGNING_KEY").ok(),
             blob_gateway: std::env::var("HTN_BLOB_GATEWAY").ok(),
@@ -396,6 +400,9 @@ impl Server {
         }
         if let Some(endpoint) = config.model_endpoint.clone() {
             hal = hal.with_model_endpoint(endpoint, config.model_token.clone());
+        if let Some(header) = config.model_auth_header.clone() {
+            hal = hal.with_model_auth_header(header);
+        }
         }
         if let Some(store) = store {
             hal = hal.with_store(store);
