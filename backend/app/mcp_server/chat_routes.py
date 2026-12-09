@@ -31,6 +31,8 @@ provider's usage when the stream ends, so a client that drops mid-stream may be 
 """
 from __future__ import annotations
 
+import logging
+
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
@@ -45,6 +47,8 @@ from collections import defaultdict, deque
 
 ALLOWED_HEADERS = "authorization, content-type, x-stealthlab-data-class, x-stealthlab-org, x-stealthlab-max-cost-usd"
 EXPOSED_HEADERS = "x-stealthlab-unit, x-stealthlab-connection, x-stealthlab-cost-usd, x-stealthlab-ai-generated"
+log = logging.getLogger(__name__)
+
 MAX_BODY_BYTES = 256 * 1024
 
 
