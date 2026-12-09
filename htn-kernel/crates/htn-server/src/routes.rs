@@ -1,9 +1,9 @@
-//! HTTP: the API, the canvas, and the event stream.
+﻿//! HTTP: the API, the canvas, and the event stream.
 //!
 //! The canvas is the `workspace.html` the kernel already knows how to write, with two additions: a
 //! block of Approve/Reject buttons for whatever is suspended, and a small script that subscribes to
-//! the run's SSE stream and lets a field be edited in place. Everything else on the page — the step
-//! table, the fields, the ledger — is the document itself, unmodified.
+//! the run's SSE stream and lets a field be edited in place. Everything else on the page â€” the step
+//! table, the fields, the ledger â€” is the document itself, unmodified.
 //!
 //! ## Why the handlers send commands instead of writing
 //!
@@ -59,7 +59,7 @@ fn not_found(what: &str) -> ApiError {
 ///
 /// This is deliberately not a readiness probe. The SQLite database is opened in `Server::start`
 /// *before* the router exists, so a process that is listening at all is a process whose store is
-/// open — a database check here would only add a way for a transient lock to fail a health check
+/// open â€” a database check here would only add a way for a transient lock to fail a health check
 /// and get a healthy container restarted. Hosts that want a readiness signal should poll
 /// `/api/rooms/{id}`, which is the thing that actually has to work.
 async fn healthz() -> Json<Value> {
@@ -263,7 +263,7 @@ async fn create_run(
 ///
 /// `Ok((text, Some(id), route))` when the clearinghouse routed it, `Ok((posted, None, "posted"))`
 /// when the caller's own text runs. A challenger whose URL cannot be fetched is *not* silently
-/// substituted by the incumbent — the run falls back, and the response says so, because a routing
+/// substituted by the incumbent â€” the run falls back, and the response says so, because a routing
 /// failure that looks like a normal run is the kind of thing nobody notices for a month.
 async fn route_procedure(
     state: &AppState,
@@ -334,14 +334,14 @@ async fn canvas(
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    Ok(Html(render_canvas(&state, &row)))
+    Ok(Html(render_canvas(&state, &row)?))
 }
 
 /// The token a suspended step was issued, read from the document rather than from memory.
 ///
 /// `AppState.issued` is a cache of "this process asked this question"; the document is persisted
 /// with the room. After a restart the cache is empty and the document is not, so this is what the
-/// canvas and the JSON view must use — otherwise a restarted server renders a button that cannot
+/// canvas and the JSON view must use â€” otherwise a restarted server renders a button that cannot
 /// answer.
 fn suspended_token(doc: &BlackboardDoc, coord: &StepCoord) -> Option<String> {
     match doc.steps.get(coord).map(|record| &record.status) {
@@ -350,8 +350,35 @@ fn suspended_token(doc: &BlackboardDoc, coord: &StepCoord) -> Option<String> {
     }
 }
 
-fn render_canvas(_state: &AppState, row: &RoomRow) -> String {
-    let doc = BlackboardDoc::from_html(&row.workspace_html).unwrap_or_default();
+/// The board a stored row describes.
+///
+/// A room whose `workspace.html` is empty is a room from before the canvas existed, or one whose
+/// first write never landed. Reading it is not a server error: the row still names the run, the
+/// procedure and the goal, so it is shown as an empty board rather than failing the whole room.
+/// Only an empty document gets this treatment. HTML that is present but unparseable is a broken
+/// invariant and still reports as an error, because an empty board would hide the corruption.
+fn board_for(row: &RoomRow) -> ApiResult<BlackboardDoc> {
+    if !row.workspace_html.trim().is_empty() {
+        return BlackboardDoc::from_html(&row.workspace_html).map_err(bad);
+    }
+    let title = parse_procedure(&row.procedure_text)
+        .map(|procedure| procedure.title)
+        .ok()
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| row.goal_text.clone().filter(|text| !text.trim().is_empty()))
+        .unwrap_or_else(|| "Untitled room".to_string());
+    Ok(BlackboardDoc::new(
+        row.room_id(),
+        title,
+        row.procedure_id
+            .clone()
+            .unwrap_or_else(|| row.room_id().to_string()),
+        row.goal_uri.clone().or_else(|| row.goal_id.clone()),
+    ))
+}
+
+fn render_canvas(_state: &AppState, row: &RoomRow) -> ApiResult<String> {
+    let doc = board_for(row)?;
 
     let mut actions = String::new();
     for (coord, record) in &doc.steps {
@@ -368,18 +395,23 @@ fn render_canvas(_state: &AppState, row: &RoomRow) -> String {
         }
     }
 
-    let mut html = row.workspace_html.clone();
+    let mut html = if row.workspace_html.trim().is_empty() {
+        doc.to_html()
+    } else {
+        row.workspace_html.clone()
+    };
     if !actions.is_empty() {
         let section =
             format!("<section id=\"human-actions\"><h2>Waiting for you</h2>{actions}</section>\n");
         html = html.replacen("</main>", &format!("{section}</main>"), 1);
     }
-    html.replacen(
+    Ok(html.replacen(
         "</body>",
         &format!("{}\n</body>", canvas_script(&row.run_id)),
         1,
-    )
+    ))
 }
+
 
 fn canvas_script(run_id: &str) -> String {
     format!(
@@ -390,7 +422,7 @@ fn canvas_script(run_id: &str) -> String {
   var shape = "";
   var stream = new EventSource("/runs/" + encodeURIComponent(runId) + "/events");
 
-  // The document is the state; this script is the connection. An event does not reload the page —
+  // The document is the state; this script is the connection. An event does not reload the page â€”
   // it re-reads the blackboard and patches the two sections in place, so a person's scroll
   // position, a half-typed prompt and an open approve button all survive a step finishing.
   function refresh() {{
@@ -522,7 +554,7 @@ async fn state_json(
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
 
     let suspended: Vec<Value> = doc
         .steps
@@ -570,7 +602,7 @@ struct FieldEdit {
     /// The revision the editor was looking at. Absent means "apply it anyway".
     #[serde(default)]
     base_revision: Option<u32>,
-    /// `None` pins, `false` unpins, `true` pins an unchanged value (docs/blinkit/slice02spec.md §3.6).
+    /// `None` pins, `false` unpins, `true` pins an unchanged value (docs/blinkit/slice02spec.md Â§3.6).
     #[serde(default)]
     pinned: Option<bool>,
 }
@@ -665,7 +697,7 @@ async fn document_json(
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
     let mut view = doc.snapshot_json();
     if let Some(object) = view.as_object_mut() {
         object.insert("hybrid".to_string(), json!(state.is_hybrid(&run_id)));
@@ -737,7 +769,7 @@ async fn human_callback(
         return Ok(Json(json!({ "resumed": coord })));
     }
 
-    // Durable path: nobody in this process is running the room — a restart, another container, or
+    // Durable path: nobody in this process is running the room â€” a restart, another container, or
     // a room the pool has not claimed yet. The answer becomes a row and the pool is woken. This is
     // the case that used to answer `409 no live runner` to a person who had just been asked a
     // question, and it is the whole point of the slice.
@@ -816,7 +848,7 @@ async fn escrow_json(
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
     let procedure = parse_procedure(&row.procedure_text).map_err(bad)?;
     let goal = match row.goal_text.as_deref() {
         Some(text) if !text.trim().is_empty() => Some(parse_goal(text).map_err(bad)?),
@@ -1451,11 +1483,11 @@ async fn authorize(
     //
     // With a token configured, every room request must present it, so a client that reaches this
     // port directly cannot name somebody else's subject and cannot fall back to "no subject, so
-    // owner". With NO token configured the same rule applies in reverse — the server refuses every
-    // room request — because a kernel reachable without a token is reachable by everyone who can
+    // owner". With NO token configured the same rule applies in reverse â€” the server refuses every
+    // room request â€” because a kernel reachable without a token is reachable by everyone who can
     // find its port. A single process, a private network or a test opts back in explicitly with
     // HTN_TRUST_SUBJECT_HEADER=1, and that posture is stated in the README rather than implied away
-    // (docs/blinkit/slice01spec.md §7).
+    // (docs/blinkit/slice01spec.md Â§7).
     match state.internal_token.as_deref() {
         Some(expected) => {
             let presented = headers
@@ -1535,7 +1567,7 @@ async fn room_json(
 ) -> ApiResult<Json<Value>> {
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
     let mut view = doc.snapshot_json();
     if let Some(object) = view.as_object_mut() {
         object.insert("room_id".to_string(), json!(row.room_id()));
@@ -1575,7 +1607,7 @@ async fn room_document(
 ) -> ApiResult<Json<Value>> {
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
     Ok(Json(doc.snapshot_json()))
 }
 
@@ -1586,7 +1618,7 @@ async fn room_canvas(
 ) -> ApiResult<Html<String>> {
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
-    Ok(Html(render_canvas(&state, &row)))
+    Ok(Html(render_canvas(&state, &row)?))
 }
 
 async fn room_events(
@@ -1597,10 +1629,10 @@ async fn room_events(
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
     let run_id = row.run_id.clone();
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
 
-    // The resume point (docs/blinkit/slice02spec.md §3.2). `Last-Event-ID` is the browser's own header,
-    // and the id we send is the revision (§3.1), so "after N" means "the events since revision N".
+    // The resume point (docs/blinkit/slice02spec.md Â§3.2). `Last-Event-ID` is the browser's own header,
+    // and the id we send is the revision (Â§3.1), so "after N" means "the events since revision N".
     let after: Option<u32> = headers
         .get("last-event-id")
         .and_then(|value| value.to_str().ok())
@@ -1680,7 +1712,7 @@ struct RoomFieldEdit {
     #[serde(default)]
     base_revision: Option<u32>,
     /// `None` pins (an ordinary edit), `false` unpins without changing the value, `true` pins an unchanged value
-    /// (docs/blinkit/slice02spec.md §3.6). `value` is optional so an unpin can say exactly that and nothing else.
+    /// (docs/blinkit/slice02spec.md Â§3.6). `value` is optional so an unpin can say exactly that and nothing else.
     #[serde(default)]
     pinned: Option<bool>,
 }
@@ -1715,7 +1747,7 @@ async fn room_field(
         ));
     }
 
-    let mut doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let mut doc = board_for(&row)?;
     doc.apply_human_edit_pinned(
         &body.key,
         body.value,
@@ -1787,7 +1819,7 @@ async fn room_callback(
     // The token comes from the document, not from memory: the document is persisted with the room,
     // so this works after a restart. A wrong token is 401 (an authentication failure); a token that
     // is right but already used is 409 (a replay). The two must not be the same answer.
-    let doc = BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let doc = board_for(&row)?;
     let parsed = StepCoord::parse(&coord).map_err(bad)?;
     let expected = suspended_token(&doc, &parsed).ok_or_else(|| {
         (
@@ -1877,7 +1909,7 @@ async fn room_hybrid_result(
 ///
 /// Two destinations, one per deployment shape. With `HTN_BLOB_GATEWAY` set, the bytes go to the
 /// product, which owns object storage and records the room's authorization in `room_blobs`; the
-/// kernel stores nothing. Without it, the bytes are sealed into `way_run_blobs` — the standalone
+/// kernel stores nothing. Without it, the bytes are sealed into `way_run_blobs` â€” the standalone
 /// kernel with no Postgres and no object storage.
 async fn room_put_blob(
     State(state): State<Arc<AppState>>,
@@ -2066,7 +2098,7 @@ fn urlencoding(value: &str) -> String {
 /// The tenant is *required*: a vector index with no tenant is a cross-tenant leak waiting for its
 /// first query. `Authorization: Bearer htn_live_<tenant>_<nonce>` is accepted for MCP clients that
 /// have no way to send a custom header; this server splits the token and does not verify it, which
-/// is the same posture as `X-HTN-Subject` — the gateway authenticates, this server enforces what
+/// is the same posture as `X-HTN-Subject` â€” the gateway authenticates, this server enforces what
 /// it is told.
 fn knowledge_caller(headers: &axum::http::HeaderMap) -> ApiResult<(Option<String>, String)> {
     let (subject, tenant) = room_caller(headers);
