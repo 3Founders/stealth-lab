@@ -218,21 +218,21 @@ async def _service_caller(pool: Any, request: Request) -> tuple[Optional[tuple[s
 
     cfg = ServiceTokenConfig.from_settings(settings)
     if cfg is None:
-        return None, (401, "service authentication is not configured")
+        return None, ("service authentication is not configured", 401)
     try:
         ctx = await verify_service_token(raw, config=cfg, registry=PgServiceRegistry(pool))
     except Exception:  # noqa: BLE001 -- any verifier failure is a 401, never anonymous
         log.warning("service credential rejected at the chat gateway", exc_info=True)
-        return None, (401, "invalid service credential")
+        return None, ("invalid service credential", 401)
     if "execution:run" not in (getattr(ctx, "scopes", ()) or ()):
-        return None, (403, "this service may not make model calls for a run")
+        return None, ("this service may not make model calls for a run", 403)
     run_id = (request.headers.get("x-htn-run-id") or "").strip()
     if not run_id:
-        return None, (400, "a service model call must name the run it is for (X-HTN-Run-Id)")
+        return None, ("a service model call must name the run it is for (X-HTN-Run-Id)", 400)
     row = await pool.fetchrow("SELECT owner_id FROM way_runs WHERE id = $1::uuid",
                               run_id[4:] if run_id.startswith("run-") else run_id)
     if row is None or not row["owner_id"]:
-        return None, (404, "no such run")
+        return None, ("no such run", 404)
     return (run_id, str(row["owner_id"])), None
 
 
