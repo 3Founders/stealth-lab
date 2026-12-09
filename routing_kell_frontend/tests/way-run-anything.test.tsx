@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+﻿// @vitest-environment jsdom
 // Owner, 2026-12-03: "user should be able to input things, at the start as well as in the mid run if that way asks so
 // ... we should automatically handle that". Every Way asks what the person wants (with attachments), a step's question
 // is answered in place (with files), and anything can be added while the run is going.
@@ -62,7 +62,7 @@ const button = (re: RegExp) => [...host!.querySelectorAll("button")].find((b) =>
 describe("give a run anything", () => {
   it("asks what you want on a Way that declares no inputs, and starts with the text and the uploaded files", async () => {
     const seen = await mount(READY);
-    expect(host!.textContent).toContain("What do you want it to do?");
+    expect(host!.textContent).toContain("Anything else you want to add?");
     await act(async () => { typeInto(host!.querySelector(".dg-way-task") as HTMLTextAreaElement, "Focus on Pune"); });
     await act(async () => { pick(host!.querySelector("#dg-way-start-files") as HTMLInputElement, [new File(["a,b"], "teams.csv")]); });
     expect(host!.textContent).toContain("teams.csv");
@@ -117,7 +117,7 @@ describe("give a run anything", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A Way" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 700)); });
-    expect(host!.textContent).toContain("What do you want it to do?");
+    expect(host!.textContent).toContain("Anything else you want to add?");
     expect(host!.textContent).not.toContain("Could not reach");
     expect(calls).toBeGreaterThan(1);
   });
@@ -182,7 +182,7 @@ describe("give a run anything", () => {
       outputs: [{ order: 1, actor: "human", output: "anything" }],
       additions: [], steps: [], input: "focus",
     } : undefined));
-    expect(host!.textContent).not.toContain("What do you want it to do?");
+    expect(host!.textContent).not.toContain("Anything else you want to add?");
     expect(host!.textContent).toContain("Run again");
   });
 
@@ -203,7 +203,7 @@ describe("give a run anything", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
     expect(host!.textContent).not.toContain("Given along the way");
     expect(host!.textContent).not.toContain("step 2: boom");
-    expect(host!.textContent).toContain("What do you want it to do?");
+    expect(host!.textContent).toContain("Anything else you want to add?");
   });
 
   it("adds a note while the run is going", async () => {

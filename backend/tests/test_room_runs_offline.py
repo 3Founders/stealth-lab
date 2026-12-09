@@ -103,6 +103,24 @@ def test_a_way_with_no_inputs_is_ready_but_still_waits_for_start():
     assert out["run"] is None, "ready is not started"
 
 
+def test_a_finished_run_shows_what_it_was_given_by_the_name_the_form_used():
+    """Owner, 2026-12-09: "if inputs are stored, the person must see them".
+
+    A run that finished keeps its own answers: `readiness` sends no `resume` for a `done` state, so the answers come
+    from the run's frozen `step_inputs`, keyed by the Way's LABEL ("Venue") and no longer hidden by a bare key.
+    """
+    run = {"id": "run-1", "owner_id": "u1", "status": "done", "plan": [{"order": 1, "title": "Scope"}],
+           "outputs": [{"order": 1, "actor": "human", "output": "done"}], "next_step": 2, "input": "",
+           "step_records": [{"order": 1, "state": "produced"}], "continues": 0, "retries": {},
+           "step_inputs": {"1.venue": "NeurIPS 2026", "1.brief": {"name": "brief.pdf", "b64": "JVBERi0=", "size": 9}},
+           "room_id": "room-1"}
+    plan = rr._resume_plan(run, [{"step": 1, "key": "venue", "label": "Venue"}])
+    one = plan["steps"][0]
+    assert one["given"]["Venue"] == "NeurIPS 2026"
+    assert one["given"]["brief"] == {"name": "brief.pdf", "sha256": None}, "a file is its name, never its bytes"
+    assert one["givenKeys"] == ["1.venue"], "the page then knows not to draw the declared answer twice"
+
+
 class _PaidPool(FakePool):
     """A room on a Way with an explicit price and an explicit purchase standing.
 

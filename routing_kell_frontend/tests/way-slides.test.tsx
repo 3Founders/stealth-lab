@@ -18,7 +18,12 @@ const STEPS = [
   { order: 3, title: "Build the slides", price_low_paise: 0, price_high_paise: 0 },
 ];
 
-const RUN = {
+const RUN: {
+  state: string; run: { run_id: string; status: string }; inputs: unknown[]; submission_id: string;
+  purchase: string; can_run: boolean;
+  resume?: { can_continue: boolean; continues: number; continues_left: number; retryable: number[]; keeps: number[];
+             steps: { order: number; state: string; given?: Record<string, unknown>; givenKeys?: string[] }[] };
+} = {
   state: "done",
   run: { run_id: "run-1", status: "done" },
   inputs: [],

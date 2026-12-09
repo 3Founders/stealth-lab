@@ -71,6 +71,7 @@ ambiguity" prohibition).
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Awaitable, Callable, Mapping, Optional
 from uuid import UUID
 
@@ -236,7 +237,15 @@ async def validate_procedure_composition_definition(
                     f"V-COMPOSE: pinned sub-procedure {key[0]} v{key[1]} does not "
                     "exist -- refusing to persist an unresolved canonical dependency"
                 )
-            await _walk(child.get("steps") or [], chain + (key,), depth + 1)
+            # A row read without the pool's jsonb decoder hands back `steps` as the stored JSON TEXT: walking it as a
+            # list made every composed Way fail with "'str' object has no attribute 'get'" (2026-12-09). Decode it.
+            child_steps = child.get("steps") or []
+            if isinstance(child_steps, str):
+                try:
+                    child_steps = json.loads(child_steps)
+                except ValueError:
+                    child_steps = []
+            await _walk(list(child_steps), chain + (key,), depth + 1)
 
     await _walk(steps, ((procedure_id, procedure_version),), 0)
 

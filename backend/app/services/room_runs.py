@@ -461,7 +461,7 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         return {"state": state, "run": live, "inputs": needed, "waiting": live.get("waiting"),
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
                 "can_start_again": bool(finished and can_run),
-                **({"resume": _resume_plan(live)} if state == "failed" else {}),
+                **({"resume": _resume_plan(live, needed)} if state == "failed" else {}),
                 "price_paise": price}
     if needed:
         return {"state": "needs_inputs", "run": None, "inputs": needed,
@@ -473,7 +473,7 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
             "price_paise": price}
 
 
-def _resume_plan(run: Mapping[str, Any]) -> dict[str, Any]:
+def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     """Whether a failed run may be continued, where from, and what a person may retry (2026-12-08).
 
     The owner's rules, in one place:
@@ -504,14 +504,8 @@ def _resume_plan(run: Mapping[str, Any]) -> dict[str, Any]:
             supplied = json.loads(supplied)
         except ValueError:
             supplied = {}
-    given: dict[int, dict[str, Any]] = {}
-    for full, value in (supplied or {}).items():
-        # "1.document" -> step 1, key "document"
-        head, _, key = str(full).partition(".")
-        if not head.isdigit() or not key:
-            continue
-        given.setdefault(int(head), {})[key] = ({"name": value.get("name"), "sha256": value.get("sha256")}
-                                                if isinstance(value, Mapping) else value)
+    # What the form actually called each answer ("Venue", not "venue"): the labels the Way declares, by pointer.
+    labelled = {f"{i['step']}.{i['key']}" for i in (needed or [])}
     steps = []
     for s in plan:
         order = int(s.get("order") or 0)
@@ -523,30 +517,29 @@ def _resume_plan(run: Mapping[str, Any]) -> dict[str, Any]:
                 "retries": retries.get(str(order), 0),
                 **({"retryable": True} if retryable else {}),
                 **({"keeps": keeps} if keeps else {})}
-        # A step that has not produced yet shows the answers it was STARTED with; one that produced shows its output.
-        # Keyed by the step that DECLARES the input, or, for a Way that declares none, the step that starts the run
-        # (step 1) — which is what the form asked on.
-        raw_inputs = run.get("step_inputs") or {}
-        if isinstance(raw_inputs, str):
-            try:
-                raw_inputs = json.loads(raw_inputs)
-            except ValueError:
-                raw_inputs = {}
-        if state != "produced" and isinstance(raw_inputs, Mapping):
-            prefix = f"{order}."
-            started_with = {str(k)[len(prefix):]: ({"name": v.get("name"), "sha256": v.get("sha256")}
-                                                  if isinstance(v, Mapping) else v)
-                            for k, v in raw_inputs.items() if str(k).startswith(prefix)}
-            if not started_with:
-                # The step this run STARTS at (the one after the last output): the form asked for its inputs, even when
-                # they were keyed to an earlier step (a human step that took the document).
-                starts_at = len([o for o in (run.get("outputs") or []) if isinstance(o, Mapping)]) + 1
-                if order == starts_at:
-                    started_with = {str(k).partition(".")[2] or str(k): (
-                        {"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
-                        for k, v in raw_inputs.items()}
-            if started_with:
-                step["given"] = started_with
+        # The answers this run holds for a step, by the step's own key (`venue`, not `1.venue`). Shown on every step,
+        # produced or not (owner, 2026-12-09: "if inputs are stored, the person must see them" — before this, a finished
+        # run drew nobody's answers at all). Keyed by what the form called the answer (its label), so the page shows
+        # "Venue: NeurIPS 2026" and never a bare `venue`; `givenKeys` says whether the Way declared these inputs, so a
+        # page knows whether it is looking at declared answers or at the run-wide "anything else" box.
+        label_of = {f"{i['step']}.{i['key']}": i["label"] for i in (needed or [])}
+        own = {str(k)[len(str(order)) + 1:]: v for k, v in (supplied or {}).items()
+               if str(k).startswith(f"{order}.")} if isinstance(supplied, Mapping) else {}
+        if own:
+            step["given"] = {label_of.get(f"{order}.{k}", k):
+                             ({"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
+                             for k, v in own.items()}
+            step["givenKeys"] = [f"{order}.{k}" for k in own if f"{order}.{k}" in labelled]
+        elif state != "produced":
+            # The step this run STARTS at (the one after the last output): the form asked for its inputs, even when
+            # they were keyed to an earlier step (a human step that took the document).
+            starts_at = len([o for o in (run.get("outputs") or []) if isinstance(o, Mapping)]) + 1
+            if order == starts_at and isinstance(supplied, Mapping):
+                started_with = {str(k).partition(".")[2] or str(k): (
+                    {"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
+                    for k, v in supplied.items()}
+                if started_with:
+                    step["given"] = started_with
         steps.append(step)
     resumable = continues < MAX_CONTINUES and next_step <= len(plan)
     return {

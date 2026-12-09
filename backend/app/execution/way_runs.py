@@ -547,6 +547,22 @@ def _stored_artifacts(outputs: Any) -> list[dict]:
     return found
 
 
+def _public_inputs(raw: Any) -> dict[str, Any]:
+    """The run's frozen answers for the page: text as given, an upload as `{name, sha256}`, never its bytes."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in raw.items():
+        out[str(key)] = ({"name": value.get("name"), "sha256": value.get("sha256")}
+                         if isinstance(value, Mapping) else value)
+    return out
+
+
 def view(run: dict) -> dict:
     plan = run["plan"]
     out = {"run_id": run["id"], "id": run["id"], "way_id": run["way_id"], "status": run["status"],
@@ -576,7 +592,11 @@ def view(run: dict) -> dict:
            "step_records": list(run.get("step_records") or []),
            "retries": dict(run.get("retries") or {}),
            # What the person started it with, shown on the run's first page (their own words, never a secret).
-           "input": run.get("input") or ""}
+           "input": run.get("input") or "",
+           # Every answer the run was frozen with, `"{step}.{key}": value`, files by NAME only (a document's bytes
+           # never leave the row for the page). The room's `resume` carries them only for a failed run; this is what
+           # a finished run shows, so inputs the system stored are always inputs the person can see.
+           "step_inputs": _public_inputs(run.get("step_inputs"))}
     # And what they added after: attachments, notes, answers to a step's question (names and sizes, never bytes).
     from app.execution import run_additions
 

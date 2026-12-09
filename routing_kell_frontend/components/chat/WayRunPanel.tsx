@@ -83,7 +83,10 @@ type ResumePlan = {
   /** A step that did not run (or ran and nothing came out) because the ENVIRONMENT stopped it: run it again, same inputs. */
   keeps?: number[]
   steps: { order: number; title?: string; state: string; retries: number; keeps?: boolean
-    given?: Record<string, string | { name?: string; sha256?: string }> }[]
+    /** The run's stored answers for the step, keyed by the label the form used. */
+    given?: Record<string, string | { name?: string; sha256?: string }>
+    /** The `{step}.{key}` pointers among `given` that the Way declared, so a page does not draw them twice. */
+    givenKeys?: string[] }[]
 }
 type Output = { order: number; title: string; output: string; actor?: string; files?: FileOut[]
   files_refused?: Refused[] }
@@ -237,6 +240,8 @@ export default function WayRunPanel({
   const [files, setFiles] = useState<FileOut[]>([])
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
+  /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
+  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>({})
   const [sandbox, setSandbox] = useState<Sandbox | null>(null)
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
@@ -293,9 +298,12 @@ export default function WayRunPanel({
             input?: string
             sandbox?: Sandbox
             additions?: Addition[]
+            /** The answers the run was frozen with, `"{step}.{key}": value` (a file is its name, never its bytes). */
+            step_inputs?: Record<string, string | { name?: string }>
           }>(`/v1/goals/runs/${encodeURIComponent(r.run.run_id)}`)
           setOutputs(full.outputs || [])
           setAdditions(Array.isArray(full.additions) ? full.additions : [])
+          setRunInputs(full.step_inputs && typeof full.step_inputs === "object" ? full.step_inputs : {})
           setRunSteps(Array.isArray(full.steps) ? full.steps : [])
           setRunInput(typeof full.input === "string" ? full.input : "")
           setSandbox(full.sandbox || null)
@@ -686,7 +694,7 @@ export default function WayRunPanel({
           not a page of the deck: this is the fallback for a deck with nothing to page through. */}
       {formOpen && steps.length === 0 && (
         <section className="dg-way-block" aria-label="What this Way needs">
-          <h3>What do you want it to do?</h3>
+          <h3>Anything else you want to add?</h3>
           <textarea
             className="dg-way-task"
             value={taskText}
@@ -801,6 +809,12 @@ export default function WayRunPanel({
           const asks = s.is_human || info?.kind === "human"
           const st = stateOf(s.order)
           const question = asks && st !== "review" ? (info?.description || "") : ""
+          // The row that carries the run-wide box (the first step, or the first step that declares an input) also
+          // carries the person's name for what the run is doing, read through `runInput`. It is not a declared input,
+          // so it is kept out of the write rows and asked once, under its own heading.
+          const mine = inputsForStep(s.order)
+          const readRows = mine.filter((i) => asks || i.required)
+          const writeRows = mine.filter((i) => !readRows.includes(i))
           return (
             <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
@@ -810,24 +824,40 @@ export default function WayRunPanel({
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
-              {/* What the step runs, not only what it produced: the prompt a model was given, the script it
-                  fetches, the tool it calls. A person reading a run should be able to see the instruction. */}
-              {(s.prompt || s.locator?.value || s.model) && (
-                <section className="dg-way-used dg-way-call" aria-label="What this step runs">
-                  <h3>What this step runs</h3>
-                  {s.model && <p className="wr-meta">model <code>{s.model}</code></p>}
-                  {s.locator?.value && (
-                    <p className="wr-meta">
-                      {s.locator.type || "locator"}{" "}
-                      <code className="dg-way-fname">{s.locator.value}</code>
-                    </p>
+              {/* The page reads in the order a person thinks (owner, 2026-12-09): what the procedure asks of you
+                  first, then the chance to add anything else, then what the step actually runs, then how the run
+                  fits together. "What do you want it to do?" came first and read as "describe a task" — but the
+                  procedure already knows the task; the box is only for what it does not ask. */}
+              {asks && (question || gave.length > 0) && (
+                <section className="dg-way-used dg-way-asked" aria-label="What this step asks you">
+                  {question && (
+                    <>
+                      <h3>This step asks you</h3>
+                      <p className="dg-way-ask-text">{question}</p>
+                    </>
                   )}
-                  {s.prompt && <pre className="dg-way-prompt">{s.prompt}</pre>}
+                  {readRows.length > 0 && inputRows(readRows)}
+                  {/* What was given, shown once: here for this step's own answers, and left to the step's "What this
+                      step was given" block when the run holds it in `resume` (that block reads the frozen value,
+                      which survives a reload; this one is drawn from what was supplied). */}
+                  {gave.length > 0 && !(view?.resume?.steps?.some((r) => r.order === s.order && (r.givenKeys?.length ?? 0) > 0)) && (
+                    <dl className="dg-way-given">
+                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
+                    </dl>
+                  )}
                 </section>
               )}
-              {formOpen && (s.order === formStep || inputsForStep(s.order).length > 0) && (
+              {/* The run-wide box is the start of a run, so it lives on the start page. Declared inputs stay on their
+                  step's page after the run begins, showing what was given and what can be changed for a re-run. */}
+              {((formOpen && (s.order === formStep || writeRows.length > 0)) || (!formOpen && writeRows.length > 0)) && (
                 <section className="dg-way-block" aria-label="What this step needs">
-                  {s.order === formStep && (
+                  {writeRows.length > 0 && (
+                    <>
+                      <h3>{writeRows.some((i) => i.required) ? "Tell it what to work on" : "What you give it"}</h3>
+                      {inputsForStep(s.order).length > 0 && inputRows(writeRows)}
+                    </>
+                  )}
+                  {formOpen && s.order === formStep && (
                     <>
                       {showAgain && finished && (
                         <p className="dg-way-note">
@@ -835,19 +865,18 @@ export default function WayRunPanel({
                           history is hidden until this one starts.
                         </p>
                       )}
-                      <h3>What do you want it to do?</h3>
+                      <h3>Anything else you want to add?</h3>
                       <textarea
                         className="dg-way-task"
                         value={taskText}
                         onChange={(e) => setTaskText(e.target.value)}
                         rows={3}
                         maxLength={4000}
-                        placeholder="Your goal, the details that matter, anything it should know. Optional."
+                        placeholder="Optional. A detail, a constraint, something the steps cannot see — it is given to every step that has not run yet."
                       />
                       <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
                     </>
                   )}
-                  {inputsForStep(s.order).length > 0 && inputRows(inputsForStep(s.order))}
                 </section>
               )}
               {s.order === steps[0]?.order && runInput.trim() && !runInputIsPerStep && (
@@ -902,21 +931,6 @@ export default function WayRunPanel({
                 ) : null
               })()}
               {st === "review" && pauseCard}
-              {(question || gave.length > 0 || reads.length > 0) && (
-                <section className="dg-way-used" aria-label="What this step used">
-                  {question && <p className="dg-way-ask"><span className="dg-way-kind">asks you</span>{question}</p>}
-                  {gave.length > 0 && (
-                    <dl className="dg-way-given">
-                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
-                    </dl>
-                  )}
-                  {reads.length > 0 && (
-                    <p className="dg-way-reads">Read {reads.map((r, ri) => (
-                      <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
-                    ))} from earlier steps</p>
-                  )}
-                </section>
-              )}
               {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
               {wrote?.output
                 ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
@@ -940,6 +954,85 @@ export default function WayRunPanel({
                   {wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
                 </ul>
               )}
+              {/* Last on the page, not first (owner, 2026-12-09): what the camera actually runs is an explanation of
+                  the step you have just read, not the thing to read first. Kept for every step — a person
+                  reading a run should be able to see the instruction a model was given, the script it fetches, the
+                  tool it calls — and the run's own pipeline after it, so a step's page says where it sits. */}
+              {(s.prompt || s.locator?.value || s.model) && (
+                <section className="dg-way-used dg-way-call" aria-label="What this step runs">
+                  <h3>What this step runs</h3>
+                  {s.model && <p className="wr-meta">model <code>{s.model}</code></p>}
+                  {s.locator?.value && (
+                    <p className="wr-meta">
+                      {s.locator.type || "locator"}{" "}
+                      <code className="dg-way-fname">{s.locator.value}</code>
+                    </p>
+                  )}
+                  {reads.length > 0 && (
+                    <p className="dg-way-reads">Read {reads.map((r, ri) => (
+                      <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
+                    ))} from earlier steps</p>
+                  )}
+                  {s.prompt && <pre className="dg-way-prompt">{s.prompt}</pre>}
+                </section>
+              )}
+              {/* The files this step reads from earlier steps, on every step (not only one that runs a prompt). */}
+              {reads.length > 0 && !(s.prompt || s.locator?.value || s.model) && (
+                <p className="dg-way-reads">Read {reads.map((r, ri) => (
+                  <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
+                ))} from earlier steps</p>
+              )}
+              {/* A finished run is a `done` state, so the server sends no `resume` for it: the stored answers come from
+                  the run's own record instead, drawn here unless a block above already showed them. */}
+              {(() => {
+                const stored = Object.entries(runInputs)
+                  .filter(([k]) => k.startsWith(`${s.order}.`))
+                  .map(([k, v]) => [k.slice(String(s.order).length + 1), v] as const)
+                // The step's own `supplied` (from the run's record) as well: it is the same fact for a run whose row
+                // carries it, and the thing the page must never hide.
+                for (const [k, v] of Object.entries(info?.supplied || {})) {
+                  if (!stored.some(([sk]) => sk === k)) stored.push([k, v] as const)
+                }
+                // By value, not by key: a blocked run draws its answers under the form's own label ("Venue") while the
+                // raw key is `venue`, and the same key on two Ways is two different answers to compare, not to drop.
+                const drawn = new Set(Object.entries(view?.resume?.steps?.find((r) => r.order === s.order)?.given || {})
+                  .map(([k, v]) => `${k}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                const labelOf = (k: string) => info?.inputs?.find((d) => d.key === k)?.label || k
+                const left = stored.filter(([k, v]) => !drawn.has(`${labelOf(k)}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                return left.length > 0 ? (
+                  <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
+                    <h3>What this step was given</h3>
+                    <dl className="dg-way-given">
+                      {left.map(([k, v]) => (
+                        <div key={k}><dt>{k}</dt><dd>{typeof v === "string" ? v : v?.name || "file"}</dd></div>
+                      ))}
+                    </dl>
+                  </section>
+                ) : null
+              })()}
+              <section className="dg-way-used dg-way-pipeline" aria-label="How this run fits together">
+                <h3>How this run fits together</h3>
+                <ol className="dg-way-pipe">
+                  {steps.map((p, pi) => {
+                    const now = p.order === s.order
+                    const ps = stateOf(p.order)
+                    return (
+                      <li key={p.order} data-now={now ? "true" : undefined} data-state={ps}>
+                        <span className="dg-way-pipe-n">{pi + 1}</span>
+                        <span className="dg-way-pipe-title">{p.title}</span>
+                        <span className="wr-meta">
+                          {now ? "this step" : ps === "done" ? "done" : ps === "review" ? "waits on you"
+                            : ps === "running" ? "running" : "after this"}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ol>
+                <p className="wr-meta">
+                  Each step is given the task and everything the steps before it produced. A step that needs
+                  something only you know pauses here and asks.
+                </p>
+              </section>
             </article>
           )
         })()
