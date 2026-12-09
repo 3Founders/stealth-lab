@@ -142,6 +142,17 @@ def _metadata_urls(resource_url: str) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+# Scopes that let a client change things or spend the person's money. The gateway runs read tools only, so when the server
+# lists what it supports (rather than asking for something), kell does not ask the person to grant these.
+WRITE_SCOPE = re.compile(r"write|contribute|delete|admin|manage|jobs|billing|payment", re.I)
+
+
+def read_scopes(supported: Any) -> str:
+    """The supported scopes kell asks for: everything but the write ones (Hugging Face lists write-repos and jobs)."""
+    names = [str(s) for s in supported if isinstance(s, str)] if isinstance(supported, list) else []
+    return " ".join(s for s in names if not WRITE_SCOPE.search(s))
+
+
 async def discover(resource_url: str, challenge: Optional[dict[str, str]] = None, *, client: Optional[httpx.AsyncClient] = None) -> dict:
     """-> {authorization_endpoint, token_endpoint, registration_endpoint, scope, resource, issuer}. OAuthRefused otherwise."""
     ch = challenge or {}
@@ -191,7 +202,7 @@ async def discover(resource_url: str, challenge: Optional[dict[str, str]] = None
         methods = asm.get("code_challenge_methods_supported")
         if isinstance(methods, list) and "S256" not in methods:
             raise OAuthRefused("the sign-in service does not support the required PKCE method")
-        scopes = ch.get("scope") or " ".join(prm.get("scopes_supported") or []) or " ".join(asm.get("scopes_supported") or [])
+        scopes = ch.get("scope") or read_scopes(prm.get("scopes_supported") or asm.get("scopes_supported") or [])
         return {
             "authorization_endpoint": _https(auth, "the authorize address"),
             "token_endpoint": _https(token, "the token address"),

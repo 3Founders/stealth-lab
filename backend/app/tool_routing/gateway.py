@@ -151,16 +151,29 @@ def own_domain(card: ToolCard) -> bool:
 
 
 def allowlist() -> set[str]:
-    """Servers the operator vouches for by name (TOOL_GATEWAY_ALLOW, comma separated): exempt from the stars / own-domain test only. They must still be
-    remote, verified by the registry, not archived and not denied, so this cannot admit a local program or a dead entry."""
+    """Servers the operator vouches for by name (TOOL_GATEWAY_ALLOW, comma separated): exempt from the stars / own-domain test. They must still be
+    remote, not archived and not denied, and verified by the registry or served from their own namespace's domain (_vouched_own_remote), so this
+    cannot admit a local program or a dead entry."""
     return {x.strip() for x in os.environ.get("TOOL_GATEWAY_ALLOW", "").split(",") if x.strip()}
+
+
+def _vouched_own_remote(card: ToolCard) -> bool:
+    """An allowlisted server whose remote is served from its own namespace's domain counts as verified. The registry proved
+    the namespace by DNS at publish time, and the server answers on that same domain. Hugging Face's own server
+    (co.huggingface/hf-mcp-server at huggingface.co/mcp) has a repository under someone else's GitHub and no stars, so the
+    catalog read it as unverified (2026-12-09)."""
+    if card.name not in allowlist():
+        return False
+    from app.tool_routing.catalog import verified_publisher
+
+    return verified_publisher(card.name, "", "", str((card.extra or {}).get("connector_url") or ""))
 
 
 def _base_allowed(card: ToolCard) -> bool:
     """Everything about the server itself: remote, verified publisher, not bulk, not archived, not denied, useful enough (or named in the allowlist)."""
     ex = card.extra or {}
     return (card.source == "registry" and bool(ex.get("connector_url"))
-            and bool(ex.get("verified")) and int(ex.get("owner_count") or 1) <= BULK_PUBLISHER
+            and (bool(ex.get("verified")) or _vouched_own_remote(card)) and int(ex.get("owner_count") or 1) <= BULK_PUBLISHER
             and (int(ex.get("stars") or 0) >= MIN_STARS or own_domain(card) or card.name in allowlist()) and not ex.get("archived")
             and card.name not in denylist() and os.environ.get("TOOL_GATEWAY", "on").lower() != "off")
 
