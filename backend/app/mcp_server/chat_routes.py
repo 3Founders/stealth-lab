@@ -383,7 +383,10 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             outcome = await _chat.chat(
                 pool, who.scope, params, fallback_models=fallbacks, actor=who.actor_id,
                 tenant_id=org or (who.org_ids[0] if who.org_ids else None), org_id=org,
-                governed=settings.deployment_mode == "shared",
+                # A run’s model step is paid the way a headless run’s steps are paid: the run owner’s own
+                # scope, never an organisation’s (run_chat_routes.py makes the same distinction). An
+                # organisation governs only a call the website makes on its behalf.
+                governed=settings.deployment_mode == "shared" and service is None,
                 data_class=request.headers.get("x-stealthlab-data-class") or "USER_PRIVATE",
                 max_cost_usd=max_cost, tool=TOOL_NAME, mode=params.mode, connections=connections)
         except user_models.UserModelError as exc:
