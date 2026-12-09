@@ -17,6 +17,9 @@ export interface ServerRoom {
   /** The Way this room runs, when it runs one -- the same `way_submission_id` `kind` is derived from, so the rail can
    *  list related Ways without the URL carrying `?way=`. */
   way_id?: string | null;
+  /** Who built the Way this room runs (slice02spec §3.8 #4). Only a member of the room ever receives it. */
+  creator?: { sub: string; name?: string | null; username?: string | null;
+    badge?: "reviewed" | "ai_reviewed" | null } | null;
   last_read_seq?: number; unread?: number; members?: number;
   last?: { handle: string; kind: "person" | "agent"; preview: string; at: string } | null;
 }
@@ -75,6 +78,9 @@ export function roomsApi(deps: RoomsDeps) {
     rooms: async () => (await call<{ rooms: ServerRoom[] }>("GET", "")).rooms,
     createRoom: (title: string, id?: string) => call<ServerRoom>("POST", "", { title, ...(id ? { id } : {}) }),
     renameRoom: (id: string, title: string) => call<ServerRoom>("PATCH", `/${e(id)}`, { title }),
+    /** Name the run (`rooms.display_name`), leaving the unique `#slug` title alone. Any member may; `null` clears it. */
+    setRoomName: (id: string, displayName: string | null) =>
+      call<ServerRoom>("PATCH", `/${e(id)}`, { display_name: displayName }),
     deleteRoom: (id: string) => call<{ deleted: string; events_removed: number }>("DELETE", `/${e(id)}`),
     members: async (id: string) => (await call<{ members: RoomMember[] }>("GET", `/${e(id)}/members`)).members,
     setMemberRole: (id: string, sub: string, role: "admin" | "member") => call<{ sub: string; role: string }>("PATCH", `/${e(id)}/members/${e(sub)}`, { role }),

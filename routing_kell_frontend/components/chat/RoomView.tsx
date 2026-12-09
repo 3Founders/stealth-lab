@@ -5,7 +5,8 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Composer from "@/components/chat/Composer";
-import RoomRail from "@/components/chat/RoomRail";
+import RoomRail from "@/components/chat/RoomRail"
+import RunName from "@/components/chat/RunName";
 import WayRunPanel from "@/components/chat/WayRunPanel";
 import OnboardButton from "@/components/chat/OnboardButton";
 import { drain, enqueue, inRoom, removeAt, type Queues } from "@/lib/chat/queue";
@@ -798,6 +799,18 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
 
   const tasks = tasksByRoom[room] ?? [];
   const lines = lineStore.current[room] ?? [];
+
+  /** Name this run (§3.8 #4): `rooms.display_name` only — the `#slug` title is the owner's separate operation. */
+  async function saveRunName(next: string | null) {
+    const sid = infoRef.current[room]?.id ?? engineRef.current?.roomId(room);
+    if (!sid) return;
+    try {
+      await rapi.setRoomName(sid, next);
+      engineRef.current?.kick();          // the room list carries the new name; the next sync pass shows it
+    } catch (err) {
+      note(err instanceof Error ? err.message : "Couldn't name this run.");
+    }
+  }
 
   async function act(id: string, what: "approve" | "cancel") {
     try {
@@ -1940,7 +1953,18 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
           <button type="button" className="dg-menu" onClick={openSidebar} aria-expanded={menuOpen} aria-controls="dg-side" aria-label="Open sidebar">
             <span aria-hidden="true">▤</span> <span>Open sidebar</span>
           </button>
-          <h1>{shownName(room)}</h1>
+          {/* The run's own name, editable in place (§3.8 #4). `rooms.title` (the `#slug`) is untouched; this is
+              `rooms.display_name`, and any member may set it. A temporary room has no server row to name, so it
+              keeps the plain heading. */}
+          {tempRef.current.has(room) ? (
+            <h1>{shownName(room)}</h1>
+          ) : (
+            <RunName
+              name={info[room]?.display_name ?? null}
+              fallback={roomName(room)}
+              onSave={(next) => saveRunName(next)}
+            />
+          )}
           {roomIsWay && <span className="dg-head-kind" title="This room runs a Way">Steps</span>}
           <button type="button" className="dg-canvas-btn" aria-pressed={canvasOpen} aria-label={canvasOpen ? "Close the canvas" : "Open the canvas"} title="Canvas" onClick={() => setCanvasOpen((o) => !o)}>
             <CanvasIcon size={18} />
@@ -2075,7 +2099,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       {/* The room's right rail: other Ways for this goal, and a labelled advertising slot (owner, 2026-11-23: the
           right-panel components belong in the room's sidebar, not on a separate page). The canvas takes that side of
           the room, so opening it closes the rail; closing the canvas brings the rail back. */}
-      {!canvasOpen && <RoomRail wayId={roomWayId || undefined} roomId={info[room]?.id} />}
+      {!canvasOpen && <RoomRail wayId={roomWayId || undefined} roomId={info[room]?.id} creator={info[room]?.creator ?? null} />}
       <input ref={importFile} type="file" accept="application/json,.json" className="visually-hidden" aria-label="Choose a history file to import" onChange={(e) => void importHistory(e)} />
       <input ref={encFile} type="file" accept=".kellbackup,application/json" hidden onChange={(e) => void restoreEncrypted(e)} />
       {settings.open && (

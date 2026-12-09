@@ -17,8 +17,25 @@
 import Link from "next/link"
 import { useEffect, useState } from "react"
 
+import PersonAvatar from "@/components/chat/PersonAvatar"
 import WayThumb from "@/components/way/WayThumb"
 import { listPublicWaysPage, type PublicWay } from "@/lib/public-ways"
+
+/** Who built the Way this room runs, as `_room_json` sends it (backend/app/services/rooms.py). */
+export interface Creator {
+  sub: string
+  name?: string | null
+  username?: string | null
+  /** How the Way was checked: a person approved it, or a model did. Anything else has no badge. */
+  badge?: "reviewed" | "ai_reviewed" | null
+}
+
+function initialsOf(creator: Creator): string {
+  const source = (creator.name || creator.username || "k").trim()
+  const parts = source.split(/\s+/).filter(Boolean)
+  const letters = parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : source.slice(0, 2)
+  return letters.toUpperCase()
+}
 
 function rupees(paise?: number | null): string {
   if (paise == null || !Number.isFinite(paise) || paise <= 0) return "Free"
@@ -30,7 +47,7 @@ function rupees(paise?: number | null): string {
  * The same published Ways the Tasks page shows (owner, 2026-12-04: "in rooms, on the right side bar, show these same
  * ways which are recommended on tasks page"), minus the Way this room runs. Every room gets them, not only a Way's.
  */
-export default function RoomRail({ wayId }: { wayId?: string; roomId?: string }) {
+export default function RoomRail({ wayId, creator }: { wayId?: string; roomId?: string; creator?: Creator | null }) {
   const [ways, setWays] = useState<PublicWay[]>([])
   const [loaded, setLoaded] = useState(false)
   const [open, setOpen] = useState<PublicWay | null>(null)
@@ -49,6 +66,31 @@ export default function RoomRail({ wayId }: { wayId?: string; roomId?: string })
   const shown = ways.filter((w) => w.id !== wayId).slice(0, 12)
   return (
     <aside className="dg-rail" aria-label="More Ways">
+      {/* Who built the Way this room runs (slice02spec §3.8 #4). Above the Ways because it answers "whose
+          procedure am I trusting?", which is the question a room that runs someone else's steps raises. Only
+          a member of the room ever receives this, and an ordinary chat room has no creator to show. */}
+      {creator && (
+        <section className="dg-rail-card dg-creator" aria-label="Built by">
+          <div className="dg-rail-head"><h2>Built by</h2></div>
+          <div className="dg-creator-row">
+            <PersonAvatar
+              sub={creator.sub}
+              selfSub={creator.sub}
+              initials={initialsOf(creator)}
+              className="dg-avatar dg-avatar-sm"
+            />
+            <span className="dg-creator-who">
+              <span className="dg-creator-name">{creator.name || creator.username || "the creator"}</span>
+              {creator.username && <span className="dg-creator-handle">@{creator.username}</span>}
+            </span>
+            {creator.badge && (
+              <span className="dg-creator-badge" data-badge={creator.badge}>
+                {creator.badge === "reviewed" ? "Reviewed" : "AI reviewed"}
+              </span>
+            )}
+          </div>
+        </section>
+      )}
       {/* The run is NOT here. It is the room's main pane when the room belongs to a Way (WayRunPanel in RoomView);
           the rail keeps discovery only. */}
       <section className="dg-rail-card">

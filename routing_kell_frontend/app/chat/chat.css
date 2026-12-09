@@ -239,6 +239,64 @@
   border-radius: 6px; background: var(--paper); color: var(--ink); }
 .dg-way-pause-form .dg-way-start { justify-self: start; margin-top: 4px; }
 
+/* Accept / Edit inline / Redo with note (slice02spec §3.8 #2). A bare checkbox is how rubber-stamping happens, so
+   the choice itself is three named actions in one sliding row (useSlideHighlight, ios_animation.md §4.2). Colour
+   says which is armed; it never moves anything, so the press is `--dg-micro` on transform only. */
+.dg-way-triad { position: relative; display: flex; gap: 4px; padding: 3px; border: 1px solid var(--rule);
+  border-radius: 999px; background: var(--paper); width: fit-content; max-width: 100%; overflow-x: auto;
+  scrollbar-width: none; }
+.dg-way-triad::-webkit-scrollbar { display: none; }
+.dg-way-triad-btn { position: relative; z-index: 1; font: inherit; font-size: 13.5px; padding: 7px 14px; border: 0;
+  border-radius: 999px; background: transparent; color: var(--ink); cursor: pointer; white-space: nowrap;
+  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.dg-way-triad-btn:hover { transform: translateY(-1px); }
+.dg-way-triad-btn:active { transform: translateY(0); }
+.dg-way-triad-btn[data-on="true"] { font-weight: 500; }
+.dg-way-pause[data-mode="redo"] .dg-way-triad-btn[data-on="true"] { color: var(--cobalt); }
+.dg-way-triad.dg-slide::before { background: var(--soft); border-radius: 999px; }
+
+/* The red/green view of a proposed change. Enters with `dg-glass-in` (transform + opacity only) and scrolls on its
+   own so a long document never pushes the Continue button off the card. */
+.dg-way-diff { --diff-add: #1f7a4d; --diff-del: #b3261e;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); padding: 10px 12px;
+  max-height: 320px; overflow: auto; animation: dg-glass-in .42s var(--dg-apple, cubic-bezier(.32,.72,0,1)) both; }
+[data-theme="dark"] .dg-way-diff { --diff-add: #6fcf97; --diff-del: #f28b82; }
+.dg-way-diff-badge { margin: 0 0 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey); }
+.dg-way-diff ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.dg-way-diff li { padding: 1px 6px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dg-way-diff li[data-kind="add"] { background: color-mix(in srgb, var(--diff-add) 14%, transparent); }
+.dg-way-diff li[data-kind="del"] { background: color-mix(in srgb, var(--diff-del) 14%, transparent); text-decoration: line-through; }
+.dg-way-diff li[data-kind="same"] { color: var(--grey); }
+
+/* Typed intake controls (§3.8 #1): choice chips, a bounded number, and a JSON block. All three use the same pill
+   press as the rest of the room, and all three inherit the form's frame so a Way reads as one form, not a toolbox. */
+.dg-way-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.dg-way-chip { font: inherit; font-size: 13.5px; padding: 7px 14px; border: 1px solid var(--rule-strong);
+  border-radius: 999px; background: var(--paper); color: var(--ink); cursor: pointer;
+  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease),
+    background-color var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.dg-way-chip:hover { transform: translateY(-1px); }
+.dg-way-chip:active { transform: translateY(0); }
+.dg-way-chip[data-on="true"] { background: var(--soft); border-color: var(--ink); font-weight: 500; }
+.dg-way-number { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); gap: 10px; align-items: center; }
+.dg-way-number input[type="number"] { margin-top: 6px; }
+.dg-way-number input[type="range"] { margin-top: 6px; padding: 0; accent-color: var(--ink); }
+.dg-way-inputs textarea.dg-way-json { width: 100%; margin-top: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px; line-height: 1.5; padding: 10px 12px; border: 1px solid var(--rule-strong); border-radius: 6px;
+  background: var(--paper); color: var(--ink); resize: vertical; }
+.dg-way-invalid { display: block; margin-top: 4px; font-size: 12.5px; color: #b3261e; }
+[data-theme="dark"] .dg-way-invalid { color: #f28b82; }
+.dg-way-inputs li[data-invalid="true"] input,
+.dg-way-inputs li[data-invalid="true"] textarea { border-color: #b3261e; }
+
+/* The live size meter: what has been typed, in the Way's unit, against the tier that was bought. It sits beside the
+   Start button because that is the moment the size matters. */
+.dg-way-meter { font-size: 12.5px; color: var(--grey); border: 1px solid var(--rule); border-radius: 999px;
+  padding: 4px 10px; white-space: nowrap; }
+.dg-way-meter[data-over="true"] { color: #b3261e; border-color: #b3261e; }
+[data-theme="dark"] .dg-way-meter[data-over="true"] { color: #f28b82; border-color: #f28b82; }
+
 .dg-way-inputs { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
 .dg-way-inputs label { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 500; }
 .dg-way-stepof { font-size: 12px; font-weight: 400; color: var(--grey); }
@@ -331,9 +389,36 @@
 @media (prefers-reduced-motion: reduce) {
   .dg-way-steps li[data-state="running"] .dg-way-n { animation: none; }
   .dg-way-bar span { transition: none; }
+  /* The intake's chips, the triad, and the diff are all motion: none of them is needed to understand the screen. */
+  .dg-way-chip, .dg-way-triad-btn, .dg-way-diff { transition: none; animation: none; }
+  .dg-way-chip:hover, .dg-way-triad-btn:hover { transform: none; }
+  .dg-runname-edit, .dg-runname-edit:hover { transition: none; transform: none; }
+  .dg-slide::before { transition: none !important; }
 }
 
 .dg-rail { display: grid; gap: 12px; align-content: start; padding: 14px 14px 14px 0; width: 280px; overflow-y: auto; }
+
+/* The run's name in the header, editable in place (slice02spec §3.8 #4). The pencil fades in on hover or focus so
+   the heading stays a heading, and the press is the same `--dg-micro` as every other control. */
+.dg-runname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.dg-runname h1 { margin: 0; }
+.dg-runname-edit { font: inherit; font-size: 13px; line-height: 1; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--grey); cursor: pointer; padding: 4px 6px; opacity: 0;
+  transition: opacity var(--dg-micro-d, .2s) var(--dg-micro, ease), transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.dg-runname:hover .dg-runname-edit, .dg-runname-edit:focus-visible { opacity: 1; }
+.dg-runname-edit:hover { transform: translateY(-1px); color: var(--ink); }
+.dg-runname-form { min-width: 0; }
+.dg-runname-input { font: inherit; font-size: 17px; font-weight: 500; width: min(46ch, 52vw); padding: 4px 8px;
+  border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
+
+/* "Built by" (slice02spec §3.8 #4): who built the Way this room runs, and how it was checked. */
+.dg-creator-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.dg-creator-who { display: grid; gap: 1px; min-width: 0; }
+.dg-creator-name { font-size: 13.5px; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-creator-handle { font-size: 12px; color: var(--grey); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-creator-badge { font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px;
+  border: 1px solid var(--rule-strong); color: var(--ink); white-space: nowrap; }
+.dg-creator-badge[data-badge="ai_reviewed"] { border-style: dashed; color: var(--grey); }
 /* Enters like every other small surface: 8px rise on the smooth spring variable, so the linear() fallback applies
    (docs/ios_animation.md §4.6 and §9 checklist steps 1-3). */
 .dg-rail-card { border: 1px solid var(--rule); border-radius: 10px; padding: 12px; background: var(--surface); display: grid; gap: 8px;
@@ -896,6 +981,11 @@ body:has(.dg-shell) { overscroll-behavior: none; }
 /* Header: the title takes the slack, so the bell and the sync pill sit together at the right end. The pill has a fixed width (its text changes
    between "Syncing…", "Synced" and "Offline · 2 waiting"), so nothing beside it moves when the status changes. */
 .dg-head h1 { margin-right: auto; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The editable run name wraps the h1, so the wrapper takes the header's slack and the heading itself no longer
+   claims it (two `margin-right: auto` in a row would split the free space and drift the right-hand buttons). */
+.dg-runname { flex: 1 1 auto; margin-right: auto; }
+.dg-runname h1 { margin-right: 0; flex: 0 1 auto; }
+.dg-runname-form { flex: 1 1 auto; margin-right: auto; }
 .dg-sync { flex: none; box-sizing: border-box; width: 132px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 760px) { .dg-sync { width: 92px; padding-inline: 6px; } }
 

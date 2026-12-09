@@ -1,6 +1,6 @@
 # Slice S02 - Way Room: one execution UI, resumable events, rendered artifacts
 
-**Last edited:** 2026-12-09 20:26:44
+**Last edited:** 2026-12-10 01:43:00
 
 > Source: `docs/agents.md` §3 (Wave B). Deepened with Exa + Parallel research on SSE resume, proxy
 > buffering, Next.js redirects, and rendering PDF/video natively in a canvas.
@@ -89,6 +89,14 @@ Membership is checked first, exactly as every other route in that file does
 proxy buffers the stream and the browser sees nothing until the run ends - which looks exactly like
 a broken feature.
 
+#### 3.3.1 Stopping the 2 s Chat Room Polling Loop (`room_routes.py` + `rooms.py`)
+
+Normal chat rooms (`backend/app/mcp_server/room_routes.py::_stream`) currently run a `SELECT ... FROM room_events` loop every **2 seconds** per connected client for 50 s (`STREAM_SECONDS`) and then disconnect (`?after=<cursor>`). Across multi-user chats that creates unnecessary DB load and 2 s message delay:
+
+- **`rooms.py` (`append_event`):** Inside the commit that advances `rooms.next_seq` and inserts into `room_events`, emit `SELECT pg_notify('room_events', $room_id || ':' || $seq)`.
+- **One shared listener per worker (`room_routes.py`):** Hold **one** persistent asyncpg connection running `LISTEN room_events` per FastAPI process (using the direct Postgres URL when a transaction pooler like PgBouncer/Neon is used, with a safe slow-poll fallback if `LISTEN` is unavailable) fanning out to per-room `asyncio.Queue` subscribers.
+- **`_stream` wakes on notification:** Replay backlog once (`after`), emit standard `id: <seq>` frames (`Last-Event-ID` supported), then block on the room queue (20 s `: keepalive` heartbeat; **0 DB queries while idle, <10 ms live delivery**).
+
 ### 3.4 The client: extend `lib/sse.ts`, do not replace it
 
 `routing_kell_frontend/lib/sse.ts` already exists and already does the hard part: chunked parsing,
@@ -130,10 +138,18 @@ export default function Page({ params }: { params: { id: string } }) {
 
 `permanentRedirect` is a 308; `redirect` is a 307. The old path is never coming back, and a 308 tells crawlers and browser caches to stop asking.
 
-Do **not** dump a raw `workspace.html` iframe inside `WayRunPanel`'s center pane. Instead, one `snapshot_json()` + SSE stream powers **two views** toggled in the Way Room header:
+Do **not** dump a raw `workspace.html` iframe inside `WayRunPanel`'s center pane. Instead, one canonical `workspace.html` DOM (`way_runs.room_workspace_html`) serializes through `BlackboardDoc::snapshot_json()` (`htn-core/src/blackboard.rs:487-541`) + SSE (`Last-Event-ID`) to power **two views over one `board` object** toggled in the Way Room header:
 
-1. **Guided Deck View (Default):** Maps `snapshot_json().steps` directly onto `WayRunPanel`’s sliding step deck (`HumanForm` / questions live in `pauseCard` on the active step), and clicking **`Open`** on any output renders it in the right-hand **`RunFilePanel`** canvas (`ArtifactView` $\rightarrow$ `HtmlViewer` / `<embed>` / `<video>`).
-2. **Workspace Inspector View (`[ Guided | Workspace ]` toggle):** For authors, power users, and consultants — shows the full DAG graph (`depends_on`, `reads`, `writes`), complete `fields{}` blackboard table (`sensitivity`, `pinned`, `author`), `workspace.html` / `.procedure.md` source inspector, and step trace without creating a second page or state model.
+| Layer (`blackboard.rs` $\rightarrow$ `WayRunPanel.tsx`) | Guided Deck View (`pane === "guided"`, Default) | Workspace Inspector View (`pane === "workspace"`) |
+|---|---|---|
+| **`workspace.html` DOM (Canonical Server State)** | Hidden from end buyers; mutated strictly via `setField` (`PATCH /fields`) | Live HTML source / full revision inspection |
+| **`snapshot_json().steps[]`** (`coord`, `label`, `status`, `depends_on`, `reads`, `writes`, `detail`) | Projects ordered slides (`steps`) + active `pauseCard` (`SUSPENDED`) + 8-state pills (§3.9) | Full step DAG table (`depends_on`, `reads`, `writes`, `fallback_used`, `detail`) |
+| **`snapshot_json().fields{}`** (`value`, `display`, `label`, `section`, `sensitivity`, `author`, `pinned`) | Shows step-relevant answers + Pin/Unpin edits; `bb://sha256/...` files open in right-hand `RunFilePanel` | Complete key/value blackboard table (`sensitivity`, `author`, `pinned`) calling the exact same `setField` (`base_revision`) mutation |
+| **`snapshot_json().escrow`** (`locked_inr`, `settled_inr`, `refunded_inr`, `available_inr`) | Surfaces tier cap & clean billing status only | Full live escrow budget & pending-commit counters |
+
+Because both tabs read the single `board` (`snapshot_json()`) state synced by SSE (`Last-Event-ID`), toggling `[ Guided | Workspace ]` never reloads or drifts state.
+
+**Design & Motion (`docs/ios_animation.md`):** Keep `app/globals.css` / `app/chat/chat.css` surface tokens (`--paper`, `--ink`, `--surface`, `--rule`, `--soft`, dark-mode parity). Use `useSlideHighlight` on the `[ Guided | Workspace ]` tablist and step rail, `useSmoothScroll` (`SPRINGS.scroll`) on deck/rail scroll panes, `wr-page-next`/`-prev` (`--dg-apple`) on slide navigation, `dg-glass-in` on pause cards, `PanelShell` on the right canvas, `--dg-micro` on Pin/Unpin/triad buttons, and honor `prefers-reduced-motion` + `prefers-reduced-transparency`.
 
 ### 3.6 Pinning: the kernel already pins, the UI does not show it
 
@@ -179,6 +195,9 @@ Beyond plain file uploads and free-text questions, the Guided Deck (`WayRunPanel
    - Document, contract clause, or code changes display inline red/green diffs (`AI Proposed` badge) with per-hunk or per-clause acceptance.
 3. **Side-by-Side Source ↔ Output Inspection:**
    - Opening a source PDF/file on the right-hand `RunFilePanel` stays visible alongside the active deck slide so a buyer or reviewer verifies extracted fields directly against the source document.
+4. **Run Naming (`display_name`) & Right-Sidebar Creator Card (`RoomView.tsx` + `rooms.py`):**
+   - Let room members/experts name or rename each execution via `PATCH /v1/rooms/{id}` (`display_name`, leaves `rooms.title` `#slug` intact) directly from the room header/sidebar so users can organize runs (*"Biotech Series A Check — Q3"*) without exposing private labels publicly.
+   - Render a compact **"Built by"** card in `RoomView.tsx`’s right `<aside>` sidebar for Way rooms reusing [`PersonAvatar.tsx`](../../routing_kell_frontend/components/chat/PersonAvatar.tsx) + contributor name/`@username` (plus Verifier/Reviewer badge when applicable), styled per `app/globals.css` + `docs/ios_animation.md`.
 
 ### 3.9 Step-level reruns: a step's own lifecycle, distinct from the run's status
 
@@ -312,6 +331,7 @@ A rerun is exactly the case where "at-least-once" bites, so the write paths carr
 - `htn-kernel/crates/htn-server/src/lib.rs` (`RunEvent` id, the ring)
 - `htn-kernel/crates/htn-server/src/routes.rs` (`room_events`)
 - `backend/app/api/room_canvas.py` (the `/events` route and `FieldEdit.pinned`)
+- `backend/app/mcp_server/room_routes.py` & `backend/app/services/rooms.py` (`LISTEN/NOTIFY` push hub replacing the 2 s chat poll + `PATCH /v1/rooms/{id}` `display_name` rename + creator profile metadata)
 - `backend/app/api/runs.py` (Range on the download route)
 - `backend/tests/test_room_events*.py` *(new)*
 - `htn-kernel/crates/htn-server/tests/sse_resume.rs` *(new)*
@@ -367,10 +387,12 @@ cd ..\routing_kell_frontend; npx vitest run; npx tsc --noEmit; npm run build
 
 ## 6. Status
 
-**Where the slice is.** Last updated 2026-12-09 (Part B), at `main` after `7feab210`. The room now has one UI with a
+**Where the slice is.** Last updated 2026-12-10, at `main` after `13dfb70d`. The room has one UI with a
 `Guided | Workspace` toggle, a live stream that resumes, a person can **pin and unpin** a field, a field edit is
-**replayable**, and a video the Way made plays in place. Step §3.8 (typed intake controls, the action triad) is the one
-contract still open.
+**replayable**, a video the Way made plays in place, the intake is **typed** with a size meter and a paused draft,
+a paused review step offers **Accept / Edit inline / Redo with note**, a run can be **named**, and the Way's
+creator is credited in the rail. Chat rooms are pushed from Postgres (`LISTEN / NOTIFY`) instead of polled every
+2 s. Every contract in §3 is closed; what is left is listed in §6.3.
 
 ### 6.1 Exit tests
 
@@ -406,19 +428,20 @@ Counts at this change: backend **109 passed** across the room/step/range suites 
 | 3.5 | one UI, `/trial` retired, two views | ✅ the 308, the deletion, and the `Guided \| Workspace` toggle |
 | 3.6 | pin and unpin | ✅ `apply_human_edit_pinned` (None pins / `true` pins unchanged / `false` unpins), `pinned` on both edit routes, a pin affordance on the step page and in the field table |
 | 3.7 | video, PDF, HTML, source toggle, Range | ✅ |
-| 3.8 | typed intake, action triad, side-by-side | ⬜ |
+| 3.8 | typed intake, action triad, side-by-side | ✅ `lib/chat/intake.ts` (choice/multi, URL and GitHub validation, bounded number, JSON, the size meter against the bought tier, a per-room paused draft, a line diff); `WayRunPanel` draws them, offers `Accept \| Edit inline \| Redo with note`, and keeps the source file open in `RunFilePanel` beside the slide |
+| 3.8.4 | run naming and the creator card | ✅ `PATCH /v1/rooms/{id}` `display_name` (any member, `#slug` untouched), `RunName` in the header, "Built by" in the rail |
+| 3.3.1 | chat push instead of the 2 s poll | ✅ `pg_notify` in the insert's own statement, one `LISTEN` per worker (`RoomHub`), backlog once then wake; the poll remains the fallback |
 | 3.9 | step-level lifecycle | ✅ |
 | 3.9.4 | a replay key on a field edit | ✅ `edit_key` on `PATCH /canvas/fields`, answered from the first result and scoped to caller + room |
 
 ### 6.3 What is left, in the order it should be done
 
-1. **§3.8, the typed intake and the action triad.** Choice chips, URL and repo validation, the size meter against
-   the purchased tier, and `Accept / Edit inline / Redo with note` on a paused review step. This is the last
-   contract in the slice.
-2. **The live reconnect storm (exit test 7).** Ten clients drop and reconnect against a deployed kernel.
-3. **`edit_key` durability across a restart.** The map is per process (`room_canvas._EDITS_SEEN`, 256 entries): a
+1. **The live reconnect storm (exit test 7).** Ten clients drop and reconnect against a deployed kernel.
+2. **`edit_key` durability across a restart.** The map is per process (`room_canvas._EDITS_SEEN`, 256 entries): a
    restart degrades to a `409` on a stale base, never to a double-apply, because the kernel's revision check is the
    backstop. A table would make the replay survive a deploy, at the cost of a row per keystroke.
+3. **The chat stream's listener has no shutdown hook.** `room_routes._hub()` opens one connection per worker on
+   first use; the process closing is what closes it. A lifespan hook would make a reload tidy rather than correct.
 
 ### 6.4 Known risks and failures outside this slice
 

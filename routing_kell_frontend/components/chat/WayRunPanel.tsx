@@ -20,6 +20,10 @@ import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import { editField, getCanvasHtml, getDocument, type TrialDocument } from "@/lib/trials"
+import {
+  choicesOf, clearDraft, countSize, diffLines, intakeComplete, intakeKind, meterLabel, overLimit,
+  readDraft, validateIntake, writeDraft,
+} from "@/lib/chat/intake"
 import Markdown from "@/components/chat/Markdown"
 import FilePick from "@/components/chat/FilePick"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
@@ -27,9 +31,13 @@ import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
 type InputDef = {
   step: number; step_title: string; key: string; label: string; required: boolean; help: string
-  /** What the person gives: an answer they type, or a file they upload (owner, 2026-12-01). A file's bytes go into the
-   *  step's workspace under the name they uploaded it as. */
-  kind?: "text" | "file"; accept?: string
+  /** What the person gives (slice02spec §3.8 #1): text, an uploaded file, one of a fixed set of choices, a
+   *  validated URL or GitHub repository, a bounded number, or a JSON block. Anything unknown draws a text box. */
+  kind?: string; accept?: string
+  /** A choice's options, and whether more than one may be picked. */
+  choices?: string[]; multiple?: boolean
+  /** A number's bounds, and the slider's increment (`step_by` on the wire; `step` is the step's order). */
+  min?: number; max?: number; step_by?: number
 }
 type StepDef = {
   order: number
@@ -65,6 +73,9 @@ type RunState = {
   can_start_again?: boolean
   /** The version's price in paise, or null for a free Way. */
   price_paise?: number | null
+  /** What the buyer paid for, in the Way's own unit (`pages`), so the intake can show "14 / 25 pages".
+   *  Null for a free Way: the meter then shows the count alone, never a made-up denominator. */
+  tier?: { measure: string; limit: number | null } | null
   /** What each step of the run actually did, and what may be done next (backend room_runs._resume_plan). */
   step_records?: StepRecord[]
   retries?: Record<string, number>
@@ -431,6 +442,9 @@ export default function WayRunPanel({
   const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
   const [showAgain, setShowAgain] = useState(Boolean(startOnInputs))
+  /** Which of the three things a paused step offers is armed: Accept, Edit inline, or Redo with a note. */
+  const [pauseMode, setPauseMode] = useState<"accept" | "edit" | "redo">("accept")
+  useEffect(() => { setPauseMode("accept") }, [roomId, view?.waiting?.order])
   // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
   // from "Run it" means the person wants to start one, so reveal the inputs instead of the old files.
   useEffect(() => {
@@ -499,6 +513,21 @@ export default function WayRunPanel({
   }, [roomId])
 
   useEffect(() => { void load() }, [load])
+
+  // A paused run's answers survive a reload (slice02spec §3.8 #1). Restored once per room; written as they
+  // change, debounced so a keystroke does not touch storage on every character. Cleared when a run starts.
+  const draftFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (!roomId || draftFor.current === roomId) return
+    draftFor.current = roomId
+    const saved = readDraft(roomId)
+    if (Object.keys(saved).length) setValues((live) => ({ ...saved, ...live }))
+  }, [roomId])
+  useEffect(() => {
+    if (!roomId) return
+    const t = window.setTimeout(() => writeDraft(roomId, values), 250)
+    return () => window.clearTimeout(t)
+  }, [roomId, values])
 
   // A room the server calls "execution" but whose id has not arrived cannot be read. Give sync a few seconds, then say
   // so rather than hanging: the caller lets go and the conversation returns, which is better than a blank pane.
@@ -611,13 +640,15 @@ export default function WayRunPanel({
         method: "POST", body: { submission_id: wayForRun, values: withFiles },
       })
       setTaskText(""); setStartFiles([])
+      clearDraft(roomId)                 // the answers are the run's now; a reload must not re-offer them
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
-  async function resume() {
+  async function resume(noteOverride?: string) {
     if (!roomId) return
-    if (view?.waiting?.kind === "question" && !note.trim() && answerFiles.length === 0) {
+    const said = (noteOverride ?? note).trim()
+    if (view?.waiting?.kind === "question" && !said && answerFiles.length === 0) {
       setError("Answer the question, or attach a file."); return
     }
     setBusy(true); setError(null)
@@ -628,7 +659,7 @@ export default function WayRunPanel({
       // one and is acknowledged without storing the answer twice, which is how one Continue stored a PDF twice.
       const seq = (view as RunState & { addition_seq?: number })?.addition_seq
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, {
-        method: "POST", body: { note, file_ids, ...(typeof seq === "number" ? { seq: seq + 1 } : {}) },
+        method: "POST", body: { note: said, file_ids, ...(typeof seq === "number" ? { seq: seq + 1 } : {}) },
       })
       setNote(""); setAnswerFiles([])
       await load()
@@ -805,48 +836,115 @@ export default function WayRunPanel({
   const formStep = declaredInputSteps.length ? Math.min(...declaredInputSteps) : steps[0]?.order
   const inputsForStep = (order: number) => (view?.inputs ?? []).filter((i) => i.step === order)
   /** The declared inputs for one step, drawn on that step's own page. */
+  /** The size of what has been typed, in the Way's own unit, against the tier that was bought. */
+  const sizeMeter = (defs: InputDef[]) => {
+    const scoped = Object.fromEntries(defs.map((d) => [`${d.step}.${d.key}`, values[`${d.step}.${d.key}`] ?? ""]))
+    const size = countSize(scoped, view?.tier?.measure)
+    const limit = view?.tier?.limit ?? null
+    return (
+      <span className="dg-way-meter" data-over={overLimit(size, limit) ? "true" : undefined}
+        title={limit ? `This Way is sold by ${view?.tier?.measure}` : "How much you have written"}>
+        {meterLabel(size, limit)}
+      </span>
+    )
+  }
+
   const inputRows = (list: InputDef[]) => (
     <ul className="dg-way-inputs">
-      {list.map((i) => (
-        <li key={`${i.step}.${i.key}`}>
-          <label htmlFor={`wi-${i.step}-${i.key}`}>
-            {i.label}<span className="dg-way-stepof">step {i.step}</span>
-          </label>
-          {i.kind === "file" ? (
-            // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
-            // label as a text one so a Way reads the same either way; only the control differs. `read={false}`:
-            // the room uploads the raw file, so reading its bytes into a data URL here would only copy them.
-            <div className="dg-way-file">
-              <FilePick
-                id={`wi-${i.step}-${i.key}`}
-                accept={i.accept || undefined}
-                read={false}
-                value={pickedFiles[`${i.step}.${i.key}`]?.name}
-                hint={i.accept ? `Choose a file: ${i.accept}` : "Choose a file"}
-                onClear={() => setPickedFiles((all) => {
-                  const next = { ...all }
-                  delete next[`${i.step}.${i.key}`]
-                  return next
+      {list.map((i) => {
+        const ref = `${i.step}.${i.key}`
+        const id = `wi-${i.step}-${i.key}`
+        const kind = intakeKind(i)
+        const value = values[ref] ?? ""
+        const problem = kind === "file" ? null : validateIntake(kind, value, i)
+        const set = (v: string) => setValues((all) => ({ ...all, [ref]: v }))
+        const options = choicesOf(i)
+        const picked = kind === "multi" ? value.split(",").map((s) => s.trim()).filter(Boolean) : []
+        return (
+          <li key={ref} data-kind={kind} data-invalid={problem && value ? "true" : undefined}>
+            <label htmlFor={id}>
+              {i.label}<span className="dg-way-stepof">step {i.step}</span>
+            </label>
+            {kind === "file" ? (
+              // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
+              // label as a text one so a Way reads the same either way; only the control differs. `read={false}`:
+              // the room uploads the raw file, so reading its bytes into a data URL here would only copy them.
+              <div className="dg-way-file">
+                <FilePick
+                  id={id}
+                  accept={i.accept || undefined}
+                  read={false}
+                  value={pickedFiles[ref]?.name}
+                  hint={i.accept ? `Choose a file: ${i.accept}` : "Choose a file"}
+                  onClear={() => setPickedFiles((all) => {
+                    const next = { ...all }
+                    delete next[ref]
+                    return next
+                  })}
+                  onChange={(_event, results) => {
+                    const f = results[0]?.file
+                    if (!f) return
+                    setPickedFiles((all) => ({ ...all, [ref]: { file: f, name: f.name } }))
+                  }}
+                />
+              </div>
+            ) : kind === "choice" || kind === "multi" ? (
+              // Chips, not a select: a Way asks two or three things, and the options should be readable at a glance.
+              // `role` follows the ARIA pattern for each (radio group vs. a group of toggles) so a screen reader
+              // announces "selected" rather than a button that does nothing.
+              <div className="dg-way-chips" role={kind === "choice" ? "radiogroup" : "group"} aria-label={i.label}>
+                {options.map((option) => {
+                  const on = kind === "choice" ? value === option : picked.includes(option)
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      className="dg-way-chip"
+                      role={kind === "choice" ? "radio" : "checkbox"}
+                      aria-checked={on}
+                      data-on={on ? "true" : undefined}
+                      onClick={() => {
+                        if (kind === "choice") { set(option); return }
+                        const next = on ? picked.filter((p) => p !== option) : [...picked, option]
+                        set(next.join(", "))
+                      }}
+                    >
+                      {option}
+                    </button>
+                  )
                 })}
-                onChange={(_event, results) => {
-                  const f = results[0]?.file
-                  if (!f) return
-                  const ref = `${i.step}.${i.key}`
-                  setPickedFiles((all) => ({ ...all, [ref]: { file: f, name: f.name } }))
-                }}
+              </div>
+            ) : kind === "number" ? (
+              <div className="dg-way-number">
+                <input id={id} type="number" inputMode="numeric" value={value}
+                  min={i.min} max={i.max} step={i.step_by ?? 1}
+                  onChange={(e) => set(e.target.value)} required={i.required} />
+                {typeof i.min === "number" && typeof i.max === "number" && (
+                  <input type="range" aria-label={`${i.label}: slider`} min={i.min} max={i.max}
+                    step={i.step_by ?? 1} value={Number(value) || i.min}
+                    onChange={(e) => set(e.target.value)} />
+                )}
+              </div>
+            ) : kind === "json" ? (
+              <textarea id={id} className="dg-way-json" rows={5} spellCheck={false} value={value}
+                onChange={(e) => set(e.target.value)} placeholder={'{ "key": "value" }'} />
+            ) : (
+              <input
+                id={id}
+                type={kind === "url" || kind === "repo" ? "url" : "text"}
+                inputMode={kind === "url" || kind === "repo" ? "url" : undefined}
+                value={value}
+                onChange={(e) => set(e.target.value)}
+                required={i.required}
+                placeholder={kind === "repo" ? "https://github.com/owner/repo"
+                  : kind === "url" ? "https://…" : undefined}
               />
-            </div>
-          ) : (
-            <input
-              id={`wi-${i.step}-${i.key}`}
-              value={values[`${i.step}.${i.key}`] || ""}
-              onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
-              required={i.required}
-            />
-          )}
-          {i.help && <span className="dg-way-note">{i.help}</span>}
-        </li>
-      ))}
+            )}
+            {problem && value ? <span className="dg-way-invalid" role="alert">{problem}</span> : null}
+            {i.help && <span className="dg-way-note">{i.help}</span>}
+          </li>
+        )
+      })}
     </ul>
   )
   const hasResults = !showAgain && Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
@@ -891,6 +989,8 @@ export default function WayRunPanel({
   // site's menus use. It only measures the row; chat.css draws the shape and moves it on the Apple ease.
   const highlight = useSlideHighlight()
   const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
+  // The triad is a three-way selector, so it gets the same sliding shape the step rail has (ios_animation.md §4.2).
+  const slideTriad = highlight(".dg-way-triad-btn", '[data-on="true"]')
   // Spring scrolling (docs/ios_animation.md 4.1) for both boxes: the wheel glides instead of jumping by lines, and the
   // two moves the deck makes itself (a new page starts at its top, the selected step is kept in view) are springs too.
   const railScroll = useSmoothScroll()
@@ -1005,28 +1105,81 @@ export default function WayRunPanel({
           )
         }
         // The answer box sits inside the step that asked (owner, 2026-12-04), not under the steps.
-        const pauseCard = paused && view?.waiting ? (
-          <section className="dg-way-pause wr-ask" data-kind={view.waiting.kind || undefined} aria-label="This step needs you">
-            {view.waiting.kind === "question" ? (
+        const waiting = paused ? view?.waiting : undefined
+        // What the step proposes, for the red/green view. A review step has not produced anything yet: the
+        // document under review is the latest output BEFORE it (step 1 produced, step 2 is the person reading it),
+        // or the step's own output when the run is re-reviewing something it already made.
+        const proposed = waiting
+          ? (outputs.find((o) => o.order === waiting.order)?.output
+            ?? [...outputs].filter((o) => (o.order ?? 0) < (waiting.order ?? 0))
+              .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).at(-1)?.output
+            ?? "")
+          : ""
+        const changes = waiting && pauseMode === "edit" ? diffLines(proposed, note) : []
+        const pauseCard = waiting ? (
+          <section className="dg-way-pause wr-ask" data-kind={waiting.kind || undefined}
+            data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="This step needs you">
+            {waiting.kind === "question" ? (
               <>
-                <h2>Step {view.waiting.order} needs to know</h2>
-                <p className="dg-way-pause-title">{view.waiting.description}</p>
+                <h2>Step {waiting.order} needs to know</h2>
+                <p className="dg-way-pause-title">{waiting.description}</p>
               </>
             ) : (
               <>
                 <h2>Waiting on you</h2>
-                <p className="dg-way-pause-title">{view.waiting.title}</p>
-                {view.waiting.description && <p className="dg-way-note">{view.waiting.description}</p>}
+                <p className="dg-way-pause-title">{waiting.title}</p>
+                {waiting.description && <p className="dg-way-note">{waiting.description}</p>}
+                {/* Accept / Edit inline / Redo with note (§3.8 #2). A bare checkbox is how rubber-stamping
+                    happens: the person is asked to agree, not to look. Accept continues with what is in the box
+                    (a human step may need a line about what was done); Edit inline opens the proposed text with
+                    a red/green diff; Redo sends the box back as an instruction to run the step again. */}
+                <div className="dg-way-triad" role="group" aria-label="What to do with this step"
+                  ref={slideTriad}>
+                  <button type="button" className="dg-way-triad-btn"
+                    data-on={pauseMode === "accept" ? "true" : undefined}
+                    onClick={() => setPauseMode("accept")}>Accept</button>
+                  <button type="button" className="dg-way-triad-btn"
+                    data-on={pauseMode === "edit" ? "true" : undefined}
+                    onClick={() => { setPauseMode("edit"); if (proposed) setNote(proposed) }}>Edit inline</button>
+                  <button type="button" className="dg-way-triad-btn"
+                    data-on={pauseMode === "redo" ? "true" : undefined}
+                    onClick={() => { setPauseMode("redo"); setNote("") }}>Redo step with note</button>
+                </div>
               </>
             )}
-            <form className="dg-way-pause-form" onSubmit={(e) => { e.preventDefault(); void resume() }}>
-              <label htmlFor="dg-way-note">{view.waiting.kind === "question" ? "Your answer" : "What you did or found"}</label>
+            <form className="dg-way-pause-form" onSubmit={(e) => {
+              e.preventDefault()
+              const redo = pauseMode === "redo" && waiting.kind !== "question" && note.trim()
+              void resume(redo ? `Redo this step: ${note.trim()}` : undefined)
+            }}>
+              {pauseMode === "edit" && waiting.kind !== "question" && changes.length > 0 && (
+                <div className="dg-way-diff" aria-label="The proposed text and your edit">
+                  <p className="dg-way-diff-badge">AI proposed<span aria-hidden="true"> · </span>your version</p>
+                  <ol>
+                    {changes.map((line, n) => (
+                      <li key={n} data-kind={line.kind}>{line.text || " "}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              <label htmlFor="dg-way-note">
+                {waiting.kind === "question" ? "Your answer"
+                  : pauseMode === "edit" ? "Your version"
+                    : pauseMode === "redo" ? "What should change"
+                      : "What you did or found"}
+              </label>
               <textarea id="dg-way-note" value={note} onChange={(e) => setNote(e.target.value)} rows={3}
-                placeholder={view.waiting.kind === "question" ? "Answer in your own words" : "A line or two is enough"} />
+                placeholder={waiting.kind === "question" ? "Answer in your own words"
+                  : pauseMode === "edit" ? "Edit the text above"
+                    : pauseMode === "redo" ? "Tell the step what to do differently"
+                      : "A line or two is enough"} />
               <div className="wr-ask-row">
                 <Attach id="dg-way-answer-files" files={answerFiles} onChange={setAnswerFiles} />
                 <button type="submit" className="dg-way-start" disabled={busy}>
-                  {busy ? "Continuing…" : view.waiting.kind === "question" ? "Answer and continue" : "Continue"}
+                  {busy ? "Continuing…"
+                    : waiting.kind === "question" ? "Answer and continue"
+                      : pauseMode === "edit" ? "Send this version"
+                        : pauseMode === "redo" ? "Redo with this note" : "Continue"}
                 </button>
               </div>
             </form>
@@ -1372,9 +1525,15 @@ export default function WayRunPanel({
 
       {(showAgain || (!running && !paused && !finished)) && canRun && (
         <div className="dg-way-act">
-          <button type="button" className="dg-way-start" disabled={busy || !view} onClick={() => void start()}>
+          <button type="button" className="dg-way-start" disabled={busy || !view}
+            title={view?.inputs?.length && !intakeComplete(view.inputs, values)
+              ? "Some required answers are missing" : undefined}
+            onClick={() => void start()}>
             {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
           </button>
+          {/* The live size meter (§3.8 #1): what has been typed, in the unit the Way is sold in, against the
+              tier that was bought. A free Way shows the count alone. */}
+          {view?.inputs?.length ? sizeMeter(view.inputs) : null}
         </div>
       )}
 
