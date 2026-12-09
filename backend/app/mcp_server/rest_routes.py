@@ -46,10 +46,10 @@ from app.config import settings
 from app.mcp_server.delegate_routes import allowed_origins
 from app.services.authn import install_actor_middleware
 
-#: Paths whose identity is a website session. `github_import` and `trials` carry their own prefixes;
+#: Paths whose identity is a website session. `github_import`, `trials` and `account_models` carry their own prefixes;
 #: the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
-USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials")
+USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer.
 INTERNAL_PREFIXES = ("/internal/",)
@@ -72,7 +72,7 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import github_import, room_canvas, trials
+    from app.api import account_models, github_import, room_canvas, trials
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -88,6 +88,7 @@ def _build_user_app() -> FastAPI:
     app.include_router(github_import.router)
     app.include_router(trials.router)
     app.include_router(room_canvas.router)
+    app.include_router(account_models.router)
     return app
 
 

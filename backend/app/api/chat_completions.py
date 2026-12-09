@@ -23,6 +23,7 @@ The org policy must list the tool name `chat_completions` in allowed_tools, like
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -38,6 +39,12 @@ from app.providers import shims
 from app.providers.types import ProviderCallDenied, ProviderCallFailed, estimate_tokens
 from app.services import auth_context as _ac
 from app.services.access import AccessScope
+
+#: The body field that names `auto` or `pinned` (docs/blinkit/slice03spec.md §3.3). Not part of the OpenAI schema, so
+#: it is read here and never forwarded: a provider that received it would reject the request.
+MODE_FIELD = "x-stealthlab-mode"
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["openai-compatible"])
 
@@ -80,13 +87,41 @@ def _anthropic_error(status: int, message: str, kind: str, code: Optional[str] =
 Fail = Callable[[int, str, str, Optional[str]], JSONResponse]
 
 
+def _message(exc: BaseException) -> str:
+    """The exception's message, whole.
+
+    Python truncates `str(e)` to 511 characters with no ellipsis once its `args` hold a single string longer than
+    that, and our refusals are long (they say which model, why it failed, and that it was not substituted). Read
+    `args[0]` so the detail survives into the client's error envelope.
+    """
+    first = exc.args[0] if exc.args else None
+    return first if isinstance(first, str) and first else str(exc)
+
+
 def _failure_response(exc: Exception, fail: Fail) -> JSONResponse:
     if isinstance(exc, _chat.ChatRequestInvalid):
         return fail(400, str(exc), "invalid_request_error", "invalid_request")
+    if isinstance(exc, ProviderCallDenied) and _message(exc).startswith("unknown data_class"):
+        return fail(403, _message(exc), "permission_error", "policy_denied")
+    # A pinned model that could not answer (docs/blinkit/slice03spec.md §3.3). It is not a permission problem and not
+    # an invalid request: the request was fine, the model was not there, and it was not substituted. 503 with its own
+    # code, so a client can wait and retry the SAME model rather than "fix" a request that was never wrong.
+    if isinstance(exc, ProviderCallFailed) and exc.status is not None and 400 <= exc.status < 500 \
+            and exc.status not in (401, 402, 403, 429) and not str(exc).startswith("MODEL_UNAVAILABLE"):
+        return fail(400, _message(exc), "invalid_request_error", "upstream_rejected_request")
+    if _message(exc).startswith("MODEL_UNAVAILABLE") and "no connection available to you offers" not in _message(exc):
+        return fail(503, _message(exc), "api_error", "model_unavailable")
+    if str(exc).startswith("BUDGET_EXCEEDED"):
+        return fail(402, _message(exc), "permission_error", "budget_exceeded")
     if isinstance(exc, ProviderCallDenied):
-        text = str(exc)
-        if text.startswith("no connection available"):
+        text = _message(exc)
+        # "nope" — nobody offers this model: it does not exist for this caller, whether or not naming it pinned it
+        # (the pinned wrapper spells that same reason with MODEL_UNAVAILABLE in front, so match inside it too).
+        if "no connection available to you offers" in text:
             return fail(404, text, "invalid_request_error", "model_not_found")
+        if text.startswith("MODEL_UNAVAILABLE"):
+            # The model exists but could not answer, and a pin refused to substitute it (§3.3).
+            return fail(503, text, "api_error", "model_unavailable")
         return fail(403, text, "permission_error", "policy_denied")
     if isinstance(exc, ProviderCallFailed):
         if exc.status == 429:
@@ -122,10 +157,43 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
             pool, scope, params, fallback_models=ctl.fallbacks, actor=ctx.actor_id,
             tenant_id=ctl.org or (scope.org_ids[0] if scope.org_ids else None), org_id=ctl.org,
             governed=settings.deployment_mode == "shared", data_class=ctl.data_class, max_cost_usd=ctl.max_cost_usd,
-            tool=TOOL_NAME, on_done=on_done)
+            tool=TOOL_NAME, on_done=on_done, mode=params.mode)
     except (ProviderCallDenied, ProviderCallFailed) as exc:
+        # A refusal is an attempt too (S03 §3.3): "this Way runs on model X" is only a promise if the failure to run
+        # on X is visible. Recorded here, not inside `chat`, so nothing about the record can change the refusal.
+        await _record_attempts(pool, ctx, scope, params, None, exc, ctl)
         return None, None, _failure_response(exc, fail)
+    await _record_attempts(pool, ctx, scope, params, outcome, None, ctl)
     return params, outcome, None
+
+
+async def _record_attempts(pool: Any, ctx: Any, scope: AccessScope, params: _chat.ChatParams,
+                           outcome: Optional[_chat.ChatOutcome], failure: Optional[BaseException],
+                           ctl: Controls) -> None:
+    """One `model_attempts` row per attempt this call made (docs/blinkit/slice03spec.md §3.1, §3.3).
+
+    For chat the run is the caller and the tier is the platform's: a chat request is a person's own call, never a
+    Way run, so it is never `creator` (a Way's key is looked up by the Way and never here, §3.2). Never raises.
+    """
+    from app.providers import attempts
+
+    try:
+        mode = params.mode or _chat.chat_mode(params.unit)
+        if outcome is not None:
+            rows = attempts.attempts_for(outcome.fell_back, requested=params.unit, mode=mode, tier="platform",
+                                         final={"connection_id": outcome.connection_id, "provider": outcome.provider,
+                                                "model": outcome.model, "latency_ms": outcome.usage.get("latency_ms"),
+                                                "cost_usd": outcome.usage.get("cost_usd")})
+        else:
+            rows = [attempts.Attempt(
+                requested=params.unit, mode=mode, tier="platform",
+                connection="(none answered)", provider="", model=params.unit,
+                outcome="refused" if isinstance(failure, ProviderCallDenied) else "failed",
+                reason=str(failure or "")[:400])]
+        rows = [attempts.Attempt(**{**row.__dict__, "owner_id": getattr(ctx, "subject", None)}) for row in rows]
+        await attempts.record(pool, rows)
+    except Exception:  # noqa: BLE001 -- the record must never change the answer or the refusal
+        log.warning("could not record the chat call's model attempts", exc_info=True)
 
 
 def _headers(outcome: _chat.ChatOutcome, *, stream: bool) -> dict:

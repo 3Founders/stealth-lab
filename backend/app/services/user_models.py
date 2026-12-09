@@ -1,0 +1,346 @@
+"""A person's own provider keys, and the models they brought (docs/blinkit/slice03spec.md §3.1, §3.4, §3.5).
+
+The chat key lives in the browser (`lib/byok/vault.ts`, mode 1) and never reaches kell, which is right for chat. A
+kernel run cannot use it: the worker makes the model call on a machine the browser is not on. So this module is
+**mode 2** — a key stored server-side for runs — and it says so plainly rather than pretending otherwise:
+
+    kell can decrypt this key while a run is using it.
+
+What bounds that exposure:
+
+  * `secret_box` at rest (AES-256-GCM, org key from the environment, associated data binding the row's owner and id);
+  * a key is bound to ONE host (`base_url`), and a connection that reaches another host is refused, not retried there;
+  * a `scope='way'` key belongs to one procedure and is used only for runs of it — never for chat, never for another
+    Way — and a caller can never name the key it wants used (the lookup is by the Way, not by the caller);
+  * no key reaches a sandbox. The run token stays the only credential a sandbox holds.
+
+Everything a browser is shown goes through `public()`; the ciphertext never leaves this module except through
+`open_key`, which is called by the gateway at the moment of the call and discards the plaintext when it returns.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional, Sequence
+from urllib.parse import urlparse
+
+from app.services import secret_box
+from app.utils.ids import uuid7_str
+
+SCOPES = ("chat", "runs", "way")
+
+#: The hosts a key may be bound to. A key pasted for a provider goes to the provider's own API and nowhere else: a
+#: typo'd or hostile host would otherwise receive the secret. Loopback is allowed for a person testing a gateway.
+KNOWN_HOSTS: dict[str, tuple[str, ...]] = {
+    "deepinfra": ("api.deepinfra.com",),
+    "openai": ("api.openai.com",),
+    "anthropic": ("api.anthropic.com",),
+    "openrouter": ("openrouter.ai",),
+    "groq": ("api.groq.com",),
+    "together": ("api.together.xyz",),
+    "mistral": ("api.mistral.ai",),
+    "huggingface": ("api-inference.huggingface.co", "router.huggingface.co"),
+    "hinoki": ("api.hinoki.ai",),
+}
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+class UserModelError(ValueError):
+    """A refusal a person can read. `status` is the HTTP code the route answers with."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class StoredKey:
+    """One row of `user_provider_keys`, as the gateway needs it. Never carries the plaintext."""
+
+    id: str
+    owner_id: str
+    provider: str
+    base_url: str
+    label: str
+    scope: str
+    way_row_id: Optional[str]
+    per_run_cap_paise: Optional[int]
+    key_hint: str
+
+
+def _host(url: str) -> str:
+    try:
+        return (urlparse(url or "").hostname or "").strip().lower()
+    except ValueError:
+        return ""
+
+
+def check_base_url(provider: str, base_url: str) -> str:
+    """The host a key for `provider` may be bound to, or a refusal.
+
+    A provider with no known API takes any https host (a person's own compatible gateway) — the value of `base_url` is
+    then what keeps the key there, which is the same rule one step later. A known provider is held to its own API so a
+    pasted key cannot be pointed at somewhere it would be harvested.
+    """
+    provider = (provider or "").strip().lower()
+    try:
+        parsed = urlparse(base_url or "")
+    except ValueError as exc:
+        raise UserModelError("that base_url is not a URL") from exc
+    if parsed.scheme not in ("https", "http"):
+        raise UserModelError("a key's base_url must be https (http only for localhost)")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise UserModelError("that base_url has no host")
+    if parsed.scheme == "http" and host not in LOOPBACK:
+        raise UserModelError("a key may only be sent over https, except to localhost")
+    known = KNOWN_HOSTS.get(provider)
+    if known and host not in known and host not in LOOPBACK:
+        raise UserModelError(
+            f"a {provider} key goes to {known[0]} and nowhere else; {host!r} is not that host. "
+            f"To send it somewhere else, use a provider name kell does not know (it then trusts your base_url).")
+    return base_url.rstrip("/")
+
+
+def _check_scope(scope: str, way_row_id: Optional[str]) -> str:
+    scope = (scope or "runs").strip().lower()
+    if scope not in SCOPES:
+        raise UserModelError(f"scope must be one of {', '.join(SCOPES)}")
+    if scope == "way" and not way_row_id:
+        raise UserModelError("a key with scope 'way' must name the Way it belongs to")
+    if scope != "way" and way_row_id:
+        raise UserModelError("only a scope 'way' key belongs to a Way")
+    return scope
+
+
+def public(row: Mapping[str, Any]) -> dict[str, Any]:
+    """What a browser may see: never the ciphertext, never more of the key than its hint."""
+    return {
+        "id": str(row["id"]),
+        "provider": row["provider"],
+        "base_url": row["base_url"],
+        "label": row.get("label") or "",
+        "scope": row["scope"],
+        "way_row_id": str(row["way_row_id"]) if row.get("way_row_id") else None,
+        "per_run_cap_paise": int(row["per_run_cap_paise"]) if row.get("per_run_cap_paise") is not None else None,
+        "key_hint": row.get("key_hint") or "",
+        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        "revoked_at": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
+    }
+
+
+# ------------------------------------------------------------------ writing
+
+async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api_key: str, label: str = "",
+                  scope: str = "runs", way_row_id: Optional[str] = None,
+                  per_run_cap_paise: Optional[int] = None) -> dict[str, Any]:
+    """Store (or replace) one of this person's keys. The same (owner, provider, label) is one row."""
+    secret = (api_key or "").strip()
+    if not secret:
+        raise UserModelError("the key is empty")
+    if len(secret) < 8:
+        raise UserModelError("that does not look like a key")
+    provider = (provider or "").strip().lower()
+    if not provider:
+        raise UserModelError("name the provider this key is for")
+    base_url = check_base_url(provider, base_url)
+    scope = _check_scope(scope, way_row_id)
+    if per_run_cap_paise is not None and per_run_cap_paise < 0:
+        raise UserModelError("a per-run cap cannot be negative")
+    label = (label or "").strip()[:80]
+    key_id = uuid7_str()
+    try:
+        sealed = secret_box.seal(secret, org_id=str(owner_id), connection_id=key_id)
+    except secret_box.SecretBoxError as exc:
+        raise UserModelError(f"keys cannot be stored on this server yet: {exc}", 503) from exc
+    row = await pool.fetchrow(
+        """INSERT INTO user_provider_keys
+             (id, owner_id, provider, base_url, label, scope, way_row_id, per_run_cap_paise, ciphertext, key_hint)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10)
+           ON CONFLICT (owner_id, provider, label) DO UPDATE SET
+             base_url = EXCLUDED.base_url, scope = EXCLUDED.scope, way_row_id = EXCLUDED.way_row_id,
+             per_run_cap_paise = EXCLUDED.per_run_cap_paise, ciphertext = EXCLUDED.ciphertext,
+             key_hint = EXCLUDED.key_hint, revoked_at = NULL
+           RETURNING *""",
+        key_id, str(owner_id), provider, base_url, label, scope, way_row_id, per_run_cap_paise, sealed,
+        secret_box.hint(secret))
+    return public(row)
+
+
+async def revoke_key(pool: Any, *, owner_id: str, key_id: str) -> bool:
+    """Mark a key unusable. The row stays (so its spend history keeps its name); the ciphertext is destroyed."""
+    gone = await pool.fetchrow(
+        """UPDATE user_provider_keys SET revoked_at = now(), ciphertext = ''
+           WHERE id = $1::uuid AND owner_id = $2 AND revoked_at IS NULL RETURNING id""",
+        str(key_id), str(owner_id))
+    return gone is not None
+
+
+# ------------------------------------------------------------------ reading
+
+async def list_keys(pool: Any, *, owner_id: str, include_revoked: bool = False) -> list[dict[str, Any]]:
+    rows = await pool.fetch(
+        """SELECT * FROM user_provider_keys
+           WHERE owner_id = $1 AND ($2 OR revoked_at IS NULL)
+           ORDER BY created_at DESC""", str(owner_id), bool(include_revoked))
+    return [public(r) for r in rows]
+
+
+def _stored(row: Mapping[str, Any]) -> StoredKey:
+    return StoredKey(
+        id=str(row["id"]), owner_id=row["owner_id"], provider=row["provider"], base_url=row["base_url"],
+        label=row.get("label") or "", scope=row["scope"],
+        way_row_id=str(row["way_row_id"]) if row.get("way_row_id") else None,
+        per_run_cap_paise=int(row["per_run_cap_paise"]) if row.get("per_run_cap_paise") is not None else None,
+        key_hint=row.get("key_hint") or "")
+
+
+async def key_for_way(pool: Any, *, way_row_id: str) -> Optional[StoredKey]:
+    """The creator's key for one Way, if it has one. Looked up BY THE WAY, never by the caller (§3.2).
+
+    This is the rule that stops a buyer spending a creator's account on a different Way: the buyer never names a key,
+    the run names its Way, and only that Way's own credential can answer.
+    """
+    row = await pool.fetchrow(
+        """SELECT * FROM user_provider_keys
+           WHERE way_row_id = $1::uuid AND scope = 'way' AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 1""", str(way_row_id))
+    return _stored(row) if row is not None else None
+
+
+async def keys_for_owner(pool: Any, *, owner_id: str) -> list[StoredKey]:
+    """This person's own keys (scope 'runs' or 'chat') for their own runs, and any of their 'way' keys, which are only
+    ever served through `key_for_way`."""
+    rows = await pool.fetch(
+        """SELECT * FROM user_provider_keys
+           WHERE owner_id = $1 AND scope IN ('runs', 'chat') AND revoked_at IS NULL
+           ORDER BY created_at ASC""", str(owner_id))
+    return [_stored(r) for r in rows]
+
+
+async def open_key(pool: Any, *, key_id: str) -> str:
+    """Decrypt one key for ONE call. The plaintext lives in the caller's stack and nowhere else."""
+    row = await pool.fetchrow("SELECT * FROM user_provider_keys WHERE id = $1::uuid AND revoked_at IS NULL",
+                              str(key_id))
+    if row is None:
+        raise UserModelError("that key is not stored (or was revoked)", 404)
+    try:
+        return secret_box.open_sealed(row["ciphertext"], org_id=str(row["owner_id"]), connection_id=str(row["id"]))
+    except secret_box.SecretBoxError as exc:
+        raise UserModelError(f"that key cannot be decrypted: {exc}", 409) from exc
+
+
+# ------------------------------------------------------------------ spend
+
+async def spend_by_key(pool: Any, *, owner_id: str) -> dict[str, dict[str, Any]]:
+    """How much each of this person's connections has cost, summed from `model_attempts` (§3.6 section 2).
+
+    A stored key's "connection" is `userkey:<key id>` (see `registry`); a custom listing's is its provider's. The
+    readout is the sum of what actually ran, not an estimate, so it is the same number the record holds.
+    """
+    rows = await pool.fetch(
+        """SELECT connection,
+                  count(*) FILTER (WHERE outcome = 'ok')       AS calls,
+                  count(*) FILTER (WHERE outcome <> 'ok')      AS refused,
+                  coalesce(sum(cost_usd), 0)                   AS cost_usd,
+                  max(at)                                      AS last_at
+             FROM model_attempts
+            WHERE owner_id = $1
+            GROUP BY connection""", str(owner_id))
+    return {str(r["connection"]): {"calls": int(r["calls"]), "refused": int(r["refused"]),
+                                   "cost_usd": float(r["cost_usd"]), "last_at": r["last_at"].isoformat()
+                                   if r["last_at"] else None}
+            for r in rows}
+
+
+# ------------------------------------------------------------------ custom models
+
+async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str = "",
+                    context_tokens: Optional[int] = None, input_per_mtok: Optional[float] = None,
+                    output_per_mtok: Optional[float] = None,
+                    provider_key: Optional[str] = None) -> dict[str, Any]:
+    """A model this person brought. Both prices or neither: one of them is `unpriced`, which cannot price a Way."""
+    model = (model or "").strip()
+    if not model:
+        raise UserModelError("the model id is empty")
+    if (input_per_mtok is None) != (output_per_mtok is None):
+        raise UserModelError("give both prices, or neither (an unpriced listing cannot price a Way)")
+    if input_per_mtok is not None and (input_per_mtok < 0 or output_per_mtok < 0):
+        raise UserModelError("a price cannot be negative")
+    if context_tokens is not None and context_tokens <= 0:
+        raise UserModelError("context must be a positive number of tokens")
+    if provider_key is not None:
+        owned = await pool.fetchval("SELECT 1 FROM user_provider_keys WHERE id = $1::uuid AND owner_id = $2 "
+                                    "AND revoked_at IS NULL", str(provider_key), str(owner_id))
+        if not owned:
+            raise UserModelError("that key is not one of yours", 404)
+    row = await pool.fetchrow(
+        """INSERT INTO custom_model_listings
+             (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok)
+           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8)
+           ON CONFLICT (owner_id, model) DO UPDATE SET
+             provider_key = EXCLUDED.provider_key, display_name = EXCLUDED.display_name,
+             context_tokens = EXCLUDED.context_tokens, input_per_mtok = EXCLUDED.input_per_mtok,
+             output_per_mtok = EXCLUDED.output_per_mtok, revoked_at = NULL
+           RETURNING *""",
+        uuid7_str(), str(owner_id), provider_key, model, (display_name or "").strip()[:120], context_tokens,
+        input_per_mtok, output_per_mtok)
+    return public_model(row)
+
+
+async def revoke_model(pool: Any, *, owner_id: str, model_row_id: str) -> bool:
+    gone = await pool.fetchrow(
+        "UPDATE custom_model_listings SET revoked_at = now() WHERE id = $1::uuid AND owner_id = $2 "
+        "AND revoked_at IS NULL RETURNING id", str(model_row_id), str(owner_id))
+    return gone is not None
+
+
+def public_model(row: Mapping[str, Any]) -> dict[str, Any]:
+    unpriced = row.get("input_per_mtok") is None
+    return {
+        "id": str(row["id"]),
+        "model": row["model"],
+        "display_name": row.get("display_name") or "",
+        "context_tokens": int(row["context_tokens"]) if row.get("context_tokens") is not None else None,
+        "input_per_mtok": float(row["input_per_mtok"]) if not unpriced else None,
+        "output_per_mtok": float(row["output_per_mtok"]) if row.get("output_per_mtok") is not None else None,
+        # A listing without a price is usable and marked, and a Way may not be priced from it (§3.6).
+        "unpriced": unpriced,
+        "provider_key": str(row["provider_key"]) if row.get("provider_key") else None,
+        "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        "revoked_at": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
+    }
+
+
+async def list_models(pool: Any, *, owner_id: str, include_revoked: bool = False) -> list[dict[str, Any]]:
+    rows = await pool.fetch(
+        """SELECT * FROM custom_model_listings
+           WHERE owner_id = $1 AND ($2 OR revoked_at IS NULL)
+           ORDER BY created_at DESC""", str(owner_id), bool(include_revoked))
+    return [public_model(r) for r in rows]
+
+
+async def unpriced_models(pool: Any, *, owner_id: str) -> set[str]:
+    """The model ids this person brought without a price: a Way priced from one of these is refused at publish."""
+    rows = await pool.fetch(
+        """SELECT model FROM custom_model_listings
+           WHERE owner_id = $1 AND revoked_at IS NULL AND input_per_mtok IS NULL""", str(owner_id))
+    return {str(r["model"]) for r in rows}
+
+
+def describe(keys: Sequence[dict[str, Any]]) -> str:
+    """One sentence for the page and the docs, so the honest cost of mode 2 is said in the product itself."""
+    if not keys:
+        return "You have no keys stored. Ways run on kell's own models."
+    return ("While a run uses one of your keys, kell can decrypt it. Chat keeps keys in your browser; a Way runs on "
+            "kell's servers, so the key has to be here for that run.")
+
+
+def as_json(value: Any) -> Any:  # small helper for callers that hold a jsonb column as text
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value

@@ -17,6 +17,7 @@ export default function AccountPage() {
 function AccountIndex() {
   const items: [string, string, string][] = [
     ["/account/connections", "Connected apps", "Apps and agents you have allowed to act for you."],
+    ["/account/models", "Models", "kell's models, your own keys, and the models you have brought."],
     ["/account/profile", "Profile", "Your photo, username and a line about you."],
     ["/account/billing", "Billing", "Your plan, prepaid credit and what you have paid."],
     ["/account/earnings", "Earnings", "What your published Ways have earned, and payouts to you."],

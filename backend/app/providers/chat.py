@@ -41,6 +41,10 @@ from app.services.classification import DataClass
 
 log = logging.getLogger(__name__)
 
+#: The body field that names `auto` or `pinned` (docs/blinkit/slice03spec.md §3.3). Not part of the OpenAI schema, so
+#: it is read here and never forwarded: a provider that received it would reject the request.
+MODE_FIELD = "x-stealthlab-mode"
+
 CHAT_MAX_CHARS = 2_000_000
 MAX_MESSAGES = 5000
 MAX_TOOLS = 128
@@ -64,6 +68,48 @@ class ChatParams:
     max_tokens: int
     stream: bool
     prompt_text: str                # the conversation as text, for the worst-case estimate and the cost recorder
+    #: `auto` or `pinned`, when the client said (docs/blinkit/slice03spec.md §3.3). None = read from the name.
+    mode: Optional[str] = None
+
+
+def _message(exc: BaseException) -> str:
+    """The exception's message, whole (Python truncates `str(e)` to 511 characters once `args` hold a long string)."""
+    first = exc.args[0] if getattr(exc, "args", ()) else None
+    return first if isinstance(first, str) and first else str(exc)
+
+
+def _about_the_model(exc: BaseException) -> bool:
+    """Whether a denial is the MODEL's (unavailable, not allowed, unconnectable) rather than the caller's data.
+
+    A pinned request refuses to substitute a model; it must not relabel "your data class is not approved for this
+    connection" as "this model was unavailable", because those are different problems with different fixes. The
+    distinction is the message, kept narrow on purpose so anything unknown stays a model refusal.
+    """
+    text = _message(exc)
+    return not ("data class" in text or "data_class" in text or "belongs to a different organization" in text
+                or "not approved for" in text)
+
+
+def _status_of(exc: BaseException) -> Optional[int]:
+    """The HTTP status an exception carries, read the way the gateway's own failures keep it.
+
+    `Outage`/`ModelRefused` list only three public fields, but a failure that was built with a different shape still
+    has its status on the instance — and a refusal built from it must not lose the code the client acts on.
+    """
+    status = getattr(exc, "status", None)
+    return int(status) if isinstance(status, int) else None
+
+
+def chat_mode(unit: str, mode: Optional[str] = None) -> str:
+    """`auto` or `pinned` for one request (docs/blinkit/slice03spec.md §3.3).
+
+    An explicit mode wins. Absent one, the name decides: `auto` routes, and ANY model name is a pin — which is what the
+    gateway has always done (it stops at a 4xx and only fails over on an outage), and what a Way priced on a model
+    relies on. `auto` is therefore the mode you ask for, not the mode you get by forgetting to ask.
+    """
+    from app.providers import attempts
+
+    return mode if mode in attempts.MODES else attempts.mode_of(unit)
 
 
 def parse_chat_body(raw: Any) -> ChatParams:
@@ -118,8 +164,15 @@ def parse_chat_body(raw: Any) -> ChatParams:
     stream = raw.get("stream")
     if stream is not None and not isinstance(stream, bool):
         raise ChatRequestInvalid("stream must be true or false")
+    # The routing mode (docs/blinkit/slice03spec.md §3.3). The literal `auto` is the routing mode; any other name is a
+    # pin. An explicit `x-stealthlab-mode` overrides the name, so a client can ask for `auto` while naming a first pick.
+    requested_mode = raw.get(MODE_FIELD)
+    if requested_mode is not None and (not isinstance(requested_mode, str) or requested_mode.strip().lower()
+                                       not in ("auto", "pinned")):
+        raise ChatRequestInvalid(f"{MODE_FIELD} must be 'auto' or 'pinned'")
+    mode = requested_mode.strip().lower() if isinstance(requested_mode, str) else None
     return ChatParams(model=model, unit=unit_of(model, None), body=body, max_tokens=cap, stream=bool(stream),
-                      prompt_text=prompt_text)
+                      prompt_text=prompt_text, mode=mode)
 
 
 @dataclass
@@ -171,13 +224,30 @@ OnDone = Callable[[str, str, str, str], Awaitable[None]]      # (prompt_text, re
 async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_models: Sequence[str] = (),
                actor: Optional[str], tenant_id: Optional[str], org_id: Optional[str], governed: bool,
                data_class: str = "USER_PRIVATE", max_cost_usd: Optional[float] = None,
-               tool: str = "chat_completions", on_done: Optional[OnDone] = None) -> ChatOutcome:
+               tool: str = "chat_completions", on_done: Optional[OnDone] = None,
+               mode: Optional[str] = None) -> ChatOutcome:
     """Serve one chat-completions request. Tries the requested model, then `fallback_models` in order, when every
     endpoint of the earlier model is down, refused by policy, or says that MODEL is not allowed for this account
-    (an allowlist, no access, an unknown model). A request the provider says is bad (a generic 400) stops at once."""
+    (an allowlist, no access, an unknown model). A request the provider says is bad (a generic 400) stops at once.
+
+    `mode` is `auto` or `pinned` (docs/blinkit/slice03spec.md §3.3). Absent, it is read from the request the way the
+    gateway has always behaved: naming a model pins it, and `auto` routes. **A pinned request never substitutes** — if
+    the model it names cannot answer, the call is refused with a `MODEL_UNAVAILABLE`-shaped `ProviderCallFailed` and the
+    fallbacks are not tried, because a Way priced on that model must not quietly run on another. The caller
+    (app/api/chat_completions.py) records the attempts with app/providers/attempts.py; this function decides.
+    """
+    from app.providers import attempts
+
+    # The data class is checked FIRST: a refusal that has nothing to do with the model must never be reported as "this
+    # model was unavailable" by the pinned wrapper below.
     if data_class not in {c.value for c in DataClass}:
         raise ProviderCallDenied(f"unknown data_class {data_class!r}")
+    asked = mode or (params.mode or None)
+    pinned = chat_mode(params.unit, asked) == "pinned"
+    # (a pin only wraps what the MODEL could not do; see the two except-clauses below)
     order = list(dict.fromkeys([params.unit, *[unit_of(m, None) for m in fallback_models if m and m.strip()]]))
+    if pinned:
+        order = [params.unit]
     fell_back: list[dict[str, Any]] = []
     for position, unit in enumerate(order):
         try:
@@ -185,11 +255,18 @@ async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_mo
                                        governed=governed, data_class=data_class, max_cost_usd=max_cost_usd, tool=tool,
                                        on_done=on_done)
         except ProviderCallFailed as exc:
+            if pinned:
+                refusal = attempts.substitute_error(params.unit, mode="pinned", why=str(exc))
+                raise ProviderCallFailed(refusal, transport=exc.transport, attempts=getattr(exc, "attempts", []),
+                                         status=_status_of(exc)) from exc
             if not (exc.outage or exc.model_refused) or position == len(order) - 1:
                 raise
             fell_back.append({"unit": unit, "error": str(exc)})
             continue
         except ProviderCallDenied as exc:
+            if pinned and _about_the_model(exc):
+                refusal = attempts.substitute_error(params.unit, mode="pinned", why=str(exc))
+                raise ProviderCallDenied(refusal) from exc
             if position == len(order) - 1:
                 raise
             fell_back.append({"unit": unit, "refused": str(exc)})
@@ -213,6 +290,10 @@ async def _chat_unit(pool, scope, unit, params, *, actor, tenant_id, org_id, gov
                                        org_id=org_id, governed=governed, data_class=data_class,
                                        max_cost_usd=max_cost_usd, tool=tool, on_done=on_done)
         except ProviderCallDenied as exc:
+            # A refusal that is about the CALLER (their data class, their organisation) is not a model that could not
+            # answer: it stops here, so a pinned request reports the real problem instead of MODEL_UNAVAILABLE.
+            if not _about_the_model(exc):
+                raise
             first_denial = first_denial or exc
             attempts.append({"connection_id": conn.connection_id, "refused": str(exc)})
             continue

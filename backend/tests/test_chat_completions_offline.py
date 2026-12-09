@@ -1,4 +1,4 @@
-"""The OpenAI-compatible orchestrator surface (app/providers/chat.py, app/api/chat_completions.py).
+﻿"""The OpenAI-compatible orchestrator surface (app/providers/chat.py, app/api/chat_completions.py).
 Offline: the "provider" is an httpx MockTransport, the organisation ledger is faked, no network and no database."""
 from __future__ import annotations
 
@@ -212,15 +212,20 @@ def test_a_down_model_falls_back_to_the_named_next_model_but_a_bad_request_does_
         return httpx.Response(503, text="down") if model == "vendor/one" else httpx.Response(200, json=_reply("two"))
     _serve(monkeypatch, _conn("fm-a", model="one", provider_model="vendor/one"),
            _conn("fm-b", model="two", provider_model="vendor/two"), handler=handler)
-    out = _chat(_params(model="one"), fallback_models=["two"])
+    # Naming a model PINS it (S03 Â§3.3): an outage on it is a refusal, and the fallback is not tried.
+    with pytest.raises(ProviderCallFailed) as pinned:
+        _chat(_params(model="one"), fallback_models=["two"])
+    assert api._message(pinned.value).startswith("MODEL_UNAVAILABLE")
+    # Asked for as `auto`, the same outage is what the fallback list is for.
+    out = _chat(_params(model="one", **{chat.MODE_FIELD: "auto"}), fallback_models=["two"])
     assert out.unit == "two|direct" and out.requested_unit == "one|direct" and out.fell_back[0]["unit"] == "one|direct"
     _serve(monkeypatch, _conn("fm-c", model="one", provider_model="vendor/one"),
            _conn("fm-d", model="two", provider_model="vendor/two"), handler=lambda r: httpx.Response(400, text="bad"))
     with pytest.raises(ProviderCallFailed, match="400"):
-        _chat(_params(model="one"), fallback_models=["two"])
+        _chat(_params(model="one", **{chat.MODE_FIELD: "auto"}), fallback_models=["two"])
 
 
-def test_a_model_the_provider_account_does_not_allow_falls_back_to_the_next(monkeypatch):
+def test_a_model_the_provider_account_does_not_allow_is_refused_when_the_name_pins_it(monkeypatch):
     """The live shape: 'model ... is not on this organization's allowlist' with no HTTP status in the message the
     engine shows. It is a model-level refusal, so the next rung answers instead of the turn ending on it."""
     calls = []
@@ -233,12 +238,16 @@ def test_a_model_the_provider_account_does_not_allow_falls_back_to_the_next(monk
         return httpx.Response(200, json=_reply("two"))
     _serve(monkeypatch, _conn("mr-a", model="one", provider_model="vendor/one"),
            _conn("mr-b", model="two", provider_model="vendor/two"), handler=handler)
-    out = _chat(_params(model="one"), fallback_models=["two"])
+    with pytest.raises(ProviderCallFailed) as pinned:
+        _chat(_params(model="one"), fallback_models=["two"])
+    assert api._message(pinned.value).startswith("MODEL_UNAVAILABLE")
+    calls.clear()
+    out = _chat(_params(model="one", **{chat.MODE_FIELD: "auto"}), fallback_models=["two"])
     assert out.unit == "two|direct" and calls == ["vendor/one", "vendor/two"]
     assert out.fell_back[0]["unit"] == "one|direct"
 
 
-def test_a_model_the_organization_policy_does_not_allow_falls_back_to_the_next(monkeypatch):
+def test_a_model_the_organization_policy_does_not_allow_is_refused_when_the_name_pins_it(monkeypatch):
     calls = []
 
     def handler(request):
@@ -265,7 +274,12 @@ def test_a_model_the_organization_policy_does_not_allow_falls_back_to_the_next(m
     monkeypatch.setattr(gov, "settle_call", settle)
     monkeypatch.setattr(gov, "fail_call", fail)
     monkeypatch.setattr(gov, "record_denial", record_denial)
-    out = _chat(_params(model="one"), governed=True, fallback_models=["two"])
+    # Naming a model pins it (S03 §3.3), so a policy denial on it is the answer, not a reason to try another.
+    with pytest.raises(ProviderCallDenied) as denied:
+        _chat(_params(model="one"), governed=True, fallback_models=["two"])
+    assert api._message(denied.value).startswith("MODEL_UNAVAILABLE")
+    # Asked for as `auto`, the policy refusal is a model-level refusal and the next rung answers.
+    out = _chat(_params(model="one", **{chat.MODE_FIELD: "auto"}), governed=True, fallback_models=["two"])
     assert out.unit == "two|direct" and calls == ["vendor/two"]
 
 
@@ -375,10 +389,16 @@ def test_errors_use_the_openai_envelope_and_sensible_statuses(monkeypatch):
     bad = client.post("/v1/chat/completions", json={"model": "glm-x"})
     assert bad.status_code == 400 and bad.json()["error"]["type"] == "invalid_request_error"
     assert client.post("/v1/chat/completions", content=b"{not json").status_code == 400
-    assert client.post("/v1/chat/completions", json={**ok_body, "model": "nope"}).status_code == 404
+    # No connection offers this model: it does not exist for this caller, and that stays a 404 even though naming it
+    # pinned it (S03 §3.3 changes what happens to a model that EXISTS and is down, not to one that was never there).
+    nope = client.post("/v1/chat/completions", json={**ok_body, "model": "nope"})
+    assert nope.status_code == 404 and nope.json()["error"]["code"] == "model_not_found"
     assert client.post("/v1/chat/completions", json=ok_body, headers={"X-Stealthlab-Data-Class": "CONFIDENTIAL_DATA"}).status_code == 403
     down = client.post("/v1/chat/completions", json=ok_body)
-    assert down.status_code == 502 and SECRET not in down.text
+    assert down.status_code == 503 and down.json()["error"]["code"] == "model_unavailable" and SECRET not in down.text
+    # The same outage, asked for as `auto` with nothing to fall back to: an upstream failure, and its 502.
+    auto = client.post("/v1/chat/completions", json={**ok_body, "x-stealthlab-mode": "auto"})
+    assert auto.status_code == 502 and SECRET not in auto.text
 
 
 def test_models_lists_what_the_caller_can_use_with_the_data_handling_declarations(monkeypatch):
