@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "@fontsource/barlow/300.css";
 import "@fontsource/barlow/400.css";
 import "@fontsource/barlow/500.css";
+import "@fontsource-variable/inter";
 import "./globals.css";
 import "./trial/trial.css";
 import Header from "@/components/Header";

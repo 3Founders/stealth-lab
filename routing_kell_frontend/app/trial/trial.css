@@ -77,6 +77,84 @@
   border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); resize: vertical; }
 .tr-drawer-actions { display: flex; gap: 8px; }
 
+/* ------------------------------------------------------------------ GitHub import dialog */
+/* components/trial/GithubImportDialog.tsx. A site dialog, not the trial drawer: the site's paper,
+   ink, rule and radius tokens, Inter for the form, the same sheet entrance as Settings, and one
+   scroll container with overscroll contained (docs/ios_animation.md §4.1, §4.4). */
+
+.gi-trigger { font-size: 14px; padding: 8px 14px; }
+
+.gi-dialog {
+  padding: 0; border: 0; background: transparent; color: var(--ink);
+  width: min(600px, calc(100vw - 32px)); max-width: none; max-height: none; margin: auto;
+  font-family: "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif; font-weight: 400;
+}
+.gi-dialog[open] { display: block; animation: photo-in .5s cubic-bezier(.32, .72, 0, 1) both; }
+.gi-dialog[open]::backdrop {
+  background: rgba(0, 0, 0, .4);
+  -webkit-backdrop-filter: blur(8px) saturate(1.1); backdrop-filter: blur(8px) saturate(1.1);
+  animation: photo-fade .35s ease-out both;
+}
+.gi-dialog[data-closing] { animation: photo-out .24s cubic-bezier(.4, 0, 1, 1) both; }
+.gi-dialog[data-closing]::backdrop { animation: photo-fade-out .24s ease-in both; }
+
+.gi-frame {
+  display: flex; flex-direction: column; max-height: min(720px, 88dvh);
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .08);
+  overflow: hidden;
+}
+.gi-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  padding: 22px 24px 16px; border-bottom: 1px solid var(--rule); }
+.gi-kicker { margin: 0 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
+.gi-head h2 { margin: 0; font-size: 24px; line-height: 1.1; font-weight: 500; letter-spacing: -.02em; }
+.gi-close { font: inherit; font-size: 13px; color: var(--grey); background: none; border: 0;
+  padding: 4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.gi-close:hover { color: var(--ink); }
+
+.gi-body { display: grid; gap: 18px; padding: 22px 24px 20px; overflow-y: auto; min-height: 0;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent; }
+.gi-body::-webkit-scrollbar { width: 10px; }
+.gi-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 999px;
+  border: 3px solid transparent; background-clip: padding-box;
+}
+
+.gi-field { display: grid; gap: 7px; font-size: 13px; color: var(--text-2); }
+.gi-field > span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey); }
+.gi-field input, .gi-field select {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule-strong); border-radius: 8px; padding: 10px 12px;
+  width: 100%; min-height: 44px;
+}
+.gi-field input:focus-visible, .gi-field select:focus-visible {
+  outline: 2px solid var(--cobalt); outline-offset: 1px; border-color: var(--ink);
+}
+.gi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.gi-note { margin: 0; padding: 12px 14px; border-left: 2px solid var(--ink); background: var(--soft);
+  font-size: 13.5px; line-height: 1.5; }
+.gi-fine { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--grey); }
+
+.gi-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 24px;
+  border-top: 1px solid var(--rule); background: var(--paper); }
+.gi-foot .btn-ink, .gi-foot .btn-line { min-height: 42px; }
+
+@media (max-width: 640px) {
+  .gi-dialog { width: 100%; margin: auto 0 0; }
+  .gi-frame { max-height: 92dvh; border-radius: 20px 20px 0 0; }
+  .gi-head { padding: 20px 20px 14px; }
+  .gi-head h2 { font-size: 21px; }
+  .gi-body { padding: 18px 20px calc(18px + env(safe-area-inset-bottom)); }
+  .gi-foot { padding: 14px 20px calc(14px + env(safe-area-inset-bottom)); }
+  .gi-row { grid-template-columns: 1fr; }
+  .gi-field input, .gi-field select { font-size: 16px; } /* 16px keeps iOS Safari from zooming the page */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gi-dialog[open], .gi-dialog[data-closing], .gi-dialog::backdrop { animation: none !important; }
+}
+
 /* ------------------------------------------------------------------ inputs (trial) */
 /* The same shape as the execution room's inputs page: a labelled row per declared input, with the
    required marker and the type the document declares. */

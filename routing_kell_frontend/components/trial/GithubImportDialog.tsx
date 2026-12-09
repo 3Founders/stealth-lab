@@ -5,9 +5,14 @@
  * The licence gate answers `403 LICENSE_REQUIRED` for a repository that may be tried but not sold,
  * and that is shown as an answer rather than an error: the import still happened, and the person is
  * told why the Way cannot be listed yet.
+ *
+ * This is a native <dialog>, the same sheet pattern as Settings and Add agent: the backdrop fades,
+ * the panel rises on the site's Apple curve, Esc closes it, and focus stays inside. The body is the
+ * only scroll container, with `overscroll-behavior: contain` so a trackpad gesture cannot pull the
+ * page behind it (docs/ios_animation.md §4.1 and §4.4).
  */
 import { useRouter } from "next/navigation"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { importGithub } from "@/lib/trials"
 
@@ -17,6 +22,9 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
   defaultMode?: "trial" | "publish_way"
 }) {
   const router = useRouter()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const timer = useRef<number | null>(null)
   const [open, setOpen] = useState(false)
   const [url, setUrl] = useState("")
   const [mode, setMode] = useState<"trial" | "publish_way">(defaultMode)
@@ -24,8 +32,44 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
 
+  useEffect(() => {
+    const d = dialog.current
+    if (!d) return
+    if (open && !d.open) {
+      d.showModal()
+      requestAnimationFrame(() => input.current?.focus())
+    }
+    if (!open && d.open) d.close()
+  }, [open])
+
+  useEffect(() => () => {
+    if (timer.current !== null) window.clearTimeout(timer.current)
+  }, [])
+
+  const openDialog = () => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current)
+      timer.current = null
+    }
+    setOpen(true)
+  }
+
+  function close() {
+    const d = dialog.current
+    if (!d || !d.open) {
+      setOpen(false)
+      return
+    }
+    const calm = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+    d.setAttribute("data-closing", "")
+    timer.current = window.setTimeout(() => {
+      d.removeAttribute("data-closing")
+      setOpen(false)
+    }, calm ? 0 : 240)
+  }
+
   const submit = async () => {
-    if (!url.trim()) return
+    if (!url.trim() || busy) return
     setBusy(true)
     setMessage(null)
     const result = await importGithub(url.trim(), mode, sandbox)
@@ -35,66 +79,88 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
       return
     }
     if (result.kind === "unauthenticated") {
-      setMessage("Sign in first — a trial belongs to an account.")
+      setMessage("Sign in first. A trial belongs to an account.")
       return
     }
     setMessage(result.message)
   }
 
-  if (!open) {
-    return (
-      <button type="button" className="tr-button" onClick={() => setOpen(true)}>
+  return (
+    <>
+      <button type="button" className="btn-line gi-trigger" onClick={openDialog}>
         {label}
       </button>
-    )
-  }
+      <dialog
+        ref={dialog}
+        className="gi-dialog"
+        data-lenis-prevent
+        aria-labelledby="gi-title"
+        aria-describedby="gi-fine"
+        onCancel={(event) => { event.preventDefault(); close() }}
+        onClick={(event) => { if (event.target === dialog.current) close() }}
+      >
+        <form className="gi-frame" onSubmit={(event) => { event.preventDefault(); void submit() }}>
+          <header className="gi-head">
+            <div>
+              <p className="gi-kicker">{mode === "publish_way" ? "Publish a Way" : "New trial room"}</p>
+              <h2 id="gi-title">Import from GitHub</h2>
+            </div>
+            <button type="button" className="gi-close" onClick={close} aria-label="Close">
+              Close
+            </button>
+          </header>
 
-  return (
-    <div className="tr-drawer" role="dialog" aria-label="Import from GitHub">
-      <div className="tr-drawer-head">
-        <h2>Import from GitHub</h2>
-        <button type="button" className="tr-link" onClick={() => setOpen(false)}>
-          Close
-        </button>
-      </div>
-      <label className="tr-drawer-label">
-        Repository or file URL
-        <input
-          type="url"
-          placeholder="https://github.com/owner/repo"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          autoFocus
-        />
-      </label>
-      <label className="tr-drawer-label">
-        Mode
-        <select value={mode} onChange={(event) => setMode(event.target.value as "trial" | "publish_way")}>
-          <option value="trial">Trial — private, nothing listed</option>
-          <option value="publish_way">Publish — requires a licence that permits sale</option>
-        </select>
-      </label>
-      <label className="tr-drawer-label">
-        Sandbox
-        <select
-          value={sandbox}
-          onChange={(event) => setSandbox(event.target.value as "agent37" | "daytona" | "docker")}
-        >
-          <option value="agent37">Agent37</option>
-          <option value="daytona">Daytona</option>
-          <option value="docker">Docker</option>
-        </select>
-      </label>
-      {message ? <p className="tr-banner tr-banner-warn">{message}</p> : null}
-      <div className="tr-drawer-actions">
-        <button type="button" className="tr-button" disabled={busy || !url.trim()} onClick={submit}>
-          {busy ? "Resolving the commit…" : "Import"}
-        </button>
-      </div>
-      <p className="tr-muted">
-        The commit is pinned before anything is read, so the trial keeps working when the branch moves.
-        A repository with no licence can be tried and cannot be published.
-      </p>
-    </div>
+          <div className="gi-body">
+            <label className="gi-field">
+              <span>Repository or file URL</span>
+              <input
+                ref={input}
+                type="url"
+                placeholder="https://github.com/owner/repo"
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                autoComplete="url"
+                spellCheck={false}
+              />
+            </label>
+
+            <div className="gi-row">
+              <label className="gi-field">
+                <span>Mode</span>
+                <select value={mode} onChange={(event) => setMode(event.target.value as "trial" | "publish_way")}>
+                  <option value="trial">Trial: private, nothing listed</option>
+                  <option value="publish_way">Publish: needs a licence that permits sale</option>
+                </select>
+              </label>
+              <label className="gi-field">
+                <span>Sandbox</span>
+                <select
+                  value={sandbox}
+                  onChange={(event) => setSandbox(event.target.value as "agent37" | "daytona" | "docker")}
+                >
+                  <option value="agent37">Agent37</option>
+                  <option value="daytona">Daytona</option>
+                  <option value="docker">Docker</option>
+                </select>
+              </label>
+            </div>
+
+            {message ? <p className="gi-note" role="alert">{message}</p> : null}
+
+            <p className="gi-fine" id="gi-fine">
+              The commit is pinned before anything is read, so the trial keeps working when the branch moves.
+              A repository with no licence can be tried and cannot be published.
+            </p>
+          </div>
+
+          <footer className="gi-foot">
+            <button type="button" className="btn-line" onClick={close}>Cancel</button>
+            <button type="submit" className="btn-ink" disabled={busy || !url.trim()}>
+              {busy ? "Resolving the commit…" : "Import"}
+            </button>
+          </footer>
+        </form>
+      </dialog>
+    </>
   )
 }
