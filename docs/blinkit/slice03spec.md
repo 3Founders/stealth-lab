@@ -1,5 +1,7 @@
 # Slice S03 - Multi-model gateway: DeepInfra default, three credential tiers, `auto` vs `pinned`
 
+**Last edited:** 2026-12-09 20:26:44
+
 > Source: `docs/agents.md` §3 (Wave B). Deepened with Exa + Parallel research on gateway routing,
 > BYOK key storage, per-key budgets, and recording why a fallback happened.
 
@@ -58,6 +60,8 @@ CREATE TABLE IF NOT EXISTS custom_model_listings (
     provider_key    uuid REFERENCES user_provider_keys (id) ON DELETE CASCADE,
     model           text NOT NULL,
     display_name    text NOT NULL DEFAULT '',
+    visibility      text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
+    allowed_data_classes text[] NOT NULL DEFAULT ARRAY['public'], -- IFC gate: ZDR/no_training required before 'internal'/'private'
     context_tokens  integer,
     input_per_mtok  numeric(12, 6),
     output_per_mtok numeric(12, 6),
@@ -125,6 +129,15 @@ and tier and writes one `model_attempts` row per attempt, instead of only the fi
 
 ### 3.4 Key handling
 
+**The model path (added 2026-12-10, live).** A run's `[model]` step names the gateway as its URL —
+`https://mcp.kell.org.in/v1/chat/completions` — and the kernel attaches its service token to exactly
+that URL (`HTN_MODEL_ENDPOINT` + `HTN_MODEL_AUTH_HEADER=x-stealth-service-token`). The gateway reads
+`X-HTN-Run-Id`, resolves the tier (creator for that Way, else the buyer's own key, else platform) and
+writes one `model_attempts` row per attempt against the run and step. A step that names a provider
+directly still runs, simply without a kell credential — so a document written to the old convention
+(`[model][https://api.deepinfra.com/...]`) is now unauthenticated rather than platform-paid. No live
+Way used that convention when the flip landed; new documents must name the gateway.
+
 - Encrypted with `secret_box` - the same path as `app/services/org_keys.py::put_provider_key`. Do not
   fork it; reuse the module and add a `scope`/`way_row_id` parameter.
 - The plaintext exists only inside the request that uses it (`chat.py`'s `open_(secret)` closure).
@@ -151,9 +164,26 @@ One page, three sections:
    and the public-data-only rule stated once.
 2. **Your keys** - add/list/revoke, with `scope` and `base_url` shown per key, and a per-key spend
    readout from `model_attempts`.
-3. **Your models** - a custom listing: model id, context, input/output price per Mtok. A listing
-   without a price is allowed but marked `unpriced`, and a Way priced from an unpriced listing is
-   refused at publish.
+3. **Your models** - a custom listing (including Hugging Face Inference / small-model / Hinoki presets):
+   model id, `visibility` (`private` vs `public` for zero-key buyer runs), `allowed_data_classes` / ZDR
+   declaration, context, input/output price per Mtok. A listing without a price is allowed but marked
+   `unpriced`, and a Way priced from an unpriced listing is refused at publish.
+
+**Design & Motion:** Reuse `app/globals.css` tokens (`--paper`, `--ink`, `--surface`, `--rule`, `--yellow`, dark-mode parity), `--dg-micro` press/hover feedback on key/listing actions, `dg-rise`/`--dg-smooth` on section cards and new rows, and `useSlideHighlight` / `--dg-apple` on provider/tier pickers per [`docs/ios_animation.md`](../ios_animation.md) (respecting `prefers-reduced-motion`).
+
+### 3.7 Step Isolation Default, Prefix Caching & Optional Sequential `context_group`
+
+- **Default: 1 isolated prompt per step.** Each step starts fresh reading only `workspace.html` inputs (`$.field`) plus any static shared prefix. That eliminates cross-step context rot, keeps surgical `data-pinned` re-runs (`S02`) sound, and lets adjacent steps freely mix models (`auto` vs `pinned` specialist vs `.wasm`).
+- **Concurrent steps (`InvokeParallelBatch`) stay isolated:** Parallel branches never share a mutable chat history; shared source docs sit at the leading prefix of every call so providers hit KV prefix caching cleanly.
+- **Opt-in sequential `context_group`:** Adjacent sequential model steps targeting the *same* model may set `context_group: <name>` to pass a grouped message thread across those tight turns, provided every step still writes its declared `outputs` back onto `workspace.html` and re-running any step replays cleanly from that step.
+
+### 3.8 Rollout, Failure Matrix, Observability & UI Wirestates
+
+- **Expand-Contract Rollout & Rollback:** Apply `251_user_provider_keys.sql` first $\rightarrow$ deploy FastAPI (`account_models.py`, `chat.py`, `registry.py`) $\rightarrow$ deploy `htn-runtime-native` + frontend `/account/models`. Rollback stops reading `user_provider_keys` / sets feature flag off; existing platform keys (`DeepInfra`) stay untouched.
+- **HTTP Contracts & Errors:** `POST /v1/account/models/keys` returns `{ id, provider, base_url, scope, way_row_id, key_hint, per_run_cap_paise }` (never echoes ciphertext); `400` invalid host/SSRF, `403` wrong owner, `409` wrong `base_url` mismatch, `422` non-ZDR endpoint on `PRIVATE` data, `402/403 BUDGET_EXCEEDED` at cap, `503 MODEL_UNAVAILABLE` on pinned outage.
+- **Failure Modes & Timeouts:** Primary provider `5xx`/timeout (>12s/30s) on `auto` fails fast over to backup (recorded in `model_attempts`), **never** retries `4xx`, and **never** substitutes on `pinned`. Unreachable secret vault fails closed (never falls back to platform key for private runs).
+- **Observability & Retention:** Emit `model_attempts` + OTel attributes (`requested`, `mode`, `tier`, `outcome`, `reason`, `cached_tokens`, `cost_usd`). Alert if `pinned` error rate > 5% or `non_zdr` refusals spike; archive raw `model_attempts` rows past 90 days into rollup views (`S08`).
+- **UI Wirestates (`/account/models`):** Explicit `loading` skeleton, `signed-out` prompt, `empty` ("No custom keys yet; platform DeepInfra runs work with zero keys"), inline `400`/`422` host/ZDR validation errors, and `revoked` strike-through status without deleting spend history.
 
 ## 4. Allowed Files
 
