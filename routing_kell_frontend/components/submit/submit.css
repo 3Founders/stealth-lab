@@ -207,3 +207,26 @@
 .sw-proposal-who { font-size: .8em; color: var(--text-2); }
 @keyframes sw-proposal-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .sw-proposal { animation: none; } }
+
+/* "Suggest a thumbnail" on /submit (components/submit/ThumbnailSuggestion.tsx). */
+.thumb-suggest { display: grid; gap: 16px; margin-top: 48px; padding-top: 28px; border-top: 1px solid var(--rule); }
+.thumb-suggest-head { display: grid; gap: 6px; }
+.thumb-suggest-head h2 { margin: 0; font-size: 24px; font-weight: 400; letter-spacing: -.02em; }
+.thumb-suggest-form { display: grid; gap: 16px; }
+.thumb-suggest-form label { display: grid; gap: 6px; font-size: 12px; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--grey); }
+.thumb-suggest-input { font: inherit; font-size: 15px; letter-spacing: normal; text-transform: none;
+  width: 100%; padding: 10px 12px; border: 1px solid var(--rule-strong); border-radius: 8px;
+  background: var(--surface); color: var(--ink); }
+.thumb-suggest-input:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; border-color: var(--ink); }
+textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
+.thumb-suggest-file { font: inherit; font-size: 14px; letter-spacing: normal; text-transform: none; color: var(--ink); }
+.thumb-suggest-hint { font-size: 12.5px; letter-spacing: normal; text-transform: none; color: var(--grey); }
+.thumb-suggest-note { margin: 0; padding: 10px 12px; border-left: 2px solid var(--ink); background: var(--soft);
+  font-size: 13.5px; line-height: 1.5; }
+.thumb-suggest-note[data-tone="bad"] { background: var(--surface); border-left-color: var(--ink); }
+.thumb-suggest-actions { display: flex; gap: 10px; }
+@media (max-width: 640px) {
+  .thumb-suggest { margin-top: 36px; padding-top: 22px; }
+  .thumb-suggest-input, .thumb-suggest-file { font-size: 16px; } /* 16px keeps iOS Safari from zooming */
+}

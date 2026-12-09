@@ -85,6 +85,8 @@ export type Submission = {
   thumb_source?: "generated" | "custom" | null;
   /** Present only for the Way's author: the state of their upload and the limits, for the controls. */
   thumbnail?: ThumbnailState;
+  /** True only for the Way's creator. The picture is theirs; everyone else may only suggest one. */
+  can_edit_thumbnail?: boolean;
   /** How many steps a Way has; a stranger gets this instead of the steps themselves (2026-12-04). */
   step_count?: number;
   /** Author's view only: the Way is off the catalogue while kell's team reviews an objection (way_objections.py). */
@@ -524,7 +526,7 @@ export function WayCard({ way }: { way: Submission }) {
       <div className="wp-top">
         <div className="wp-gallery">
           <WayThumb url={thumb.url} title={way.goal_name} className="way-hero-thumb" eager sizes="(max-width: 900px) 100vw, 480px" />
-          {thumb.state && (
+          {way.can_edit_thumbnail && thumb.state && (
             <WayThumbTools
               wayId={way.id}
               state={thumb.state}
@@ -586,6 +588,11 @@ export function WayCard({ way }: { way: Submission }) {
             <div className="wp-actions">
               <ReportMenu hasThumbnail={!!thumb.url} onPick={(t) => setObjecting(t)} />
               <Suggest wayId={way.id} />
+              {!way.can_edit_thumbnail && (
+                <Link className="wp-link" href={`/submit?thumbnail=${encodeURIComponent(way.id)}#suggest-thumbnail`}>
+                  Suggest a thumbnail
+                </Link>
+              )}
             </div>
           )}
         </section>
@@ -632,7 +639,12 @@ export function WayCard({ way }: { way: Submission }) {
       )}
 
       {/* The creator's own view: what buyers suggested (never shown to anyone else). */}
-      {thumb.state && <CreatorSuggestions wayId={way.id} />}
+      {way.can_edit_thumbnail && (
+        <CreatorSuggestions
+          wayId={way.id}
+          onThumb={(next) => setThumb({ url: next.thumb_url ?? null, state: next.thumbnail ?? null })}
+        />
+      )}
 
       <Reviews submissionId={way.id} onSummary={setRating} />
 
@@ -715,40 +727,114 @@ function Suggest({ wayId }: { wayId: string }) {
   );
 }
 
+type ThumbSuggestion = { id: string; note: string; reason: string; created_at: string; image: string };
+
 /** The creator's suggestions from buyers, on their own Way page. Hidden when there are none or it is not theirs. */
-function CreatorSuggestions({ wayId }: { wayId: string }) {
+function CreatorSuggestions({ wayId, onThumb }: {
+  wayId: string;
+  onThumb?: (next: { thumb_url?: string | null; thumb_source?: string | null; thumbnail?: ThumbnailState }) => void;
+}) {
   const [items, setItems] = useState<{ id: string; body: string; created_at: string; new: boolean }[] | null>(null);
+  const [thumbs, setThumbs] = useState<ThumbSuggestion[] | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+
   useEffect(() => {
     let live = true;
     (async () => {
       const token = await getAccessToken();
       if (!token) return;
+      const auth = { Accept: "application/json", Authorization: `Bearer ${token}` };
       try {
-        const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/suggestions`, {
-          headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) return;
-        const body = await res.json();
-        if (live) setItems(Array.isArray(body?.suggestions) ? body.suggestions : []);
-      } catch { /* nothing to show */ }
+        const [textRes, thumbRes] = await Promise.all([
+          fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/suggestions`, { headers: auth }),
+          fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/thumbnail/suggestions`, { headers: auth }),
+        ]);
+        if (!live) return;
+        if (textRes.ok) {
+          const body = await textRes.json();
+          setItems(Array.isArray(body?.suggestions) ? body.suggestions : []);
+        } else setItems([]);
+        if (thumbRes.ok) {
+          const body = await thumbRes.json();
+          setThumbs(Array.isArray(body?.suggestions) ? body.suggestions : []);
+        } else setThumbs([]);
+      } catch {
+        if (live) { setItems([]); setThumbs([]); }
+      }
     })();
     return () => { live = false; };
   }, [wayId]);
-  if (!items || items.length === 0) return null;
+
+  async function decide(id: string, accept: boolean) {
+    const token = await getAccessToken();
+    if (!token) return;
+    setBusy(id);
+    setError("");
+    try {
+      const res = await fetch(`${MCP_ORIGIN}/v1/goals/thumbnail-suggestions/${encodeURIComponent(id)}`, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ accept }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body?.error?.message || body?.error || `The server answered ${res.status}.`);
+        return;
+      }
+      setThumbs((prev) => (prev ? prev.filter((s) => s.id !== id) : prev));
+      if (accept && body?.thumbnail) onThumb?.(body);
+    } catch {
+      setError("Could not reach the server. Nothing was changed.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const hasText = !!items && items.length > 0;
+  const hasThumbs = !!thumbs && thumbs.length > 0;
+  if (!hasText && !hasThumbs && !error) return null;
   return (
     <section className="kwm-card" aria-labelledby="wp-sugg-h">
       <h2 id="wp-sugg-h">Suggestions from buyers</h2>
-      <ul className="kwm-review-list">
-        {items.map((s) => (
-          <li key={s.id} className="kwm-review">
-            <div className="kwm-review-head">
-              {s.new && <span className="kwm-badge" data-tone="good">new</span>}
-              <span className="kwm-small kwm-muted">{new Date(s.created_at).toLocaleDateString()}</span>
-            </div>
-            <p>{s.body}</p>
-          </li>
-        ))}
-      </ul>
+      {hasText && (
+        <ul className="kwm-review-list">
+          {items!.map((s) => (
+            <li key={s.id} className="kwm-review">
+              <div className="kwm-review-head">
+                {s.new && <span className="kwm-badge" data-tone="good">new</span>}
+                <span className="kwm-small kwm-muted">{new Date(s.created_at).toLocaleDateString()}</span>
+              </div>
+              <p>{s.body}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hasThumbs && (
+        <>
+          <h3 className="wp-sugg-sub">Suggested pictures</h3>
+          <ul className="wp-sugg-thumbs">
+            {thumbs!.map((s) => (
+              <li key={s.id}>
+                <img src={s.image} alt="Thumbnail suggested by a buyer" />
+                {s.note && <p>{s.note}</p>}
+                {s.reason && <p className="kwm-small kwm-muted">{s.reason}</p>}
+                <div className="wp-sugg-actions">
+                  <button type="button" className="kwm-cta" disabled={busy === s.id}
+                    onClick={() => void decide(s.id, true)}>
+                    {busy === s.id ? "Working." : "Use this picture"}
+                  </button>
+                  <button type="button" className="wp-link" disabled={busy === s.id}
+                    onClick={() => void decide(s.id, false)}>
+                    Dismiss
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {error && <p className="kwm-small kwm-reject" role="alert">{error}</p>}
     </section>
   );
 }

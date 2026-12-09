@@ -255,6 +255,7 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
             owned.update(await _price_and_licence(pool, owned, viewer_id))
             owned.update(await _thumb_view(pool, owned, owner=True))
             owned.update(await _hidden(pool, submission_id))
+            owned["can_edit_thumbnail"] = True
             return owned
 
     row = await store.get(pool, submission_id, owner_id=None)
@@ -290,6 +291,7 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         # What this Way will probably cost to run, before anyone has run it: a RANGE, with its assumptions
         # (docs/pricingestimation.md §4). Absent once a run has measured the real figure.
         "cost_estimate": _estimate_for(row),
+        "can_edit_thumbnail": False,
         **(await _thumb_view(pool, row, owner=False)),
     }
     return public

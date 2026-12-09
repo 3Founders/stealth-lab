@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import AnimatedHeading from "@/components/AnimatedHeading";
 import SubmitWay from "@/components/submit/SubmitWay";
+import ThumbnailSuggestion from "@/components/submit/ThumbnailSuggestion";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
 import { submissionsApi } from "@/lib/submissions-api";
@@ -31,6 +32,7 @@ export default function SubmitPage() {
           </div>
         )}
         {session && <SubmitWay api={api} initial={initial} key={initial || "new"} />}
+        {session && <ThumbnailSuggestion />}
       </div>
     </section>
   );

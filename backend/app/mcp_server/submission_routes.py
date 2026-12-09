@@ -221,6 +221,72 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         except thumbs.ThumbnailError as exc:
             return _error(request, str(exc), 400)
 
+    @server.custom_route("/v1/goals/submissions/{submission_id}/thumbnail/suggestions",
+                         methods=["GET", "POST", "OPTIONS"], include_in_schema=False)
+    async def submission_thumbnail_suggestions(request: Request) -> Response:
+        """A buyer's private thumbnail suggestion. GET: the creator's pending ones. POST {image_b64, note?}."""
+        import base64
+        import binascii
+        import json as _json_mod
+
+        from app.services import way_thumbnail_suggestions as suggestions
+        from app.services import way_thumbnails as thumbs
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        sid = request.path_params["submission_id"]
+        try:
+            if request.method == "GET":
+                return _json(request, {"suggestions": await suggestions.for_creator(
+                    pool, submission_id=sid, owner_id=subject)})
+            raw = await request.body()
+            if len(raw) > THUMB_BODY_MAX:
+                return _error(request, "the image is over 5 MB", 413)
+            try:
+                body = _json_mod.loads(raw or b"{}")
+                b64 = str(body.get("image_b64") or "") if isinstance(body, dict) else ""
+                if b64.startswith("data:"):
+                    b64 = b64.split(",", 1)[-1]
+                data = base64.b64decode(b64, validate=True)
+            except (ValueError, binascii.Error):
+                return _error(request, "send {image_b64}: the image as base64", 400)
+            if not data:
+                return _error(request, "send {image_b64}: the image as base64", 400)
+            note = str(body.get("note") or "") if isinstance(body, dict) else ""
+            return _json(request, await suggestions.add(
+                pool, submission_id=sid, author_user_id=subject, data=data, note=note))
+        except LookupError as exc:
+            return _error(request, str(exc), 404)
+        except (suggestions.ThumbnailSuggestionError, thumbs.ThumbnailError) as exc:
+            return _error(request, str(exc), 400)
+
+    @server.custom_route("/v1/goals/thumbnail-suggestions/{suggestion_id}",
+                         methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def thumbnail_suggestion_decide(request: Request) -> Response:
+        """The Way's creator accepts or dismisses one suggestion. {accept: true|false}."""
+        import json as _json_mod
+
+        from app.services import way_thumbnail_suggestions as suggestions
+        from app.services import way_thumbnails as thumbs
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        try:
+            body = _json_mod.loads(await request.body() or b"{}")
+            accept = bool(body.get("accept")) if isinstance(body, dict) else False
+            return _json(request, await suggestions.decide(
+                pool, suggestion_id=request.path_params["suggestion_id"], owner_id=subject, accept=accept))
+        except LookupError as exc:
+            return _error(request, str(exc), 404)
+        except (suggestions.ThumbnailSuggestionError, thumbs.ThumbnailError) as exc:
+            return _error(request, str(exc), 400)
+
     # ---- objections to a Way or its thumbnail (app/services/way_objections.py), and the team's review queue.
     OBJECTION_BODY_MAX = 11 * 1024 * 1024 + 512 * 1024    # an 8 MB screenshot as base64 in JSON, with room to spare
 

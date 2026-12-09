@@ -218,8 +218,8 @@
    small suggestion pills under it. Scoped here: the homepage keeps its large `.ask`. */
 .task-top { padding-top: clamp(96px, 9vw, 124px); }
 .task-search { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; max-width: 760px; width: 100%;
-  box-sizing: border-box; padding: 5px 5px 5px 14px; border: 1px solid var(--rule-strong); border-radius: 999px;
-  background: var(--surface); }
+  margin-inline: auto; box-sizing: border-box; padding: 5px 5px 5px 14px; border: 1px solid var(--rule-strong);
+  border-radius: 999px; background: var(--surface); }
 .task-search:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--soft); }
 .task-search-ic { flex: none; color: var(--grey); }
 .task-search input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 16px; padding: 8px 0;

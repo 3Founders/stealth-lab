@@ -193,6 +193,13 @@
 .wp-promises li { display: grid; grid-template-columns: 16px 1fr; gap: 6px; }
 .wp-promises li::before { content: "✓"; color: var(--ink); }
 .wp-actions { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin-top: 4px; }
+.wp-sugg-sub { margin: 18px 0 8px; font-size: 15px; font-weight: 500; }
+.wp-sugg-thumbs { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.wp-sugg-thumbs li { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--rule); border-radius: 10px;
+  background: var(--surface); }
+.wp-sugg-thumbs img { width: 100%; max-width: 480px; aspect-ratio: 16 / 9; object-fit: cover;
+  border-radius: 8px; border: 1px solid var(--rule); }
+.wp-sugg-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .wp-link { all: unset; display: inline-block; cursor: pointer; font-size: 13.5px; line-height: 1.4; color: var(--grey);
   text-decoration: underline; text-underline-offset: 3px; }
 .wp-link:hover, .wp-link:focus-visible { color: var(--ink); }
