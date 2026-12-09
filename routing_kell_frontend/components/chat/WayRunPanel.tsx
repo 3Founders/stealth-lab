@@ -1010,29 +1010,6 @@ export default function WayRunPanel({
                   </section>
                 ) : null
               })()}
-              <section className="dg-way-used dg-way-pipeline" aria-label="How this run fits together">
-                <h3>How this run fits together</h3>
-                <ol className="dg-way-pipe">
-                  {steps.map((p, pi) => {
-                    const now = p.order === s.order
-                    const ps = stateOf(p.order)
-                    return (
-                      <li key={p.order} data-now={now ? "true" : undefined} data-state={ps}>
-                        <span className="dg-way-pipe-n">{pi + 1}</span>
-                        <span className="dg-way-pipe-title">{p.title}</span>
-                        <span className="wr-meta">
-                          {now ? "this step" : ps === "done" ? "done" : ps === "review" ? "waits on you"
-                            : ps === "running" ? "running" : "after this"}
-                        </span>
-                      </li>
-                    )
-                  })}
-                </ol>
-                <p className="wr-meta">
-                  Each step is given the task and everything the steps before it produced. A step that needs
-                  something only you know pauses here and asks.
-                </p>
-              </section>
             </article>
           )
         })()

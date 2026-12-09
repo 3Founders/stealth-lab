@@ -2418,17 +2418,6 @@ span.dg-replyq { cursor: default; }
    it. A step that asks nothing still shows the inputs it is required to have, under the same heading. */
 .dg-way-asked { border-top: none; padding-top: 0; }
 .dg-way-ask-text { margin: 0; font-size: 15px; line-height: 1.6; color: var(--ink); max-width: 62ch; }
-/* How the run fits together: the steps around the one you are reading. A quiet list, not a second navigation — the
-   rail on the left is where you move; this is where you are. */
-.dg-way-pipe { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.dg-way-pipe > li { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; font-size: 13.5px; color: var(--grey);
-  line-height: 1.5; }
-.dg-way-pipe > li[data-now] { color: var(--ink); }
-.dg-way-pipe > li[data-state="review"] .wr-meta { color: var(--ink); font-weight: 500; }
-.dg-way-pipe-n { flex: none; width: 1.4em; text-align: right; font-variant-numeric: tabular-nums; color: var(--grey); }
-.dg-way-pipe-title { flex: 1 1 auto; min-width: 0; }
-.dg-way-pipe .wr-meta { flex: none; font-size: 12px; }
-
 /* What a step runs: the prompt a model is given, or the script/tool it calls, beside its output. */
 .dg-way-call pre.dg-way-prompt {
   margin: 6px 0 0;
