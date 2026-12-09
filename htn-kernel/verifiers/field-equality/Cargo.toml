@@ -1,0 +1,22 @@
+[package]
+name = "field-equality"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Capability-zero wasm verifier: an attempt's values must reproduce the pinned ones"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+name = "field_equality"
+
+[dependencies]
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

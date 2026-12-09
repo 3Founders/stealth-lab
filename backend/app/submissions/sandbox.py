@@ -112,7 +112,10 @@ async def _run_on_agent37(cmd: tuple[str, ...], code: str, stdin: str,
         "type": os.environ.get("AGENT37_INSTANCE_TYPE") or "default",
         "resources": {"cpu": 2, "memory": 4, "disk": 4},
         "auto_sleep": True,
-        "idle_timeout_seconds": 120,
+        # Agent37's floor is 300 (it was 120 when this was written, and the API answered
+        # `invalid_request` rather than clamping). Asking for less fails every run, so the floor
+        # is encoded here instead of being trusted to the API.
+        "idle_timeout_seconds": 300,
     }
     # Where the sandbox runs. Agent37 defaults to `us`; `ap-south` is Mumbai, which matters once buyers are in India:
     # a script step's files otherwise cross the Pacific twice (out of the sandbox, then again on download).
@@ -126,7 +129,10 @@ async def _run_on_agent37(cmd: tuple[str, ...], code: str, stdin: str,
         if create_body["type"] == "default":
             create_body["type"] = "vm"
     if network == "deny-all":
-        create_body["network"] = {"mode": "deny-all"}
+        # A string, not `{"mode": ...}`: Agent37 accepts `"allow-all"`, `"deny-all"` or
+        # `{"allow": [...]}` and answers `invalid_request` for anything else. The old object shape
+        # was accepted when this was written; it is not now, and it failed every create.
+        create_body["network"] = "deny-all"
 
     async with httpx.AsyncClient(timeout=60) as client:
         made = await client.post(f"{api}/v1/instances",

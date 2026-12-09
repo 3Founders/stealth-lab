@@ -1,0 +1,31 @@
+[package]
+name = "htn-cli"
+description = "Kell publisher and developer CLI: validate, run, sign and export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "htn_cli"
+
+[[bin]]
+name = "htn"
+path = "src/main.rs"
+
+[dependencies]
+htn-core = { path = "../htn-core" }
+htn-runtime-native = { path = "../htn-runtime-native" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+ed25519-dalek = "2"
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

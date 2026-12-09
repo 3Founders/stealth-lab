@@ -1,0 +1,100 @@
+name: publish-htn
+
+# Template: copy this file to `.github/workflows/publish-htn.yml` at the root of the repository you
+# publish, and adjust `KELL_REF` if you pin a different kernel revision.
+#
+# It does four things a hypertext publisher needs: build the capability-zero verifiers, validate
+# every document, sign `.well-known/htn.json`, and deploy the directory to GitHub Pages.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  KELL_REPO: 3Founders/stealth-lab
+  KELL_REF: main
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Check out the Kell kernel
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.KELL_REPO }}
+          ref: ${{ env.KELL_REF }}
+          path: .kell
+
+      - name: Build the capability-zero verifiers
+        run: |
+          for verifier in pii-tokenizer tds-gst-math-lint; do
+            cargo build --release --target wasm32-unknown-unknown \
+              --manifest-path ".kell/htn-kernel/verifiers/${verifier}/Cargo.toml"
+            mkdir -p "verifiers"
+            cp ".kell/htn-kernel/target/wasm32-unknown-unknown/release/${verifier//-/_}.wasm" \
+               "verifiers/${verifier}.wasm"
+          done
+
+      - name: Install htn
+        run: cargo install --path .kell/htn-kernel/crates/htn-cli --locked
+
+      - name: Validate every procedure and goal
+        run: |
+          set -euo pipefail
+          # All six spellings, because a publisher may use any of them.
+          mapfile -t documents < <(
+            find . -path ./.kell -prune -o -type f \
+              \( -name '*.procedure.md' -o -name 'procedure.md' -o -name '*.proce' \
+                 -o -name '*.goal.md' -o -name 'goal.md' -o -name '*.goal' \) -print
+          )
+          test "${#documents[@]}" -gt 0 || { echo "no hypertext documents found"; exit 1; }
+          for document in "${documents[@]}"; do
+            echo "::group::${document}"
+            htn validate "${document}"
+            echo "::endgroup::"
+          done
+
+      - name: Sign the manifest
+        env:
+          HTN_MANIFEST_KEY: ${{ secrets.HTN_MANIFEST_KEY }}
+          # The public key the registry pins. Printed on every run so it can be checked.
+          BASE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          htn sign-manifest \
+            --dir . \
+            --base-url "${BASE_URL}" \
+            --issuer "${BASE_URL}" \
+            --out .well-known/htn.json
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          # `.kell` is the kernel checkout; it must not be published.
+          path: .
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

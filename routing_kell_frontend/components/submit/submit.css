@@ -11,6 +11,8 @@
   display: flex; flex-direction: column; gap: 16px; font-size: 15px;
 }
 .sw[data-compact] { font-size: 13.5px; gap: 12px; }
+/* The GitHub import sits above the form: a repository is a Way that has not been written yet. */
+.submit-import { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
 .sw-tabs { position: relative; display: flex; gap: 4px; border-bottom: 1px solid var(--rule); }
 .sw-tabs button { position: relative; font: inherit; padding: 8px 12px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; transition: color var(--sw-micro-d) var(--sw-micro); }
 .sw-tabs button::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--ink); transform: scaleX(0); transform-origin: left; transition: transform var(--sw-ease-d) var(--sw-ease), background-color var(--sw-micro-d) var(--sw-micro); }
@@ -86,8 +88,7 @@
 .sw-list button { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; text-align: left; padding: 10px 6px; border: 0; border-bottom: 1px solid var(--rule); background: transparent; color: var(--ink); font: inherit; cursor: pointer; transition: background-color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro); }
 .sw-list button:hover { background: color-mix(in srgb, currentColor 5%, transparent); transform: translateX(2px); }
 .sw-list button:active { transform: scale(.995); }
-.sw-list .sw-dim { grid-column: 1 / -1; }
-.sw-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-list .sw-dim { grid-column: 1 / -1; }.sw-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sw-pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); white-space: nowrap; transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro); }
 .sw-pill[data-status="ai_approved"], .sw-pill[data-status="approved"] { background: color-mix(in srgb, #2e9e5b 15%, transparent); border-color: #2e9e5b; }
 .sw-pill[data-status="rejected"], .sw-pill[data-status="needs_changes"] { background: color-mix(in srgb, #b3261e 12%, transparent); border-color: #b3261e; }
@@ -117,11 +118,6 @@
 .dg-page .sw-step-tools button:hover:not(:disabled) { box-shadow: var(--dg-lift-hover, var(--dg-lift)); }
 .dg-page .sw-pill { box-shadow: var(--dg-dent); }
 .dg-page .sw-list button { box-shadow: 0 1px 0 color-mix(in srgb, currentColor 8%, transparent); }
-
-/* My runs: a run's row is the open button plus its own Cancel beside it */
-.sw-runrow { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--rule); }
-.sw-list .sw-runrow > button:first-child { flex: 1; min-width: 0; border-bottom: 0; }
-.sw-list .sw-runrow > .sw-btn { width: auto; display: inline-flex; flex: none; padding: 6px 12px; border: 1px solid var(--rule); }
 
 /* ---- Motion: the same vocabulary as the rooms (app/chat/chat.css) ------------------------------------------------------------
    The tabs drop in, the form's rows rise in order, every step card rises on its own (so a step added later animates in), list rows

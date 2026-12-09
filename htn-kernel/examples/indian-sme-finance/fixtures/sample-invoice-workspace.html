@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Vendor invoice — fast path</title>
+<meta name="htn-run-id" content="sample-invoice-0001" />
+<meta name="htn-procedure" content="vendor-invoice-fast.proce" />
+<meta name="htn-goal" content="vendor-invoice-payout.goal" />
+<meta name="htn-title" content="Vendor invoice — fast path" />
+<meta name="htn-revision" content="7" />
+<meta name="htn-status" content="VERIFIED" />
+</head>
+<body>
+<main id="workspace">
+<section id="execution-status">
+<table>
+<thead><tr><th>Step</th><th>Label</th><th>Status</th></tr></thead>
+<tbody>
+<tr data-step="1" data-label="Tokenise the vendor&#39;s PII" data-status="DONE" data-reads="invoice_text,vendor_gstin" data-writes="scrubbed_text,vendor_gstin,token_vault_id,redaction_count" data-completed-at="1765000001000" data-actual-cost="0.0012"></tr>
+<tr data-step="2" data-label="Extract the invoice numbers" data-status="DONE" data-depends-on="1" data-reads="scrubbed_text" data-writes="line_items,gross_inr,tds_section,tds_rate_pct,net_payable_inr" data-completed-at="1765000002400" data-actual-cost="1.8"></tr>
+<tr data-step="3" data-label="Post the payment instruction" data-status="DONE" data-depends-on="2" data-reads="net_payable_inr,vendor_gstin,token_vault_id" data-writes="payment_ref" data-completed-at="1765000003100" data-actual-cost="0.9"></tr>
+<tr data-step="verify.1" data-label="GST and TDS arithmetic" data-status="DONE" data-depends-on="3" data-reads="line_items,gross_inr,tds_section,tds_rate_pct,net_payable_inr" data-writes="passed,taxable_total_inr,gst_total_inr,tds_deducted_inr,errors" data-completed-at="1765000003300" data-actual-cost="0.0004"></tr>
+<tr data-step="verify.2" data-label="A person signs off above ₹25,000" data-status="SKIPPED" data-depends-on="verify.1" data-reason="when: $.gross_inr &gt; 25000"></tr>
+</tbody>
+</table>
+</section>
+<section id="blackboard-fields">
+<dl>
+<data value="Invoice from Sharma Logistics Pvt Ltd, GSTIN 27AABCS1429B1Z5, Bank Acct 50100293847123, Email billing@sharmalogistics.in" data-key="invoice_text" data-label="Invoice text" data-section="inputs" data-type="string" data-sensitivity="PRIVATE" data-author="input" data-pinned="false">Invoice from Sharma Logistics Pvt Ltd, GSTIN 27AABCS1429B1Z5, Bank Acct 50100293847123, Email billing@sharmalogistics.in</data>
+<data value="50100293847123" data-key="bank_account" data-label="Bank account" data-section="inputs" data-type="string" data-sensitivity="PRIVATE" data-author="input" data-pinned="false">50100293847123</data>
+<data value="27AABCS1429B1Z5" data-key="vendor_gstin" data-label="Vendor gstin" data-section="outputs" data-type="string" data-sensitivity="INTERNAL" data-author="step:1" data-pinned="false">27AABCS1429B1Z5</data>
+<data value="Invoice from Sharma Logistics Pvt Ltd, GSTIN 27AABCS1429B1Z5, Bank Acct [TOKEN_ACCT_1], Email [TOKEN_EMAIL_1]" data-key="scrubbed_text" data-label="Scrubbed text" data-section="outputs" data-type="string" data-sensitivity="INTERNAL" data-author="step:1" data-pinned="false">Invoice from Sharma Logistics Pvt Ltd, GSTIN 27AABCS1429B1Z5, Bank Acct [TOKEN_ACCT_1], Email [TOKEN_EMAIL_1]</data>
+<data value="vault_9f2c41ab77d0e315" data-key="token_vault_id" data-label="Token vault id" data-section="outputs" data-type="string" data-sensitivity="INTERNAL" data-author="step:1" data-pinned="false">vault_9f2c41ab77d0e315</data>
+<data value="[&#123;&quot;description&quot;:&quot;Freight, Pune to Nashik&quot;,&quot;taxable_inr&quot;:1000.0,&quot;gst_rate_pct&quot;:18,&quot;gst_inr&quot;:180.0&#125;]" data-key="line_items" data-label="Line items" data-section="outputs" data-type="json" data-sensitivity="INTERNAL" data-author="step:2" data-pinned="false">[{"description":"Freight, Pune to Nashik","taxable_inr":1000.0,"gst_rate_pct":18,"gst_inr":180.0}]</data>
+<data value="1180.0" data-key="gross_inr" data-label="Gross inr" data-section="outputs" data-type="number" data-sensitivity="INTERNAL" data-author="step:2" data-pinned="false">1180.0</data>
+<data value="194C" data-key="tds_section" data-label="Tds section" data-section="outputs" data-type="string" data-sensitivity="INTERNAL" data-author="step:2" data-pinned="false">194C</data>
+<data value="2.0" data-key="tds_rate_pct" data-label="Tds rate pct" data-section="outputs" data-type="number" data-sensitivity="INTERNAL" data-author="step:2" data-pinned="false">2.0</data>
+<data value="1160.0" data-key="net_payable_inr" data-label="Net payable inr" data-section="outputs" data-type="number" data-sensitivity="INTERNAL" data-author="step:2" data-pinned="false">1160.0</data>
+<data value="true" data-key="passed" data-label="Passed" data-section="outputs" data-type="boolean" data-sensitivity="PUBLIC" data-author="step:verify.1" data-pinned="false">true</data>
+<data value="1000.0" data-key="taxable_total_inr" data-label="Taxable total inr" data-section="outputs" data-type="number" data-sensitivity="PUBLIC" data-author="step:verify.1" data-pinned="false">1000.0</data>
+<data value="180.0" data-key="gst_total_inr" data-label="Gst total inr" data-section="outputs" data-type="number" data-sensitivity="PUBLIC" data-author="step:verify.1" data-pinned="false">180.0</data>
+<data value="20.0" data-key="tds_deducted_inr" data-label="Tds deducted inr" data-section="outputs" data-type="number" data-sensitivity="PUBLIC" data-author="step:verify.1" data-pinned="false">20.0</data>
+<data value="[]" data-key="errors" data-label="Errors" data-section="outputs" data-type="json" data-sensitivity="PUBLIC" data-author="step:verify.1" data-pinned="false">[]</data>
+<data value="PAY-2026-000118" data-key="payment_ref" data-label="Payment ref" data-section="outputs" data-type="string" data-sensitivity="INTERNAL" data-author="step:3" data-pinned="false">PAY-2026-000118</data>
+</dl>
+</section>
+<script type="application/json" id="htn-ledger">{"pending_commits":[{"step_coord":{"raw_id":"3","segments":[{"index":3}]},"url":"https://cdn.kell.example/steps/post-payment","payload":{"amount_inr":1160.0,"vendor_gstin":"27AABCS1429B1Z5","vault_token":"vault_9f2c41ab77d0e315"},"idempotency_key":"sample-0001"}],"escrow_events":[],"revisions":[],"notes_html":{}}</script>
+</main>
+</body>
+</html>

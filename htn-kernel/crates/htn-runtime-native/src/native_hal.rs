@@ -1,0 +1,1353 @@
+//! The native host: every protocol, the sandbox, and the workspace.
+//!
+//! This is the implementation a Tauri shell or a server worker uses. The kernel decides *what* to
+//! run and hands over a URL plus projected inputs; this decides *how*, and [`NativeHal::dispatch`]
+//! is the single place that maps a URL scheme to a wire protocol.
+//!
+//! ## Cost is measured here, never reported by the far side
+//!
+//! A `.wasm` step is charged the fuel it burned in the sandbox. A remote step is charged what the
+//! gateway metered in `X-HTN-Metered-Cost-INR`, **clamped to the step's bid** — a gateway can
+//! report less than the bid, never more — or the bid itself when the header is absent. No number
+//! in a response body is ever read as a price. A worker that could name its own price could name
+//! zero.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use htn_core::parser::{parse_for_path, TrustLevel, Workflow};
+use htn_core::{Engine, Executor, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
+use indexmap::IndexMap;
+use serde_json::{json, Value};
+
+use crate::adapters::db::{self, DbKind, HypertextStore};
+use crate::adapters::{self, a2a, http, human, langserve, mcp_http, mcp_stdio, webmcp, AdapterOutcome};
+use crate::manifest::{self, HtnManifest};
+use crate::wasm_sandbox::{SandboxLimits, WasmSandbox};
+use crate::HalError;
+
+/// One million fuel units costs ₹0.001. Fuel is deterministic, so this rate makes a step's price
+/// reproducible; wall time is recorded alongside it but does not enter the price.
+pub const INR_PER_MILLION_FUEL: f64 = 0.001;
+
+/// What the host measured for the last sandbox call.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeterReading {
+    pub fuel: u64,
+    pub elapsed_ms: u64,
+    pub cost_inr: f64,
+}
+
+/// A step handed to a connected device: a browser tab for WebMCP, a desktop CLI for local stdio.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct HybridTask {
+    pub task_id: String,
+    pub run_id: String,
+    pub coord: String,
+    pub url: String,
+    pub payload: Value,
+    pub claimed_by: Option<String>,
+}
+
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+pub struct NativeHal {
+    sandbox: WasmSandbox,
+    client: reqwest::Client,
+    /// url -> wasm bytes, for modules the host already has.
+    modules: Mutex<HashMap<String, Vec<u8>>>,
+    /// origin -> Ed25519 public key, base64.
+    manifest_keys: Mutex<HashMap<String, String>>,
+    manifests: Mutex<HashMap<String, HtnManifest>>,
+    stdio_servers: Mutex<HashMap<String, mcp_stdio::StdioServer>>,
+    hybrid: Mutex<Vec<HybridTask>>,
+    workspace: Mutex<HashMap<String, String>>,
+    workspace_dir: Option<PathBuf>,
+    /// host -> bearer secret. Only ever sent to a `PinnedDomain` step on that host.
+    secrets: Mutex<HashMap<String, String>>,
+    scripted: Mutex<HashMap<String, Value>>,
+    clock: AtomicU64,
+    calls: Mutex<Vec<String>>,
+    last: Mutex<MeterReading>,
+    next_id: AtomicU64,
+    callback_secret: Vec<u8>,
+    /// The product's own tables, for `db://` steps. `None` on a host with no database.
+    store: Option<Arc<dyn HypertextStore>>,
+    /// Where a `python` step's script is run, and the token that service requires. `None` means the
+    /// host refuses, because the kernel does not execute scripts in its own process.
+    script_runner: Option<String>,
+    script_runner_token: Option<String>,
+    /// The one model endpoint a bearer token may be sent to. A document may name any URL, so the
+    /// token is attached only when the URL is exactly this one — otherwise a published Way could
+    /// point a model step at a stranger's host and be handed the deployment's key.
+    model_endpoint: Option<String>,
+    model_token: Option<String>,
+}
+
+impl NativeHal {
+    pub fn new() -> Result<Self, HalError> {
+        Self::with_limits(SandboxLimits::default())
+    }
+
+    pub fn with_limits(limits: SandboxLimits) -> Result<Self, HalError> {
+        Ok(Self {
+            sandbox: WasmSandbox::new(limits)?,
+            client: http::client()?,
+            modules: Mutex::new(HashMap::new()),
+            manifest_keys: Mutex::new(HashMap::new()),
+            manifests: Mutex::new(HashMap::new()),
+            stdio_servers: Mutex::new(HashMap::new()),
+            hybrid: Mutex::new(Vec::new()),
+            workspace: Mutex::new(HashMap::new()),
+            workspace_dir: None,
+            secrets: Mutex::new(HashMap::new()),
+            scripted: Mutex::new(HashMap::new()),
+            clock: AtomicU64::new(1_000),
+            calls: Mutex::new(Vec::new()),
+            last: Mutex::new(MeterReading::default()),
+            next_id: AtomicU64::new(1),
+            callback_secret: b"kell-dev-secret".to_vec(),
+            store: None,
+            script_runner: None,
+            script_runner_token: None,
+            model_endpoint: None,
+            model_token: None,
+        })
+    }
+
+    /// Give the host a script runner, so a `python` step has somewhere to execute.
+    ///
+    /// The kernel never runs the script itself. A document that can name a program would be a
+    /// remote code execution primitive with extra steps — the same reason `mcp+stdio` names an
+    /// allowlisted server id rather than a command line.
+    pub fn with_script_runner(mut self, url: impl Into<String>, token: Option<String>) -> Self {
+        self.script_runner = Some(url.into());
+        self.script_runner_token = token;
+        self
+    }
+
+    /// Give the host the one endpoint a `model` step may authenticate to.
+    ///
+    /// A document names the URL, and a document can be published by anyone. So the token is sent
+    /// only when the step's URL is exactly this endpoint — not on a prefix, not on the host. A
+    /// model step to any other URL still runs; it simply carries no credential.
+    pub fn with_model_endpoint(mut self, url: impl Into<String>, token: Option<String>) -> Self {
+        self.model_endpoint = Some(url.into());
+        self.model_token = token;
+        self
+    }
+
+    /// Give the host the product's tables, so `db://procedures/<id>` and `db://goals/<id>` resolve.
+    pub fn with_store(mut self, store: Arc<dyn HypertextStore>) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    pub fn with_workspace_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.workspace_dir = Some(dir.into());
+        self
+    }
+
+    /// The secret that signs `htn://human` callbacks. A deployment sets its own.
+    pub fn with_callback_secret(mut self, secret: impl Into<Vec<u8>>) -> Self {
+        self.callback_secret = secret.into();
+        self
+    }
+
+    pub fn sandbox(&self) -> &WasmSandbox {
+        &self.sandbox
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    /// Pin a module by the digest of its bytes.
+    pub fn register_wasm(&self, url: &str, bytes: impl Into<Vec<u8>>) {
+        self.modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(url.to_string(), bytes.into());
+    }
+
+    /// Register a local tool. The URL names the id, never the command.
+    pub fn register_stdio(&self, id: &str, server: mcp_stdio::StdioServer) {
+        self.stdio_servers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.to_string(), server);
+    }
+
+    /// Trust an origin's manifest by pinning its Ed25519 public key.
+    pub fn pin_manifest_key(&self, origin: &str, public_key_b64: &str) {
+        self.manifest_keys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(origin.trim_end_matches('/').to_string(), public_key_b64.to_string());
+    }
+
+    /// A bearer secret for one host. It is only ever attached to a `PinnedDomain` step.
+    pub fn set_secret(&self, host: &str, secret: &str) {
+        self.secrets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(host.to_string(), secret.to_string());
+    }
+
+    /// A canned answer, for tests and for offline demos.
+    pub fn script_url(&self, url: &str, response: Value) {
+        self.scripted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(url.to_string(), response);
+    }
+
+    pub fn script_tool(&self, name: &str, response: Value) {
+        self.script_url(&format!("tool:{name}"), response);
+    }
+
+    /// The recorded response for a URL, when the host has one.
+    ///
+    /// A shadow replay uses this to re-run a step against what the far side *did* say, without
+    /// calling it again. `None` means "unrecorded", which a replay treats as a failure rather than
+    /// as an invitation to use the network.
+    pub fn recorded_response(&self, url: &str) -> Option<Value> {
+        self.scripted(url)
+    }
+
+    /// True when the host already holds the module for a `.wasm` URL.
+    pub fn has_local_module(&self, url: &str) -> bool {
+        self.local_module(url).is_some()
+    }
+
+    pub fn last_reading(&self) -> MeterReading {
+        *self.last.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn cost_for_fuel(fuel: u64) -> f64 {
+        (fuel as f64 / 1_000_000.0) * INR_PER_MILLION_FUEL
+    }
+
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn advance(&self, by_ms: u64) {
+        self.clock.fetch_add(by_ms, Ordering::SeqCst);
+    }
+
+    pub fn human_callback(&self, run_id: &str, coord: &str, revision: u32) -> String {
+        human::callback_token(&self.callback_secret, run_id, coord, revision)
+    }
+
+    pub fn verify_human_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        revision: u32,
+        token: &str,
+    ) -> bool {
+        human::verify_callback(&self.callback_secret, run_id, coord, revision, token)
+    }
+
+    // ------------------------------------------------------------- hybrid queue
+
+    /// Hand a step to a connected device and park it.
+    pub fn delegate_hybrid(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let payload = if invocation.url.starts_with(webmcp::PREFIX) {
+            let (origin, tool) = webmcp::parse(&invocation.url)?;
+            webmcp::task_payload(&origin, &tool, &invocation.inputs)
+        } else {
+            let (server, tool) = mcp_stdio::parse(&invocation.url)?;
+            json!({
+                "kind": "stdio",
+                "server": server,
+                "tool": tool,
+                "arguments": invocation.inputs,
+            })
+        };
+
+        let task_id = format!("hyb-{}", self.next());
+        let task = HybridTask {
+            task_id: task_id.clone(),
+            run_id: run_id.to_string(),
+            coord: invocation.coord.raw_id.clone(),
+            url: invocation.url.clone(),
+            payload,
+            claimed_by: None,
+        };
+        self.hybrid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(task);
+        self.note(format!("hybrid:{}", invocation.coord.raw_id));
+        Ok(AdapterOutcome::Suspended {
+            callback_id: task_id,
+            expires_at_ms: None,
+        })
+    }
+
+    pub fn hybrid_tasks(&self, run_id: &str) -> Vec<HybridTask> {
+        self.hybrid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|task| task.run_id == run_id && task.claimed_by.is_none())
+            .cloned()
+            .collect()
+    }
+
+    /// A device takes the oldest unclaimed task for a run.
+    pub fn claim_hybrid(&self, run_id: &str, device: &str) -> Option<HybridTask> {
+        let mut tasks = self.hybrid.lock().unwrap_or_else(|p| p.into_inner());
+        let task = tasks
+            .iter_mut()
+            .find(|task| task.run_id == run_id && task.claimed_by.is_none())?;
+        task.claimed_by = Some(device.to_string());
+        Some(task.clone())
+    }
+
+    /// The device posts the result back; the runner completes the step with it.
+    pub fn take_hybrid_result(&self, run_id: &str, coord: &str) -> Option<HybridTask> {
+        let mut tasks = self.hybrid.lock().unwrap_or_else(|p| p.into_inner());
+        let index = tasks
+            .iter()
+            .position(|task| task.run_id == run_id && task.coord == coord)?;
+        Some(tasks.remove(index))
+    }
+
+    // ------------------------------------------------------------- dispatch
+
+    /// Execute one step, whatever protocol its URL names.
+    pub fn dispatch<'a>(
+        &'a self,
+        invocation: &'a StepInvocation,
+        run_id: &'a str,
+        depth: u32,
+    ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
+        self.dispatch_as(invocation, run_id, depth, None)
+    }
+
+    /// Execute one step as a named caller.
+    ///
+    /// The caller is what a `db://` step is authorised against: the store answers for *this*
+    /// tenant/owner and returns nothing for anyone else's row. Every other adapter ignores it,
+    /// which is why it is an argument here rather than a field — one host serves many runs.
+    pub fn dispatch_as<'a>(
+        &'a self,
+        invocation: &'a StepInvocation,
+        run_id: &'a str,
+        depth: u32,
+        caller: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
+        Box::pin(async move {
+            // The document says what runs; the URL only says where it lives. Nothing below looks
+            // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
+            // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
+            match invocation.executor {
+                Executor::Human => Ok(AdapterOutcome::Suspended {
+                    callback_id: self.human_callback(run_id, &invocation.coord.raw_id, 0),
+                    expires_at_ms: None,
+                }),
+                Executor::Webmcp => self.delegate_hybrid(invocation, run_id),
+                Executor::Db => {
+                    let (kind, id) = db::parse(&invocation.url).ok_or_else(|| {
+                        HalError::Url(format!(
+                            "`{}` is not a db://procedures/<id> or db://goals/<id> URL",
+                            invocation.url
+                        ))
+                    })?;
+                    self.run_db_child(invocation, run_id, depth, caller, kind, id)
+                        .await
+                }
+                Executor::Procedure | Executor::Goal => {
+                    self.run_child(invocation, run_id, depth, caller).await
+                }
+                Executor::Wasm => self.run_wasm(invocation).await,
+                Executor::Langserve => self.run_langserve(invocation, run_id).await,
+                Executor::Stdio => self.run_stdio(invocation).await,
+                Executor::Mcp => self.run_mcp_http(invocation, run_id).await,
+                Executor::A2a => self.run_a2a(invocation, run_id).await,
+                Executor::Model => self.run_model(invocation, run_id).await,
+                Executor::Python => self.run_python(invocation).await,
+                Executor::Http => self.run_rest(invocation, run_id).await,
+            }
+        })
+    }
+
+    /// Poll a step that went async. A `202` keeps it pending; a `200` completes it.
+    pub fn poll<'a>(
+        &'a self,
+        task_handle: Option<&'a str>,
+        poll_url: Option<&'a str>,
+        max_cost_inr: f64,
+    ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
+        Box::pin(async move {
+            let url = poll_url.ok_or_else(|| {
+                HalError::Protocol("an async step has no poll URL".to_string())
+            })?;
+
+            // A2A polls with `tasks/get` on the agent, not with a GET on a task URL.
+            if url.ends_with("#tasks/get") {
+                let base = url.trim_end_matches("#tasks/get");
+                let handle = task_handle.ok_or_else(|| {
+                    HalError::Protocol("an A2A task has no id".to_string())
+                })?;
+                let response =
+                    http::post_json(&self.client, base, &a2a::get_task_body(handle), &[]).await?;
+                return match a2a::state(&response.body).as_deref() {
+                    Some("completed") => Ok(AdapterOutcome::Completed {
+                        output: a2a::output(&response.body),
+                        meter: self.record(0, 0, max_cost_inr),
+                    }),
+                    Some("failed") | Some("canceled") => Err(HalError::Protocol(format!(
+                        "A2A task {handle} ended {}",
+                        a2a::state(&response.body).unwrap_or_default()
+                    ))),
+                    _ => Ok(AdapterOutcome::AsyncPending {
+                        task_handle: Some(handle.to_string()),
+                        poll_url: Some(url.to_string()),
+                        meter_so_far: MeterReading::default(),
+                    }),
+                };
+            }
+
+            let response = http::get_json(&self.client, url, &[]).await?;
+            match response.status {
+                202 => Ok(AdapterOutcome::AsyncPending {
+                    task_handle: task_handle.map(|h| h.to_string()),
+                    poll_url: Some(url.to_string()),
+                    meter_so_far: MeterReading::default(),
+                }),
+                200..=299 => {
+                    let cost = http::metered_or_bid(response.metered_cost_inr, max_cost_inr);
+                    Ok(AdapterOutcome::Completed {
+                        output: response.body,
+                        meter: self.record(0, 0, cost),
+                    })
+                }
+                status => Err(HalError::Protocol(format!(
+                    "polling {url} answered {status}"
+                ))),
+            }
+        })
+    }
+
+    // -------------------------------------------------------------- adapters
+
+    async fn run_wasm(
+        &self,
+        invocation: &StepInvocation,
+    ) -> Result<AdapterOutcome, HalError> {
+        let bytes = match self.local_module(&invocation.url) {
+            Some(bytes) => bytes,
+            None => self.fetch_wasm(&invocation.url).await?,
+        };
+        let digest = WasmSandbox::digest(&bytes);
+        let outcome = self.sandbox.run_metered(&bytes, &invocation.inputs, Some(&digest))?;
+        let meter = self.record(outcome.fuel_consumed, outcome.elapsed_ms, 0.0);
+        Ok(AdapterOutcome::Completed {
+            output: outcome.value,
+            meter,
+        })
+    }
+
+    async fn run_rest(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        if let Some(scripted) = self.scripted(&invocation.url) {
+            return Ok(AdapterOutcome::Completed {
+                output: scripted,
+                meter: self.record(0, 0, invocation.max_cost_inr),
+            });
+        }
+        let headers = self.headers_for(invocation, run_id);
+        let response = http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
+        self.note(format!("post:{}", invocation.url));
+
+        match response.status {
+            202 => Ok(AdapterOutcome::AsyncPending {
+                task_handle: http::task_handle(&response.body),
+                poll_url: http::poll_url(response.location, &response.body),
+                meter_so_far: MeterReading::default(),
+            }),
+            200..=299 => {
+                let cost = http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
+                Ok(AdapterOutcome::Completed {
+                    output: response.body,
+                    meter: self.record(0, 0, cost),
+                })
+            }
+            status => Err(HalError::Protocol(format!(
+                "{} answered {status}: {}",
+                invocation.url, response.body
+            ))),
+        }
+    }
+
+    /// An OpenAI-compatible chat completion.
+    ///
+    /// The step's `inputs` are the request body — `model`, `messages`, `temperature` — so the
+    /// document owns the prompt and this adapter adds nothing it cannot see. The reply comes back
+    /// whole with `text` lifted out of `choices[0].message.content`, so a document can write
+    /// `outputs: { answer: $.text }` without knowing which provider answered.
+    ///
+    /// A bearer token is attached only when the step's URL is the endpoint the host configured
+    /// ([`NativeHal::with_model_endpoint`]). A document may name any URL, so a token that followed
+    /// the URL would be a key handed to whoever wrote the document.
+    async fn run_model(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        if let Some(scripted) = self.scripted(&invocation.url) {
+            return Ok(AdapterOutcome::Completed {
+                output: scripted,
+                meter: self.record(0, 0, invocation.max_cost_inr),
+            });
+        }
+        let mut headers = self.headers_for(invocation, run_id);
+        if let Some((name, value)) = model_auth_header(
+            self.model_endpoint.as_deref(),
+            self.model_token.as_deref(),
+            &invocation.url,
+        ) {
+            headers.push((name, value));
+        }
+        let response =
+            http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
+        self.note(format!("model:{}", invocation.url));
+
+        match response.status {
+            202 => Ok(AdapterOutcome::AsyncPending {
+                task_handle: http::task_handle(&response.body),
+                poll_url: http::poll_url(response.location, &response.body),
+                meter_so_far: MeterReading::default(),
+            }),
+            200..=299 => {
+                let cost = http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
+                let mut body = response.body;
+                let text = body
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let (Some(text), Some(object)) = (text, body.as_object_mut()) {
+                    object.insert("text".to_string(), Value::String(text));
+                }
+                Ok(AdapterOutcome::Completed {
+                    output: body,
+                    meter: self.record(0, 0, cost),
+                })
+            }
+            status => Err(HalError::Protocol(format!(
+                "{} answered {status}: {}",
+                invocation.url, response.body
+            ))),
+        }
+    }
+
+    /// Run a Python script in the host's script runner.
+    ///
+    /// The kernel does not execute Python in its own process. A document that can name a program
+    /// would be a remote code execution primitive with extra steps — the same reason `mcp+stdio`
+    /// names an allowlisted server id rather than a command line. `HTN_SCRIPT_RUNNER_URL` is a
+    /// service that takes `{language, script, stdin}` and answers `{exit_code, stdout, stderr}`,
+    /// which is the shape Agent37's exec already returns.
+    async fn run_python(
+        &self,
+        invocation: &StepInvocation,
+    ) -> Result<AdapterOutcome, HalError> {
+        let Some(runner) = self.script_runner.as_deref() else {
+            return Err(HalError::Protocol(format!(
+                "`{}` is a python step and this host has no script runner; set \
+                 HTN_SCRIPT_RUNNER_URL (the kernel does not execute scripts in its own process)",
+                invocation.url
+            )));
+        };
+        let script = http::get_text(&self.client, &invocation.url).await?;
+        self.note(format!("python:{}", invocation.url));
+        let body = json!({
+            "language": "python",
+            "script": script,
+            "stdin": invocation.inputs,
+        });
+        // The runner is a service, not a local binary: it is told who is calling, and it refuses a
+        // call without the token. A private network is a boundary, not an authentication.
+        let headers: Vec<(String, String)> = self
+            .script_runner_token
+            .as_ref()
+            .map(|token| vec![("X-HTN-Internal-Token".to_string(), token.clone())])
+            .unwrap_or_default();
+        let response = http::post_json(&self.client, runner, &body, &headers).await?;
+        if !(200..=299).contains(&response.status) {
+            return Err(HalError::Protocol(format!(
+                "the script runner answered {}: {}",
+                response.status, response.body
+            )));
+        }
+        Ok(AdapterOutcome::Completed {
+            output: response.body,
+            meter: self.record(0, 0, invocation.max_cost_inr),
+        })
+    }
+
+    async fn run_langserve(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let url = langserve::strip(&invocation.url).to_string();
+        let body = langserve::wrap(&invocation.inputs);
+        let headers = self.headers_for(invocation, run_id);
+        let response = http::post_json(&self.client, &url, &body, &headers).await?;
+        self.note(format!("langserve:{url}"));
+        match response.status {
+            202 => Ok(AdapterOutcome::AsyncPending {
+                task_handle: http::task_handle(&response.body),
+                poll_url: http::poll_url(response.location, &response.body),
+                meter_so_far: MeterReading::default(),
+            }),
+            200..=299 => {
+                let cost = http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
+                Ok(AdapterOutcome::Completed {
+                    output: langserve::unwrap(&response.body),
+                    meter: self.record(0, 0, cost),
+                })
+            }
+            status => Err(HalError::Protocol(format!(
+                "LangServe {url} answered {status}: {}",
+                response.body
+            ))),
+        }
+    }
+
+    async fn run_mcp_http(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let (base, tool) = mcp_http::parse(&invocation.url)?;
+        let mut headers = mcp_http::headers(&tool);
+        headers.extend(self.headers_for(invocation, run_id));
+        let body = mcp_http::call_body(&tool, &invocation.inputs);
+        let response = http::post_json(&self.client, &base, &body, &headers).await?;
+        self.note(format!("mcp:{base}#{tool}"));
+        if !(200..=299).contains(&response.status) {
+            return Err(HalError::Protocol(format!(
+                "MCP {base} answered {}: {}",
+                response.status, response.body
+            )));
+        }
+        Ok(AdapterOutcome::Completed {
+            output: mcp_http::unwrap(&response.body)?,
+            meter: self.record(0, 0, invocation.max_cost_inr),
+        })
+    }
+
+    async fn run_stdio(
+        &self,
+        invocation: &StepInvocation,
+    ) -> Result<AdapterOutcome, HalError> {
+        let (server_id, tool) = mcp_stdio::parse(&invocation.url)?;
+        let server = self
+            .stdio_servers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&server_id)
+            .cloned()
+            .ok_or_else(|| {
+                HalError::Protocol(format!(
+                    "no local stdio server `{server_id}` is registered; a workflow names an id, never a command"
+                ))
+            })?;
+        let output = mcp_stdio::call(
+            &server,
+            &tool,
+            &invocation.inputs,
+            std::time::Duration::from_millis(10_000),
+        )
+        .await?;
+        self.note(format!("stdio:{server_id}#{tool}"));
+        Ok(AdapterOutcome::Completed {
+            output,
+            meter: self.record(0, 0, invocation.max_cost_inr),
+        })
+    }
+
+    async fn run_a2a(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let base = a2a::strip(&invocation.url).to_string();
+
+        // The card proves the origin is an agent and records which one.
+        let card = http::get_json(&self.client, &a2a::card_url(&base), &[]).await?;
+        if !(200..=299).contains(&card.status) {
+            return Err(HalError::Protocol(format!(
+                "{base} has no agent card ({})",
+                card.status
+            )));
+        }
+        // The card names the RPC endpoint; fall back to the URL as written.
+        let endpoint = card
+            .body
+            .get("url")
+            .and_then(Value::as_str)
+            .map(|url| url.to_string())
+            .unwrap_or_else(|| base.clone());
+
+        let message_id = format!("msg-{}", self.next());
+        let body = a2a::send_body(&invocation.inputs, &message_id);
+        let headers = self.headers_for(invocation, run_id);
+        let response = http::post_json(&self.client, &endpoint, &body, &headers).await?;
+        self.note(format!("a2a:{endpoint}"));
+        if !(200..=299).contains(&response.status) {
+            return Err(HalError::Protocol(format!(
+                "A2A {endpoint} answered {}: {}",
+                response.status, response.body
+            )));
+        }
+
+        match a2a::state(&response.body).as_deref() {
+            Some("completed") => Ok(AdapterOutcome::Completed {
+                output: a2a::output(&response.body),
+                meter: self.record(0, 0, invocation.max_cost_inr),
+            }),
+            Some("submitted") | Some("working") => Ok(AdapterOutcome::AsyncPending {
+                task_handle: a2a::task_id(&response.body),
+                poll_url: Some(format!("{endpoint}#tasks/get")),
+                meter_so_far: MeterReading::default(),
+            }),
+            Some("failed") | Some("canceled") => Err(HalError::Protocol(format!(
+                "A2A {endpoint} ended {}",
+                a2a::state(&response.body).unwrap_or_default()
+            ))),
+            _ => Ok(AdapterOutcome::Completed {
+                output: a2a::output(&response.body),
+                meter: self.record(0, 0, invocation.max_cost_inr),
+            }),
+        }
+    }
+
+    /// Resolve a procedure's `implements:` to the goal's text.
+    ///
+    /// Three shapes, in this order: an absolute URL is fetched; a `db://` URL is read from the
+    /// store; a stored procedure's bare name is read from the goal table. A file-backed procedure
+    /// with a bare name resolves against its own directory, which is what a sibling goal is.
+    async fn resolve_reference(
+        &self,
+        source: &str,
+        reference: &str,
+        caller: Option<&str>,
+    ) -> Result<(String, String), HalError> {
+        if reference.starts_with("http://") || reference.starts_with("https://") {
+            let text = http::get_text(&self.client, reference).await?;
+            return Ok((text, reference.to_string()));
+        }
+        if db::is_db_url(reference) || db::is_db_url(source) {
+            let store = self.store.as_ref().ok_or_else(|| {
+                HalError::Protocol(format!(
+                    "`{source}` implements `{reference}`, and this host has no database"
+                ))
+            })?;
+            let (kind, id) = if db::is_db_url(reference) {
+                db::parse_step(reference)?
+            } else {
+                // A stored procedure names its goal the way a file does: by name, next to it.
+                (DbKind::Goal, reference.trim().to_string())
+            };
+            let stored = store
+                .load(kind, caller.unwrap_or(""), &id)
+                .await
+                .map_err(HalError::Protocol)?
+                .ok_or_else(|| {
+                    HalError::Protocol(format!("`{reference}` is not available to this run"))
+                })?;
+            return Ok((stored.body, stored.source));
+        }
+        let url = resolve_sibling(source, reference)?;
+        let text = http::get_text(&self.client, &url).await?;
+        Ok((text, url))
+    }
+
+    /// Fetch, parse and run another workflow as a child run.
+    ///
+    /// The step's URL may name a procedure in any of the three spellings (`x.procedure.md`,
+    /// `procedure.md`, `x.proce`) or a goal in any of the other three (`x.goal.md`, `goal.md`,
+    /// `x.goal`). A procedure is run with the goal its `implements:` names, if any. A goal has no
+    /// `## Steps` of its own, so a step that names one runs the goal's verification steps — which
+    /// is the only thing a goal can mean when it is executed.
+    async fn run_child(
+        &self,
+        invocation: &StepInvocation,
+        parent_run_id: &str,
+        depth: u32,
+        caller: Option<&str>,
+    ) -> Result<AdapterOutcome, HalError> {
+        if depth + 1 > htn_core::engine::MAX_DEPTH {
+            return Err(HalError::RecursionDepth(depth + 1));
+        }
+        let text = http::get_text(&self.client, &invocation.url).await?;
+        self.note(format!("child:{}", invocation.url));
+        self.run_child_text(invocation, parent_run_id, depth, &text, &invocation.url, caller)
+            .await
+    }
+
+    /// Load a stored workflow and run it as a child run.
+    ///
+    /// The database is the product's, not this crate's: [`HypertextStore`] decides what the caller
+    /// may read. A row the caller may not see is reported as "not available", never as "forbidden",
+    /// so a step cannot enumerate another tenant's procedures by watching which ids answer.
+    async fn run_db_child(
+        &self,
+        invocation: &StepInvocation,
+        parent_run_id: &str,
+        depth: u32,
+        caller: Option<&str>,
+        kind: DbKind,
+        id: String,
+    ) -> Result<AdapterOutcome, HalError> {
+        if depth + 1 > htn_core::engine::MAX_DEPTH {
+            return Err(HalError::RecursionDepth(depth + 1));
+        }
+        let store = self.store.as_ref().ok_or_else(|| {
+            HalError::Protocol(format!(
+                "`{}` is a stored document, and this host has no database",
+                invocation.url
+            ))
+        })?;
+        let caller_id = caller.unwrap_or("");
+        let stored = store
+            .load(kind, caller_id, &id)
+            .await
+            .map_err(HalError::Protocol)?
+            .ok_or_else(|| {
+                HalError::Protocol(format!(
+                    "`{}` is not available to this run",
+                    invocation.url
+                ))
+            })?;
+        self.note(format!("db:{}", stored.source));
+        self.run_child_text(
+            invocation,
+            parent_run_id,
+            depth,
+            &stored.body,
+            &stored.source,
+            caller,
+        )
+        .await
+    }
+
+    /// Parse a child document, resolve the goal it implements, and drive it to completion.
+    async fn run_child_text(
+        &self,
+        invocation: &StepInvocation,
+        parent_run_id: &str,
+        depth: u32,
+        text: &str,
+        source: &str,
+        caller: Option<&str>,
+    ) -> Result<AdapterOutcome, HalError> {
+        let fetched =
+            parse_for_path(text, source).map_err(|e| HalError::Workflow(e.to_string()))?;
+
+        let (child, goal) = if fetched.htn_type == HtnType::Goal {
+            (fetched, None)
+        } else {
+            let goal = match &fetched.implements {
+                Some(reference) => {
+                    let (goal_text, goal_source) = self
+                        .resolve_reference(source, reference, caller)
+                        .await?;
+                    let goal = parse_for_path(&goal_text, &goal_source)
+                        .map_err(|e| HalError::Workflow(e.to_string()))?;
+                    if goal.htn_type != HtnType::Goal {
+                        return Err(HalError::Workflow(format!(
+                            "{source} implements `{reference}`, but {goal_source} is a procedure"
+                        )));
+                    }
+                    Some(goal)
+                }
+                None => None,
+            };
+            (fetched, goal)
+        };
+
+        let child_run_id = format!("{parent_run_id}/{}", invocation.coord.raw_id);
+        let inputs: IndexMap<String, Value> = match &invocation.inputs {
+            Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            _ => IndexMap::new(),
+        };
+
+        let (mut engine, mut doc) = Engine::init_child(
+            &child,
+            goal.as_ref(),
+            inputs,
+            &child_run_id,
+            ParentLink {
+                run_id: parent_run_id.to_string(),
+                budget_frame: invocation.coord.raw_id.clone(),
+            },
+            depth + 1,
+            self.now_epoch_ms(),
+        )
+        .map_err(|e| HalError::Workflow(e.to_string()))?;
+
+        let mut now = self.now_epoch_ms();
+        for _ in 0..512 {
+            now += 1;
+            let action = engine
+                .step(&mut doc, now)
+                .map_err(|e| HalError::Workflow(e.to_string()))?;
+            match action {
+                KernelAction::InvokeStep(child_invocation) => {
+                    let outcome = self
+                        .dispatch_as(&child_invocation, &child_run_id, depth + 1, caller)
+                        .await?;
+                    match outcome {
+                        AdapterOutcome::Completed { output, meter } => {
+                            engine
+                                .complete_step(
+                                    &mut doc,
+                                    &child_invocation.coord,
+                                    output,
+                                    meter.cost_inr,
+                                    now,
+                                )
+                                .map_err(|e| HalError::Workflow(e.to_string()))?;
+                        }
+                        _ => {
+                            return Err(HalError::Workflow(
+                                "a child step needs a person or a device; run it on the server"
+                                    .to_string(),
+                            ))
+                        }
+                    }
+                }
+                // A child that runs another procedure goes through the same door a room's first
+                // child does: `dispatch_as` routes the URL back into `run_child`, so a grandchild
+                // is a grandchild. This used to be the `other` arm, which meant nesting worked
+                // exactly one level deep and said "run it on the server" while running on the
+                // server. The depth cap and the budget slice stay the engine's — the host adds no
+                // second limit of its own.
+                KernelAction::SpawnSubWorkflow {
+                    coord,
+                    url,
+                    inputs,
+                    ..
+                } => {
+                    let (trust, max_cost_inr) = engine
+                        .step_def(&coord)
+                        .map(|step| (step.trust, step.max_cost_inr))
+                        .unwrap_or((TrustLevel::SessionSandbox, 0.0));
+                    let invocation = StepInvocation {
+                        coord: coord.clone(),
+                        url,
+                        executor: engine
+                            .step_def(&coord)
+                            .map(|step| step.executor)
+                            .unwrap_or(Executor::Http),
+                        trust,
+                        inputs,
+                        max_cost_inr,
+                    };
+                    let outcome = self
+                        .dispatch_as(&invocation, &child_run_id, depth + 1, caller)
+                        .await?;
+                    match outcome {
+                        AdapterOutcome::Completed { output, meter } => {
+                            engine
+                                .complete_step(
+                                    &mut doc,
+                                    &invocation.coord,
+                                    output,
+                                    meter.cost_inr,
+                                    now,
+                                )
+                                .map_err(|e| HalError::Workflow(e.to_string()))?;
+                        }
+                        _ => {
+                            return Err(HalError::Workflow(
+                                "a nested procedure needs a person or a device; run it as a room"
+                                    .to_string(),
+                            ))
+                        }
+                    }
+                }
+                KernelAction::FlushCommitsAndFinish { .. } => break,
+                KernelAction::Idle => break,
+                KernelAction::RollbackAndFail { message, .. } => {
+                    return Err(HalError::Workflow(format!("child run rolled back: {message}")))
+                }
+                // A fan-out or an async poll inside a child is the room worker's job, not this
+                // loop's: it drives one child at a time and has no queue to poll from.
+                other => {
+                    return Err(HalError::Workflow(format!(
+                        "a child run fanned out or polled ({other:?}); run it as a room"
+                    )))
+                }
+            }
+        }
+
+        let settled = htn_core::escrow::settled_inr(&doc);
+        let mut output = serde_json::Map::new();
+        for (key, field) in &doc.fields {
+            output.insert(key.clone(), field.value.clone());
+        }
+        // Persist the child's own workspace so the settlement service can walk the tree.
+        let _ = self.save_workspace(&doc.to_html()).await;
+
+        Ok(AdapterOutcome::Completed {
+            output: Value::Object(output),
+            meter: MeterReading {
+                fuel: 0,
+                elapsed_ms: 0,
+                cost_inr: settled,
+            },
+        })
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    fn headers_for(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Vec<(String, String)> {
+        let idempotency = {
+            use sha2::Digest;
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(run_id.as_bytes());
+            hasher.update(b"|");
+            hasher.update(invocation.coord.raw_id.as_bytes());
+            hasher.update(b"|");
+            hasher.update(serde_json::to_vec(&invocation.inputs).unwrap_or_default());
+            hex::encode(hasher.finalize())
+        };
+
+        let mut headers = vec![
+            ("X-HTN-Run-Id".to_string(), run_id.to_string()),
+            (
+                "X-HTN-Step-Coord".to_string(),
+                invocation.coord.raw_id.clone(),
+            ),
+            ("X-HTN-Idempotency-Key".to_string(), idempotency),
+            (
+                "X-HTN-Max-Cost-INR".to_string(),
+                format!("{:.2}", invocation.max_cost_inr),
+            ),
+        ];
+
+        // The credential broker: a secret goes only to a pinned domain, and only to the host it
+        // was registered for. A sandbox step or a different host gets nothing.
+        if invocation.trust == TrustLevel::PinnedDomain {
+            if let Some(secret) = self.secret_for(&invocation.url) {
+                headers.push(("Authorization".to_string(), format!("Bearer {secret}")));
+            }
+        }
+        headers
+    }
+
+    fn secret_for(&self, url: &str) -> Option<String> {
+        let host = url::Url::parse(url).ok()?.host_str()?.to_string();
+        self.secrets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&host)
+            .cloned()
+    }
+
+    fn scripted(&self, url: &str) -> Option<Value> {
+        self.scripted
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(url)
+            .cloned()
+    }
+
+    fn local_module(&self, url: &str) -> Option<Vec<u8>> {
+        self.modules
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(url)
+            .cloned()
+    }
+
+    /// Fetch a module and, when the origin is pinned, require it to match the signed manifest.
+    async fn fetch_wasm(&self, url: &str) -> Result<Vec<u8>, HalError> {
+        let bytes = http::get_bytes(&self.client, url).await?;
+        self.note(format!("wasm:{url}"));
+
+        let origin = match adapters::origin_of(url) {
+            Some(origin) => origin,
+            None => return Ok(bytes),
+        };
+        let key = self
+            .manifest_keys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&origin)
+            .cloned();
+        let Some(key) = key else {
+            return Ok(bytes);
+        };
+
+        let manifest = self.manifest_for(&origin, &key).await?;
+        let expected = manifest.digest_for(url).ok_or_else(|| {
+            HalError::Manifest(format!("{url} is not in the manifest for {origin}"))
+        })?;
+        let actual = WasmSandbox::digest(&bytes);
+        if !expected.eq_ignore_ascii_case(&actual) {
+            return Err(HalError::DigestMismatch {
+                expected: expected.to_string(),
+                actual,
+            });
+        }
+        Ok(bytes)
+    }
+
+    async fn manifest_for(
+        &self,
+        origin: &str,
+        key: &str,
+    ) -> Result<HtnManifest, HalError> {
+        if let Some(manifest) = self
+            .manifests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(origin)
+            .cloned()
+        {
+            return Ok(manifest);
+        }
+        let manifest = manifest::fetch_and_verify(&self.client, origin, key).await?;
+        self.manifests
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(origin.to_string(), manifest.clone());
+        Ok(manifest)
+    }
+
+    fn record(&self, fuel: u64, elapsed_ms: u64, cost_inr: f64) -> MeterReading {
+        let cost = if cost_inr > 0.0 {
+            cost_inr
+        } else {
+            Self::cost_for_fuel(fuel)
+        };
+        let reading = MeterReading {
+            fuel,
+            elapsed_ms,
+            cost_inr: cost,
+        };
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = reading;
+        reading
+    }
+
+    fn next(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn note(&self, what: String) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(what);
+    }
+
+    /// Persist a `workspace.html`. Inherent so it can be awaited from a `Send` future; the trait
+    /// method below delegates to it.
+    pub async fn save_workspace(&self, html: &str) -> Result<String, HalError> {
+        let id = format!("ws-{}", self.next());
+        match &self.workspace_dir {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| HalError::Other(format!("{}: {e}", dir.display())))?;
+                let path = dir.join(format!("{id}.html"));
+                std::fs::write(&path, html)
+                    .map_err(|e| HalError::Other(format!("{}: {e}", path.display())))?;
+                Ok(format!("file://{}", path.display()))
+            }
+            None => {
+                self.workspace
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(id.clone(), html.to_string());
+                Ok(format!("memory://workspace/{id}"))
+            }
+        }
+    }
+}
+
+fn resolve_sibling(base: &str, reference: &str) -> Result<String, HalError> {
+    let base = url::Url::parse(base)
+        .map_err(|e| HalError::Url(format!("`{base}` is not a URL: {e}")))?;
+    let joined = base
+        .join(reference)
+        .map_err(|e| HalError::Url(format!("cannot resolve `{reference}` against `{base}`: {e}")))?;
+    Ok(joined.to_string())
+}
+
+#[async_trait(?Send)]
+impl PlatformHal for NativeHal {
+    async fn fetch_url(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.note(format!("url:{url}"));
+        if let Some(scripted) = self.scripted(url) {
+            return serde_json::to_vec(&scripted).map_err(|e| e.to_string());
+        }
+        http::get_bytes(&self.client, url)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn run_wasm_sandbox(&self, wasm_url: &str, input: Value) -> Result<Value, String> {
+        self.note(format!("wasm:{wasm_url}"));
+        let bytes = match self.local_module(wasm_url) {
+            Some(bytes) => bytes,
+            None => self
+                .fetch_wasm(wasm_url)
+                .await
+                .map_err(|e| e.to_string())?,
+        };
+        let digest = WasmSandbox::digest(&bytes);
+        let outcome = self
+            .sandbox
+            .run_metered(&bytes, &input, Some(&digest))
+            .map_err(|e| e.to_string())?;
+        self.record(outcome.fuel_consumed, outcome.elapsed_ms, 0.0);
+        Ok(outcome.value)
+    }
+
+    async fn invoke_local_mcp(&self, tool: &str, _args: Value) -> Result<Value, String> {
+        self.note(format!("mcp:{tool}"));
+        if let Some(scripted) = self.scripted(&format!("tool:{tool}")) {
+            return Ok(scripted);
+        }
+        Err(format!(
+            "use an `mcp+stdio://server#{tool}` step; the host has no ambient MCP server"
+        ))
+    }
+
+    async fn invoke_webmcp(&self, tool: &str, _args: Value) -> Result<Value, String> {
+        self.note(format!("webmcp:{tool}"));
+        Err("WebMCP runs in a browser tab; delegate the step in hybrid mode".to_string())
+    }
+
+    async fn save_workspace_html(&self, html: &str) -> Result<String, String> {
+        self.save_workspace(html).await.map_err(|e| e.to_string())
+    }
+
+    async fn load_workspace_html(&self, id: &str) -> Result<String, String> {
+        self.note(format!("load:{id}"));
+        if let Some(path) = id.strip_prefix("file://") {
+            return std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+        }
+        let key = id.strip_prefix("memory://workspace/").unwrap_or(id);
+        self.workspace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("no stored workspace `{id}`"))
+    }
+
+    async fn inject_pinned_secret(&self, key: &str) -> Result<String, String> {
+        self.note(format!("secret:{key}"));
+        self.secrets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned()
+            .ok_or_else(|| format!("no pinned secret `{key}`"))
+    }
+
+    fn now_epoch_ms(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+}
+
+/// A workflow's declared `implements:` may point at a goal next to it.
+pub fn sibling_url(base: &str, reference: &str) -> Result<String, HalError> {
+    resolve_sibling(base, reference)
+}
+
+/// Parse a workflow's text without guessing its kind beyond what the frontmatter says.
+pub fn parse_workflow_text(text: &str) -> Result<Workflow, HalError> {
+    parse_for_path(text, "document")
+        .map_err(|e| HalError::Workflow(e.to_string()))
+}
+
+/// The one credential a `model` step may carry.
+///
+/// It is a free function so the rule can be tested without a server: the token goes to the
+/// configured endpoint and nowhere else. `None` for any other URL is not a failure — the step runs
+/// unauthenticated, which is what a public endpoint wants.
+fn model_auth_header(
+    endpoint: Option<&str>,
+    token: Option<&str>,
+    url: &str,
+) -> Option<(String, String)> {
+    let token = token.filter(|value| !value.trim().is_empty())?;
+    let endpoint = endpoint?;
+    if endpoint != url {
+        return None;
+    }
+    Some(("Authorization".to_string(), format!("Bearer {token}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_auth_header;
+
+    #[test]
+    fn the_model_token_goes_to_the_configured_endpoint_and_nowhere_else() {
+        let endpoint = "https://api.example/v1/chat/completions";
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), endpoint),
+            Some((
+                "Authorization".to_string(),
+                "Bearer secret".to_string()
+            ))
+        );
+        // A document may name any URL; the key must not follow it there.
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), "https://attacker.example/v1/chat"),
+            None
+        );
+        // A prefix is not the endpoint, and neither is a different path on the same host.
+        assert_eq!(
+            model_auth_header(Some(endpoint), Some("secret"), "https://api.example/v1/chat"),
+            None
+        );
+    }
+
+    #[test]
+    fn no_token_or_no_endpoint_means_no_header() {
+        assert_eq!(
+            model_auth_header(None, Some("secret"), "https://api.example/v1/chat"),
+            None
+        );
+        assert_eq!(
+            model_auth_header(Some("https://api.example/v1/chat"), None, "https://api.example/v1/chat"),
+            None
+        );
+        assert_eq!(
+            model_auth_header(Some("https://api.example/v1/chat"), Some("   "), "https://api.example/v1/chat"),
+            None
+        );
+    }
+}

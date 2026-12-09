@@ -1,10 +1,15 @@
 "use client"
 /**
- * The room's right rail: the run's output, other Ways for this goal, and an honest advertising slot.
+ * The room's right rail: other Ways for this goal, and an honest advertising slot.
  *
  * Lifted from the deleted `/chat/present` page (owner, 2026-11-23: "this feels like a totally new page; add the
  * right-panel components in the right sidebar in chats, not another endpoint"). The room is the one place a Way
  * runs, so its rail lives with it.
+ *
+ * Clicking a Way opens it **here**, in the rail, rather than navigating away (owner, 2026-12-07: "on clicking a
+ * way, it redirects to the way page, can we make tasks open there itself?"). A person comparing Ways mid-run
+ * should not lose the run to a page change. The full page is still one deliberate click away, because buying and
+ * starting a Way live there and nowhere else — the rail does not pretend to be a checkout.
  *
  * The list is discovery only: the published catalogue, as on the Tasks page. The ad slot is a labelled placeholder, not a fake sponsor: a page whose claim is evidence cannot afford
  * an invented picture.
@@ -28,6 +33,7 @@ function rupees(paise?: number | null): string {
 export default function RoomRail({ wayId }: { wayId?: string; roomId?: string }) {
   const [ways, setWays] = useState<PublicWay[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [open, setOpen] = useState<PublicWay | null>(null)
 
   useEffect(() => {
     let live = true
@@ -47,20 +53,58 @@ export default function RoomRail({ wayId }: { wayId?: string; roomId?: string })
           the rail keeps discovery only. */}
       <section className="dg-rail-card">
         <div className="dg-rail-head">
-          <h2>Ways</h2>
-          <Link className="dg-rail-ad-link" href="/task">See all</Link>
+          <h2>{open ? "Way" : "Ways"}</h2>
+          {open ? (
+            <button type="button" className="dg-rail-link" onClick={() => setOpen(null)}>
+              Back
+            </button>
+          ) : (
+            <Link className="dg-rail-ad-link" href="/task">See all</Link>
+          )}
         </div>
-        {!loaded ? (
+        {open ? (
+          <div className="dg-rail-way-detail">
+            <WayThumb
+              url={open.thumb_url ?? null}
+              title={open.goal_name}
+              className="dg-rail-detail-thumb"
+            />
+            <h3 className="dg-rail-detail-name">{open.goal_name}</h3>
+            {open.description ? <p className="dg-rail-muted">{open.description}</p> : null}
+            <dl className="dg-rail-meta">
+              <div>
+                <dt>Price</dt>
+                <dd>{rupees(open.price_paise)}</dd>
+              </div>
+              <div>
+                <dt>Steps</dt>
+                <dd>{open.step_count}</dd>
+              </div>
+              <div>
+                <dt>Mode</dt>
+                <dd>{open.mode_label || open.mode}</dd>
+              </div>
+            </dl>
+            <Link className="dg-rail-cta" href={`/way/${encodeURIComponent(open.id)}`}>
+              Open the Way page
+            </Link>
+          </div>
+        ) : !loaded ? (
           <p className="dg-rail-muted" role="status">Loading…</p>
         ) : shown.length ? (
           <ul className="dg-rail-ways">
             {shown.map((w) => (
               <li key={w.id}>
-                <Link className="dg-rail-way dg-rail-way-card" href={`/way/${encodeURIComponent(w.id)}`}>
+                <button
+                  type="button"
+                  className="dg-rail-way dg-rail-way-card"
+                  onClick={() => setOpen(w)}
+                  aria-label={`Show ${w.goal_name} here`}
+                >
                   <WayThumb url={w.thumb_url ?? null} title={w.goal_name} className="dg-rail-thumb" />
                   <span className="dg-rail-name">{w.goal_name}</span>
                   <span className="dg-rail-price">{rupees(w.price_paise)}</span>
-                </Link>
+                </button>
               </li>
             ))}
           </ul>

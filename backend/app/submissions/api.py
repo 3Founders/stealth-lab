@@ -478,13 +478,6 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
     When those two buckets have fewer than `limit` items, recent published Ways fill the rest, labelled
     "another published Way", so the rail is useful instead of empty.
     """
-    row = await pool.fetchrow(
-        """SELECT g.id::text AS id, g.goal_id::text AS goal_id, g.owner_id,
-                  g.parent_procedure_id::text AS parent
-           FROM goal_submissions g WHERE g.id::text = $1""", str(submission_id))
-    if row is None:
-        return {"follows": [], "similar": []}
-
     async def fetch(sql: str, *args, relation: str) -> list[dict]:
         try:
             rows = await pool.fetch(sql, *args)
@@ -497,19 +490,37 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                  "relation": relation,
                  "parent_procedure_id": r["parent"]} for r in rows]
 
-    similar = await fetch(
-        """SELECT g.id::text AS id, g.goal_name, g.description, p.price_paise,
-                  p.price_currency, g.parent_procedure_id::text AS parent
-           FROM goal_submissions g
-           LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-           WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
-             AND g.goal_id IS NOT DISTINCT FROM $2::uuid
-           ORDER BY g.created_at DESC LIMIT $3""",
-        str(submission_id), row["goal_id"], int(limit), relation="same Goal")
+    # The submission row and the "recent published Ways" fallback do not depend on each other; the two neighbour
+    # lists do depend on the row. Each group is one round-trip instead of one per query: this rail is fetched on
+    # every room switch, and the database is in another region, so each query pays the full latency.
+    row, discover = await asyncio.gather(
+        pool.fetchrow(
+            """SELECT g.id::text AS id, g.goal_id::text AS goal_id, g.owner_id,
+                      g.parent_procedure_id::text AS parent
+               FROM goal_submissions g WHERE g.id::text = $1""", str(submission_id)),
+        fetch(
+            """SELECT g.id::text AS id, g.goal_name, g.description, p.price_paise,
+                      p.price_currency, g.parent_procedure_id::text AS parent
+               FROM goal_submissions g
+               LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+               WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
+               ORDER BY g.created_at DESC LIMIT $2""",
+            str(submission_id), int(limit), relation="another published Way"),
+    )
+    if row is None:
+        return {"follows": [], "similar": []}
 
-    follows = []
-    if row["owner_id"]:
-        follows = await fetch(
+    similar, follows = await asyncio.gather(
+        fetch(
+            """SELECT g.id::text AS id, g.goal_name, g.description, p.price_paise,
+                      p.price_currency, g.parent_procedure_id::text AS parent
+               FROM goal_submissions g
+               LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+               WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
+                 AND g.goal_id IS NOT DISTINCT FROM $2::uuid
+               ORDER BY g.created_at DESC LIMIT $3""",
+            str(submission_id), row["goal_id"], int(limit), relation="same Goal"),
+        fetch(
             """SELECT g.id::text AS id, g.goal_name, g.description, p.price_paise,
                       p.price_currency, g.parent_procedure_id::text AS parent
                FROM goal_submissions g
@@ -517,27 +528,17 @@ async def related_ways(pool: Any, submission_id: str, *, limit: int = 12) -> dic
                WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid AND g.owner_id = $2
                ORDER BY g.created_at DESC LIMIT $3""",
             str(submission_id), row["owner_id"], int(limit), relation="by the same author")
+        if row["owner_id"] else [],
+    )
 
+    # One price query for every tile; the fallback fills whatever the two neighbour lists did not.
     from app.services import way_tiers
 
-    await way_tiers.shown_prices(pool, similar, key="parent_procedure_id")
-    await way_tiers.shown_prices(pool, follows, key="parent_procedure_id")
+    await way_tiers.shown_prices(pool, [*similar, *follows, *discover], key="parent_procedure_id")
     seen = {r["id"] for r in similar} | {f["id"] for f in follows}
     follows = [f for f in follows if f["id"] not in {r["id"] for r in similar}]
-
-    # Fill the rail to `limit` with recent published Ways, labelled honestly. Same-goal and
-    # same-author neighbours come first; this is discovery, not a claim that they fit.
     remaining = max(0, int(limit) - len(similar) - len(follows))
-    if remaining:
-        discover = await fetch(
-            """SELECT g.id::text AS id, g.goal_name, g.description, p.price_paise,
-                      p.price_currency, g.parent_procedure_id::text AS parent
-               FROM goal_submissions g
-               LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-               WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL AND g.id <> $1::uuid
-               ORDER BY g.created_at DESC LIMIT $2""",
-            str(submission_id), remaining, relation="another published Way")
-        similar.extend(await way_tiers.shown_prices(pool, [d for d in discover if d["id"] not in seen]))
+    similar.extend([d for d in discover if d["id"] not in seen][:remaining])
 
     # Every tile's thumbnail in one query; a tile without one stays a text tile (the page draws it).
     ids = [w["id"] for w in (*similar, *follows)]
@@ -563,12 +564,17 @@ async def step_costs(pool: Any, submission_id: str) -> dict:
     A restart from step N re-runs only steps N..end, so the per-step split is what makes that restart priceable
     at all (`cost_estimate.per_step_prices` / `suffix_from`).
     """
-    # A Way's steps live in goal_submission_steps (goal_submissions has no `steps` column).
-    if await pool.fetchval("SELECT 1 FROM goal_submissions WHERE id::text = $1", str(submission_id)) is None:
+    # A Way's steps live in goal_submission_steps (goal_submissions has no `steps` column). The existence check and
+    # the rows do not depend on each other, so they are asked together: one round-trip, not two (the database is
+    # remote and every query pays its latency).
+    exists, rows = await asyncio.gather(
+        pool.fetchval("SELECT 1 FROM goal_submissions WHERE id::text = $1", str(submission_id)),
+        pool.fetch(
+            """SELECT step_order AS "order", kind, title, prompt, description, locator, produces
+               FROM goal_submission_steps WHERE submission_id::text = $1 ORDER BY step_order""", str(submission_id)),
+    )
+    if exists is None:
         raise intake.SubmissionError("no such Way", 404)
-    rows = await pool.fetch(
-        """SELECT step_order AS "order", kind, title, prompt, description, locator, produces
-           FROM goal_submission_steps WHERE submission_id::text = $1 ORDER BY step_order""", str(submission_id))
     steps = [dict(r) for r in rows]
     from app.submissions.cost_estimate import per_step_prices
 
@@ -725,6 +731,10 @@ async def download_artifact(pool: Any, owner_id: str, run_id: str, name: str, re
     viewing = (request.query_params.get("mode") or "") == "view" if hasattr(request, "query_params") else False
     if viewing:
         data = await _artifact_bytes(match)
+        # Files stored before the sandbox path applied the document rule are still JSON inside a `.md` (no backfill:
+        # legacy rows stay as they are). The view is a reading aid, so the same rule is applied when the bytes are
+        # read: the canvas shows the document, while the stored file and a download keep their exact bytes.
+        data = art.document_bytes(data, match.get("name") or wanted)
         return Response(data, media_type=match.get("media_type") or "text/plain", headers={
             **cors_headers(request), "Cache-Control": "private, no-store",
             "Content-Disposition": "inline",   # read in place, not saved

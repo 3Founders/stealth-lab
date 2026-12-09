@@ -29,11 +29,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import uuid
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 import httpx
 
+from app.config import settings
 from app.execution import way_lookups as _lk
 from app.execution import step_checks
 from app.submissions import runs as _steps
@@ -206,6 +210,79 @@ def _who(step: dict, mode: str) -> str:
     return "your session" if mode == "session" else "kell"
 
 
+def _step_via(step: dict, run: dict) -> str:
+    """Which engine a step runs on, recorded with it: sandbox | model | script | tool | human | session."""
+    from app.execution import run_sandbox
+
+    if step.get("kind") == "human":
+        return "human"
+    if run.get("mode") == "session" and _who(step, "session") == "your session":
+        return "session"
+    if step.get("kind") == "tool":
+        return "tool"
+    box = run.get("sandbox") if isinstance(run.get("sandbox"), dict) else {}
+    if run_sandbox.wanted_for(run) and not box.get("unavailable"):
+        return "sandbox"
+    return "model"
+
+
+def _step_state(run: dict, order: int) -> Optional[str]:
+    """The latest recorded state of one step: produced | empty | failed | started, or None when it never ran.
+
+    A run whose steps have no record at all (started before db/245) is read from its outputs instead, so an old run
+    that really did produce is not turned into a failure by the stricter check below.
+    """
+    records = [r for r in (run.get("step_records") or []) if isinstance(r, dict) and int(r.get("order") or 0) == int(order)]
+    if records:
+        return str(records[-1].get("state") or "")
+    if run.get("step_records") is None:
+        # No record list at all (a run started before db/245): its outputs are the evidence, so a step it never
+        # reported is read as produced rather than turned into a failure by the stricter check.
+        return "produced"
+    out = next((o for o in run.get("outputs") or [] if int(o.get("order") or 0) == int(order)), None)
+    if out is None:
+        return ""                                     # it never ran
+    return "produced" if str(out.get("output") or "").strip() else "empty"
+
+
+def _record_step(run: dict, step: dict, *, state: str, error: Optional[str] = None) -> None:
+    """One entry per step attempt in `run["step_records"]`: what started, what came out, and whether it failed.
+
+    The run's `status` alone cannot say whether a step ran — a "done" run with an empty step reads the same as a
+    full one (owner, 2026-12-08). This is the evidence: an entry is written BEFORE the step runs (`started`), so a
+    crash leaves a trace; on completion it becomes `produced` (an accepted output exists), `empty` (it ran and
+    produced nothing — a different fact from not running) or `failed`.
+    """
+    import hashlib
+
+    order = int(step["order"])
+    records = [r for r in run.get("step_records") or [] if isinstance(r, dict)]
+    prev = [r for r in records if int(r.get("order") or 0) == order]
+    if state == "started":
+        attempt = max((int(r.get("attempt") or 0) for r in prev), default=0) + 1
+        entry: dict[str, Any] = {
+            "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
+            "via": _step_via(step, run), "state": "started", "attempt": attempt,
+            "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
+        }
+    else:
+        last = prev[-1] if prev else None
+        out = next((o for o in run.get("outputs") or [] if int(o.get("order") or 0) == order), None)
+        text = str((out or {}).get("output") or "")
+        entry = {
+            "order": order, "title": str(step.get("title") or "")[:200], "kind": step.get("kind"),
+            "via": (last or {}).get("via") or _step_via(step, run),
+            "state": state, "attempt": int((last or {}).get("attempt") or 1),
+            "started_at": (last or {}).get("started_at"), "finished_at": datetime.now(timezone.utc).isoformat(),
+            "output_chars": len(text),
+            "output_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else "",
+            "files": [f.get("name") for f in ((out or {}).get("files") or []) if isinstance(f, dict)],
+        }
+        if error:
+            entry["error"] = str(error)[:600]
+    run["step_records"] = [*records, entry]
+
+
 # --------------------------------------------------------------------------------------------------- the run row
 
 def _is_uuid(value: str) -> bool:
@@ -219,16 +296,19 @@ def _is_uuid(value: str) -> bool:
 async def _load(pool: Any, run_id: str, owner_id: Optional[str]) -> dict:
     row = None if not _is_uuid(run_id) else await pool.fetchrow(
         """SELECT id::text AS id, procedure_row_id::text AS way_id, owner_id, input, mode, plan, status, next_step,
-                  outputs, error, waiting, step_inputs, sandbox, additions, started_at, finished_at FROM way_runs
+                  outputs, error, waiting, step_inputs, sandbox, additions, started_at, finished_at, step_records,
+                  retries, room_id::text AS room_id FROM way_runs
            WHERE id = $1::uuid AND ($2::text IS NULL OR owner_id = $2)""", run_id, owner_id)
     if row is None:
         raise LookupError("no run of yours with that id")
     run = dict(row)
-    for key in ("plan", "outputs", "waiting", "step_inputs", "sandbox", "additions"):
+    for key in ("plan", "outputs", "waiting", "step_inputs", "sandbox", "additions", "step_records", "retries"):
         if isinstance(run.get(key), str):
             run[key] = json.loads(run[key])
     run["outputs"] = list(run["outputs"] or [])
     run["additions"] = list(run.get("additions") or [])
+    run["step_records"] = list(run.get("step_records") or [])
+    run["retries"] = dict(run.get("retries") or {})
     return run
 
 
@@ -296,6 +376,14 @@ async def _save(pool: Any, run: dict) -> None:
         run["id"], run["status"], run["next_step"], _jsonable(run["outputs"]), run["error"],
         _jsonable(run["waiting"]),
         _jsonable(run["plan"]))          # a lookup can replace a step with another Way's steps
+    # The step history is saved with the status in the same write path: a step recorded "started" whose status was
+    # saved without it would leave the page unable to tell what ran (db/245).
+    try:
+        await pool.execute(
+            """UPDATE way_runs SET step_records = $2::jsonb, retries = $3::jsonb WHERE id = $1::uuid""",
+            run["id"], _jsonable(run.get("step_records") or []), _jsonable(run.get("retries") or {}))
+    except Exception:  # noqa: BLE001 -- before db/245 is applied: the status is still saved
+        log.warning("run %s: could not record its step history", run.get("id"), exc_info=True)
 
 
 def _jsonable(value: Any) -> Any:
@@ -404,7 +492,11 @@ async def _collect_artifacts(step: dict, run: dict, output: str, entry: dict) ->
         kept: list[dict] = []
         for name, data in captured[:art.MAX_ARTIFACTS_PER_STEP]:
             try:
-                kept.append((await art.put_artifact(data, name=name, order=step["order"], store=store)).as_dict())
+                # The sandbox wrote these bytes itself, so they skipped `artifacts_from_step_output`. Same rule here:
+                # a JSON reply saved under a prose name is stored as the document the step declared, not as the
+                # envelope the canvas would otherwise render (measured 2026-12-05).
+                kept.append((await art.put_artifact(art.document_bytes(data, name), name=name,
+                                                   order=step["order"], store=store)).as_dict())
             except Exception as exc:  # noqa: BLE001
                 entry.setdefault("files_refused", []).append({"name": name, "why": str(exc)[:300]})
         if kept:
@@ -455,6 +547,22 @@ def _stored_artifacts(outputs: Any) -> list[dict]:
     return found
 
 
+def _public_inputs(raw: Any) -> dict[str, Any]:
+    """The run's frozen answers for the page: text as given, an upload as `{name, sha256}`, never its bytes."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return {}
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for key, value in raw.items():
+        out[str(key)] = ({"name": value.get("name"), "sha256": value.get("sha256")}
+                         if isinstance(value, Mapping) else value)
+    return out
+
+
 def view(run: dict) -> dict:
     plan = run["plan"]
     out = {"run_id": run["id"], "id": run["id"], "way_id": run["way_id"], "status": run["status"],
@@ -468,13 +576,27 @@ def view(run: dict) -> dict:
                       # shows its inputs as well as its outputs.
                       "kind": s.get("kind"),
                       **({"inputs": s["inputs"]} if isinstance(s.get("inputs"), list) and s["inputs"] else {}),
-                      **({"supplied": _answers_for(run, s)} if _answers_for(run, s) else {}),
+                      **({"supplied": _answers_for_view(run, s)} if _answers_for(run, s) else {}),
                       **({"description": s["description"]} if s.get("kind") == "human" and s.get("description")
-                         else {})}
+                         else {}),
+                      # What the step RUNS, not only what it produced: the prompt a model is given, the
+                      # script it fetches, the tool it calls. Until now the step page showed only the output,
+                      # so a person could not see the instruction their run was following.
+                      **({"prompt": s["prompt"]} if s.get("prompt") else {}),
+                      **({"model": s["model"]} if s.get("model") else {}),
+                      **({"locator": s["locator"]} if isinstance(s.get("locator"), dict) else {})}
                      for s in plan],
            "outputs": run["outputs"], "error": run["error"] or None,
+           # What each step actually did: one record per attempt (state, attempt, output_chars/sha256, files,
+           # error), so the page can say "produced" from evidence instead of inferring it from a list length.
+           "step_records": list(run.get("step_records") or []),
+           "retries": dict(run.get("retries") or {}),
            # What the person started it with, shown on the run's first page (their own words, never a secret).
-           "input": run.get("input") or ""}
+           "input": run.get("input") or "",
+           # Every answer the run was frozen with, `"{step}.{key}": value`, files by NAME only (a document's bytes
+           # never leave the row for the page). The room's `resume` carries them only for a failed run; this is what
+           # a finished run shows, so inputs the system stored are always inputs the person can see.
+           "step_inputs": _public_inputs(run.get("step_inputs"))}
     # And what they added after: attachments, notes, answers to a step's question (names and sizes, never bytes).
     from app.execution import run_additions
 
@@ -777,6 +899,24 @@ def _answers_for(run: dict, step: dict) -> dict[str, str]:
     return _rr_mod.inputs_for_step(raw, int(step["order"]))
 
 
+def _answers_for_view(run: dict, step: dict) -> dict[str, str]:
+    """What the person supplied, for the pane: a file is its name, never its bytes.
+
+    `step_inputs` freezes an upload as `{name, b64, sha256, size}`. `view()` used to pass that mapping
+    straight through, so the run's JSON carried the whole document and the pane rendered an object as
+    a React child - which took the page to the error boundary. Execution still reads the mapping from
+    `step_inputs` (via `_answers_for`); only the view is flattened.
+    """
+    out: dict[str, str] = {}
+    for key, value in _answers_for(run, step).items():
+        if isinstance(value, Mapping):
+            name = value.get("name")
+            out[str(key)] = str(name) if name else "file"
+        else:
+            out[str(key)] = "" if value is None else str(value)
+    return out
+
+
 async def _look_up(pool: Any, run: dict, why: str, finder: _lk.Lookup, need: str = "") -> str:
     return await _lk.look_up(pool, run, run["next_step"] - 1, why, finder, need=need, expand=expand, load_way=_way,
                              max_depth=MAX_DEPTH)
@@ -821,8 +961,26 @@ def _in_background(run: dict, on_progress: Any) -> bool:
 _BACKGROUND: set = set()
 
 
+async def _enqueue(pool: Any, run: dict) -> dict:
+    """Hand a sandboxed run to the run worker (app/execution/run_worker.py) instead of a task in this web process.
+
+    The row is the queue: `status = 'queued'` and `next_wake_at_ms = now`. The worker claims it with
+    `FOR UPDATE SKIP LOCKED`, takes a lease, and advances it. A crash is safe: the lease expires and another
+    worker resumes from `next_step`, which `advance` saves after every step.
+    """
+    await pool.execute(
+        """UPDATE way_runs
+              SET status = 'queued', next_wake_at_ms = $2,
+                  lease_owner = NULL, lease_expires_at_ms = NULL, updated_at = now()
+            WHERE id = $1::uuid""",
+        str(run["id"]), int(time.time() * 1000))
+    run["status"], run["waiting"] = "queued", None
+    return view(run)
+
+
 def _go_on(pool: Any, run: dict, finder: Optional[_lk.Lookup]) -> dict:
-    """Start advancing `run` in the background and return its state now ("running", the step it is on)."""
+    """Start advancing `run` in this process. The fallback for local work and for a finder that cannot cross a process
+    boundary; the normal path is `_enqueue`."""
     import asyncio
 
     async def work() -> None:
@@ -917,6 +1075,11 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
             break
         await _emit(on_progress, {"event": "step", "status": "running", "order": step["order"], "of": len(plan),
                                   "title": step["title"], "kind": step["kind"]})
+        # Evidence that this step STARTED, written before it runs: a crash mid-step leaves a trace, and "started but
+        # never finished" is a different fact from "did not run" (owner, 2026-12-08; Temporal/Restate journal the same
+        # way). It becomes produced/empty/failed as soon as the step has an outcome.
+        _record_step(run, step, state="started")
+        await _save(pool, run)
         # What the person supplied for THIS step, attached to the runtime copy (docs/blinkit/presentation_rooms.md).
         # The stored plan is untouched, so a Way's prompts stay frozen; only what the buyer gives is added.
         answers = _answers_for(run, step)
@@ -998,12 +1161,19 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                     await _look_up(pool, run, f"failed: {exc}", finder) == "spliced":
                 continue                                        # another Way does this step instead
             run["status"], run["error"], run["waiting"] = "failed", f"step {step['order']}: {exc}"[:600], None
+            _record_step(run, step, state="failed", error=str(exc))
             await _emit(on_progress, {"event": "step", "status": "failed", "order": step["order"], "of": len(plan),
                                       "title": step["title"], "kind": step["kind"], "error": run["error"]})
             break
         entry = {"order": step["order"], "title": step["title"], "actor": "ai", "output": output,
                  **_check_record(step, verdict)}
+        # A retry re-runs one step: the outputs after it are stale the moment this step's output changes, so they
+        # go (everything before it is kept). A first run has none to drop, so this changes nothing for it.
+        run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(step["order"])]
+        # What counts as "done": an output the step produced. A step that produced nothing is recorded as `empty` —
+        # it ran, which is a different fact from not running, and it is not a step a person is offered to retry.
         run["outputs"].append(entry)
+        _record_step(run, step, state="produced" if str(output).strip() else "empty")
         # A step that declared `produces` also hands back a file. This is the only place a step's output is
         # accepted, so both a model step and a script step become downloadable here (app/submissions/artifacts.py).
         await _collect_artifacts(step, run, output, entry)
@@ -1018,7 +1188,17 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
     if await _cancelled_meanwhile(pool, run):
         run["status"], run["waiting"] = "cancelled", None
     elif run["status"] == "running":
-        run["status"], run["waiting"] = "done", None
+        # "Done" means every step produced its output — not merely that the loop reached the end. A step that ran and
+        # produced nothing, or one with no record at all, makes the run FAIL, naming it, instead of reporting success
+        # for an output nobody received (owner, 2026-12-08: check a step produced before calling it done).
+        missing = [int(s["order"]) for s in plan
+                   if _step_state(run, int(s["order"])) in (None, "empty", "failed", "started")]
+        if missing:
+            where = f"step {missing[0]}" if len(missing) == 1 else f"steps {', '.join(map(str, missing))}"
+            run["status"], run["waiting"] = "failed", None
+            run["error"] = f"{where} did not produce its output, so this run is not done"[:600]
+        else:
+            run["status"], run["waiting"] = "done", None
     await _save(pool, run)
     if run["status"] in ("done", "failed", "cancelled"):
         from app.execution import run_sandbox
@@ -1165,6 +1345,8 @@ async def start(pool: Any, way_id: str, *, owner_id: str, input: str = "", mode:
             raise
     run = await _load(pool, rid, owner_id)
     if _in_background(run, on_progress):
+        if finder is None and settings.way_run_queue:
+            return await _enqueue(pool, run)
         return _go_on(pool, run, finder)
     result = await advance(pool, run, finder, on_progress)
     await _settle_purchase(pool, result)
@@ -1467,6 +1649,7 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
             if given_files:
                 await _append_addition(pool, run, run_additions.entry(
                     "given", text="", files=given_files, order=int(step["order"])))
+            _record_step(run, step, state="produced" if note.strip() else "empty")
             run["next_step"] += 1
         # A sign-in or an answered question: the same step is tried again (in a session run it goes back to the session
         # as a fresh turn, its context now carrying the answer).
@@ -1483,7 +1666,14 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
             await run_sandbox.close(pool, run)     # a running step notices the cancel and stops after it
         await _settle_purchase(pool, run)
         return view(run)
+    # The row must say "running" before the next step runs. A sandboxed step's agent calls the model endpoint with a
+    # run token, and that endpoint refuses while the row still says waiting_human/waiting_session ("this run is
+    # waiting_human; its token no longer works", 2026-12-08). Until here the transition existed only in memory, so
+    # the first step after every Continue/answer ran against a row that still named the pause and always failed.
+    await _save(pool, run)
     if _in_background(run, None):
+        if finder is None and settings.way_run_queue:
+            return await _enqueue(pool, run)
         return _go_on(pool, run, finder)
     result = await advance(pool, run, finder)
     await _settle_purchase(pool, result)
@@ -1503,6 +1693,7 @@ async def _asked(pool: Any, run: dict, step: dict, query: str, finder: Optional[
         raise RunError("that is what this run already does: do the step with what your_turn gives you")
     if await _look_up(pool, run, f"asked: {query}", finder, query) == "spliced":
         run["status"], run["waiting"] = "running", None
+        await _save(pool, run)          # the row must say running before the step runs (same reason as report)
         result = await advance(pool, run, finder)
         await _settle_purchase(pool, result)
         return result

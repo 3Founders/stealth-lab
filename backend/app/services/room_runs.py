@@ -21,6 +21,8 @@ Three rules this module exists to keep:
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -35,16 +37,24 @@ class RoomRunError(ValueError):
         self.status_code = status_code
 
 
+# A failed run may be continued this many times, and a step that DID produce may be re-run this many times
+# (owner, 2026-12-08: "let the cap be 2 times, so once and once again"). Enforced here, never in the page.
+MAX_CONTINUES = 2
+MAX_STEP_RETRIES = 2
+
+
 def _slug(goal: str) -> str:
     """The room title. `rooms.title` is a slug with a CHECK constraint, so the goal name cannot be one verbatim."""
     base = re.sub(r"[^a-z0-9]+", "-", (goal or "way").lower()).strip("-")[:56] or "way"
     return f"#{base}"
 
 
-async def prepare(pool: Any, *, owner_sub: str, submission_id: str) -> dict[str, Any]:
+async def prepare(pool: Any, *, owner_sub: str, submission_id: str, new_room: bool = False) -> dict[str, Any]:
     """Create (or find) the room for a paid Way, and return what the presentation needs. Does NOT start the run.
 
-    Idempotent per (owner, Way): pressing Run twice must not make two rooms or two charges.
+    Idempotent per (owner, Way): pressing Run twice must not make two rooms or two charges. `new_room` is
+    the one exception, for "duplicate this room and pay again": a spent Way can only run again in a new
+    room, so that path asks for one explicitly.
     """
     row = await pool.fetchrow(
         """SELECT g.id::text AS id, g.goal_name, g.description, g.status, g.parent_procedure_id::text AS parent
@@ -54,10 +64,12 @@ async def prepare(pool: Any, *, owner_sub: str, submission_id: str) -> dict[str,
     if row["status"] not in ("approved", "ai_approved"):
         raise RoomRunError(f"this Way is {str(row['status']).replace('_', ' ')}; only an approved Way runs", 409)
 
-    existing = await pool.fetchrow(
-        """SELECT id::text AS id, title, display_name FROM rooms
-           WHERE owner_sub = $1 AND way_submission_id = $2::uuid AND deleted_at IS NULL""",
-        str(owner_sub), str(submission_id))
+    existing = None
+    if not new_room:
+        existing = await pool.fetchrow(
+            """SELECT id::text AS id, title, display_name FROM rooms
+               WHERE owner_sub = $1 AND way_submission_id = $2::uuid AND deleted_at IS NULL""",
+            str(owner_sub), str(submission_id))
     if existing is None:
         title = _slug(row.get("goal_name") or "")
         # The slug is unique per owner; a second Way with the same name gets a numeric suffix rather than failing.
@@ -94,23 +106,45 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     without it), and `owner_id` is what `resume` checks before letting anyone continue it.
     """
     row = await pool.fetchrow(
-        """SELECT id::text AS id, status, next_step, owner_id, waiting, error FROM way_runs WHERE room_id = $1::uuid
-           ORDER BY started_at DESC LIMIT 1""", str(room_id))
+        """SELECT id::text AS id, status, next_step, owner_id, waiting, error, step_records, retries, continues,
+                  addition_seq, plan, outputs, step_inputs
+           FROM way_runs WHERE room_id = $1::uuid ORDER BY started_at DESC LIMIT 1""", str(room_id))
     if row is None:
         return None
     # `waiting` and `owner_id` are absent from older fixtures (and from any caller that selected less); treat a
     # missing column as "not waiting", never as an error -- a run with no waiting state is an ordinary one.
-    keys = row.keys()
-    waiting = row["waiting"] if "waiting" in keys else None
-    if isinstance(waiting, str):
-        try:
-            waiting = json.loads(waiting)
-        except ValueError:
-            waiting = None
+    # `set(...)`: asyncpg's Record.keys() is a one-shot ITERATOR, not a view. Holding it and testing membership
+    # repeatedly consumed it: `"waiting" in keys` walked past owner_id, so the next test said the column was absent
+    # and every run read back as ownerless -- which `resume` then refused with "this run is not yours" (2026-12-08).
+    keys = set(row.keys())
+
+    def json_col(name: str, fallback: Any) -> Any:
+        if name not in keys:
+            return fallback
+        value = row[name]
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = fallback
+        return fallback if value is None else value
+
+    waiting = json_col("waiting", None)
     return {"id": row["id"], "run_id": row["id"], "status": row["status"],
             "next_step": row["next_step"] if "next_step" in keys else None,
             "owner_id": row["owner_id"] if "owner_id" in keys else None,
             "waiting": waiting,
+            # What each step actually did (db/243) and how many times each was re-run: readiness turns these into
+            # "which step resumes" and "which steps a person may retry".
+            "step_records": json_col("step_records", []) if "step_records" in keys else None,
+            "retries": json_col("retries", {}),
+            "continues": int(row["continues"] or 0) if "continues" in keys else 0,
+            "addition_seq": int(row["addition_seq"] or 0) if "addition_seq" in keys else 0,
+            "plan": json_col("plan", []),
+            # What the run was started with, per step: readiness shows it for a step that has not produced yet, so a
+            # step the environment stopped can be run again with the same answers.
+            "step_inputs": json_col("step_inputs", {}),
+            "outputs": json_col("outputs", []),
             # The run's one stored message: why it failed, or on a finished run whether the purchase was used
             # (way_runs._settle_purchase: "not used up, run it again" / "being refunded").
             "error": (row["error"] or None) if "error" in keys else None}
@@ -341,6 +375,13 @@ async def start(
     missing = missing_required(needed, supplied)
     if missing:
         raise RoomRunError(f"these inputs are needed first: {', '.join(missing)}", 400)
+    # A retried Start (the same request arriving twice) makes a new run only once: the run this room just made FROM
+    # these answers is returned instead, identified by a digest of them, so the step that never ran is tried without
+    # the person's inputs being handed over a second time (owner, 2026-12-08).
+    digest = _inputs_digest(needed, supplied)
+    recent = await _same_inputs_run(pool, room_id=str(room_id), digest=digest)
+    if recent is not None:
+        return recent
 
     # Answer the licence question here, in the room's own words, BEFORE `way_runs.start` reaches its gate. The gate
     # raises ProcedureAlreadyUsed, which is not a RoomRunError, so the route would let it through as a 500 and the
@@ -371,6 +412,11 @@ async def start(
     run = await way_runs.start(pool, row["parent"], owner_id=str(owner_id), input=summary, mode="headless",
                                room_id=str(room_id), step_inputs=dict(supplied))
     run_id = str(run.get("run_id") or run.get("id") or "")
+    # Remember the answers, so the same Start arriving again is answered with THIS run (see _same_inputs_run).
+    try:
+        await pool.execute("UPDATE way_runs SET input_digest = $2 WHERE id = $1::uuid", run_id, digest)
+    except Exception:  # noqa: BLE001 -- before db/246 is applied: every Start makes its own run, as before
+        log.warning("run %s: could not record its input digest", run_id, exc_info=True)
     return {"room_id": str(room_id), "run_id": run_id,
             "state": "running" if run_id else "failed", "run": {"run_id": run_id, "status": "running"},
             "inputs": needed}
@@ -389,26 +435,33 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
     `purchase` is the buyer's standing on THIS version: none | paid | used | refunded. `can_run` means a Start
     would be accepted right now. A free Way is always runnable; a paid one only while an output is unbought.
     """
-    needed = await inputs_needed(pool, submission_id=submission_id)
-    live = await _live_run(pool, room_id)
-
-    purchase, price = await _purchase_standing(pool, room_id=room_id, submission_id=submission_id,
-                                               owner_id=owner_id)
+    # Three independent reads, waited for together instead of one after another. Every query costs the full
+    # client↔database latency (the database is in another region), so opening a room paid that latency three times
+    # for facts that do not depend on each other (measured 2026-12-08: ~2 s to open a room).
+    needed, live, (parent, price) = await asyncio.gather(
+        inputs_needed(pool, submission_id=submission_id),
+        _live_run(pool, room_id),
+        _price_of(pool, submission_id=submission_id),
+    )
+    purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
     # buyer -- 'nobody' and 'used' are both refusals the licence gate would make, so `can_run` mirrors it exactly.
     can_run = purchase == "paid" if price else True
 
     if live and live["status"] not in ("cancelled",):
-        # Pass the run's own status through instead of collapsing the waiting states into "running": the pane needs
+        # Pass the run's own status through instead of collapsing the waiting states into "finished": the pane needs
         # to tell a run that is working from one paused on a person (2026-11-23 -- a paused run rendered as finished).
         state = live["status"] if live["status"] in ("waiting_human", "waiting_session", "done", "failed") else "running"
         # A finished run and an unbought output together mean the room is showing LAST run's files while a new run
         # is available -- the re-buyer's case. `state` stays "done" so the files stay where they are; this flag is
         # what tells the pane to offer Start above them. Without it the person pays again and sees "Finished".
         finished = state in ("done", "failed")
+        # A failed run can be resumed rather than thrown away: the steps that produced are kept, and only the step that
+        # did not produce runs again. Capped, so a run that keeps failing is not retried forever (owner, 2026-12-08).
         return {"state": state, "run": live, "inputs": needed, "waiting": live.get("waiting"),
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
                 "can_start_again": bool(finished and can_run),
+                **({"resume": _resume_plan(live, needed)} if state == "failed" else {}),
                 "price_paise": price}
     if needed:
         return {"state": "needs_inputs", "run": None, "inputs": needed,
@@ -420,6 +473,176 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
             "price_paise": price}
 
 
+def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+    """Whether a failed run may be continued, where from, and what a person may retry (2026-12-08).
+
+    The owner's rules, in one place:
+
+      * a step is "done" only when it produced its output -- the record, not a list length, says which;
+      * a step that did not produce is the one that resumes, never the ones that already produced;
+      * a step that DID produce may be re-run, but only on request and only `MAX_STEP_RETRIES` times;
+      * the whole run may be continued `MAX_CONTINUES` times, so a Way that cannot finish does not retry forever.
+    """
+    plan = run.get("plan") or []
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except ValueError:
+            plan = []
+    from app.execution import way_runs
+
+    next_step = int(run.get("next_step") or 1)
+    records = [r for r in (run.get("step_records") or []) if isinstance(r, dict)]
+    # A record list is what `_step_state` reads; an old run has none and is read from its outputs instead.
+    view_run = {**run, "step_records": records}
+    retries = {str(k): int(v or 0) for k, v in (run.get("retries") or {}).items()}
+    continues = int(run.get("continues") or 0)
+    # The answers this run was started with, per step, by NAME only (a file's bytes never leave the row for the page).
+    supplied = run.get("step_inputs") or {}
+    if isinstance(supplied, str):
+        try:
+            supplied = json.loads(supplied)
+        except ValueError:
+            supplied = {}
+    # What the form actually called each answer ("Venue", not "venue"): the labels the Way declares, by pointer.
+    labelled = {f"{i['step']}.{i['key']}" for i in (needed or [])}
+    steps = []
+    for s in plan:
+        order = int(s.get("order") or 0)
+        state = way_runs._step_state(view_run, order)  # noqa: SLF001
+        retryable = state == "produced" and retries.get(str(order), 0) < MAX_STEP_RETRIES
+        environment = state in ("not_run", "", "failed")
+        keeps = (environment and keeps_step(run) == order and retries.get(str(order), 0) < MAX_STEP_RETRIES)
+        step = {"order": order, "title": s.get("title"), "state": state or "not_run",
+                "retries": retries.get(str(order), 0),
+                **({"retryable": True} if retryable else {}),
+                **({"keeps": keeps} if keeps else {})}
+        # The answers this run holds for a step, by the step's own key (`venue`, not `1.venue`). Shown on every step,
+        # produced or not (owner, 2026-12-09: "if inputs are stored, the person must see them" — before this, a finished
+        # run drew nobody's answers at all). Keyed by what the form called the answer (its label), so the page shows
+        # "Venue: NeurIPS 2026" and never a bare `venue`; `givenKeys` says whether the Way declared these inputs, so a
+        # page knows whether it is looking at declared answers or at the run-wide "anything else" box.
+        label_of = {f"{i['step']}.{i['key']}": i["label"] for i in (needed or [])}
+        own = {str(k)[len(str(order)) + 1:]: v for k, v in (supplied or {}).items()
+               if str(k).startswith(f"{order}.")} if isinstance(supplied, Mapping) else {}
+        if own:
+            step["given"] = {label_of.get(f"{order}.{k}", k):
+                             ({"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
+                             for k, v in own.items()}
+            step["givenKeys"] = [f"{order}.{k}" for k in own if f"{order}.{k}" in labelled]
+        elif state != "produced":
+            # The step this run STARTS at (the one after the last output): the form asked for its inputs, even when
+            # they were keyed to an earlier step (a human step that took the document).
+            starts_at = len([o for o in (run.get("outputs") or []) if isinstance(o, Mapping)]) + 1
+            if order == starts_at and isinstance(supplied, Mapping):
+                started_with = {str(k).partition(".")[2] or str(k): (
+                    {"name": v.get("name"), "sha256": v.get("sha256")} if isinstance(v, Mapping) else v)
+                    for k, v in supplied.items()}
+                if started_with:
+                    step["given"] = started_with
+        steps.append(step)
+    resumable = continues < MAX_CONTINUES and next_step <= len(plan)
+    return {
+        "from_step": next_step,
+        "continues": continues, "continues_left": max(0, MAX_CONTINUES - continues),
+        "step_retries_left": MAX_STEP_RETRIES,
+        "can_continue": resumable,
+        # A step that produced and is under the cap is offered by name, not inferred by the page.
+        "retryable": [s["order"] for s in steps if s.get("retryable")],
+        # A step that never ran (or ran and nothing came out) because of the environment — the sandbox was not there,
+        # the provider failed — may be run again with the SAME answers: the person's inputs are already in the run
+        # (owner, 2026-12-08: "if the step didn't run but I gave inputs, I should have the option to rerun using the
+        # same inputs, and as the fields haven't changed this should be trivial").
+        "keeps": [s["order"] for s in steps if s.get("keeps")],
+        **({} if resumable else {"why": (
+            f"this run has already been continued {continues} times, which is the limit"
+            if next_step <= len(plan) else "every step of this run has run")}),
+        "steps": steps,
+    }
+
+
+# Failures that are the ENVIRONMENT's, not the step's own work: the sandbox was not there, a provider failed, the
+# network dropped. A step that stopped on one of these was never really tried, so it is offered again as-is.
+_ENVIRONMENT_ERRORS = (
+    "the sandbox ", "the run's sandbox", "providerrequestfailed", "providercallfailed", "readtimeout",
+    "connecterror", "connecttimeout", "did not answer", "no sandbox", "agent37", "try_again",
+)
+
+
+def keeps_step(run: Mapping[str, Any]) -> Optional[int]:
+    """A step that was STARTED and never got an outcome (the run crashed, the request was dropped): try it again.
+
+    Two failures are the ENVIRONMENT's, not the step's work:
+      * the run's message names the environment (`_ENVIRONMENT_ERRORS`), and the step it stopped on never produced;
+      * or the step itself is recorded `started` with no outcome, whoever wrote the failure.
+    Either way its answers are already in the run, so it runs again with exactly what the person gave.
+    """
+    if not run or str(run.get("status")) != "failed":
+        return None
+    plan = run.get("plan") or []
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except ValueError:
+            plan = []
+    orders = [int(s.get("order") or 0) for s in plan if isinstance(s, Mapping)]
+    records = [r for r in (run.get("step_records") or []) if isinstance(r, Mapping)]
+    latest = {}
+    for r in records:
+        latest[int(r.get("order") or 0)] = str(r.get("state") or "")
+    produced = {o for o, st in latest.items() if st == "produced"}
+
+    def unfinished(order: int) -> bool:
+        return order not in produced
+
+    next_step = int(run.get("next_step") or 0)
+    err = str(run.get("error") or "").lower()
+    if next_step in orders and unfinished(next_step) and next_step not in latest:
+        return next_step                       # it never even started: nothing was tried
+    if next_step in orders and latest.get(next_step) == "started":
+        return next_step                       # started, no outcome: the environment cut it off
+    if next_step in orders and latest.get(next_step) == "failed" \
+            and any(marker in err for marker in _ENVIRONMENT_ERRORS):
+        return next_step
+    # The message was the environment's but the step that has no output is the first one without a `produced`.
+    if any(marker in err for marker in _ENVIRONMENT_ERRORS):
+        for order in orders:
+            if unfinished(order):
+                return order
+    return None
+
+
+async def _price_of(pool: Any, *, submission_id: str) -> tuple[Optional[str], Optional[int]]:
+    """(the procedure version this Way runs, its price in paise if it is priced), in one query.
+
+    The price lives on the procedure version; the submission only names it. Asking for both together saves a
+    round-trip on every room open (the database is in another region, so a query is ~0.5 s from here).
+    """
+    row = await pool.fetchrow(
+        """SELECT g.parent_procedure_id::text AS parent, p.price_paise
+           FROM goal_submissions g
+           LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+           WHERE g.id = $1::uuid""", str(submission_id))
+    if row is None or not row["parent"]:
+        return None, None
+    price = row["price_paise"] if "price_paise" in row else None
+    return str(row["parent"]), (int(price) if price and int(price) > 0 else None)
+
+
+async def _standing(pool: Any, *, parent: Optional[str], price: Optional[int],
+                    owner_id: Optional[str]) -> str:
+    """The buyer's standing on this version: none | paid | used | refunded | nobody."""
+    if not price:
+        return "none"
+    if not owner_id:
+        # A priced Way and nobody signed in: the licence gate refuses this, so say so rather than letting the pane
+        # draw a Start that is guaranteed to fail.
+        return "nobody"
+    from app.services import procedure_billing as pb
+
+    return await pb.purchase_status(pool, procedure_row_id=str(parent), buyer_user_id=str(owner_id))
+
+
 async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
                              owner_id: Optional[str]) -> tuple[str, Optional[int]]:
     """(purchase status for this buyer on this version, price in paise).
@@ -428,22 +651,50 @@ async def _purchase_standing(pool: Any, *, room_id: str, submission_id: str,
     answer is "none": the pane then shows the normal Start, and the licence gate still refuses at the one place
     that matters rather than this function inventing a refusal.
     """
-    from app.services import procedure_billing as pb
+    parent, price = await _price_of(pool, submission_id=submission_id)
+    return await _standing(pool, parent=parent, price=price, owner_id=owner_id), price
 
-    parent = await pool.fetchval(
-        "SELECT parent_procedure_id::text FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
-    if not parent:
-        return "none", None
-    price = await pool.fetchval(
-        "SELECT price_paise FROM procedures WHERE id::text = $1 AND t_invalid IS NULL", str(parent))
-    if not price or int(price) <= 0:
-        return "none", None
-    if not owner_id:
-        # A priced Way and nobody signed in: the licence gate refuses this, so say so rather than letting the pane
-        # draw a Start that is guaranteed to fail.
-        return "nobody", int(price)
-    status = await pb.purchase_status(pool, procedure_row_id=parent, buyer_user_id=str(owner_id))
-    return status, int(price)
+
+def _inputs_digest(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) -> str:
+    """A digest of the answers a Start is given, over the keys this Way declares (sorted, and a file's bytes by hash).
+
+    Two Starts with the same answers produce the same digest, which is how a retried request is told apart from a
+    genuine second start: the room already has a run from exactly these answers, so it is handed back.
+    """
+    declared = sorted({str(i.get("key")) for i in needed if isinstance(i, Mapping) and i.get("key")})
+    body = {}
+    for key in declared:
+        for full, value in (supplied or {}).items():
+            if str(full).endswith(f".{key}") or str(full) == key:
+                body[str(full)] = ({"sha256": value.get("sha256"), "name": value.get("name")}
+                                   if isinstance(value, Mapping) else str(value))
+                break
+    if not body:                                    # a Way with no declared inputs: the free task and files decide
+        body = {str(k): ({"sha256": v.get("sha256")} if isinstance(v, Mapping) else str(v))
+                for k, v in sorted((supplied or {}).items())}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+async def _same_inputs_run(pool: Any, *, room_id: str, digest: str) -> Optional[dict[str, Any]]:
+    """The room's most recent run started from the same answers, while it is still the one in flight.
+
+    Only a run that has not finished counts: a finished run is history, and a Start after it is a deliberate second
+    attempt with the same answers.
+    """
+    try:
+        row = await pool.fetchrow(
+            """SELECT id::text AS id, run_id::text AS run_id, procedure_row_id::text AS way_id, owner_id, input, mode,
+                      plan, status, next_step, outputs, error, waiting, step_inputs, sandbox, additions, started_at,
+                      finished_at, step_records, retries, room_id::text AS room_id
+               FROM way_runs WHERE room_id = $1::uuid AND input_digest = $2
+               ORDER BY started_at DESC LIMIT 1""", str(room_id), digest)
+    except Exception:  # noqa: BLE001 -- before db/246 is applied: every Start is a new run, as before
+        return None
+    if row is None or str(row["status"]) in ("done", "failed", "cancelled"):
+        return None
+    return {"room_id": str(room_id), "run_id": str(row["id"]), "state": "running",
+            "run": {"run_id": str(row["id"]), "status": str(row["status"])},
+            "already": True}
 
 
 async def _room_files(pool: Any, *, room_id: str, owner_id: str, file_ids: Any) -> list[dict[str, str]]:
@@ -481,12 +732,18 @@ async def add(pool: Any, *, room_id: str, owner_id: str, text: str = "", file_id
     return {"run": {"run_id": str(live["id"]), "status": out.get("status")}, "additions": out.get("additions", [])}
 
 
-async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids: Any = None) -> dict[str, Any]:
+async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids: Any = None,
+                 submission_seq: Optional[int] = None) -> dict[str, Any]:
     """Answer the human step this room's run is paused on and continue from it.
 
     The counterpart of `start`: a run that stops at a human step needs a way back in, and the room is where the
     person is looking. Only the run's own owner may answer it, and only while it really is waiting -- answering a
     finished run, or one belonging to someone else, is refused with the same sentence the rest of this module uses.
+
+    `submission_seq` is the number the client was given in readiness (`addition_seq`). A retried request sends the
+    same number; the second one is acknowledged without storing the answer again, which is what stored one PDF twice
+    when a double Continue arrived (owner, 2026-12-08). It is claimed atomically, so two requests in flight at the
+    same moment cannot both append.
     """
     live = await _live_run(pool, room_id)
     if live is None:
@@ -494,11 +751,18 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
     if str(live.get("owner_id") or "") != str(owner_id):
         raise RoomRunError("this run is not yours", 403)
     if live["status"] not in ("waiting_human", "waiting_session"):
+        # The SAME submission arriving again after the first one was applied: it is not an error, and it must not
+        # append a second copy. Anything else is a run that is not waiting, which is refused as before.
+        if submission_seq is not None and int(submission_seq) == int(live.get("addition_seq") or 0):
+            return {"state": "running", "run": {"run_id": str(live["id"]), "status": live["status"]},
+                    "already": True}
         raise RoomRunError(f"this run is not waiting for you (it is {live['status']})", 409)
     from app.execution import run_additions, way_runs
 
     # Files with the answer: to a step's question (the step then runs again with them) or with a finished human step.
     given = await _room_files(pool, room_id=room_id, owner_id=owner_id, file_ids=file_ids) if file_ids else None
+    if submission_seq is not None and not await _claim_submission(pool, live, int(submission_seq)):
+        return {"state": "running", "run": {"run_id": str(live["id"]), "status": live["status"]}, "already": True}
     try:
         out = await way_runs.report(pool, str(live["id"]), owner_id=str(owner_id), done=True, note=note, given=given)
     except run_additions.AdditionError as exc:
@@ -506,6 +770,142 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
     except way_runs.RunError as exc:
         raise RoomRunError(str(exc), 409) from exc
     return {"state": "running", "run": {"run_id": str(live["id"]), "status": out.get("status", "running")}}
+
+
+async def _claim_submission(pool: Any, live: Mapping[str, Any], seq: int) -> bool:
+    """True when this submission number is new. False when it (or a later one) was already accepted.
+
+    One atomic UPDATE decides it: the row only moves forward to `seq`, so two requests carrying the same number
+    cannot both win, whichever order the database answers them in.
+    """
+    if seq <= int(live.get("addition_seq") or 0):
+        return False
+    won = await pool.fetchval(
+        "UPDATE way_runs SET addition_seq = $2 WHERE id = $1::uuid AND addition_seq < $2 RETURNING 1",
+        str(live["id"]), int(seq))
+    return bool(won)
+
+
+async def continue_run(pool: Any, *, room_id: str, owner_id: str) -> dict[str, Any]:
+    """Carry a FAILED run on from the step that did not produce, instead of starting the Way again from step 1.
+
+    The steps that produced are kept; only the one that failed (or never ran) is tried. Capped at MAX_CONTINUES so a
+    Way that cannot finish stops rather than retrying forever (owner, 2026-12-08).
+
+    `status` is changed with a conditional UPDATE, so a second click cannot start the same run twice.
+    """
+    from app.execution import way_runs
+
+    live = await _live_run(pool, room_id)
+    if live is None:
+        raise RoomRunError("this room has no run to continue", 409)
+    if str(live.get("owner_id") or "") != str(owner_id):
+        raise RoomRunError("this run is not yours", 403)
+    if live["status"] != "failed":
+        raise RoomRunError(f"this run is {live['status']}; only a failed run is continued", 409)
+    plan = _resume_plan(live)
+    if not plan["can_continue"]:
+        raise RoomRunError(plan.get("why") or "this run cannot be continued", 409)
+    won = await pool.fetchval(
+        """UPDATE way_runs SET status = 'running', error = '', waiting = NULL, continues = continues + 1,
+                  finished_at = NULL, updated_at = now()
+           WHERE id = $1::uuid AND status = 'failed' AND continues < $2 RETURNING 1""",
+        str(live["id"]), MAX_CONTINUES)
+    if not won:
+        raise RoomRunError("this run was already continued elsewhere; reload the room", 409)
+    run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001 -- the row now says running
+    if way_runs._in_background(run, None):                             # noqa: SLF001
+        out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
+    else:
+        out = await way_runs.advance(pool, run)
+        await way_runs._settle_purchase(pool, out)                     # noqa: SLF001
+    return {"state": out.get("status") or "running", "run": {"run_id": str(live["id"]), "status": out.get("status")},
+            **({"view": out} if isinstance(out, dict) else {})}
+
+
+async def retry_step(pool: Any, *, room_id: str, order: int, owner_id: str) -> dict[str, Any]:
+    """Run one step AGAIN, but only one that produced, and only MAX_STEP_RETRIES times (owner, 2026-12-08).
+
+    The steps before it keep their outputs; the step's own output is dropped so `advance` re-runs it in the middle of
+    the plan (everything after it runs again, as it did before).
+
+    A step that never produced because the ENVIRONMENT failed (the sandbox was not there, a provider failed) is the
+    other half: `keeps`, counted in the same per-step cap. Its answers are already in the run (`step_inputs`), so it
+    runs again with exactly what the person gave, and nothing is asked of them.
+    """
+    from app.execution import way_runs
+
+    live = await _live_run(pool, room_id)
+    if live is None:
+        raise RoomRunError("this room has no run", 409)
+    if str(live.get("owner_id") or "") != str(owner_id):
+        raise RoomRunError("this run is not yours", 403)
+    plan = _resume_plan(live)
+    step = next((s for s in plan["steps"] if int(s["order"]) == int(order)), None)
+    if step is None:
+        raise RoomRunError(f"step {order} is not in this run", 404)
+    if step.get("keeps"):
+        return await _keep_step(pool, live, order, owner_id, produces=False)
+    if live["status"] not in ("done", "failed"):
+        raise RoomRunError(f"this run is {live['status']}; a step is re-run after the run has stopped", 409)
+    if step["state"] != "produced":
+        raise RoomRunError(f"step {order} did not produce an output, so there is nothing to retry: continue the run "
+                           "to try it for the first time", 409)
+    if not step.get("retryable"):
+        raise RoomRunError(f"step {order} has already been re-run {MAX_STEP_RETRIES} times, which is the limit", 409)
+    won = await pool.fetchval(
+        """UPDATE way_runs SET retries = coalesce(retries, '{}'::jsonb) ||
+                  jsonb_build_object($2::text, (coalesce(retries, '{}'::jsonb) ->> $2::text)::int + 1),
+                  status = 'running', next_step = $3, error = '', waiting = NULL,
+                  finished_at = NULL, updated_at = now()
+           WHERE id = $1::uuid AND status IN ('done', 'failed')
+             AND coalesce((coalesce(retries, '{}'::jsonb) ->> $2::text)::int, 0) < $4 RETURNING 1""",
+        str(live["id"]), str(int(order)), int(order), MAX_STEP_RETRIES)
+    if not won:
+        raise RoomRunError(f"step {order} could not be retried: it may have been re-run already, or the run has "
+                           "moved", 409)
+    run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001
+    # Everything before the step keeps its output; the step and after it run again (advance reads next_step).
+    run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
+    way_runs._record_step(run, run["plan"][int(order) - 1], state="started")   # noqa: SLF001
+    await way_runs._save(pool, run)                                    # noqa: SLF001
+    if way_runs._in_background(run, None):                             # noqa: SLF001
+        out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
+    else:
+        out = await way_runs.advance(pool, run)
+        await way_runs._settle_purchase(pool, out)                     # noqa: SLF001
+    return {"state": out.get("status") or "running", "run": {"run_id": str(live["id"]), "status": out.get("status")}}
+
+
+async def _keep_step(pool: Any, live: Mapping[str, Any], order: int, owner_id: str, *, produces: bool) -> dict[str, Any]:
+    """Run a step again with the SAME answers, counted against MAX_STEP_RETRIES.
+
+    The run is failed on a step the environment stopped (the sandbox was not there, a provider failed); the answers
+    are already frozen in `step_inputs`, so this only moves the run back to that step. One conditional UPDATE claims
+    it, like continue and retry.
+    """
+    from app.execution import way_runs
+
+    won = await pool.fetchval(
+        """UPDATE way_runs SET retries = coalesce(retries, '{}'::jsonb) ||
+                  jsonb_build_object($2::text, (coalesce(retries, '{}'::jsonb) ->> $2::text)::int + 1),
+                  status = 'running', next_step = $3, error = '', waiting = NULL,
+                  finished_at = NULL, updated_at = now()
+           WHERE id = $1::uuid AND status = 'failed'
+             AND coalesce((coalesce(retries, '{}'::jsonb) ->> $2::text)::int, 0) < $4 RETURNING 1""",
+        str(live["id"]), str(int(order)), int(order), MAX_STEP_RETRIES)
+    if not won:
+        raise RoomRunError(f"step {order} could not be run again: it may have been tried already, or the run has "
+                           "moved", 409)
+    run = await way_runs._load(pool, str(live["id"]), str(owner_id))   # noqa: SLF001
+    # A step that produced keeps its record until the new attempt; one that never did has nothing to drop.
+    run["outputs"] = [o for o in run["outputs"] if int(o.get("order") or 0) < int(order)]
+    if way_runs._in_background(run, None):                             # noqa: SLF001
+        out = way_runs._go_on(pool, run, None)                         # noqa: SLF001
+    else:
+        out = await way_runs.advance(pool, run)
+        await way_runs._settle_purchase(pool, out)                     # noqa: SLF001
+    return {"state": out.get("status") or "running", "run": {"run_id": str(live["id"]), "status": out.get("status")}}
 
 
 async def _step_prices(pool: Any, run: Mapping[str, Any]) -> list[dict[str, Any]]:

@@ -52,11 +52,19 @@ export async function downloadArtifact(url: string, filename: string): Promise<v
   const base = API_URL || MCP_ORIGIN;
   const token = await getAccessToken();
   const target = url.startsWith("http") ? url : `${base}${url}`;
-  const res = await fetch(target, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  let res: Response;
+  try {
+    res = await fetch(target, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  } catch {
+    // A rejected fetch has no status at all. Saying so (and where) beats the browser's bare "Failed to fetch", which
+    // the page shows as if the mcp.kell.org.in host were the problem (owner, 2026-12-08: "only on download").
+    throw new Error(`Could not reach the server at ${base} to download ${filename}; check your connection and try again`);
+  }
   if (res.status === 402) throw new Error("this Way has not been bought on this account");
   if (res.status === 401) throw new Error("sign in again to download this file");
   if (!res.ok) throw new Error(`the download failed (${res.status})`);
   const blob = await res.blob();
+
   const href = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = href;

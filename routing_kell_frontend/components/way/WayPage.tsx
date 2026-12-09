@@ -23,10 +23,11 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
-import { WayChat, type Artifact, type CostEstimate, type Turn, type WayInputDef, type WayQuestion } from "@/components/way/WayChat";
+import { type CostEstimate, type WayInputDef } from "@/components/way/WayChat";
 import WayThumb from "@/components/way/WayThumb";
 import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
 import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
@@ -570,7 +571,7 @@ export function WayCard({ way }: { way: Submission }) {
             <section className="kwm-price wp-free">
               <p className="wp-price"><b>Free</b></p>
               {runnable ? (
-                <a className="kwm-cta wp-cta" href="#kwm-run-h">Run it</a>
+                <OpenInRoom wayId={way.id} />
               ) : (
                 <p className="kwm-small kwm-muted">Not open for runs yet.</p>
               )}
@@ -627,14 +628,6 @@ export function WayCard({ way }: { way: Submission }) {
               </p>
             </div>
           </div>
-        </section>
-      )}
-
-      {/* A free Way runs here; a paid one runs from its buy box once bought. */}
-      {!price && runnable && (
-        <section className="kwm-card" aria-labelledby="kwm-run-h">
-          <h2 id="kwm-run-h">Run this</h2>
-          <WayRun way={way} />
         </section>
       )}
 
@@ -983,213 +976,42 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
  * It does NOT start the run. The room asks for the inputs the Way declares and waits for Start, because the first
  * press is the one that spends the output they paid for.
  */
-function OpenInRoom({ wayId }: { wayId: string }) {
-  const [href, setHref] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    void (async () => {
-      try {
-        const token = await getAccessToken();
-        if (!token) return;
-        const res = await fetch(`${MCP_ORIGIN}/v1/rooms/from-way`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ submission_id: wayId }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
-        if (live) {
-          setHref(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}`);
-        }
-      } catch (e) {
-        if (live) setError(String((e as Error)?.message || e));
-      }
-    })();
-    return () => { live = false; };
-  }, [wayId]);
-
-  if (error) {
-    return (
-      <p className="kwm-small kwm-muted">
-        The room could not be opened: {error}
-      </p>
-    );
-  }
-  return (
-    <>
-      <p className="kwm-muted">
-        Running this Way happens in a room: one screen per step, with the inputs it needs, the steps as they finish,
-        and the files at the end.
-      </p>
-      {href ? (
-        <p><Link className="kwm-cta" href={href}>Open it in a room</Link></p>
-      ) : (
-        <p className="kwm-small kwm-muted" role="status">Opening a room…</p>
-      )}
-    </>
-  );
-}
-
-/**
- * The run, as a conversation. Only five things can appear in it (see components/way/WayChat.tsx): kell asking a
- * question, a step's output, a wait on a person, what the person sent, and a refusal. Nothing else is accepted.
- *
- * The transcript is built from the run reply itself — every step's `output` becomes a turn, so a person watching
- * the run sees it move rather than a single opaque "done".
- */
-function WayRun({ way }: { way: Submission }) {
-  const inputs = way.inputs ?? [];
+function OpenInRoom({ wayId, label = "Run it" }: { wayId: string; label?: string }) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [run, setRun] = useState<RunState | null>(null);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [started, setStarted] = useState(false);
-  const [asked, setAsked] = useState<Set<string>>(new Set());
 
-  /** Fold a run reply into the transcript, adding only turns it has not already shown. */
-  function absorb(body: RunState) {
-    setRun(body);
-    setTurns((prev) => {
-      const next = [...prev];
-      const shown = new Set(next.filter((t) => t.kind === "step").map((t) => (t as { order: number }).order));
-      for (const o of body.outputs ?? []) {
-        if (!shown.has(o.order)) {
-          const step = (body.steps ?? []).find((s) => s.n === o.order);
-          next.push({
-            kind: "step",
-            order: o.order,
-            title: o.title,
-            output: o.output,
-            reads: step?.imports ?? undefined,
-            writes: step?.produces ? (Array.isArray(step.produces) ? step.produces : [step.produces]) : undefined,
-          });
-        }
-      }
-      if (body.status === "done") {
-        // The files come before "Done.": they are what the person paid for, and a bare "Done." on top of an
-        // empty page is what the bug report looked like.
-        if (body.artifacts?.length) {
-          next.push({ kind: "files", files: body.artifacts, zip: body.download_all });
-        }
-        const last = next[next.length - 1];
-        if (!(last?.kind === "kell" && last.tone === "done")) {
-          next.push({ kind: "kell", tone: "done", text: "Done." });
-        }
-      }
-      if (body.artifacts_refused?.length) {
-        // Say it: a step finished but its file could not be trusted. Silence here would look like a missing file.
-        for (const r of body.artifacts_refused) {
-          next.push({ kind: "kell", tone: "note", text: `${r.name} was not kept: ${r.why}` });
-        }
-      }
-      return next;
-    });
-    if (body.question) {
-      setAsked((prev) => {
-        if (prev.has(body.question!.key)) return prev;
-        return new Set(prev).add(body.question!.key);
-      });
-    }
-  }
-
-  async function start(values: Record<string, string>) {
+  const open = async () => {
     setBusy(true);
     setError(null);
-    const said = Object.entries(values)
-      .filter(([, v]) => v && v.trim())
-      .map(([k, v]) => `${k}: ${v}`)
-      .join("\n");
-    if (said) setTurns((t) => [...t, { kind: "you", text: said }]);
     try {
       const token = await getAccessToken();
       if (!token) {
         setError("Sign in to run this Way.");
         return;
       }
-      const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(way.id)}/runs`, {
+      const res = await fetch(`${MCP_ORIGIN}/v1/rooms/from-way`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ input: Object.values(values).filter(Boolean).join("\n") || "" }),
+        body: JSON.stringify({ submission_id: wayId }),
       });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const why = String(body?.error || `The server answered ${res.status}.`);
-        setError(why);
-        setTurns((t) => [...t, { kind: "kell", tone: "error", text: why }]);
-        return;
-      }
-      setStarted(true);
-      absorb(body);
-    } catch {
-      setError("Could not reach the server.");
-      setTurns((t) => [...t, { kind: "kell", tone: "error", text: "Could not reach the server." }]);
+      if (!res.ok) throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
+      router.push(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}&start=inputs`);
+    } catch (e) {
+      setError(String((e as Error)?.message || e));
     } finally {
       setBusy(false);
     }
-  }
-
-  async function answer(value: string | string[]) {
-    if (!run?.id) return;
-    const said = Array.isArray(value) ? value.join(", ") : value;
-    setTurns((t) => [...t, { kind: "you", text: said }]);
-    setBusy(true);
-    setError(null);
-    try {
-      const token = await getAccessToken();
-      const res = await fetch(`${MCP_ORIGIN}/v1/goals/runs/${encodeURIComponent(run.id)}/done`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ note: said }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const why = String(body?.error || `The server answered ${res.status}.`);
-        setError(why);
-        setTurns((t) => [...t, { kind: "kell", tone: "error", text: why }]);
-        return;
-      }
-      absorb(body);
-    } catch {
-      setError("Could not reach the server.");
-      setTurns((t) => [...t, { kind: "kell", tone: "error", text: "Could not reach the server." }]);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // A question is shown only while it is unanswered; once answered the run moves on and it drops out.
-  const openQuestion = run?.question && !run.question.answered && !asked.has(`${run.question.key}:done`)
-    ? run.question
-    : null;
+  };
 
   return (
-    <WayChat
-      inputs={inputs}
-      turns={turns}
-      question={started ? openQuestion : null}
-      busy={busy}
-      onStart={start}
-      onAnswer={answer}
-      started={started}
-      estimate={way.cost_estimate ?? null}
-    />
+    <>
+      <button type="button" className="kwm-cta wp-cta" onClick={open} disabled={busy}>
+        {busy ? "Opening…" : label}
+      </button>
+      {error ? <p className="kwm-small kwm-muted">{error}</p> : null}
+    </>
   );
 }
 
-/** The slice of a run reply this panel reads. Unknown fields are ignored, never guessed at. */
-type RunState = {
-  id?: string;
-  status?: "running" | "waiting_human" | "waiting_session" | "done" | "failed" | "cancelled";
-  waiting_on?: { order: number; title: string; link?: string } | null;
-  outputs?: { order: number; title: string; output: string }[];
-  /** The plan, with what each step reads and writes (docs/steps_sandboxes_filesystems.md). */
-  steps?: { n: number; title: string; by?: string; produces?: string[] | string; imports?: string[] }[];
-  /** The files this run produced (docs/procedure_outputs.md); `url` is licence-gated. */
-  artifacts?: Artifact[];
-  download_all?: string;
-  /** Files the run could not keep, and why. Shown, never silently dropped. */
-  artifacts_refused?: { name: string; why: string }[];
-  question?: (WayQuestion & { answered?: boolean }) | null;
-};

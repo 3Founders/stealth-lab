@@ -19,6 +19,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import Markdown from "@/components/chat/Markdown"
+import FilePick from "@/components/chat/FilePick"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
 
@@ -28,7 +29,17 @@ type InputDef = {
    *  step's workspace under the name they uploaded it as. */
   kind?: "text" | "file"; accept?: string
 }
-type StepDef = { order: number; title: string; price_low_paise: number; price_high_paise: number; is_human?: boolean }
+type StepDef = {
+  order: number
+  title: string
+  price_low_paise: number
+  price_high_paise: number
+  is_human?: boolean
+  /** What the step runs: the prompt a model is given, the script it fetches, the tool it calls. */
+  prompt?: string
+  model?: string
+  locator?: { type?: string; value?: string }
+}
 type RunState = {
   state:
     | "needs_inputs"
@@ -52,6 +63,30 @@ type RunState = {
   can_start_again?: boolean
   /** The version's price in paise, or null for a free Way. */
   price_paise?: number | null
+  /** What each step of the run actually did, and what may be done next (backend room_runs._resume_plan). */
+  step_records?: StepRecord[]
+  retries?: Record<string, number>
+  /** A failed run can be carried on from the step that did not produce, a capped number of times. */
+  resume?: ResumePlan
+}
+/** One step attempt as the server recorded it: an output was produced, nothing came out, it failed, or it started. */
+type StepRecord = {
+  order: number; title?: string; kind?: string; via?: string
+  state: "started" | "produced" | "empty" | "failed" | string
+  attempt?: number; started_at?: string; finished_at?: string
+  output_chars?: number; files?: string[]; error?: string
+}
+type ResumePlan = {
+  from_step: number; can_continue: boolean; why?: string
+  continues: number; continues_left: number; step_retries_left: number
+  retryable: number[]
+  /** A step that did not run (or ran and nothing came out) because the ENVIRONMENT stopped it: run it again, same inputs. */
+  keeps?: number[]
+  steps: { order: number; title?: string; state: string; retries: number; keeps?: boolean
+    /** The run's stored answers for the step, keyed by the label the form used. */
+    given?: Record<string, string | { name?: string; sha256?: string }>
+    /** The `{step}.{key}` pointers among `given` that the Way declared, so a page does not draw them twice. */
+    givenKeys?: string[] }[]
 }
 type Output = { order: number; title: string; output: string; actor?: string; files?: FileOut[]
   files_refused?: Refused[] }
@@ -64,8 +99,8 @@ type RunStep = {
   description?: string
 }
 type Sandbox = { provider: string; state: "starting" | "ready" | "ended" | "unavailable"; why?: string }
-/** A page of the deck: the run's inputs, one step, or the results. Steps keep their order as the key. */
-type Page = { key: string; kind: "inputs" | "step" | "results"; step?: StepDef }
+/** A page of the deck: one step, or the results. The steps are the procedure; there is no page between them. */
+type Page = { key: string; kind: "step" | "results"; step?: StepDef }
 type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string }
 type Refused = { name: string; why: string }
 /** A file the person picked, held until it is uploaded to the room with the action that sends it. */
@@ -76,21 +111,32 @@ type Addition = {
   files?: { name: string; size: number }[]
 }
 
+/** The same entry twice (a double Continue recorded the same file twice) reads as one. Display only; storage is untouched. */
+function uniqueAdditions(list: Addition[]): Addition[] {
+  const seen = new Set<string>()
+  return list.filter((a) => {
+    const key = `${a.kind}|${a.order ?? ""}|${a.text || ""}|${(a.files || []).map((f) => f.name).join(",")}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 /** Pick files to send with an action: a multi-file picker and the list of what is picked, each removable. */
 function Attach({ id, files, onChange, label = "Attach files" }: {
   id: string; files: Picked[]; onChange: (next: Picked[]) => void; label?: string
 }) {
   return (
     <div className="dg-way-attach">
-      <label htmlFor={id} className="dg-way-attach-btn">{label}</label>
-      <input
+      <FilePick
         id={id}
-        type="file"
         multiple
-        onChange={(e) => {
-          const picked = Array.from(e.target.files || []).map((f) => ({ file: f, name: f.name }))
+        read={false}
+        compact
+        label={label}
+        onChange={(_event, results) => {
+          const picked = results.map((r) => ({ file: r.file, name: r.file.name }))
           if (picked.length) onChange([...files, ...picked])
-          e.target.value = ""
         }}
       />
       {files.length > 0 && (
@@ -112,30 +158,60 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   const headers: Record<string, string> = { Accept: "application/json" }
   if (token) headers.Authorization = `Bearer ${token}`
   if (init?.body !== undefined) headers["Content-Type"] = "application/json"
-  let res: Response
-  try {
-    // The same request shape the rooms API uses (rooms-api.ts): no cookies, no referrer, no store. A bare fetch here
-    // was the one call in the room that could fail with the browser's raw "Failed to fetch" and say nothing useful
-    // (owner, 2026-11-26).
-    res = await fetch(`${MCP_ORIGIN}${path}`, {
-      method: init?.method || "GET",
-      headers,
-      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
-      cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
-    })
-  } catch (err) {
-    // A rejected fetch means the request never reached the server: blocked, offline, or the origin refused. Say which
-    // host, so it is actionable, and never pretend it was the server answering.
-    throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
+  // A deploy or a sleeping laptop can drop one request, and Railway answers 502/503 for a few seconds while a new
+  // container starts. Retry those before telling the person the server is unreachable (three attempts, ~1.2 s).
+  // Only a GET is retried: a POST may have reached the server even when its response was lost, and repeating it
+  // could start or continue a run twice. The person gets the "Try again" button for those instead.
+  const method = init?.method || "GET"
+  const attempts = method === "GET" ? 3 : 1
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let res: Response
+    try {
+      // The same request shape the rooms API uses (rooms-api.ts): no cookies, no referrer, no store. A bare fetch here
+      // was the one call in the room that could fail with the browser's raw "Failed to fetch" and say nothing useful
+      // (owner, 2026-11-26).
+      res = await fetch(`${MCP_ORIGIN}${path}`, {
+        method,
+        headers,
+        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+        cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+      })
+    } catch {
+      if (attempt < attempts - 1) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+        continue
+      }
+      // A rejected fetch means the request never reached the server: blocked, offline, or the origin refused. Say which
+      // host, so it is actionable, and never pretend it was the server answering.
+      throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
+    }
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < attempts - 1) {
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+      continue
+    }
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(String(body?.error?.message || body?.error || `the server answered ${res.status}`))
+    return body as T
   }
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(String(body?.error?.message || body?.error || `the server answered ${res.status}`))
-  return body as T
+  throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
 }
 
 function kb(n?: number): string {
   if (n == null) return ""
   return n < 1024 ? `${n} B` : `${Math.max(1, Math.round(n / 1024))} KB`
+}
+
+/**
+ * A supplied answer as text. A file answer is a mapping (`{name, b64, sha256, size}`); rendering it raw
+ * throws "Objects are not valid as a React child" and takes the room to the error boundary, so show its
+ * name. The server now flattens file answers in `view()`, but an older response must not crash the page.
+ */
+function shownAnswer(value: unknown): string {
+  if (value && typeof value === "object") {
+    const name = (value as { name?: unknown }).name
+    return typeof name === "string" && name ? name : "file"
+  }
+  return value == null ? "" : String(value)
 }
 
 export default function WayRunPanel({
@@ -145,6 +221,7 @@ export default function WayRunPanel({
   onNothing,
   onShowChat,
   onOpenFile,
+  startOnInputs,
 }: {
   roomId?: string
   wayId?: string
@@ -154,6 +231,8 @@ export default function WayRunPanel({
   onShowChat?: () => void
   /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
   onOpenFile?: (file: FileOut) => void
+  /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
+  startOnInputs?: boolean
 }) {
   const [view, setView] = useState<RunState | null>(null)
   const [steps, setSteps] = useState<StepDef[]>([])
@@ -161,6 +240,8 @@ export default function WayRunPanel({
   const [files, setFiles] = useState<FileOut[]>([])
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
+  /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
+  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>({})
   const [sandbox, setSandbox] = useState<Sandbox | null>(null)
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
@@ -184,7 +265,12 @@ export default function WayRunPanel({
   const [additions, setAdditions] = useState<Addition[]>([])
   const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
-  const [showAgain, setShowAgain] = useState(false)
+  const [showAgain, setShowAgain] = useState(Boolean(startOnInputs))
+  // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
+  // from "Run it" means the person wants to start one, so reveal the inputs instead of the old files.
+  useEffect(() => {
+    if (startOnInputs) setShowAgain(true)
+  }, [startOnInputs, roomId])
   /** Why the run's outputs could not be read, when they could not. Kept apart from `error` so it is not lost. */
   const [outputsError, setOutputsError] = useState<string | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -197,6 +283,7 @@ export default function WayRunPanel({
     if (!roomId) { setView(null); return }
     try {
       const r = await call<RunState>(`/v1/rooms/${encodeURIComponent(roomId)}/run`)
+      setError(null)
       setView(r)
       if (r.run?.run_id) {
         // Loaded separately from the state, so a failure here cannot hide the run's state too: before, one throw
@@ -211,9 +298,12 @@ export default function WayRunPanel({
             input?: string
             sandbox?: Sandbox
             additions?: Addition[]
+            /** The answers the run was frozen with, `"{step}.{key}": value` (a file is its name, never its bytes). */
+            step_inputs?: Record<string, string | { name?: string }>
           }>(`/v1/goals/runs/${encodeURIComponent(r.run.run_id)}`)
           setOutputs(full.outputs || [])
           setAdditions(Array.isArray(full.additions) ? full.additions : [])
+          setRunInputs(full.step_inputs && typeof full.step_inputs === "object" ? full.step_inputs : {})
           setRunSteps(Array.isArray(full.steps) ? full.steps : [])
           setRunInput(typeof full.input === "string" ? full.input : "")
           setSandbox(full.sandbox || null)
@@ -313,8 +403,34 @@ export default function WayRunPanel({
     try {
       const file_ids: string[] = []
       for (const chosen of answerFiles) file_ids.push((await uploadInput(roomId, chosen)).file_id)
-      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, { method: "POST", body: { note, file_ids } })
+      // `seq` is the number the server last accepted (readiness `addition_seq`). A retried request sends the same
+      // one and is acknowledged without storing the answer twice, which is how one Continue stored a PDF twice.
+      const seq = (view as RunState & { addition_seq?: number })?.addition_seq
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, {
+        method: "POST", body: { note, file_ids, ...(typeof seq === "number" ? { seq: seq + 1 } : {}) },
+      })
       setNote(""); setAnswerFiles([])
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Carry a failed run on from the step that did not produce: the steps that produced keep their output. */
+  async function continueRun() {
+    if (!roomId) return
+    setBusy(true); setError(null)
+    try {
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/continue`, { method: "POST", body: {} })
+      setShowAgain(false)
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Run one step again: only a step that produced, capped on the server. */
+  async function retryStep(order: number) {
+    if (!roomId) return
+    setBusy(true); setError(null)
+    try {
+      await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/retry`, { method: "POST", body: { order } })
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
@@ -397,23 +513,109 @@ export default function WayRunPanel({
   }, [driven, settled])
 
   const stepInfo = (order: number) => runSteps.find((r) => r.n === order)
-  /** Every input the person gave, by step: the declared label next to the value. */
-  const given = runSteps.flatMap((r) => Object.entries(r.supplied || {}).map(([key, value]) => ({
-    step: r.n, title: r.title || steps.find((s) => s.order === r.n)?.title || `Step ${r.n}`,
-    label: r.inputs?.find((i) => i.key === key)?.label || view?.inputs?.find((i) => i.step === r.n && i.key === key)?.label || key,
-    value,
-  })))
   const answers = outputs.filter((o) => o.actor === "human")
-  const hasInputs = Boolean(runInput.trim()) || given.length > 0 || additions.length > 0
-  const hasResults = Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
+  // What the run was started with is the same fact twice on one page: the run-wide box repeats every "step N: value"
+  // line the step page already shows under "What this step used" (owner, 2026-12-08: "previous answers are coming up
+  // twice"). The step page wins; the run-wide box speaks only when it has something the steps do not.
+  const runInputIsPerStep = additions.some((a) => /^step \d+: /i.test(a.text || ""))
+  const shownAdditions = uniqueAdditions(additions)
+  // What each step actually did, from the server's own record (db/245), not inferred from a list length.
+  const recordOf = (order: number): StepRecord | undefined => {
+    const forStep = (view?.step_records ?? []).filter((r) => r.order === order)
+    return forStep.length ? forStep[forStep.length - 1] : undefined
+  }
+  const stepLabel = (order: number): string | null => {
+    const r = recordOf(order)
+    if (!r) return null
+    if (r.state === "produced") return r.files?.length ? `produced · ${r.files.length} file${r.files.length === 1 ? "" : "s"}` : "produced"
+    if (r.state === "empty") return "ran · no output"
+    if (r.state === "failed") return "did not produce"
+    return "started, not finished"
+  }
+  /** The form was asked for explicitly ("Run again" / "Start a new run instead"). A failed run that can be continued
+   *  shows the continue card instead: nothing is asked of the person again (owner, 2026-12-09). */
+  const formAsked = showAgain
+  const canContinue = Boolean(view?.resume?.can_continue) && !showAgain
+  const formOpen = (formAsked || (!running && !paused && !finished)) && canRun && Boolean(view) && !canContinue
+  // The step that carries the form: the first one that declares an input, or the first step when the
+  // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
+  // used to be a page of its own before the steps, which made a 2-step Way look like 3 steps.
+  const declaredInputSteps = (view?.inputs ?? []).map((i) => i.step)
+  const formStep = declaredInputSteps.length ? Math.min(...declaredInputSteps) : steps[0]?.order
+  const inputsForStep = (order: number) => (view?.inputs ?? []).filter((i) => i.step === order)
+  /** The declared inputs for one step, drawn on that step's own page. */
+  const inputRows = (list: InputDef[]) => (
+    <ul className="dg-way-inputs">
+      {list.map((i) => (
+        <li key={`${i.step}.${i.key}`}>
+          <label htmlFor={`wi-${i.step}-${i.key}`}>
+            {i.label}<span className="dg-way-stepof">step {i.step}</span>
+          </label>
+          {i.kind === "file" ? (
+            // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
+            // label as a text one so a Way reads the same either way; only the control differs. `read={false}`:
+            // the room uploads the raw file, so reading its bytes into a data URL here would only copy them.
+            <div className="dg-way-file">
+              <FilePick
+                id={`wi-${i.step}-${i.key}`}
+                accept={i.accept || undefined}
+                read={false}
+                value={pickedFiles[`${i.step}.${i.key}`]?.name}
+                hint={i.accept ? `Choose a file: ${i.accept}` : "Choose a file"}
+                onClear={() => setPickedFiles((all) => {
+                  const next = { ...all }
+                  delete next[`${i.step}.${i.key}`]
+                  return next
+                })}
+                onChange={(_event, results) => {
+                  const f = results[0]?.file
+                  if (!f) return
+                  const ref = `${i.step}.${i.key}`
+                  setPickedFiles((all) => ({ ...all, [ref]: { file: f, name: f.name } }))
+                }}
+              />
+            </div>
+          ) : (
+            <input
+              id={`wi-${i.step}-${i.key}`}
+              value={values[`${i.step}.${i.key}`] || ""}
+              onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
+              required={i.required}
+            />
+          )}
+          {i.help && <span className="dg-way-note">{i.help}</span>}
+        </li>
+      ))}
+    </ul>
+  )
+  const hasResults = !showAgain && Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
   const pages: Page[] = [
-    ...(hasInputs ? [{ key: "inputs", kind: "inputs" as const }] : []),
     ...steps.map((s) => ({ key: `s${s.order}`, kind: "step" as const, step: s })),
     ...(hasResults ? [{ key: "results", kind: "results" as const }] : []),
   ]
-  // `at` is a step order, or "inputs" / "results" for the two pages around the steps.
+  // "Run it" means "show me the form": open the step that carries it, not the last run's last step.
+  useEffect(() => {
+    if (!showAgain || formStep == null) return
+    setAt(formStep); setDriven(false)
+  }, [showAgain, formStep])
+  // Once the run is going, the form belongs to the start of the run, not to the page it is on. Clearing
+  // `showAgain` also stops it sitting over a running step's output.
+  useEffect(() => {
+    if (view?.run?.run_id && view.state !== "done" && view.state !== "failed" && view.state !== "needs_inputs") {
+      setShowAgain(false)
+    }
+  }, [view?.run?.run_id, view?.state])
+  // "Run again" starts a NEW run. Clear the previous run's outputs, additions and error so its history is not drawn
+  // around the new run's form (owner, 2026-12-08: "why are there fields given along the way, when this is the first
+  // run?"). The stored run is untouched; a reload shows it again.
+  useEffect(() => {
+    if (!showAgain) return
+    setOutputs([]); setAdditions([]); setRunSteps([]); setRunInput(""); setFiles([]); setRefused([])
+    setDownloadAllUrl(""); setSandbox(null); setOutputsError(null); setError(null)
+  }, [showAgain, roomId])
+  // `at` is a step order, or "results" for the page after the steps.
   const idx = at == null ? 0 : Math.max(0, pages.findIndex((p) => (typeof at === "number" ? p.step?.order === at : p.key === at)))
-  const slide = steps.length ? (pages[idx]?.step || steps[0]) : undefined
+  const slide = pages.length ? pages[idx] : undefined
   // Keep the current step's tab visible in the bottom strip as the deck moves: with sixteen steps the strip scrolls
   // sideways, and the one you are on must not be the one you cannot see.
   // The selected step stays in view in the rail, by scrolling the rail itself (scrollIntoView would also scroll the
@@ -476,7 +678,7 @@ export default function WayRunPanel({
   }, [idx, pages.length])
 
   return (
-    <section className="dg-way-main" data-run={total > 0 && slide ? "on" : undefined}
+    <section className="dg-way-main" data-run={pages.length > 0 ? "on" : undefined}
       aria-label={title ? `${title}: steps and run` : "Way run"}>
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
@@ -488,12 +690,11 @@ export default function WayRunPanel({
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
       )}
-
-      {/* Every Way takes a task and files, declared inputs or not (owner, 2026-12-03): before this, a Way that declared
-          nothing started with nothing from the person at all. */}
-      {(showAgain || (!running && !paused && !finished)) && canRun && view && (
-        <section className="dg-way-block">
-          <h2>What do you want it to do?</h2>
+      {/* If the step list has not arrived (or the Way has none), the form still has to be reachable. It is
+          not a page of the deck: this is the fallback for a deck with nothing to page through. */}
+      {formOpen && steps.length === 0 && (
+        <section className="dg-way-block" aria-label="What this Way needs">
+          <h3>Anything else you want to add?</h3>
           <textarea
             className="dg-way-task"
             value={taskText}
@@ -503,57 +704,10 @@ export default function WayRunPanel({
             placeholder="Your goal, the details that matter, anything it should know. Optional."
           />
           <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+          {view?.inputs?.length ? inputRows(view.inputs) : null}
         </section>
       )}
-
-      {(view?.state === "needs_inputs" || (showAgain && view?.inputs?.length)) && (
-        <section className="dg-way-block">
-          <h2>What it needs from you</h2>
-          <ul className="dg-way-inputs">
-            {view.inputs.map((i) => (
-              <li key={`${i.step}.${i.key}`}>
-                <label htmlFor={`wi-${i.step}-${i.key}`}>
-                  {i.label}<span className="dg-way-stepof">step {i.step}</span>
-                </label>
-                {i.kind === "file" ? (
-                  // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
-                  // label as a text one so a Way reads the same either way; only the control differs.
-                  <div className="dg-way-file">
-                    <input
-                      id={`wi-${i.step}-${i.key}`}
-                      type="file"
-                      accept={i.accept || undefined}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0]
-                        const ref = `${i.step}.${i.key}`
-                        setPickedFiles((all) => {
-                          const next = { ...all }
-                          if (f) next[ref] = { file: f, name: f.name }
-                          else delete next[ref]
-                          return next
-                        })
-                      }}
-                    />
-                    <span className="dg-way-note">
-                      {pickedFiles[`${i.step}.${i.key}`]?.name || (i.accept ? `Choose a file: ${i.accept}` : "Choose a file")}
-                    </span>
-                  </div>
-                ) : (
-                  <input
-                    id={`wi-${i.step}-${i.key}`}
-                    value={values[`${i.step}.${i.key}`] || ""}
-                    onChange={(e) => setValues((v) => ({ ...v, [`${i.step}.${i.key}`]: e.target.value }))}
-                    required={i.required}
-                  />
-                )}
-                {i.help && <span className="dg-way-note">{i.help}</span>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {total > 0 && slide && (() => {
+      {pages.length > 0 && (() => {
         const page = pages[idx]
         const waitingOrder = paused ? view?.waiting?.order : undefined
         const onWaitingStep = page?.step && waitingOrder === page.step.order
@@ -606,43 +760,11 @@ export default function WayRunPanel({
         ) : null
         const body = (() => {
           if (!page) return null
-          if (page.kind === "inputs") return (
-            <article key="inputs" className="wr-page" data-dir={dir} aria-label="What this run was given">
-              <div className="dg-way-slide-top"><span className="dg-way-kind">inputs</span></div>
-              <h2 className="dg-way-slide-title">What this run was given</h2>
-              {runInput.trim() && <div className="dg-way-slide-out"><Markdown text={runInput} /></div>}
-              {given.length > 0 && (
-                <dl className="dg-way-given">
-                  {given.map((g) => (<div key={`${g.step}.${g.label}`}><dt>{g.label}<span className="dg-way-stepof">step {g.step}</span></dt><dd>{g.value}</dd></div>))}
-                </dl>
-              )}
-              {additions.length > 0 && (
-                <section className="dg-way-used">
-                  <h3>Given along the way</h3>
-                  <ul className="dg-way-additions">
-                    {additions.map((a, i) => (
-                      <li key={`${a.at || i}-${i}`}>
-                        <span className="wr-meta">
-                          {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
-                            : a.kind === "given" ? `With step ${a.order}` : "Added"}
-                        </span>
-                        {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
-                        {a.text && <span className="dg-way-addition-text">{a.text}</span>}
-                        {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )}
-            </article>
-          )
           if (page.kind === "results") return (
             <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
               <div className="dg-way-slide-top">
                 <span className="dg-way-kind">{view?.state === "done" ? "results" : "so far"}</span>
-                {sandbox && <span className="dg-way-slide-count">{sandbox.state === "unavailable"
-                  ? "ran without a sandbox (none could be created)"
-                  : `ran in an isolated ${sandbox.provider === "agent37" ? "Agent37" : sandbox.provider} sandbox`}</span>}
+                {sandbox?.state === "unavailable" && <span className="dg-way-slide-count">ran without a sandbox</span>}
               </div>
               <h2 className="dg-way-slide-title">
                 {view?.state === "done" ? "What this run produced" : view?.state === "failed" ? "What it produced before it stopped" : "What it has produced so far"}
@@ -687,6 +809,12 @@ export default function WayRunPanel({
           const asks = s.is_human || info?.kind === "human"
           const st = stateOf(s.order)
           const question = asks && st !== "review" ? (info?.description || "") : ""
+          // The row that carries the run-wide box (the first step, or the first step that declares an input) also
+          // carries the person's name for what the run is doing, read through `runInput`. It is not a declared input,
+          // so it is kept out of the write rows and asked once, under its own heading.
+          const mine = inputsForStep(s.order)
+          const readRows = mine.filter((i) => asks || i.required)
+          const writeRows = mine.filter((i) => !readRows.includes(i))
           return (
             <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
@@ -696,23 +824,114 @@ export default function WayRunPanel({
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
-              {st === "review" && pauseCard}
-              {(question || gave.length > 0 || reads.length > 0) && (
-                <section className="dg-way-used" aria-label="What this step used">
-                  {question && <p className="dg-way-ask"><span className="dg-way-kind">asks you</span>{question}</p>}
-                  {gave.length > 0 && (
-                    <dl className="dg-way-given">
-                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{v}</dd></div>))}
-                    </dl>
+              {/* The page reads in the order a person thinks (owner, 2026-12-09): what the procedure asks of you
+                  first, then the chance to add anything else, then what the step actually runs, then how the run
+                  fits together. "What do you want it to do?" came first and read as "describe a task" — but the
+                  procedure already knows the task; the box is only for what it does not ask. */}
+              {asks && (question || gave.length > 0) && (
+                <section className="dg-way-used dg-way-asked" aria-label="What this step asks you">
+                  {question && (
+                    <>
+                      <h3>This step asks you</h3>
+                      <p className="dg-way-ask-text">{question}</p>
+                    </>
                   )}
-                  {reads.length > 0 && (
-                    <p className="dg-way-reads">Read {reads.map((r, ri) => (
-                      <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
-                    ))} from earlier steps</p>
+                  {readRows.length > 0 && inputRows(readRows)}
+                  {/* What was given, shown once: here for this step's own answers, and left to the step's "What this
+                      step was given" block when the run holds it in `resume` (that block reads the frozen value,
+                      which survives a reload; this one is drawn from what was supplied). */}
+                  {gave.length > 0 && !(view?.resume?.steps?.some((r) => r.order === s.order && (r.givenKeys?.length ?? 0) > 0)) && (
+                    <dl className="dg-way-given">
+                      {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
+                    </dl>
                   )}
                 </section>
               )}
-              {asks && wrote?.output && <p className="wr-meta">Your answer</p>}
+              {/* The run-wide box is the start of a run, so it lives on the start page. Declared inputs stay on their
+                  step's page after the run begins, showing what was given and what can be changed for a re-run. */}
+              {((formOpen && (s.order === formStep || writeRows.length > 0)) || (!formOpen && writeRows.length > 0)) && (
+                <section className="dg-way-block" aria-label="What this step needs">
+                  {writeRows.length > 0 && (
+                    <>
+                      <h3>{writeRows.some((i) => i.required) ? "Tell it what to work on" : "What you give it"}</h3>
+                      {inputsForStep(s.order).length > 0 && inputRows(writeRows)}
+                    </>
+                  )}
+                  {formOpen && s.order === formStep && (
+                    <>
+                      {showAgain && finished && (
+                        <p className="dg-way-note">
+                          This starts a new run. The previous run stopped; its record stays in the room and its
+                          history is hidden until this one starts.
+                        </p>
+                      )}
+                      <h3>Anything else you want to add?</h3>
+                      <textarea
+                        className="dg-way-task"
+                        value={taskText}
+                        onChange={(e) => setTaskText(e.target.value)}
+                        rows={3}
+                        maxLength={4000}
+                        placeholder="Optional. A detail, a constraint, something the steps cannot see — it is given to every step that has not run yet."
+                      />
+                      <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+                    </>
+                  )}
+                </section>
+              )}
+              {s.order === steps[0]?.order && runInput.trim() && !runInputIsPerStep && (
+                <section className="dg-way-used" aria-label="What this run was given">
+                  <h3>What this run was given</h3>
+                  <div className="dg-way-slide-out"><Markdown text={runInput} /></div>
+                </section>
+              )}
+              {s.order === steps[0]?.order && shownAdditions.length > 0 && (
+                <section className="dg-way-used">
+                  <h3>Given along the way</h3>
+                  <ul className="dg-way-additions">
+                    {shownAdditions.map((a, ai) => (
+                      <li key={`${a.at || ai}-${ai}`}>
+                        <span className="wr-meta">
+                          {a.kind === "attachment" ? "At the start" : a.kind === "answer" ? `Answer · step ${a.order}`
+                            : a.kind === "given" ? `Given with step ${a.order}` : "Added"}
+                        </span>
+                        {a.question && <span className="dg-way-note">Asked: {a.question}</span>}
+                        {a.text && <span className="dg-way-addition-text">{a.text}</span>}
+                        {(a.files || []).map((f) => <span key={f.name} className="dg-way-fname">{f.name}</span>)}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {stepLabel(s.order) && (
+                <p className="wr-meta dg-way-stepstate" data-state={recordOf(s.order)?.state}>
+                  This step {stepLabel(s.order)}
+                  {recordOf(s.order)?.attempt && (recordOf(s.order)!.attempt ?? 1) > 1
+                    ? ` · attempt ${recordOf(s.order)!.attempt}` : ""}
+                  {recordOf(s.order)?.error ? ` · ${recordOf(s.order)!.error}` : ""}
+                </p>
+              )}
+              {/* What this step was STARTED with, when it has not produced: the answers are already in the run, so
+                  trying it again asks nothing of the person (owner, 2026-12-08). */}
+              {(() => {
+                const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
+                const entries = Object.entries(startedWith || {})
+                return entries.length > 0 ? (
+                  <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
+                    <h3>What this step was given</h3>
+                    <dl className="dg-way-given">
+                      {entries.map(([key, value]) => (
+                        <div key={key}>
+                          <dt>{key}</dt>
+                          <dd>{typeof value === "string" ? value : value?.name || "file"}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                ) : null
+              })()}
+              {st === "review" && pauseCard}
+              {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
               {wrote?.output
                 ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
                 : outputs.length > 0 || outputsError
@@ -735,6 +954,85 @@ export default function WayRunPanel({
                   {wrote!.files_refused!.map((r) => (<li key={r.name}><span className="dg-way-fname">{r.name}</span><span className="dg-way-fsize">{r.why}</span></li>))}
                 </ul>
               )}
+              {/* Last on the page, not first (owner, 2026-12-09): what the camera actually runs is an explanation of
+                  the step you have just read, not the thing to read first. Kept for every step — a person
+                  reading a run should be able to see the instruction a model was given, the script it fetches, the
+                  tool it calls — and the run's own pipeline after it, so a step's page says where it sits. */}
+              {(s.prompt || s.locator?.value || s.model) && (
+                <section className="dg-way-used dg-way-call" aria-label="What this step runs">
+                  <h3>What this step runs</h3>
+                  {s.model && <p className="wr-meta">model <code>{s.model}</code></p>}
+                  {s.locator?.value && (
+                    <p className="wr-meta">
+                      {s.locator.type || "locator"}{" "}
+                      <code className="dg-way-fname">{s.locator.value}</code>
+                    </p>
+                  )}
+                  {reads.length > 0 && (
+                    <p className="dg-way-reads">Read {reads.map((r, ri) => (
+                      <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
+                    ))} from earlier steps</p>
+                  )}
+                  {s.prompt && <pre className="dg-way-prompt">{s.prompt}</pre>}
+                </section>
+              )}
+              {/* The files this step reads from earlier steps, on every step (not only one that runs a prompt). */}
+              {reads.length > 0 && !(s.prompt || s.locator?.value || s.model) && (
+                <p className="dg-way-reads">Read {reads.map((r, ri) => (
+                  <span key={r}>{ri ? ", " : ""}<span className="dg-way-fname">{r}</span></span>
+                ))} from earlier steps</p>
+              )}
+              {/* A finished run is a `done` state, so the server sends no `resume` for it: the stored answers come from
+                  the run's own record instead, drawn here unless a block above already showed them. */}
+              {(() => {
+                const stored = Object.entries(runInputs)
+                  .filter(([k]) => k.startsWith(`${s.order}.`))
+                  .map(([k, v]) => [k.slice(String(s.order).length + 1), v] as const)
+                // The step's own `supplied` (from the run's record) as well: it is the same fact for a run whose row
+                // carries it, and the thing the page must never hide.
+                for (const [k, v] of Object.entries(info?.supplied || {})) {
+                  if (!stored.some(([sk]) => sk === k)) stored.push([k, v] as const)
+                }
+                // By value, not by key: a blocked run draws its answers under the form's own label ("Venue") while the
+                // raw key is `venue`, and the same key on two Ways is two different answers to compare, not to drop.
+                const drawn = new Set(Object.entries(view?.resume?.steps?.find((r) => r.order === s.order)?.given || {})
+                  .map(([k, v]) => `${k}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                const labelOf = (k: string) => info?.inputs?.find((d) => d.key === k)?.label || k
+                const left = stored.filter(([k, v]) => !drawn.has(`${labelOf(k)}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                return left.length > 0 ? (
+                  <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
+                    <h3>What this step was given</h3>
+                    <dl className="dg-way-given">
+                      {left.map(([k, v]) => (
+                        <div key={k}><dt>{k}</dt><dd>{typeof v === "string" ? v : v?.name || "file"}</dd></div>
+                      ))}
+                    </dl>
+                  </section>
+                ) : null
+              })()}
+              <section className="dg-way-used dg-way-pipeline" aria-label="How this run fits together">
+                <h3>How this run fits together</h3>
+                <ol className="dg-way-pipe">
+                  {steps.map((p, pi) => {
+                    const now = p.order === s.order
+                    const ps = stateOf(p.order)
+                    return (
+                      <li key={p.order} data-now={now ? "true" : undefined} data-state={ps}>
+                        <span className="dg-way-pipe-n">{pi + 1}</span>
+                        <span className="dg-way-pipe-title">{p.title}</span>
+                        <span className="wr-meta">
+                          {now ? "this step" : ps === "done" ? "done" : ps === "review" ? "waits on you"
+                            : ps === "running" ? "running" : "after this"}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ol>
+                <p className="wr-meta">
+                  Each step is given the task and everything the steps before it produced. A step that needs
+                  something only you know pauses here and asks.
+                </p>
+              </section>
             </article>
           )
         })()
@@ -757,10 +1055,10 @@ export default function WayRunPanel({
                           data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
                           title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
                           <span className="wr-mark" aria-hidden="true">
-                            {p.kind === "inputs" ? "↳" : p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
+                            {p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
                           </span>
                           <span className="wr-label">
-                            {p.kind === "inputs" ? "Inputs" : p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                            {p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
                           </span>
                           {st === "review" && <span className="wr-flag">you</span>}
                         </button>
@@ -777,8 +1075,10 @@ export default function WayRunPanel({
                     <button type="button" className="dg-way-swap" onClick={() => go(idx + 1)} disabled={idx === pages.length - 1}>Next →</button>
                   </div>
                 </div>
-                {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet. */}
-                {(running || paused) && (
+                {/* Anything, any time: a note or a file while the run is going reaches every step that has not run yet.
+                    Not while it is paused: the pause card above is already an answer box, and two boxes on one page
+                    with different destinations read as two input pages (owner, 2026-12-08). */}
+                {running && (
                   <form className="wr-compose" onSubmit={(e) => { e.preventDefault(); void addToRun() }}>
                     <div className="wr-compose-row">
                       <textarea className="dg-way-task" value={addText} rows={1} maxLength={4000} aria-label="Add to this run"
@@ -801,32 +1101,63 @@ export default function WayRunPanel({
           <button type="button" className="dg-way-start" disabled={busy || !view} onClick={() => void start()}>
             {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
           </button>
-          <p className="dg-way-note">
-            {view ? "A human step pauses the run and waits for you." : "Reading this Way — Start opens when it has loaded."}
-          </p>
         </div>
       )}
 
       {/* What happened to the purchase (backend way_runs._settle_purchase): a finished run the quality review was not
           satisfied with says it was not charged and can run again, or that a refund is on its way; a failed run says
           why it stopped (owner, 2026-12-04). */}
-      {finished && view?.run?.error && (
+      {finished && !showAgain && view?.run?.error && (
         <p className="wr-outcome" role="status" data-tone={view.state === "done" ? "info" : "bad"}>
           {view.run.error}
         </p>
       )}
-      {finished && (
+      {finished && !showAgain && (
         <div className="dg-way-act">
           <p className="dg-way-note">
             {view?.state === "done"
               ? "Finished."
-              : "Stopped with a failure — the steps above show how far it got."}
+              : `Stopped with a failure — the steps above show how far it got. This run was continued ${
+                  view?.resume?.continues ?? 0} time${(view?.resume?.continues ?? 0) === 1 ? "" : "s"}; it can be ${
+                  view?.resume?.continues_left ?? 0} more.`}
           </p>
+          {/* The failed run keeps what it produced: continue from the step that did not, instead of doing step 1
+              again (owner, 2026-12-08). Capped on the server; the reason it is not offered is said here. */}
+          {(view?.resume?.keeps?.length ?? 0) > 0 && (
+            <div className="dg-way-act-row">
+              {view.resume!.keeps!.map((order) => (
+                <button key={`k${order}`} type="button" className="dg-way-start" disabled={busy}
+                  onClick={() => void retryStep(order)}>
+                  {busy ? "Running…" : `Run step ${order} again with these answers`}
+                </button>
+              ))}
+            </div>
+          )}
+          {view?.state !== "done" && (view?.resume?.retryable?.length ?? 0) > 0 && (
+            <div className="dg-way-act-row">
+              <span className="wr-meta">Re-run a step that produced:</span>
+              {view.resume!.retryable.map((order) => (
+                <button key={order} type="button" className="dg-way-swap" disabled={busy}
+                  onClick={() => void retryStep(order)}>
+                  Step {order}
+                </button>
+              ))}
+            </div>
+          )}
+          {view?.state !== "done" && !canContinue && view.resume?.why && (
+            <p className="dg-way-note">{view.resume.why}</p>
+          )}
+          {canRun && canContinue && (
+            <button type="button" className="dg-way-start" disabled={busy} onClick={() => void continueRun()}>
+              {busy ? "Continuing…" : `Continue from step ${view?.resume?.from_step}`}
+            </button>
+          )}
           {canRun ? (
             /* A finished room could never run again from the UI, and its declared inputs were never shown: the form
                is rendered for needs_inputs only, while readiness returns them whatever the state. */
-            <button type="button" className="dg-way-start" disabled={busy} onClick={() => { setShowAgain(true); }}>
-              Run again
+            <button type="button" className={canContinue ? "dg-way-swap" : "dg-way-start"} disabled={busy}
+              onClick={() => { setShowAgain(true); }}>
+              {canContinue ? "Start a new run instead" : "Run again"}
             </button>
           ) : (
             /* A one-run Way produces one output per purchase (db/217). Once it is spent, "Run again" would call the
@@ -839,7 +1170,12 @@ export default function WayRunPanel({
         </div>
       )}
 
-      {error && <p className="dg-way-error" role="alert">{error}</p>}
+      {error && (
+        <p className="dg-way-error" role="alert">
+          {error}{" "}
+          <button type="button" className="dg-way-swap" onClick={() => { setError(null); void load() }}>Try again</button>
+        </p>
+      )}
 
     </section>
   )

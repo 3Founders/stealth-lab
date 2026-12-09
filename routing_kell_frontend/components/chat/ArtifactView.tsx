@@ -2,11 +2,13 @@
 // One output file, rendered as what it is: a picture, a PDF, a page in the sandboxed browser, Markdown, LaTeX, a table,
 // JSON, or plain text. Used by the right-hand canvas (RunFilePanel) and by anything else that shows a run's file, so a
 // file looks the same wherever it is opened and is fetched once, with the session's token (lib/chat/run-files.ts).
+// A `.md`/`.txt` whose text is a JSON reply is drawn as the document the step declared (asDocument), the same rule the
+// server applies, so the canvas never shows the envelope as prose.
 import { useEffect, useState } from "react";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";
 import Markdown from "@/components/chat/Markdown";
-import { artifactKind, fetchArtifact, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
+import { artifactKind, asDocument, fetchArtifact, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
 
 /** A CSV as a table. Deliberately a small reader, not a CSV library: Way outputs are machine-written, so quoted commas
  *  and doubled quotes are handled and anything stranger falls back to the raw text rather than guessing. */
@@ -100,10 +102,13 @@ export default function ArtifactView({ file, variant = "deck" }: {
   if (!state.text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
 
   if (kind === "html") return <HtmlViewer html={state.text} title={file.name} mode="browser" />;
+  // A `.md` that holds a JSON reply is drawn as the document the step declared (lib/chat/run-files.ts::asDocument).
+  // The server does the same before sending; this covers a deployment older than that change.
+  const doc = asDocument(state.text, file.name);
   if (kind === "markdown") {
     return variant === "canvas"
-      ? <div className="dg-canvas-doc" tabIndex={0} aria-label={file.name}><Markdown text={state.text} /></div>
-      : <div className="dg-way-slide-out"><Markdown text={state.text} /></div>;
+      ? <div className="dg-canvas-doc" tabIndex={0} aria-label={file.name}><Markdown text={doc} /></div>
+      : <div className="dg-way-slide-out"><Markdown text={doc} /></div>;
   }
   if (kind === "latex") {
     return variant === "canvas"
@@ -118,5 +123,5 @@ export default function ArtifactView({ file, variant = "deck" }: {
       return <pre className="dg-way-viewsrc"><code>{state.text}</code></pre>;   // not valid JSON: show it as it came
     }
   }
-  return <pre className="dg-way-viewsrc"><code>{state.text}</code></pre>;
+  return <pre className="dg-way-viewsrc"><code>{doc}</code></pre>;
 }

@@ -26,7 +26,7 @@
 .dg-way-head { display: grid; gap: 8px; justify-items: center; }
 .dg-way-sub { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.5; }
 .dg-way-block { display: grid; gap: 10px; }
-.dg-way-block > h2 { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
+.dg-way-block > :is(h2, h3) { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
 .dg-way-note { margin: 0; font-size: 14px; color: var(--grey); line-height: 1.6; max-width: 46em; }
 .dg-way-error { margin: 0; font-size: 14px; color: var(--ink); border-left: 2px solid var(--ink); padding-left: 12px;
   line-height: 1.5; }
@@ -251,6 +251,7 @@
 .dg-way-inputs .dg-way-file input { width: 100%; margin-top: 0; font-size: 13.5px; padding: 8px 10px; cursor: pointer;
   border-style: dashed; }
 .dg-way-inputs .dg-way-file input:hover { border-color: var(--ink); }
+.dg-way-inputs .dg-way-file .dg-filepick-native { width: 1px; height: 1px; padding: 0; border: 0; }
 .dg-way-file .dg-way-note { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* What the person gives besides declared inputs (owner, 2026-12-03): the task box every Way has, the answer to a step's
@@ -271,6 +272,30 @@
 .dg-way-attached button { font: inherit; font-size: 15px; line-height: 1; width: 22px; height: 22px; border: 0;
   border-radius: 999px; background: none; color: var(--grey); cursor: pointer; }
 .dg-way-attached button:hover { color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+
+/* A file control with its own trigger (modelled on react-file-reader-input): the native input is hidden,
+   the surface is clickable and accepts a drop, and the chosen name can be cleared. */
+.dg-filepick {
+  position: relative; display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+  border: 1px dashed var(--rule-strong); border-radius: 10px; background: var(--surface); cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+.dg-filepick:hover, .dg-filepick:focus-visible { border-color: var(--ink); outline: none; }
+.dg-filepick.is-over { border-color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+.dg-filepick[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.dg-filepick-native { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.dg-filepick-mark { display: grid; place-items: center; width: 28px; height: 28px; flex: none;
+  border-radius: 999px; background: var(--soft, rgba(0, 0, 0, .05)); font-size: 16px; line-height: 1; }
+.dg-filepick-copy { display: grid; gap: 2px; min-width: 0; }
+.dg-filepick-copy b { font-size: 13px; font-weight: 500; color: var(--ink); }
+.dg-filepick-copy small { font-size: 12px; color: var(--grey); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-filepick-x { margin-left: auto; flex: none; width: 24px; height: 24px; border: 0; border-radius: 999px;
+  background: none; color: var(--grey); font-size: 16px; line-height: 1; cursor: pointer; }
+.dg-filepick-x:hover { color: var(--ink); background: var(--soft, rgba(0, 0, 0, .05)); }
+.dg-filepick.is-compact { display: inline-flex; padding: 5px 12px; border-radius: 999px; gap: 6px; }
+.dg-filepick.is-compact .dg-filepick-mark { display: none; }
+.dg-filepick.is-compact .dg-filepick-copy b { font-size: 13px; font-weight: 400; }
+.dg-filepick.is-compact .dg-filepick-copy small { display: none; }
 .dg-way-add-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .dg-way-pause[data-kind="question"] { border-color: var(--ink); }
 .dg-way-additions { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -695,7 +720,10 @@ body:has(.dg-shell) { overscroll-behavior: none; }
   .dg-side { position: relative; }
   .dg-close { display: grid; place-items: center; position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; font-size: 20px; line-height: 1; background: none; border: 0; color: inherit; opacity: .55; cursor: pointer; border-radius: 8px; }
   .dg-close:hover, .dg-close:focus-visible { opacity: 1; background: rgba(127,127,127,.18); }
-  .dg-shell[data-panel="closed"] { grid-template-columns: 0 1fr; }
+  /* The rail is the grid's third child. Closing the room list must collapse only the first track;
+     dropping to two tracks made the rail wrap onto a second row, under the chat. Keep its track
+     (it is 0 wide when the rail is hidden below 1100px). */
+  .dg-shell[data-panel="closed"] { grid-template-columns: 0 1fr auto; }
   .dg-shell[data-panel="closed"] .dg-side { visibility: hidden; padding-left: 0; padding-right: 0; border-right-width: 0; overflow: hidden; box-shadow: none; }
   .dg-shell[data-panel="closed"] .dg-menu { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; font: inherit; font-size: 14px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule-strong); border-radius: 8px; cursor: pointer; }
 }
@@ -2353,7 +2381,62 @@ span.dg-replyq { cursor: default; }
 .dg-rail-way-card .dg-rail-name { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .dg-rail-card li a.dg-rail-way-card:hover .dg-rail-name { text-decoration: underline; }
 .dg-rail-card li a.dg-rail-way-card:hover { text-decoration: none; }
+
+/* A Way opened in the rail itself, so comparing Ways does not cost the run behind it. */
+.dg-rail-card li button.dg-rail-way-card {
+  text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit;
+  cursor: pointer; width: 100%;
+}
+.dg-rail-card li button.dg-rail-way-card:hover .dg-rail-name { text-decoration: underline; }
+.dg-rail-link {
+  background: none; border: 0; padding: 0; font: inherit; font-size: 12px; color: var(--grey);
+  cursor: pointer; text-decoration: underline;
+}
+.dg-rail-link:hover { color: var(--ink); }
+.dg-rail-way-detail { display: grid; gap: 8px; }
+.dg-rail-detail-thumb { width: 100%; border-radius: 8px; }
+.dg-rail-detail-name { margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; }
+.dg-rail-meta { margin: 0; display: grid; gap: 4px; }
+.dg-rail-meta > div { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.dg-rail-meta dt { margin: 0; color: var(--grey); }
+.dg-rail-meta dd { margin: 0; }
+.dg-rail-cta {
+  justify-self: start; font-size: 12.5px; color: var(--ink); text-decoration: none;
+  border: 1px solid var(--rule); border-radius: 6px; padding: 4px 9px;
+}
+.dg-rail-cta:hover { text-decoration: underline; }
 /* What happened to the purchase after a run: not charged / refunded / why it stopped. */
 .wr-outcome { margin: 0; flex: none; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 1.5; color: var(--ink);
   background: var(--soft); }
 .wr-outcome[data-tone="bad"] { background: var(--surface); box-shadow: inset 2px 0 0 var(--ink); }
+
+/* ---------------------------------------------------------------- inputs + step calls */
+/* The author's `required` is carried by the input itself (`required={i.required}`); the form draws no
+   extra label for it. */
+
+/* What the procedure asks of the person, first on the page: the step's question in prose, then the boxes that answer
+   it. A step that asks nothing still shows the inputs it is required to have, under the same heading. */
+.dg-way-asked { border-top: none; padding-top: 0; }
+.dg-way-ask-text { margin: 0; font-size: 15px; line-height: 1.6; color: var(--ink); max-width: 62ch; }
+/* How the run fits together: the steps around the one you are reading. A quiet list, not a second navigation — the
+   rail on the left is where you move; this is where you are. */
+.dg-way-pipe { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.dg-way-pipe > li { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; font-size: 13.5px; color: var(--grey);
+  line-height: 1.5; }
+.dg-way-pipe > li[data-now] { color: var(--ink); }
+.dg-way-pipe > li[data-state="review"] .wr-meta { color: var(--ink); font-weight: 500; }
+.dg-way-pipe-n { flex: none; width: 1.4em; text-align: right; font-variant-numeric: tabular-nums; color: var(--grey); }
+.dg-way-pipe-title { flex: 1 1 auto; min-width: 0; }
+.dg-way-pipe .wr-meta { flex: none; font-size: 12px; }
+
+/* What a step runs: the prompt a model is given, or the script/tool it calls, beside its output. */
+.dg-way-call pre.dg-way-prompt {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.04);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

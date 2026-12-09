@@ -1,0 +1,38 @@
+---
+htn_type: procedure
+version: "1.0"
+trust_ceiling: PINNED_DOMAIN
+max_cost_inr: 20
+settlement: escrow
+---
+# Turn knowledge into a problem the arena can grade
+
+The loop the Problem Bank exists for: retrieve what a document actually says, have an authoring
+model draft a contract from those passages, and mint it — the mint step is the commit, so a draft
+that does not parse never reaches the bank.
+
+## Inputs
+
+- `source_bb_uri`: string (sensitivity: INTERNAL) — the knowledge blob to mine
+- `question`: string (sensitivity: INTERNAL) — what a solver should be able to answer
+
+## Steps
+
+1. [Find the rules in the document][mcp][mcp+https://api.kell.example/api/mcp/knowledge#search_knowledge]
+   - trust: PinnedDomain
+   - max_cost_inr: 1
+   - inputs: { query: $.question, top_k: 5, source_bb_uri: $.source_bb_uri }
+   - outputs: { matches: $.matches }
+
+2. [Draft a contract and a fixture][langserve][langserve+https://author.kell.example/invoke]
+   - trust: PinnedDomain
+   - max_cost_inr: 5
+   - inputs: { passages: $.matches, question: $.question }
+   - outputs: { candidate_goal_md: $.goal_md, sample_inputs: $.inputs }
+
+3. [Mint it][http][https://api.kell.example/api/problems/mint-from-knowledge]
+   - trust: PinnedDomain
+   - max_cost_inr: 1
+   - commit: true
+   - inputs: { goal_md: $.candidate_goal_md, source_bb_uri: $.source_bb_uri, fixture_inputs: $.sample_inputs }
+   - outputs: { problem_id: $.problem.problem_id }

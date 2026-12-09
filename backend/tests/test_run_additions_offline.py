@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.execution import run_additions as ra
+from app.execution import step_checks
 from app.execution import way_runs
 
 
@@ -107,7 +108,7 @@ class Pool:
         self.row = {"id": "11111111-1111-1111-1111-111111111111", "way_id": "w", "owner_id": "u1", "input": "",
                     "mode": mode, "plan": plan, "status": status, "next_step": 1, "outputs": [], "error": None,
                     "waiting": None, "step_inputs": {}, "sandbox": None, "additions": [], "started_at": None,
-                    "finished_at": None}
+                    "finished_at": None, "step_records": [], "retries": {}, "room_id": "room-1"}
 
     async def fetchrow(self, sql, *args):
         if "FROM way_runs" in sql:
@@ -125,6 +126,8 @@ class Pool:
     async def execute(self, sql, *args):
         if "SET additions = coalesce" in sql:
             self.row["additions"] = [*self.row["additions"], *args[1]]
+        elif "SET step_records" in sql:
+            self.row.update(step_records=args[1], retries=args[2])
         elif sql.lstrip().startswith("UPDATE way_runs SET status"):
             self.row.update(status=args[1], next_step=args[2], outputs=args[3], error=args[4], waiting=args[5])
         return "OK"
@@ -168,6 +171,28 @@ def test_a_step_that_asks_pauses_and_runs_again_with_the_answer(monkeypatch, qui
     assert "they answered: Pune" in seen[-1] and "team,size" in seen[-1]     # the rerun saw the answer and the file
 
 
+def test_the_row_says_running_before_the_next_step_runs(monkeypatch, quiet):
+    """A sandboxed step's agent calls the model endpoint with a run token; that endpoint refuses while the row still
+    says waiting_human ("this run is waiting_human; its token no longer works", 2026-12-08). The Continue handler
+    used to change the status only in memory and save it after the step, so the first step after every Continue
+    ran against a row that still named the pause and always failed."""
+    plan = [{"order": 1, "title": "Do it", "kind": "human", "description": ""},
+            {"order": 2, "title": "Write it", "kind": "prompt", "prompt": "Write it", "description": "",
+             "model": None, "strict": False, "lookup": {"used": "nothing"}}]
+    seen: list[str] = []
+
+    async def step(step, r, pool=None, *, may_ask=False):
+        seen.append(pool.row["status"] if pool is not None else "?")
+        return "written"
+
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    pool = Pool(plan, status="waiting_human")
+    pool.row["waiting"] = {"kind": "step", "order": 1, "title": "Do it", "description": ""}
+    out = run(way_runs.report(pool, pool.row["id"], owner_id="u1", done=True, note="did it"))
+    assert seen == ["running"], "the next step ran while the row still said waiting_human"
+    assert out["status"] == "done"
+
+
 def test_a_step_cannot_ask_forever(monkeypatch, quiet):
     async def step(step, r, pool=None, *, may_ask=False):
         return "ASK: and another thing?"
@@ -192,6 +217,68 @@ def test_an_unanswerable_method_becomes_a_question_not_a_failure(monkeypatch, qu
     out = run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
     assert out["status"] == "waiting_human"
     assert "brand guide" in pool.row["waiting"]["description"]
+
+
+# ------------------------------------------------------------------------- what a step did, and what "done" means
+
+def test_a_step_that_ran_is_recorded_with_what_it_produced(monkeypatch, quiet):
+    """A step is done from evidence, not from the run's status: an entry says it started, then what came out."""
+    async def step(step, r, pool=None, *, may_ask=False):
+        return "a real answer, several hundred characters of it"
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    pool = Pool(PLAN)
+    run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
+    states = [(r["state"], r["order"]) for r in pool.row["step_records"]]
+    assert states == [("started", 1), ("produced", 1)]
+    produced = pool.row["step_records"][-1]
+    assert produced["output_chars"] == len("a real answer, several hundred characters of it")
+    assert produced["output_sha256"] and produced["via"]
+
+
+def test_a_step_that_produced_nothing_is_empty_and_the_run_is_not_done(monkeypatch, quiet):
+    """The bug the owner hit: a run reported finished although a step had produced nothing."""
+    async def step(step, r, pool=None, *, may_ask=False):
+        return ""
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    # The built-in checks refuse an empty output and give the step ONE retry; the retry produces nothing either.
+    monkeypatch.setattr(step_checks, "evaluate",
+                        lambda step, text, *a, **k: {"passed": True, "failed": [], "notes": []})
+    pool = Pool(PLAN)
+    out = run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
+    assert pool.row["step_records"][-1]["state"] == "empty"
+    assert out["status"] == "failed" and "step 1" in pool.row["error"]
+
+
+def test_an_empty_output_is_refused_by_the_built_in_check(monkeypatch, quiet):
+    """Without the stubbed checks: nothing came out, so the step fails rather than being recorded as done."""
+    async def step(step, r, pool=None, *, may_ask=False):
+        return ""
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    pool = Pool(PLAN)
+    out = run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
+    assert out["status"] == "failed"
+    assert pool.row["step_records"][-1]["state"] == "failed"
+    assert "empty" in pool.row["step_records"][-1]["error"]
+
+
+def test_a_failed_step_is_recorded_with_why(monkeypatch, quiet):
+    async def step(step, r, pool=None, *, may_ask=False):
+        raise way_runs.RunError("the sandbox did not answer (503)")
+    monkeypatch.setattr(way_runs, "_run_by_kell", step)
+    pool = Pool(PLAN)
+    out = run(way_runs.advance(pool, run(way_runs._load(pool, pool.row["id"], "u1"))))
+    assert out["status"] == "failed"
+    assert pool.row["step_records"][-1]["state"] == "failed"
+    assert "503" in pool.row["step_records"][-1]["error"]
+
+
+def test_step_state_reads_a_run_that_predates_the_records():
+    """A run from before db/245 has no record list: its outputs are the evidence, so it is not turned into a failure."""
+    old = {"outputs": [{"order": 1, "output": "anything"}], "step_records": None}
+    assert way_runs._step_state(old, 1) == "produced"
+    # With a record list (every run now), a step that produced nothing is `empty`, and one with no output never ran.
+    assert way_runs._step_state({"outputs": [], "step_records": []}, 1) == ""
+    assert way_runs._step_state({"outputs": [{"order": 1, "output": "x"}], "step_records": []}, 1) == "produced"
 
 
 def test_an_answer_needs_words_or_a_file(monkeypatch, quiet):

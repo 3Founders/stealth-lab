@@ -134,7 +134,9 @@ class Agent37:
         # The agent needs kell's API and, for research steps, the public web. Agent37 always blocks private ranges.
         # A deployment that wants less can list hosts: AGENT37_RUN_NETWORK="api.kell.org.in,*.npmjs.org,...".
         if network == "deny-all":
-            body["network"] = {"mode": "deny-all"}
+            # A string: Agent37 accepts "allow-all", "deny-all" or {"allow": [...]}. The old
+            # `{"mode": "deny-all"}` object is refused with `invalid_request`.
+            body["network"] = "deny-all"
         elif network not in ("allow-all", "open", ""):
             body["network"] = {"allow": [h.strip() for h in network.split(",") if h.strip()][:100]}
         r = await (await self._client()).post(f"{self.api}/v1/instances",
@@ -146,6 +148,60 @@ class Agent37:
             raise SandboxError("the sandbox answered without an id")
         return str(iid)
 
+    async def get(self, iid: str) -> Optional[dict]:
+        """The instance's current state, or None when it no longer exists. The `api.agent37.com` form takes Bearer."""
+        r = await (await self._client()).get(f"{self.api}/v1/instances/{iid}",
+                                             headers={"Authorization": f"Bearer {self.key}"})
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise SandboxError(f"the sandbox state could not be read ({r.status_code}): {r.text[:200]}")
+        return r.json() or {}
+
+    async def start(self, iid: str) -> dict:
+        """Wake a sleeping instance (or start a stopped one). 202 means the move is still running; poll `get`."""
+        r = await (await self._client()).post(f"{self.api}/v1/instances/{iid}/start",
+                                              headers={"Authorization": f"Bearer {self.key}"})
+        if r.status_code in (200, 201, 202):
+            return r.json() or {}
+        if r.status_code == 409 and "try_again" in r.text:
+            return {}                    # the sleep checkpoint is still being written; the poll retries
+        raise SandboxError(f"the sandbox could not be woken ({r.status_code}): {r.text[:200]}")
+
+    async def wait_running(self, iid: str, *, timeout_s: float = 180.0) -> dict:
+        """Poll until the instance is `running`, waking it if it slept.
+
+        Create and start are asynchronous. Agent37's own docs say to poll `GET /v1/instances/{id}` until it reads
+        `running`; exec before that is exactly the 503 "The instance is not on this host right now. Retry in a
+        moment." (2026-12-08). A sleeping instance is woken explicitly with `start` rather than left to the first
+        exec, because the wake can move it to another host and takes longer than one request.
+        """
+        deadline = time.monotonic() + timeout_s
+        delay = 2.0
+        missing_since: Optional[float] = None
+        while time.monotonic() < deadline:
+            state = await self.get(iid)
+            if state is None:
+                # A just-created id can take a moment to appear; an id that stays absent is gone.
+                missing_since = missing_since or time.monotonic()
+                if time.monotonic() - missing_since > 20:
+                    raise SandboxError("the sandbox disappeared while it was starting")
+                await asyncio.sleep(delay)
+                delay = min(delay * 1.5, 10)
+                continue
+            missing_since = None
+            status = str(state.get("status") or "")
+            if status == "running":
+                return state
+            if status in ("failed", "deleted", "deleting"):
+                why = state.get("status_reason")
+                raise SandboxError(f"the sandbox is {status}: {why}" if why else f"the sandbox is {status}")
+            if status in ("sleeping", "stopped"):
+                await self.start(iid)    # idempotent: starting an already-starting instance returns its ack
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 10)
+        raise SandboxError(f"the sandbox did not start within {int(timeout_s)}s")
+
     async def exec(self, iid: str, command: str, *, background: bool = False, user: Optional[str] = None) -> dict:
         body: dict[str, Any] = {"command": command}
         if background:
@@ -153,17 +209,24 @@ class Agent37:
         if user:
             body["user"] = user
         last = ""
-        for attempt in range(4):
+        # Agent37 places a fresh instance on a host asynchronously, and wakes a slept one when it is asked to exec.
+        # Until that lands it answers 503 "The instance is not on this host right now. Retry in a moment." A run
+        # paused on a person for over ten minutes has a slept sandbox, so the first exec after Continue can wait
+        # longer than the old 30 s window (2026-12-08: step 2 failed with exactly that 503). Retry for ~60 s.
+        attempts = max(1, int(os.environ.get("AGENT37_EXEC_ATTEMPTS") or "7"))
+        for attempt in range(attempts):
             try:
                 r = await (await self._client()).post(f"{self.host}/v1/instances/{iid}/exec",
                                                       headers={"X-Agent37-Key": self.key}, json=body)
             except httpx.HTTPError as exc:       # a wake that rebuilds the instance can drop the first request
                 last = f"{type(exc).__name__}: {exc}"
-                await asyncio.sleep(3 * (attempt + 1))
+                await asyncio.sleep(min(3 * (attempt + 1), 20))
                 continue
             if r.status_code in (502, 503, 504):    # try_again: busy, waking, or the wait window ended
                 last = f"{r.status_code}: {r.text[:160]}"
-                await asyncio.sleep(3 * (attempt + 1))
+                wait = min(3 * (attempt + 1), 20)
+                log.warning("sandbox %s: exec answered %s, retrying in %ss", iid, r.status_code, wait)
+                await asyncio.sleep(wait)
                 continue
             if r.status_code >= 400:
                 raise SandboxError(f"the sandbox refused a command ({r.status_code}): {r.text[:200]}")
@@ -228,13 +291,21 @@ async def ensure(pool: Any, run: dict, a37: Agent37) -> str:
     """The run's instance, created and set up on first use. Recorded on the run before anything slow, so a crash mid-
     setup leaves an id a later step (or the cleanup) can still find."""
     box = run.get("sandbox") or {}
+    iid = ""
     if box.get("id") and not box.get("deleted"):
         iid = str(box["id"])
-    else:
+        if await a37.get(iid) is None:
+            # The instance was deleted outside this run (Agent37's own cleanup, or a manual delete): make a new one
+            # instead of exec'ing an id that no longer exists.
+            iid, box = "", {}
+    if not iid:
         iid = await a37.create(run_id=str(run["id"]))
         run["sandbox"] = box = {"provider": "agent37", "id": iid, "ready": False, "deleted": False,
                                 "created_at": int(time.time())}
         await _store(pool, run)
+    # The instance may still be provisioning, or asleep after the run waited on a person. Poll until it is running:
+    # exec before that is the 503 "The instance is not on this host right now" (Agent37's own docs say to poll GET).
+    await a37.wait_running(iid)
     if not box.get("ready"):
         # The engine once per instance (the same pinned version as the desktop app), and the workspace.
         setup = (f"mkdir -p {KELL} && cd {HOME} && "

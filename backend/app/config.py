@@ -120,6 +120,15 @@ class Settings(BaseSettings):
     local_judge_model: str = "gemma2"
     local_embedding_model: str = "mxbai-embed-large"  # 1024-dim, matches the schema
 
+    # --- Trial synthesis ---
+    # The endpoint a synthesized trial's `model` step calls, and the model it asks for. Unset means
+    # the trial's first step is a human review instead — the shape every trial had before a
+    # deployment configured one. The kernel sends no credential unless its own HTN_MODEL_ENDPOINT
+    # names the same URL, so pointing this at a provider also means giving the kernel that key (or
+    # putting a gateway in front).
+    kell_model_endpoint: Optional[str] = None
+    kell_model_name: str = "gpt-4o-mini"
+
     # --- General Compute (hosted open-weight, OpenAI-compatible) ---
     # An alternative to both the paid closed-model roster and local
     # Ollama: real hosted inference, open-weight models, materially
@@ -646,6 +655,13 @@ class Settings(BaseSettings):
     procedure_run_max_tokens: Optional[int] = None
     procedure_run_max_tool_calls: Optional[int] = None
     procedure_run_max_cost_usd: Optional[float] = None
+
+    # --- Way run execution queue (app/execution/run_worker.py) ---
+    # A sandboxed website run takes minutes, longer than a web request may stay open. It used to run in a
+    # background task inside the API process; it can now go to the run worker (status 'queued' on way_runs,
+    # claimed with a lease). Off by default so a deploy cannot queue runs before the worker service exists:
+    # set WAY_RUN_QUEUE=on on the API and MCP services once railway.run-worker.json is deployed.
+    way_run_queue: bool = False
 
     # --- Observability (app/observability.py) ---
     # Optional like every other secret here: absent DSN means Sentry stays

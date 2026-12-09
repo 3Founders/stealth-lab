@@ -1,0 +1,233 @@
+/* The Trial room: a blackboard, a step matrix, and the document drawer. */
+
+.tr-page { max-width: 1180px; margin: 0 auto; padding: 20px 18px 60px; display: grid; gap: 14px; }
+
+.tr-header { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap;
+  padding-bottom: 12px; border-bottom: 1px solid var(--rule); }
+.tr-title h1 { margin: 0 0 6px; font-size: 20px; line-height: 1.3; }
+.tr-meta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+.tr-muted { color: var(--grey); margin: 0; font-size: 12.5px; line-height: 1.5; }
+.tr-source { color: var(--grey); font-size: 12.5px; }
+.tr-spdx { margin-left: 6px; font-style: normal; border: 1px solid var(--rule); border-radius: 999px; padding: 1px 7px; }
+
+.tr-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tr-toggle { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; }
+.tr-toggle button { background: none; border: 0; font: inherit; font-size: 12px; padding: 5px 9px; cursor: pointer; color: var(--grey); }
+.tr-toggle button.is-on { background: var(--soft); color: var(--ink); }
+
+.tr-button { font: inherit; font-size: 12.5px; padding: 5px 11px; border-radius: 7px; border: 1px solid var(--rule);
+  background: var(--soft); color: var(--ink); cursor: pointer; }
+.tr-button:disabled { opacity: .55; cursor: default; }
+.tr-button-ghost { background: none; }
+.tr-link { background: none; border: 0; padding: 0 0 0 6px; font: inherit; font-size: 12.5px; color: var(--ink);
+  text-decoration: underline; cursor: pointer; }
+
+.tr-banner { margin: 0; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5; }
+.tr-banner-bad { background: var(--surface); box-shadow: inset 2px 0 0 var(--ink); }
+.tr-banner-warn { background: var(--surface); box-shadow: inset 2px 0 0 #b45309; }
+
+.tr-single { display: grid; gap: 14px; }
+.tr-split { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+@media (max-width: 900px) { .tr-split { grid-template-columns: minmax(0, 1fr); } }
+
+.tr-card { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.tr-card h2 { margin: 0 0 10px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); font-weight: 500; }
+
+.tr-steps { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tr-steps th { text-align: left; font-weight: 500; font-size: 11.5px; color: var(--grey); padding: 4px 6px; border-bottom: 1px solid var(--rule); }
+.tr-steps td { padding: 7px 6px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.tr-steps tr[data-status="FAILED"] td, .tr-steps tr[data-status="ROLLED_BACK"] td { background: color-mix(in srgb, var(--soft) 60%, transparent); }
+.tr-coord { font-variant-numeric: tabular-nums; color: var(--grey); }
+.tr-step-label { margin-bottom: 4px; }
+
+.tr-pill { display: inline-block; font-size: 11px; letter-spacing: .04em; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--rule); color: var(--grey); }
+.tr-pill[data-tone="ok"] { color: var(--ink); border-color: var(--ink); }
+.tr-pill[data-tone="bad"] { color: var(--ink); background: var(--soft); }
+.tr-pill[data-tone="warn"] { color: var(--ink); border-style: dashed; }
+.tr-pill[data-tone="live"] { color: var(--grey); }
+
+.tr-form { display: flex; gap: 8px; align-items: center; margin-top: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.tr-form input[type="text"] { font: inherit; font-size: 12.5px; padding: 4px 7px; border: 1px solid var(--rule);
+  border-radius: 6px; background: var(--surface); color: var(--ink); }
+
+.tr-fields section { margin-bottom: 12px; }
+.tr-fields h3 { margin: 0 0 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey); font-weight: 500; }
+.tr-field { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.tr-field-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; }
+.tr-field-name { font-weight: 500; }
+.tr-badge { font-size: 10.5px; letter-spacing: .05em; border: 1px solid var(--rule); border-radius: 4px; padding: 0 5px; color: var(--grey); }
+.tr-badge[data-level="PRIVATE"] { color: var(--ink); border-color: var(--ink); }
+.tr-badge[data-level="pinned"] { color: var(--ink); border-style: dashed; }
+.tr-field-value { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 4px 0 0;
+  font: inherit; font-size: 13px; color: var(--ink); cursor: text; word-break: break-word; }
+.tr-field-edit { display: flex; gap: 6px; align-items: center; margin-top: 5px; }
+.tr-field-edit input { flex: 1; font: inherit; font-size: 13px; padding: 4px 7px; border: 1px solid var(--rule);
+  border-radius: 6px; background: var(--surface); color: var(--ink); }
+.tr-upload { display: inline-flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--grey); }
+
+.tr-raw-frame { width: 100%; min-height: 70vh; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
+
+.tr-drawer { position: fixed; inset: 0 0 0 auto; width: min(560px, 92vw); background: var(--surface);
+  border-left: 1px solid var(--rule); padding: 16px; display: grid; gap: 10px; overflow-y: auto; z-index: 40; }
+.tr-drawer-head { display: flex; justify-content: space-between; align-items: center; }
+.tr-drawer-head h2 { margin: 0; font-size: 14px; }
+.tr-drawer-label { display: grid; gap: 4px; font-size: 12px; color: var(--grey); }
+.tr-drawer-label textarea { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px;
+  border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); resize: vertical; }
+.tr-drawer-actions { display: flex; gap: 8px; }
+
+/* ------------------------------------------------------------------ GitHub import dialog */
+/* components/trial/GithubImportDialog.tsx. A site dialog, not the trial drawer: the site's paper,
+   ink, rule and radius tokens, Inter for the form, the same sheet entrance as Settings, and one
+   scroll container with overscroll contained (docs/ios_animation.md §4.1, §4.4). */
+
+.gi-trigger { font-size: 14px; padding: 8px 14px; }
+
+.gi-dialog {
+  padding: 0; border: 0; background: transparent; color: var(--ink);
+  width: min(600px, calc(100vw - 32px)); max-width: none; max-height: none; margin: auto;
+  font-family: "Inter Variable", "Inter", "Segoe UI", system-ui, sans-serif; font-weight: 400;
+}
+.gi-dialog[open] { display: block; animation: photo-in .5s cubic-bezier(.32, .72, 0, 1) both; }
+.gi-dialog[open]::backdrop {
+  background: rgba(0, 0, 0, .4);
+  -webkit-backdrop-filter: blur(8px) saturate(1.1); backdrop-filter: blur(8px) saturate(1.1);
+  animation: photo-fade .35s ease-out both;
+}
+.gi-dialog[data-closing] { animation: photo-out .24s cubic-bezier(.4, 0, 1, 1) both; }
+.gi-dialog[data-closing]::backdrop { animation: photo-fade-out .24s ease-in both; }
+
+.gi-frame {
+  display: flex; flex-direction: column; max-height: min(720px, 88dvh);
+  background: var(--surface); border: 1px solid var(--rule); border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .08);
+  overflow: hidden;
+}
+.gi-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px;
+  padding: 22px 24px 16px; border-bottom: 1px solid var(--rule); }
+.gi-kicker { margin: 0 0 6px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--grey); }
+.gi-head h2 { margin: 0; font-size: 24px; line-height: 1.1; font-weight: 500; letter-spacing: -.02em; }
+.gi-close { font: inherit; font-size: 13px; color: var(--grey); background: none; border: 0;
+  padding: 4px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.gi-close:hover { color: var(--ink); }
+
+.gi-body { display: grid; gap: 18px; padding: 22px 24px 20px; overflow-y: auto; min-height: 0;
+  overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent; }
+.gi-body::-webkit-scrollbar { width: 10px; }
+.gi-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 22%, transparent); border-radius: 999px;
+  border: 3px solid transparent; background-clip: padding-box;
+}
+
+.gi-field { display: grid; gap: 7px; font-size: 13px; color: var(--text-2); }
+.gi-field > span { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey); }
+.gi-field input, .gi-field select {
+  font: inherit; font-size: 15px; color: var(--ink); background: var(--paper);
+  border: 1px solid var(--rule-strong); border-radius: 8px; padding: 10px 12px;
+  width: 100%; min-height: 44px;
+}
+.gi-field input:focus-visible, .gi-field select:focus-visible {
+  outline: 2px solid var(--cobalt); outline-offset: 1px; border-color: var(--ink);
+}
+.gi-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.gi-note { margin: 0; padding: 12px 14px; border-left: 2px solid var(--ink); background: var(--soft);
+  font-size: 13.5px; line-height: 1.5; }
+.gi-fine { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--grey); }
+
+.gi-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 16px 24px;
+  border-top: 1px solid var(--rule); background: var(--paper); }
+.gi-foot .btn-ink, .gi-foot .btn-line { min-height: 42px; }
+
+@media (max-width: 640px) {
+  .gi-dialog { width: 100%; margin: auto 0 0; }
+  .gi-frame { max-height: 92dvh; border-radius: 20px 20px 0 0; }
+  .gi-head { padding: 20px 20px 14px; }
+  .gi-head h2 { font-size: 21px; }
+  .gi-body { padding: 18px 20px calc(18px + env(safe-area-inset-bottom)); }
+  .gi-foot { padding: 14px 20px calc(14px + env(safe-area-inset-bottom)); }
+  .gi-row { grid-template-columns: 1fr; }
+  .gi-field input, .gi-field select { font-size: 16px; } /* 16px keeps iOS Safari from zooming the page */
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gi-dialog[open], .gi-dialog[data-closing], .gi-dialog::backdrop { animation: none !important; }
+}
+
+/* ------------------------------------------------------------------ inputs (trial) */
+/* The same shape as the execution room's inputs page: a labelled row per declared input, with the
+   required marker and the type the document declares. */
+
+.tr-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tr-input-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(220px, 1.4fr);
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.tr-input-row:first-of-type {
+  border-top: none;
+}
+
+.tr-input-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tr-input-label strong {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.95rem;
+}
+
+.tr-required {
+  align-self: flex-start;
+  font-size: 0.7rem;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #a33;
+}
+
+.tr-optional {
+  align-self: flex-start;
+  font-size: 0.7rem;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #777;
+}
+
+.tr-input-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tr-input-row input[type="text"] {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.tr-textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.86rem;
+  line-height: 1.5;
+  resize: vertical;
+}

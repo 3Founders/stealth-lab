@@ -33,7 +33,7 @@ class FakePool:
             return {"id": "purchase-1", "buyer": "11111111-1111-1111-1111-111111111111"}
         if "FROM goal_submissions" in sql:
             return {"id": str(args[0]), "goal_name": "Create a Research Report in neurips format",
-                    "description": "", "status": "ai_approved", "parent": "proc-1"}
+                    "description": "", "status": "ai_approved", "parent": "proc-1", "price_paise": None}
         if "FROM rooms" in sql and "way_submission_id = $2" in sql:
             return self.room
         if "FROM rooms WHERE id" in sql:
@@ -103,6 +103,24 @@ def test_a_way_with_no_inputs_is_ready_but_still_waits_for_start():
     assert out["run"] is None, "ready is not started"
 
 
+def test_a_finished_run_shows_what_it_was_given_by_the_name_the_form_used():
+    """Owner, 2026-12-09: "if inputs are stored, the person must see them".
+
+    A run that finished keeps its own answers: `readiness` sends no `resume` for a `done` state, so the answers come
+    from the run's frozen `step_inputs`, keyed by the Way's LABEL ("Venue") and no longer hidden by a bare key.
+    """
+    run = {"id": "run-1", "owner_id": "u1", "status": "done", "plan": [{"order": 1, "title": "Scope"}],
+           "outputs": [{"order": 1, "actor": "human", "output": "done"}], "next_step": 2, "input": "",
+           "step_records": [{"order": 1, "state": "produced"}], "continues": 0, "retries": {},
+           "step_inputs": {"1.venue": "NeurIPS 2026", "1.brief": {"name": "brief.pdf", "b64": "JVBERi0=", "size": 9}},
+           "room_id": "room-1"}
+    plan = rr._resume_plan(run, [{"step": 1, "key": "venue", "label": "Venue"}])
+    one = plan["steps"][0]
+    assert one["given"]["Venue"] == "NeurIPS 2026"
+    assert one["given"]["brief"] == {"name": "brief.pdf", "sha256": None}, "a file is its name, never its bytes"
+    assert one["givenKeys"] == ["1.venue"], "the page then knows not to draw the declared answer twice"
+
+
 class _PaidPool(FakePool):
     """A room on a Way with an explicit price and an explicit purchase standing.
 
@@ -118,6 +136,12 @@ class _PaidPool(FakePool):
         super().__init__(run=run, steps=steps or [], room={"id": "room-1", "way": "sub-1"})
         self.price_paise = price_paise
         self.purchase = purchase
+
+    async def fetchrow(self, sql, *args):
+        # The price and the parent version now come from one query (room_runs._price_of).
+        if "price_paise" in sql and "FROM goal_submissions" in sql:
+            return {"parent": PROC, "price_paise": self.price_paise}
+        return await super().fetchrow(sql, *args)
 
     async def fetchval(self, sql, *args):
         if "price_paise FROM procedures" in sql:
@@ -135,6 +159,44 @@ class _PaidPool(FakePool):
                      "consumed_at": None if self.purchase == "paid" else "2026-11-24T00:00:00+00:00",
                      "expires_at": None}]
         return await super().fetch(sql, *args)
+
+
+class _FailedPool(FakePool):
+    """A run that failed at step 2, with step 1 recorded as having produced and step 2 as having failed."""
+
+    def __init__(self, *, continues: int = 0, retries: dict | None = None, seq: int = 0, won: bool = True):
+        super().__init__(run=None, room={"id": "room-1", "way": "sub-1"})
+        self.won = won
+        self.updates: list[tuple] = []
+        self.run = {
+            "id": "run-1", "status": "failed", "next_step": 2, "owner_id": BUYER, "waiting": None,
+            "error": "step 2: the sandbox did not answer", "plan": [
+                {"order": 1, "title": "Attach the document", "kind": "human"},
+                {"order": 2, "title": "Write the brief", "kind": "prompt"}],
+            "outputs": [{"order": 1, "actor": "human", "output": "anything"}],
+            "step_inputs": {"1.focus": "whaat  the file is actually about ",
+                            "1.document": {"name": "CV_Aarya.pdf", "sha256": "abc", "b64": "JVBERi0="}},
+            "step_records": [{"order": 1, "state": "started", "attempt": 1},
+                             {"order": 1, "state": "produced", "attempt": 1},
+                             {"order": 2, "state": "failed", "attempt": 1, "error": "503"}],
+            "retries": retries or {}, "continues": continues, "addition_seq": seq,
+        }
+
+    async def fetchrow(self, sql, *args):
+        if "FROM way_runs WHERE room_id" in sql:
+            return self.run
+        if "FROM goal_submissions" in sql:
+            return {"id": str(args[0]), "goal_id": None, "owner_id": BUYER, "parent": PROC,
+                    "goal_name": "Brief a document", "description": "", "status": "approved", "price_paise": None}
+        return await super().fetchrow(sql, *args)
+
+    async def fetchval(self, sql, *args):
+        if sql.startswith("UPDATE way_runs"):
+            self.updates.append((sql, args))
+            return 1 if self.won else None
+        if "price_paise FROM procedures" in sql:
+            return None
+        return await super().fetchval(sql, *args)
 
 
 def _finished():
@@ -185,6 +247,144 @@ def test_a_free_way_can_run_even_when_nobody_is_signed_in():
     pool = _PaidPool(price_paise=None, purchase=None, run=_finished())
     out = asyncio.run(rr.readiness(pool, room_id="room-1", submission_id="sub-1", owner_id=None))
     assert out["can_run"] is True
+
+
+# --- reading a run back ------------------------------------------------------------------------------------
+
+class _AsyncpgRow:
+    """The one part of asyncpg's Record that matters here: `keys()` is an iterator, not a reusable view."""
+
+    def __init__(self, data):
+        self._data = data
+
+    def keys(self):
+        return iter(self._data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+
+class _RowPool:
+    def __init__(self, row):
+        self.row = row
+
+    async def fetchrow(self, sql, *args):
+        return self.row
+
+
+def test_a_run_read_back_from_asyncpg_keeps_its_owner_and_step():
+    """The bug behind "this run is not yours" (2026-12-08).
+
+    asyncpg's Record.keys() is a one-shot iterator. `_live_run` held it and tested membership three times; the
+    first test walked past `owner_id`, so the run came back ownerless and `resume`/`add` refused its own owner.
+    """
+    row = _AsyncpgRow({"id": "run-1", "status": "waiting_human", "next_step": 1, "owner_id": BUYER,
+                       "waiting": {"order": 1, "title": "Attach the document"}, "error": ""})
+    out = asyncio.run(rr._live_run(_RowPool(row), "room-1"))
+    assert out["owner_id"] == BUYER
+    assert out["next_step"] == 1
+    assert out["waiting"] == {"order": 1, "title": "Attach the document"}
+
+
+# --- continuing a failed run, and retrying one step (db/245) ------------------------------------------------
+
+def _readiness(failed):
+    return asyncio.run(rr.readiness(failed, room_id="room-1", submission_id="sub-1", owner_id=BUYER))
+
+
+def test_a_failed_run_offers_to_continue_from_the_step_that_did_not_produce():
+    out = _readiness(_FailedPool())
+    assert out["state"] == "failed"
+    assert out["resume"]["can_continue"] is True
+    assert out["resume"]["from_step"] == 2, "step 1 produced; only step 2 is tried again"
+    steps = {s["order"]: s for s in out["resume"]["steps"]}
+    assert steps[1]["state"] == "produced" and steps[1]["retryable"] is True
+    assert steps[2]["state"] == "failed" and "retryable" not in steps[2]
+
+
+def test_continuing_is_refused_once_the_cap_is_reached():
+    out = _readiness(_FailedPool(continues=rr.MAX_CONTINUES))
+    assert out["resume"]["can_continue"] is False
+    assert "continued" in out["resume"]["why"]
+    with pytest.raises(rr.RoomRunError) as exc:
+        asyncio.run(rr.continue_run(_FailedPool(continues=rr.MAX_CONTINUES), room_id="room-1", owner_id=BUYER))
+    assert exc.value.status_code == 409
+
+
+def test_continuing_claims_the_run_with_one_conditional_update():
+    """A second click must not start the same run twice: the UPDATE only wins if the row is still failed."""
+    pool = _FailedPool()
+    with pytest.raises(LookupError):
+        # The fake stops at way_runs._load (it does not model the executor); what matters is the claim happened once.
+        asyncio.run(rr.continue_run(pool, room_id="room-1", owner_id=BUYER))
+    assert len(pool.updates) == 1
+    sql, args = pool.updates[0]
+    assert "status = 'failed'" in sql and args[-1] == rr.MAX_CONTINUES
+
+
+def test_a_step_that_did_not_produce_cannot_be_retried():
+    """Step 2 failed at its own work (not the environment): it is continued, not re-run with the same answers."""
+    pool = _FailedPool()
+    pool.run["error"] = "step 2: the brief the agent wrote did not pass its checks"
+    with pytest.raises(rr.RoomRunError) as exc:
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=2, owner_id=BUYER))
+    assert exc.value.status_code == 409
+    assert "did not produce" in str(exc.value)
+
+
+def test_a_step_that_produced_can_be_retried_until_the_cap():
+    pool = _FailedPool(retries={"1": rr.MAX_STEP_RETRIES})
+    out = _readiness(pool)
+    assert 1 not in out["resume"]["retryable"], "at the cap, step 1 is no longer offered"
+    assert out["resume"]["steps"][0]["retries"] == rr.MAX_STEP_RETRIES
+    assert 1 in _readiness(_FailedPool())["resume"]["retryable"]
+    with pytest.raises(rr.RoomRunError) as exc:
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=1, owner_id=BUYER))
+    assert exc.value.status_code == 409 and "limit" in str(exc.value)
+
+
+def test_retrying_a_produced_step_claims_it_with_one_update():
+    pool = _FailedPool(retries={"1": 0})
+    with pytest.raises(LookupError):
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=1, owner_id=BUYER))
+    sql, args = pool.updates[0]
+    assert "jsonb_build_object" in sql and "next_step = $3" in sql
+    assert args[-1] == rr.MAX_STEP_RETRIES
+
+
+def test_the_same_answer_arriving_twice_is_stored_once():
+    """The double Continue that stored one PDF twice: the second carries the same seq and is acknowledged, not stored."""
+    pool = _FailedPool(seq=4)
+    out = asyncio.run(rr.resume(pool, room_id="room-1", note="Pune", owner_id=BUYER, submission_seq=4))
+    assert out["already"] is True
+    assert pool.updates == []
+
+
+def test_a_step_the_environment_stopped_is_offered_again_with_the_same_answers():
+    """Owner, 2026-12-08: "if the step didn't run but I gave inputs, I should have the option to rerun using the same
+    inputs". The sandbox 503 is the environment's failure, not the step's work."""
+    pool = _FailedPool()                       # its stored error is "step 2: the sandbox did not answer"
+    out = _readiness(pool)
+    assert out["resume"]["keeps"] == [2]
+    assert out["resume"]["steps"][1]["keeps"] is True
+    assert out["resume"]["steps"][1]["given"] == {
+        "focus": "whaat  the file is actually about ", "document": {"name": "CV_Aarya.pdf", "sha256": "abc"}}
+    assert "b64" not in str(out["resume"]), "the file's bytes never reach the page"
+
+
+def test_a_step_that_failed_its_own_work_is_not_offered_as_keeps():
+    pool = _FailedPool()
+    pool.run["error"] = "step 2: did not pass its checks after a retry"
+    assert _readiness(pool)["resume"]["keeps"] == []
+
+
+def test_running_a_keeps_step_again_claims_it_without_dropping_the_steps_before():
+    pool = _FailedPool()
+    with pytest.raises(LookupError):
+        asyncio.run(rr.retry_step(pool, room_id="room-1", order=2, owner_id=BUYER))
+    sql, args = pool.updates[0]
+    assert "status = 'failed'" in sql and "next_step = $3" in sql
+    assert args[-1] == rr.MAX_STEP_RETRIES
 
 
 # --- required inputs -------------------------------------------------------------------------------------

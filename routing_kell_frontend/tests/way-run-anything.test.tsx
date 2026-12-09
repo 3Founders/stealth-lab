@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+﻿// @vitest-environment jsdom
 // Owner, 2026-12-03: "user should be able to input things, at the start as well as in the mid run if that way asks so
 // ... we should automatically handle that". Every Way asks what the person wants (with attachments), a step's question
 // is answered in place (with files), and anything can be added while the run is going.
@@ -22,6 +22,10 @@ const QUESTION = {
   waiting: { kind: "question", order: 2, title: "Size it", description: "Which city should it focus on?" },
 };
 const RUNNING = { state: "running", run: { run_id: "run-1", status: "running" }, can_run: true, submission_id: "way-1", inputs: [] };
+const FAILED = {
+  state: "failed", run: { run_id: "run-1", status: "failed", error: "step 2: boom" }, can_run: true,
+  submission_id: "way-1", inputs: [],
+};
 
 function spyFetch(roomState: unknown, extra: (url: string) => unknown = () => undefined) {
   const seen: { url: string; body?: string; method?: string }[] = [];
@@ -58,7 +62,7 @@ const button = (re: RegExp) => [...host!.querySelectorAll("button")].find((b) =>
 describe("give a run anything", () => {
   it("asks what you want on a Way that declares no inputs, and starts with the text and the uploaded files", async () => {
     const seen = await mount(READY);
-    expect(host!.textContent).toContain("What do you want it to do?");
+    expect(host!.textContent).toContain("Anything else you want to add?");
     await act(async () => { typeInto(host!.querySelector(".dg-way-task") as HTMLTextAreaElement, "Focus on Pune"); });
     await act(async () => { pick(host!.querySelector("#dg-way-start-files") as HTMLInputElement, [new File(["a,b"], "teams.csv")]); });
     expect(host!.textContent).toContain("teams.csv");
@@ -92,6 +96,116 @@ describe("give a run anything", () => {
     expect(seen.some((s) => s.url.endsWith("/run/resume"))).toBe(false);
   });
 
+  it("shows one answer box while paused, not the answer box and the add-to-run box together", async () => {
+    // Owner, 2026-12-08: "I'm still seeing 2 input pages". On a paused run the step's answer box and the
+    // add-to-run composer were both rendered, each posting somewhere different.
+    await mount(QUESTION);
+    expect(host!.querySelector("#dg-way-note")).not.toBeNull();
+    expect(host!.querySelector(".wr-compose")).toBeNull();
+  });
+
+  it("retries a dropped request instead of declaring the server unreachable", async () => {
+    // A deploy restarts the container: the browser's next request can be reset before any HTTP answer exists.
+    // One dropped GET used to leave the room on "Could not reach the server" until a reload.
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls += 1;
+      if (calls === 1) throw new TypeError("Failed to fetch");
+      const body = String(url).includes("/v1/rooms/") ? READY : { outputs: [], steps: [], additions: [] };
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    }));
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A Way" />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 700)); });
+    expect(host!.textContent).toContain("Anything else you want to add?");
+    expect(host!.textContent).not.toContain("Could not reach");
+    expect(calls).toBeGreaterThan(1);
+  });
+
+  it("continuing a failed run keeps what produced, and only a produced step is offered to re-run", async () => {
+    // Owner, 2026-12-08: a failed run should resume from the step that did not produce, not from step 1.
+    const state = {
+      ...FAILED,
+      resume: {
+        from_step: 2, can_continue: true, continues: 0, continues_left: 2, step_retries_left: 2,
+        retryable: [1], steps: [{ order: 1, title: "A", state: "produced", retries: 0, retryable: true },
+                                { order: 2, title: "B", state: "failed", retries: 0 }],
+      },
+    };
+    const seen = await mount(state);
+    await act(async () => { button(/Continue from step 2/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(seen.some((s) => s.url.endsWith("/run/continue") && s.method === "POST")).toBe(true);
+    await act(async () => { button(/^Step 1$/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const retry = seen.find((s) => s.url.endsWith("/run/retry"))!;
+    expect(JSON.parse(retry.body!)).toEqual({ order: 1 });
+  });
+
+  it("offers to run a step the environment stopped again, with the same answers", async () => {
+    // The 503: the sandbox never started, so step 2 never ran. Its inputs are already in the run.
+    const state = {
+      ...FAILED,
+      resume: {
+        from_step: 2, can_continue: true, continues: 0, continues_left: 2, step_retries_left: 2,
+        retryable: [1], keeps: [2],
+        steps: [{ order: 1, title: "A", state: "produced", retries: 0, retryable: true },
+                { order: 2, title: "B", state: "failed", retries: 0, keeps: true,
+                  given: { focus: "whaat the file is about", document: { name: "CV.pdf", sha256: "x" } } }],
+      },
+    };
+    const seen = await mount(state);
+    await act(async () => { button(/Next/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(host!.textContent).toContain("What this step was given");
+    expect(host!.textContent).toContain("CV.pdf");
+    await act(async () => { button(/Run step 2 again with these answers/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    const retry = seen.find((s) => s.url.endsWith("/run/retry"))!;
+    expect(JSON.parse(retry.body!)).toEqual({ order: 2 });
+  });
+
+  it("shows why a failed run cannot be continued once its cap is reached", async () => {
+    await mount({
+      ...FAILED,
+      resume: { from_step: 2, can_continue: false, why: "this run has already been continued 2 times, which is the limit",
+                continues: 2, continues_left: 0, step_retries_left: 2, retryable: [], steps: [] },
+    });
+    expect(host!.textContent).toContain("this run has already been continued 2 times");
+    expect([...host!.querySelectorAll("button")].some((b) => /Continue from step/.test(b.textContent || ""))).toBe(false);
+  });
+
+  it("a finished run opens on its work, not the start form", async () => {
+    // Owner, 2026-12-09: "I'm still seeing previous inputs for the same procedure, as well as input fields". A
+    // finished run re-drew the run-wide box over its own result, which read as the start page again.
+    await mount(FAILED, (u) => (u.includes("/v1/goals/runs/") ? {
+      outputs: [{ order: 1, actor: "human", output: "anything" }],
+      additions: [], steps: [], input: "focus",
+    } : undefined));
+    expect(host!.textContent).not.toContain("Anything else you want to add?");
+    expect(host!.textContent).toContain("Run again");
+  });
+
+  it("starting again clears the previous run's history and shows the form", async () => {
+    // Owner, 2026-12-08: "why are there fields given along the way, when this is the first run?" The page drew the
+    // failed run's additions and error around the new run's form. The double Continue is also shown once, not twice.
+    await mount(FAILED, (u) => (u.includes("/v1/goals/runs/") ? {
+      outputs: [{ order: 1, actor: "human", output: "anything" }],
+      additions: [
+        { kind: "given", order: 1, files: [{ name: "CV.pdf", size: 10 }] },
+        { kind: "given", order: 1, files: [{ name: "CV.pdf", size: 10 }] },
+      ],
+      steps: [], input: "focus",
+    } : undefined));
+    expect(host!.querySelectorAll(".dg-way-additions li")).toHaveLength(1);
+    expect(host!.textContent).toContain("step 2: boom");
+    await act(async () => { button(/Run again/).click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(host!.textContent).not.toContain("Given along the way");
+    expect(host!.textContent).not.toContain("step 2: boom");
+    expect(host!.textContent).toContain("Anything else you want to add?");
+  });
+
   it("adds a note while the run is going", async () => {
     const seen = await mount(RUNNING);
     // One line pinned under the page (owner, 2026-12-04), named for screen readers rather than by a heading.
@@ -112,9 +226,9 @@ describe("give a run anything", () => {
         { kind: "attachment", files: [{ name: "brief.pdf", size: 10 }] },
         { kind: "answer", order: 2, question: "Which city?", text: "Pune" },
       ] } : undefined));
-    // On the Inputs page, with everything else the run was given (owner, 2026-12-04).
-    const inputs = [...host!.querySelectorAll(".wr-item[data-extra]")][0] as HTMLButtonElement;
-    await act(async () => { inputs.click(); });
+    // On the first step's page, with everything else the run was given (owner, 2026-12-04).
+    const first = host!.querySelector(".wr-item:not([data-extra])") as HTMLButtonElement;
+    await act(async () => { first.click(); });
     const page = host!.querySelector(".wr-page")!.textContent || "";
     expect(page).toContain("Given along the way");
     expect(page).toContain("brief.pdf");

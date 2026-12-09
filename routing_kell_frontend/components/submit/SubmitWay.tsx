@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  cleanInputs, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type RunRow, type StepIn, type StepInput,
+  cleanInputs, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn, type StepInput,
   type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
 } from "@/lib/submissions-api";
 import LocatorField from "./LocatorField";
@@ -16,7 +16,7 @@ const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : use
  * review; a rejected one shows why and can be fixed on its own. An approved Way can be run from here, pausing at the steps a person does.
  * One component for the website's /submit page and the rooms' panel (the desktop app's Rooms pane is the same page).
  */
-type View = { kind: "new" } | { kind: "list" } | { kind: "one"; id: string } | { kind: "runs" } | { kind: "run"; id: string };
+type View = { kind: "new" } | { kind: "list" } | { kind: "one"; id: string };
 
 /** A step in the form, with a key of its own so React can move the card itself when ↑/↓ swap two steps (and animate it). The key is
  *  local: cleanStep drops it before anything is sent. */
@@ -34,13 +34,10 @@ export default function SubmitWay({ api, compact = false, initial }: { api: Subm
       <nav className="sw-tabs" aria-label="Submissions">
         <button type="button" aria-pressed={view.kind === "new"} onClick={() => setView({ kind: "new" })}>New Way</button>
         <button type="button" aria-pressed={view.kind === "list" || view.kind === "one"} onClick={() => setView({ kind: "list" })}>My submissions</button>
-        <button type="button" aria-pressed={view.kind === "runs" || view.kind === "run"} onClick={() => setView({ kind: "runs" })}>My runs</button>
       </nav>
       {view.kind === "new" && <NewWay api={api} onDone={(id) => setView({ kind: "one", id })} />}
       {view.kind === "list" && <Mine api={api} onOpen={(id) => setView({ kind: "one", id })} />}
       {view.kind === "one" && <One api={api} id={view.id} onOpen={(id) => setView({ kind: "one", id })} />}
-      {view.kind === "runs" && <Runs api={api} onOpen={(id) => setView({ kind: "run", id })} />}
-      {view.kind === "run" && <OneRun api={api} id={view.id} onBack={() => setView({ kind: "runs" })} />}
     </div>
   );
 }
@@ -718,7 +715,7 @@ function RunBox({ api, id }: { api: SubmissionsApi; id: string }) {
   );
 }
 
-/** A run's steps so far and, when it waits on the person, their turn. Shared by "Run this Way" and "My runs". */
+/** A run's steps so far and, when it waits on the person, their turn. */
 function RunOut({ run, note, setNote, busy, onDone }: {
   run: Run; note: string; setNote: (v: string) => void; busy: boolean; onDone: () => void;
 }) {
@@ -747,73 +744,5 @@ function RunOut({ run, note, setNote, busy, onDone }: {
       {run.status === "failed" && <p className="sw-error" role="alert">The run stopped: {run.error}</p>}
       {run.status === "cancelled" && <p className="sw-dim" role="status">Cancelled.</p>}
     </div>
-  );
-}
-
-// ------------------------------------------------------------------------------------------------------------ my runs
-
-const RUN_LABEL: Record<Run["status"], string> = {
-  running: "Running", waiting_human: "Waiting for you", waiting_session: "Waiting for the AI", done: "Done", failed: "Failed",
-  cancelled: "Cancelled",
-};
-
-/** Every open run of the person's, wherever it was started, so a paused one can be continued or cancelled from here. */
-function Runs({ api, onOpen }: { api: SubmissionsApi; onOpen: (id: string) => void }) {
-  const [rows, setRows] = useState<RunRow[] | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
-  const load = useCallback(async () => {
-    try { setRows(await api.runs()); setError(""); } catch (e) { setError((e as Error).message); }
-  }, [api]);
-  useEffect(() => { void load(); }, [load]);
-  const cancel = async (id: string) => {
-    setBusy(id); setError("");
-    try { await api.cancel(id); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(""); }
-  };
-  if (error && !rows) return <p className="sw-error" role="alert">{error}</p>;
-  if (!rows) return <p className="sw-dim">Loading…</p>;
-  if (!rows.length) return <p className="sw-dim">No runs in progress.</p>;
-  return (
-    <>
-      <ul className="sw-list">
-        {rows.map((r) => (
-          <li key={r.run_id} className="sw-runrow">
-            <button type="button" onClick={() => onOpen(r.run_id)}>
-              <span className="sw-name">{r.way_name}</span>
-              <span className="sw-pill" data-status={r.status}>{RUN_LABEL[r.status] || r.status}</span>
-              <span className="sw-dim">Step {r.step} of {r.of}{r.step_title ? `: ${r.step_title}` : ""}{r.input ? ` · “${r.input.slice(0, 80)}”` : ""}</span>
-            </button>
-            <button type="button" className="btn-line sw-btn" aria-label={`Cancel the run of ${r.way_name}`} disabled={busy === r.run_id}
-              onClick={() => void cancel(r.run_id)}>{busy === r.run_id ? "Cancelling…" : "Cancel"}</button>
-          </li>
-        ))}
-      </ul>
-      {error && <p className="sw-error" role="alert">{error}</p>}
-    </>
-  );
-}
-
-function OneRun({ api, id, onBack }: { api: SubmissionsApi; id: string; onBack: () => void }) {
-  const [run, setRun] = useState<Run | null>(null);
-  const [note, setNote] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const go = async (f: () => Promise<Run>) => {
-    setBusy(true); setError("");
-    try { setRun(await f()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
-  };
-  useEffect(() => { void go(() => api.getRun(id)); }, [api, id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const open = run && !["done", "failed", "cancelled"].includes(run.status);
-  return (
-    <section className="sw-run" aria-label="This run">
-      <div className="sw-row">
-        <button type="button" className="btn-line sw-btn" onClick={onBack}>← My runs</button>
-        {open && <button type="button" className="btn-line sw-btn" disabled={busy} onClick={() => void go(() => api.cancel(id))}>Cancel this run</button>}
-      </div>
-      {!run && !error && <p className="sw-dim">Loading…</p>}
-      {run && <RunOut run={run} note={note} setNote={setNote} busy={busy}
-        onDone={() => void go(async () => { const r = await api.done(run.id, note); setNote(""); return r; })} />}
-      {error && <p className="sw-error" role="alert" key={error}>{error}</p>}
-    </section>
   );
 }

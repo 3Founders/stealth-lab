@@ -1,0 +1,41 @@
+# The kell REST API (`app.main:app`) — the service the website's `/v1/*` calls belong to.
+#
+# The MCP server is a *different* deployable (`backend/Dockerfile.mcp-server`, serving
+# `app.mcp_server.server:app` on `/mcp`). They share an image lineage and a database, and they are
+# separate processes on purpose: the MCP transport has its own auth wrapper and its own concurrency
+# shape, and folding the REST API into it means one crash takes both.
+#
+# Build context is the REPO ROOT (Railway: `railway up` with
+# `RAILWAY_DOCKERFILE_PATH=backend/Dockerfile.api`), because `backend/` is copied whole and the
+# object-storage extras live beside it.
+#
+# Migrations run here, before uvicorn, and a failed migration stops the container: serving against a
+# half-migrated database is worse than not serving. `MIGRATE_DATABASE_URL` (the owner role) is used
+# when set, else `DATABASE_URL`.
+
+FROM python:3.12-slim
+
+WORKDIR /repo
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/requirements.txt backend/requirements.txt
+COPY backend/requirements-objectstore.txt backend/requirements-objectstore.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt \
+    && pip install --no-cache-dir -r backend/requirements-objectstore.txt
+
+COPY backend/ backend/
+
+WORKDIR /repo/backend
+
+EXPOSE 8080
+
+# `GET /health` is process-alive only and does no database round-trip (app/main.py), which is the
+# right probe for a container that must not be restarted by a database blip. Readiness is
+# `/readyz` for anything that wants a deeper check.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
+    CMD curl -fsS "http://127.0.0.1:${PORT:-8080}/health" || exit 1
+
+CMD ["sh", "-c", "python scripts/migrate.py --dsn \"${MIGRATE_DATABASE_URL:-$DATABASE_URL}\" && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers ${WEB_CONCURRENCY:-1} --timeout-graceful-shutdown 25 --proxy-headers --forwarded-allow-ips='*'"]

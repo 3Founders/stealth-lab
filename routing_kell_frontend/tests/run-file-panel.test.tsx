@@ -52,6 +52,16 @@ describe("a run's output in the canvas", () => {
     expect(doc.textContent).not.toContain("# The talk");
   });
 
+  it("draws a JSON reply saved as a .md as the document the step declared", async () => {
+    // The server converts these; a deployment older than that change sends the envelope, so the page does it too
+    // (run eb831d0c's final_gate_report.md, 2026-12-06).
+    await open(at("final_gate_report.md", "text/markdown"), '{"cohesivity": {"pass": true, "evidence": "Every slide"}}');
+    const doc = host!.querySelector(".dg-canvas-doc")!;
+    expect(doc.textContent).toContain("Cohesivity");
+    expect(doc.textContent).toContain("Pass:");
+    expect(doc.textContent).not.toContain('"cohesivity"');
+  });
+
   it("typesets a LaTeX file, including its maths", async () => {
     const src = String.raw`\documentclass{article}
 \title{Sums}

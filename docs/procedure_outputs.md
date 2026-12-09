@@ -170,6 +170,32 @@ For gated bytes, do **not** proxy the file through FastAPI — that puts a 10 MB
 > declared: keys become headings, a list of objects a table (or one block per item when a value is a paragraph), a list
 > of scalars bullets, in a `.md`/`.txt` target only. Every value is kept exactly; a `.json` target is byte-for-byte
 > untouched, and so is any `.tex` or non-JSON reply.
+>
+> The first cut applied that only in `artifacts_from_step_output`, which is the *model-reply* path. A headless run's AI
+> step works in the Agent37 sandbox and hands its files back as bytes (`way_runs._collect_artifacts`), so those skipped
+> the rule entirely: measured 2026-12-05, **32 of 62 stored files across 13 runs were JSON inside a `.md`** — the deck
+> Way's `evidence_ledger.md`, `terminology_ledger.md`, `speaker_script.md`, `final_gate_report.md`. `document_bytes()`
+> now applies the same rule to captured bytes (write path), and `download_artifact` applies it on `?mode=view` as well,
+> so runs stored before the fix read as documents without a backfill (fresh-start: legacy rows stay as they are). The
+> stored object and a download keep their exact bytes; only the canvas view is humanised.
+>
+> Two shapes the whole-text rule missed, both found by re-measuring after that: a ```json block with **prose under it**
+> (the deck Way's `final_gate_report.md` — 7 of the 8 files still opening as JSON) and a fenced block with nothing after
+> it. `as_document` now converts a leading fenced block whose body is JSON and keeps the prose after it; a fenced block
+> that is not JSON, and every non-prose target, is untouched. After both rules, 61 of 62 stored files read as documents
+> — the one left is a genuinely truncated JSON (`terminology_ledger.md`, run `5ffd8685`), which cannot be structured
+> without inventing the missing tail.
+>
+> The desktop deck reads a file through its own `/api/way-artifact` route. It now asks for `view=1` when it shows one
+> inline, which the route forwards as `?mode=view` (and answers `inline`); the **Download** link still asks for the
+> stored bytes, so an old run is readable in the deck without changing what a download contains.
+>
+> The page carries the same rule as a fallback (`routing_kell_frontend/lib/chat/run-files.ts::asDocument`), because a
+> deployment can lag the backend: on 2026-12-06 the canvas still showed run `eb831d0c`'s `final_gate_report.md` as JSON
+> against a server that honoured `?mode=view` but predated this rule. The two implementations are pinned by the same
+> fixtures (backend `tests/test_artifacts_offline.py`, page `tests/run-files-json.test.ts`), so a change to one without
+> the other fails a test. The server remains the source of truth for what is stored and downloaded; the page copy only
+> decides what is drawn.
 
 ---
 

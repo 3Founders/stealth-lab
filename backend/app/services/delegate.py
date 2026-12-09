@@ -101,7 +101,9 @@ def _task_json(row: Any) -> dict[str, Any]:
         return v.isoformat() if v else None
 
     locators = row["locators"]
-    keys = row.keys() if hasattr(row, "keys") else []
+    # asyncpg's Record.keys() is a one-shot iterator: testing membership twice consumed it, so `posted` was always
+    # False on a real row even when the task had a room. Snapshot it first.
+    keys = set(row.keys()) if hasattr(row, "keys") else set()
     return {
         "id": str(row["id"]), "agent_id": str(row["agent_id"]), "room": row["room"], "from": row["from_handle"],
         "text": row["body"], "locators": json.loads(locators) if isinstance(locators, str) else locators,

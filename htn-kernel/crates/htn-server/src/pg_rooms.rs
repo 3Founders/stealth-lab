@@ -1,0 +1,571 @@
+//! Rooms in the product's Postgres (`way_runs`), so a room outlives the kernel container.
+//!
+//! ## Why `way_runs` and not a new table
+//!
+//! `way_runs` *is* the product's run table, and `db/238_execution_rooms.sql` already widened it for
+//! exactly this: the lease columns, the revision, the document, the escrow, and the four statuses
+//! the room lifecycle needs (`queued`, `suspended`, `verified`, `rolled_back`). A second table would
+//! duplicate the one row a buyer already paid for, and every join from `rooms` to a run would have
+//! to learn which of two tables to look in. `db/240_kernel_rooms.sql` adds the handful of columns
+//! that were still missing and the room's three side tables (callbacks, blobs, ACL).
+//!
+//! ## The two translations, and why they are total
+//!
+//! The kernel speaks `QUEUED`/`RUNNING`/`SUSPENDED`/`VERIFIED`/`ROLLED_BACK`/`FAILED`; the product
+//! speaks lowercase, and its CHECK constraint also allows the inline runner's vocabulary. The
+//! mapping is one-to-one for the six the kernel writes, and an unrecognised value reads back as
+//! `SUSPENDED` — parked, therefore not claimable. That is the safe direction: a status this store
+//! did not write must never cause a room to execute.
+//!
+//! A kernel run id is `run-<uuid>` and `way_runs.id` is a `uuid`, so the prefix is stripped on the
+//! way in and re-added on the way out. `room_key` holds the kernel's *room* id verbatim (which is
+//! what `rooms.way_run_id` points at); `room_id` holds the same value when it parses as a uuid, so
+//! the product's existing index and joins keep working for a trial without a second lookup.
+//!
+//! ## What is *not* here
+//!
+//! The registry, the knowledge base, the problem bank and the goal contracts stay in the server's
+//! own SQLite file even when rooms move to Postgres. They are not rooms, and a standalone kernel
+//! has no Postgres at all.
+
+use async_trait::async_trait;
+use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
+use sqlx::Row;
+
+use crate::db::{RoomRole, RoomRow, RoomStore};
+
+pub struct PgRooms {
+    pool: PgPool,
+}
+
+impl PgRooms {
+    pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .connect(url)
+            .await?;
+        Ok(Self { pool })
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+/// The column list every read shares, so a row is decoded in one place.
+///
+/// Timestamps are converted to epoch milliseconds and `jsonb`/`numeric` are cast to text/float8 in
+/// SQL: the kernel's `RoomRow` speaks milliseconds and strings, and sqlx without the `chrono`
+/// feature cannot decode `timestamptz` into anything useful.
+const ROOM_COLUMNS: &str = "
+    'run-' || id::text                              AS run_id,
+    COALESCE(procedure_text, '')                    AS procedure_text,
+    goal_text,
+    COALESCE(room_workspace_html, '')               AS workspace_html,
+    status,
+    COALESCE(kernel_hybrid, false)                  AS hybrid,
+    procedure_id,
+    goal_uri,
+    (EXTRACT(EPOCH FROM started_at) * 1000)::bigint AS created_at_ms,
+    (EXTRACT(EPOCH FROM updated_at) * 1000)::bigint AS updated_at_ms,
+    room_key,
+    COALESCE(current_revision, 0)::bigint           AS current_revision,
+    inputs_json::text                               AS inputs_json,
+    outputs_json::text                              AS outputs_json,
+    escrow_locked_inr::float8                       AS escrow_locked_inr,
+    escrow_spent_inr::float8                        AS escrow_spent_inr,
+    lease_owner,
+    lease_expires_at_ms,
+    next_wake_at_ms,
+    COALESCE(attempt_count, 0)::bigint              AS attempt_count,
+    last_error,
+    webhook_url,
+    owner_id,
+    tenant_key,
+    parent_room_key,
+    goal_id";
+
+fn select_room(where_clause: &str) -> String {
+    format!("SELECT {ROOM_COLUMNS} FROM way_runs WHERE {where_clause}")
+}
+
+/// The kernel's status in the product's vocabulary.
+fn status_to_db(status: &str) -> &'static str {
+    match status {
+        "QUEUED" => "queued",
+        "RUNNING" => "running",
+        "SUSPENDED" => "suspended",
+        "VERIFIED" => "verified",
+        "ROLLED_BACK" => "rolled_back",
+        "FAILED" => "failed",
+        // Never claimable: an unrecognised state must not make a room execute.
+        _ => "suspended",
+    }
+}
+
+/// The product's status in the kernel's vocabulary.
+fn status_from_db(status: &str) -> String {
+    match status {
+        "queued" => "QUEUED",
+        "running" => "RUNNING",
+        "suspended" | "waiting_session" | "waiting_human" => "SUSPENDED",
+        "verified" | "done" => "VERIFIED",
+        "rolled_back" | "cancelled" => "ROLLED_BACK",
+        "failed" => "FAILED",
+        _ => "SUSPENDED",
+    }
+    .to_string()
+}
+
+/// `run-<uuid>` → `<uuid>`. A run id that is not that shape is a programming error, not a user
+/// error, so it is refused rather than guessed at.
+fn run_uuid(run_id: &str) -> Result<&str, sqlx::Error> {
+    let stripped = run_id.strip_prefix("run-").unwrap_or(run_id);
+    if uuid::Uuid::parse_str(stripped).is_ok() {
+        Ok(stripped)
+    } else {
+        Err(sqlx::Error::Protocol(format!(
+            "`{run_id}` is not a run id of the form run-<uuid>"
+        )))
+    }
+}
+
+/// `Some(text)` only when `text` is a uuid, so a `text` value can be bound to a `uuid` column
+/// without the cast failing on a value the column cannot hold.
+fn uuid_text(text: &str) -> Option<&str> {
+    if uuid::Uuid::parse_str(text).is_ok() {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+fn room_from(row: &PgRow) -> RoomRow {
+    let owner: String = row.get("owner_id");
+    RoomRow {
+        run_id: row.get("run_id"),
+        procedure_text: row.get("procedure_text"),
+        goal_text: row.get("goal_text"),
+        workspace_html: row.get("workspace_html"),
+        status: status_from_db(row.get::<String, _>("status").as_str()),
+        hybrid: row.get::<bool, _>("hybrid"),
+        procedure_id: row.get("procedure_id"),
+        goal_uri: row.get("goal_uri"),
+        created_at_ms: row.get("created_at_ms"),
+        updated_at_ms: row.get("updated_at_ms"),
+        room_id: row.get("room_key"),
+        current_revision: row.get("current_revision"),
+        inputs_json: row.get("inputs_json"),
+        outputs_json: row.get("outputs_json"),
+        escrow_locked_inr: row.get("escrow_locked_inr"),
+        escrow_spent_inr: row.get("escrow_spent_inr"),
+        lease_owner: row.get("lease_owner"),
+        lease_expires_at_ms: row.get("lease_expires_at_ms"),
+        next_wake_at_ms: row.get("next_wake_at_ms"),
+        attempt_count: row.get("attempt_count"),
+        last_error: row.get("last_error"),
+        webhook_url: row.get("webhook_url"),
+        // An empty owner is "the gateway did not name a subject", which is what the SQLite store
+        // also treats as no owner.
+        owner_id: if owner.is_empty() { None } else { Some(owner) },
+        tenant_id: row.get("tenant_key"),
+        parent_room_id: row.get("parent_room_key"),
+        goal_id: row.get("goal_id"),
+    }
+}
+
+#[async_trait]
+impl RoomStore for PgRooms {
+    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error> {
+        let id = run_uuid(&row.run_id)?;
+        let room_key = row.room_id();
+        sqlx::query(
+            "INSERT INTO way_runs (
+                id, owner_id, mode, status, started_at, updated_at,
+                room_key, room_id, room_workspace_html, current_revision,
+                inputs_json, outputs_json, escrow_locked_inr, escrow_spent_inr,
+                lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
+                last_error, webhook_url,
+                procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
+                tenant_key, tenant_id, parent_room_key, goal_id
+             ) VALUES (
+                $1::uuid, $2, 'headless', $3,
+                to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
+                $5, $6::uuid, $7, $8,
+                $9::jsonb, $10::jsonb, $11, $12,
+                $13, $14, $15, $16,
+                $17, $18,
+                $19, $20, $21, $22, $23,
+                $24, $25::uuid, $26, $27
+             )",
+        )
+        .bind(id)
+        .bind(row.owner_id.clone().unwrap_or_default())
+        .bind(status_to_db(&row.status))
+        .bind(row.created_at_ms)
+        .bind(room_key)
+        .bind(uuid_text(room_key))
+        .bind(&row.workspace_html)
+        .bind(row.current_revision)
+        .bind(row.inputs_json.as_deref().unwrap_or("{}"))
+        .bind(&row.outputs_json)
+        .bind(row.escrow_locked_inr.unwrap_or(0.0))
+        .bind(row.escrow_spent_inr.unwrap_or(0.0))
+        .bind(&row.lease_owner)
+        .bind(row.lease_expires_at_ms)
+        .bind(row.next_wake_at_ms)
+        .bind(row.attempt_count)
+        .bind(&row.last_error)
+        .bind(&row.webhook_url)
+        .bind(&row.procedure_text)
+        .bind(&row.goal_text)
+        .bind(&row.procedure_id)
+        .bind(&row.goal_uri)
+        .bind(row.hybrid)
+        .bind(&row.tenant_id)
+        .bind(row.tenant_id.as_deref().and_then(uuid_text))
+        .bind(&row.parent_room_id)
+        .bind(&row.goal_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn save_room_state(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        revision: i64,
+        outputs_json: Option<&str>,
+        locked_inr: f64,
+        spent_inr: f64,
+        last_error: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE way_runs SET
+                room_workspace_html = $2,
+                status = $3,
+                current_revision = $4,
+                outputs_json = COALESCE($5::jsonb, outputs_json),
+                escrow_locked_inr = $6,
+                escrow_spent_inr = $7,
+                last_error = $8,
+                updated_at = to_timestamp($9::bigint / 1000.0)
+              WHERE id = $1::uuid",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(html)
+        .bind(status_to_db(status))
+        .bind(revision)
+        .bind(outputs_json)
+        .bind(locked_inr)
+        .bind(spent_inr)
+        .bind(last_error)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn save_workspace(
+        &self,
+        run_id: &str,
+        html: &str,
+        status: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE way_runs SET
+                room_workspace_html = $2,
+                status = $3,
+                updated_at = to_timestamp($4::bigint / 1000.0)
+              WHERE id = $1::uuid",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(html)
+        .bind(status_to_db(status))
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
+        // A person's URL carries the room id; the pool carries the run id. Both resolve here, and
+        // `uuid_text` keeps a non-uuid room id (`my-room`) from failing the `::uuid` cast.
+        let sql = select_room("($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $2");
+        let row = sqlx::query(&sql)
+            .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+            .bind(run_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.as_ref().map(room_from))
+    }
+
+    async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
+        // Only the kernel's rooms: an inline `way_runs` row has no `room_key` and is the product's
+        // own executor's business, not this store's.
+        let sql = select_room("room_key IS NOT NULL").to_string() + " ORDER BY started_at ASC";
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(room_from).collect())
+    }
+
+    async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
+        let sql = select_room(
+            "room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended')",
+        ) + " ORDER BY started_at ASC";
+        let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(room_from).collect())
+    }
+
+    async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error> {
+        let sql = select_room("room_key IS NOT NULL AND status = 'verified'")
+            .to_string()
+            + " ORDER BY updated_at DESC LIMIT $1";
+        let rows = sqlx::query(&sql)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(room_from).collect())
+    }
+
+    async fn claim_due(
+        &self,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<Option<RoomRow>, sqlx::Error> {
+        // `FOR UPDATE SKIP LOCKED` inside the subquery is what makes two workers racing safe: the
+        // loser's subquery skips the row the winner has locked and finds nothing else. `RETURNING`
+        // is the updated row, which is why the columns are listed rather than read back in a
+        // second statement — a data-modifying CTE's changes are not visible to the outer query.
+        let sql = format!(
+            "UPDATE way_runs SET
+                lease_owner = $1,
+                lease_expires_at_ms = $2,
+                attempt_count = attempt_count + 1,
+                status = 'running'
+              WHERE id = (
+                SELECT id FROM way_runs
+                 WHERE room_key IS NOT NULL
+                   AND status IN ('queued', 'running')
+                   AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms <= $3)
+                   AND (next_wake_at_ms IS NULL OR next_wake_at_ms <= $3)
+                 ORDER BY COALESCE(next_wake_at_ms, 0) ASC, started_at ASC
+                 LIMIT 1
+                 FOR UPDATE SKIP LOCKED
+              )
+              RETURNING {ROOM_COLUMNS}"
+        );
+        let row = sqlx::query(&sql)
+            .bind(worker)
+            .bind(now_ms + lease_ms)
+            .bind(now_ms)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.as_ref().map(room_from))
+    }
+
+    async fn renew_lease(
+        &self,
+        run_id: &str,
+        worker: &str,
+        now_ms: i64,
+        lease_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE way_runs SET lease_expires_at_ms = $3
+              WHERE id = $1::uuid AND lease_owner = $2",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(worker)
+        .bind(now_ms + lease_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    async fn park(
+        &self,
+        run_id: &str,
+        status: &str,
+        next_wake_at_ms: Option<i64>,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE way_runs SET
+                status = $2,
+                next_wake_at_ms = $3,
+                lease_owner = NULL,
+                lease_expires_at_ms = NULL,
+                updated_at = to_timestamp($4::bigint / 1000.0)
+              WHERE id = $1::uuid",
+        )
+        .bind(run_uuid(run_id)?)
+        .bind(status_to_db(status))
+        .bind(next_wake_at_ms)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        let sql = "UPDATE way_runs SET
+                next_wake_at_ms = $2,
+                lease_expires_at_ms = NULL,
+                status = CASE WHEN status IN ('suspended', 'queued') THEN 'queued' ELSE status END
+              WHERE ($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3";
+        sqlx::query(sql)
+            .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+            .bind(now_ms)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn release(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        let sql = "UPDATE way_runs SET
+                lease_owner = NULL,
+                lease_expires_at_ms = NULL,
+                updated_at = to_timestamp($2::bigint / 1000.0)
+              WHERE ($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3";
+        sqlx::query(sql)
+            .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+            .bind(now_ms)
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn grant(&self, room_id: &str, subject: &str, role: RoomRole) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO way_run_acl (room_key, subject, role) VALUES ($1, $2, $3)
+             ON CONFLICT (room_key, subject) DO UPDATE SET role = excluded.role",
+        )
+        .bind(room_id)
+        .bind(subject)
+        .bind(role.label())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn role_for(
+        &self,
+        room_id: &str,
+        subject: &str,
+    ) -> Result<Option<RoomRole>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT role FROM way_run_acl WHERE room_key = $1 AND subject = $2",
+        )
+        .bind(room_id)
+        .bind(subject)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|row| RoomRole::parse(row.get::<String, _>("role").as_str())))
+    }
+
+    async fn put_callback(
+        &self,
+        run_id: &str,
+        coord: &str,
+        payload: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO way_run_callbacks (run_id, coord, payload, at_ms) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (run_id, coord) DO UPDATE
+                SET payload = excluded.payload, at_ms = excluded.at_ms",
+        )
+        .bind(run_id)
+        .bind(coord)
+        .bind(payload)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn pending_callbacks(&self, run_id: &str) -> Result<Vec<(String, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT coord, payload FROM way_run_callbacks WHERE run_id = $1 ORDER BY at_ms ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| (row.get("coord"), row.get("payload")))
+            .collect())
+    }
+
+    async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM way_run_callbacks WHERE run_id = $1 AND coord = $2")
+            .bind(run_id)
+            .bind(coord)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn put_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+        ciphertext: &[u8],
+        content_type: &str,
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO way_run_blobs (digest, room_key, ciphertext, content_type, created_at_ms)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (digest) DO NOTHING",
+        )
+        .bind(digest)
+        .bind(room_id)
+        .bind(ciphertext)
+        .bind(content_type)
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_blob(
+        &self,
+        digest: &str,
+        room_id: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT ciphertext, content_type FROM way_run_blobs WHERE digest = $1 AND room_key = $2",
+        )
+        .bind(digest)
+        .bind(room_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| (row.get("ciphertext"), row.get("content_type"))))
+    }
+
+    async fn get_blob_for_tenant(
+        &self,
+        digest: &str,
+        tenant: &str,
+    ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT b.ciphertext, b.content_type
+               FROM way_run_blobs b
+               LEFT JOIN way_runs r ON r.room_key = b.room_key
+              WHERE b.digest = $1 AND (r.tenant_key = $2 OR b.room_key = 'knowledge')",
+        )
+        .bind(digest)
+        .bind(tenant)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| (row.get("ciphertext"), row.get("content_type"))))
+    }
+}

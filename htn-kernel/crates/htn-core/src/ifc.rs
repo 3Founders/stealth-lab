@@ -1,0 +1,207 @@
+//! Information-flow control: what a workflow may read, where it may go, and what comes back.
+//!
+//! Three rules, all checked before a single step runs:
+//!
+//! 1. **The lattice.** A field is `Public`, `Internal` or `Private`, ordered. A step may not read
+//!    above what its trust level permits, and no step may ask for more trust than the document's
+//!    `trust_ceiling`.
+//! 2. **Taint travels.** A step's output is as sensitive as the most sensitive thing it read. The
+//!    read set comes from [`crate::projection`] — from the expressions that will actually
+//!    evaluate — not from a hand-written annotation, so a step cannot launder a private value
+//!    into a summary by naming the summary something innocuous.
+//! 3. **The rule of two.** One step may not simultaneously read private data, run outside the
+//!    sandbox, and write to the outside world. Any two of those are allowed; all three is how a
+//!    private field ends up in someone else's logs.
+//!
+//! A declared sanitizer is the one way out: it is the step that is *allowed* to take `Private`
+//! data across the boundary, and only if its output matches its declared
+//! `allowed_output_schema`. That check happens at run time, on the actual output.
+//!
+//! ## Honest scope
+//!
+//! This is static analysis over declarations plus a schema check on the way out. It cannot prove
+//! that a pinned domain honoured its contract, and it does not inspect the bytes a service
+//! returns for a smuggled copy of the input. It raises the cost of an accident; it is not a
+//! proof against a hostile endpoint, and the docs say so rather than implying otherwise.
+
+use indexmap::IndexMap;
+use serde_json::Value;
+
+use crate::blackboard::BlackboardDoc;
+use crate::parser::{Sanitizer, Sensitivity, Step, TrustLevel, Workflow};
+use crate::KernelError;
+
+pub type Result<T> = std::result::Result<T, KernelError>;
+
+/// Every trust ceiling, sanitizer and taint edge a run must satisfy before it starts.
+pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Result<()> {
+    let ceiling = match goal {
+        Some(goal) => procedure.trust_ceiling.min(goal.trust_ceiling),
+        None => procedure.trust_ceiling,
+    };
+
+    let mut steps: Vec<&Step> = procedure.steps.iter().collect();
+    if let Some(goal) = goal {
+        steps.extend(goal.steps.iter());
+    }
+
+    // 1. nobody may exceed the ceiling
+    for step in &steps {
+        if step.trust > ceiling {
+            return Err(KernelError::TrustCeiling {
+                coord: step.coord.raw_id.clone(),
+                trust: step.trust.label().to_string(),
+                ceiling: ceiling.label().to_string(),
+            });
+        }
+    }
+
+    // The combined budget must fit the goal's ceiling when the goal sets one.
+    let cost = procedure.total_step_cost() + goal.map(|g| g.total_step_cost()).unwrap_or(0.0);
+    let cap = match goal {
+        Some(goal) if goal.max_cost_inr > 0.0 => goal.max_cost_inr,
+        _ => procedure.max_cost_inr,
+    };
+    if cap > 0.0 && cost > cap + 1e-9 {
+        return Err(KernelError::BudgetOverflow {
+            total: cost,
+            ceiling: cap,
+        });
+    }
+
+    // 2. static taint, in listing order (which is a topological order by construction)
+    let mut declared: IndexMap<String, Sensitivity> = IndexMap::new();
+    for (key, input) in &procedure.inputs {
+        declared.insert(key.clone(), input.sensitivity);
+    }
+    if let Some(goal) = goal {
+        for (key, input) in &goal.inputs {
+            let entry = declared.entry(key.clone()).or_insert(input.sensitivity);
+            *entry = (*entry).max(input.sensitivity);
+        }
+    }
+
+    for step in &steps {
+        let reads = step.read_keys()?;
+        let read_sensitivity = reads
+            .iter()
+            .filter_map(|key| declared.get(key).copied())
+            .max();
+        // A goal may declare the sanitizer that declassifies a procedure step — that is what makes
+        // the goal the contract rather than a comment. Both documents are consulted, the same way
+        // the engine merges them at run time.
+        let sanitizer = procedure
+            .sanitizer_for(&step.url)
+            .or_else(|| goal.and_then(|goal| goal.sanitizer_for(&step.url)));
+
+        if read_sensitivity == Some(Sensitivity::Private) {
+            match sanitizer {
+                // 3. the rule of two: private + external + an external write
+                Some(_) if step.commit && step.trust.is_external() => {
+                    return Err(KernelError::RuleOfTwoViolation {
+                        coord: step.coord.raw_id.clone(),
+                        detail: format!(
+                            "reads Private data, runs at {}, and commits an external write",
+                            step.trust.label()
+                        ),
+                    })
+                }
+                None if step.trust.is_external() => {
+                    return Err(KernelError::PrivacyViolation {
+                        coord: step.coord.raw_id.clone(),
+                        detail: format!(
+                            "reads Private field(s) [{}] at {} without a declared sanitizer",
+                            reads.join(", "),
+                            step.trust.label()
+                        ),
+                    })
+                }
+                _ => {}
+            }
+        }
+
+        let output_sensitivity = match sanitizer {
+            Some(sanitizer) => sanitizer.downgrades.1,
+            None => read_sensitivity.unwrap_or(Sensitivity::Public),
+        };
+        for key in step.outputs.keys() {
+            declared.insert(key.clone(), output_sensitivity);
+        }
+    }
+
+    Ok(())
+}
+
+/// The sensitivity of what a step produced, given the keys it actually read.
+pub fn compute_output_sensitivity(doc: &BlackboardDoc, read_keys: &[String]) -> Sensitivity {
+    read_keys
+        .iter()
+        .filter_map(|key| doc.fields.get(key).map(|field| field.sensitivity))
+        .max()
+        .unwrap_or(Sensitivity::Public)
+}
+
+/// Check a sanitizer's actual output against the schema it declared.
+///
+/// Both the key set and the JSON type of each value are checked. A sanitizer that promises
+/// `{"masked_gstin": "string"}` and returns a number has not sanitised anything we can name, so
+/// the step fails rather than downgrading the field.
+pub fn check_sanitizer_outputs(sanitizer: &Sanitizer, outputs: &Value) -> Result<()> {
+    let produced = match outputs {
+        Value::Object(map) => map,
+        other => {
+            return Err(KernelError::SanitizerSchema {
+                name: sanitizer.name.clone(),
+                detail: format!("output must be an object, got {other}"),
+            })
+        }
+    };
+
+    let allowed = sanitizer.allowed_output_schema.as_object().ok_or_else(|| {
+        KernelError::SanitizerSchema {
+            name: sanitizer.name.clone(),
+            detail: "allowed_output_schema is not an object".to_string(),
+        }
+    })?;
+
+    for (key, value) in produced {
+        let want = match allowed.get(key) {
+            Some(want) => want.as_str().unwrap_or(""),
+            None => {
+                return Err(KernelError::SanitizerSchema {
+                    name: sanitizer.name.clone(),
+                    detail: format!("key `{key}` is not in allowed_output_schema"),
+                })
+            }
+        };
+        let got = json_type(value);
+        if want != "json" && want != got {
+            return Err(KernelError::SanitizerSchema {
+                name: sanitizer.name.clone(),
+                detail: format!("`{key}` should be {want}, got {got}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn json_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Convenience for callers that only have one document.
+pub fn validate(procedure: &Workflow) -> Result<()> {
+    validate_workflow(procedure, None)
+}
+
+/// The trust level a step may claim, given a document ceiling. Kept here so the rule has one home.
+pub fn permitted(step_trust: TrustLevel, ceiling: TrustLevel) -> bool {
+    step_trust <= ceiling
+}

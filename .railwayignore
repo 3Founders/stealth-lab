@@ -5,6 +5,17 @@
 !backend/
 !backend/**
 
+# The kernel service builds from htn-kernel/ (htn-kernel/Dockerfile, railway.kernel.json).
+# Its `target/` is gitignored by htn-kernel/.gitignore, but Railway only reads the *root*
+# .gitignore — so without the line below, `railway up` tries to archive 6.7 GB of build output
+# and fails with "File too large". The image compiles from source anyway.
+!htn-kernel/
+!htn-kernel/**
+!railway.kernel.json
+htn-kernel/target/
+htn-kernel/**/*.sqlite
+htn-kernel/**/*.exe
+
 # Never upload local secrets or the virtualenv.
 backend/.env
 backend/.venv/

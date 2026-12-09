@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["crates/htn-core", "crates/htn-runtime-native", "crates/htn-server", "crates/htn-wasm-worker", "crates/htn-cli", "crates/htn-tauri"]
+# The verifiers are their own workspace roots: they are built for wasm32-unknown-unknown with a
+# size profile, and must not inherit the host crates' settings.
+exclude = ["verifiers/pii-tokenizer", "verifiers/tds-gst-math-lint"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "Apache-2.0"
+repository = "https://github.com/3Founders/stealth-lab"
+authors = ["Kell"]
+
+[workspace.dependencies]
+# Pure Rust only. Nothing here may pull a C toolchain: the same crate compiles for
+# wasm32-unknown-unknown (the browser canvas) and for the native/cloud hosts.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+indexmap = { version = "2.2", features = ["serde"] }
+quick-xml = "0.37"
+async-trait = "0.1"
+thiserror = "2.0"
+sha2 = "0.10"
+hex = "0.4"
+
+# Wasmtime is linked into several test binaries, and the Windows linker refuses a PDB past its
+# size limit (`LNK1318: LIMIT`). Line tables keep a failing assertion readable while staying well
+# under that limit; full type debug info is what blows it.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"

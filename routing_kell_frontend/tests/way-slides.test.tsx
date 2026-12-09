@@ -18,7 +18,12 @@ const STEPS = [
   { order: 3, title: "Build the slides", price_low_paise: 0, price_high_paise: 0 },
 ];
 
-const RUN = {
+const RUN: {
+  state: string; run: { run_id: string; status: string }; inputs: unknown[]; submission_id: string;
+  purchase: string; can_run: boolean;
+  resume?: { can_continue: boolean; continues: number; continues_left: number; retryable: number[]; keeps: number[];
+             steps: { order: number; state: string; given?: Record<string, unknown>; givenKeys?: string[] }[] };
+} = {
   state: "done",
   run: { run_id: "run-1", status: "done" },
   inputs: [],
@@ -199,12 +204,10 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("starts with what the run was given and ends with what it produced", async () => {
     await mount(RUN, RICH);
-    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Inputs", "Results · 2 files"]);
-    expect(items()[0]).toBe(extras()[0]);
-    expect(items()[items().length - 1]).toBe(extras()[1]);
-    await act(async () => { extras()[0].click(); });
+    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Results · 2 files"]);
+    expect(items()[items().length - 1]).toBe(extras()[0]);
+    await act(async () => { tabs()[0].click(); });
     const given = current()!.textContent || "";
-    expect(current()!.getAttribute("aria-label")).toBe("What this run was given");
     expect(given).toContain("A 12-minute NeurIPS talk on sparse routing");
     expect(given).toContain("Venue");
     expect(given).toContain("NeurIPS 2026");
@@ -216,10 +219,26 @@ describe("a Way run is a step rail beside the chosen page", () => {
     const one = current()!.textContent || "";
     expect(one).toContain("Who will judge the talk");
     expect(one).toContain("NeurIPS 2026");
-    expect(one).toContain("Your answer");
     expect(one).toContain("Area chair in efficient NLP");
+    // The answers are shown once, under the step that asked; "Your answer" above the output said it a second time.
+    expect(one).not.toContain("Your answer");
     await act(async () => { tabs()[2].click(); });
     expect(current()!.querySelector(".dg-way-reads")!.textContent).toContain("outline.md");
+  });
+
+  it("shows a file answer by its name, never as an object the page cannot render", async () => {
+    // The owner's report: a run started with a PDF took the room to "This page failed to render". `supplied`
+    // carried the whole upload mapping ({name, b64, ...}); React cannot render an object as a child.
+    const withFile = {
+      ...RICH,
+      steps: RICH.steps.map((s) => s.n === 1
+        ? { ...s, supplied: { venue: "NeurIPS 2026", brief: { name: "brief.pdf", b64: "JVBERi0=", size: 9 } } }
+        : s),
+    };
+    await mount(RUN, withFile);
+    await act(async () => { tabs()[0].click(); });
+    expect(current()!.textContent).toContain("brief.pdf");
+    expect(current()!.textContent).not.toContain("JVBERi0");
   });
 
   it("a step's own file is handed to the right-hand canvas", async () => {
@@ -243,10 +262,10 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("the results page lists every file and says the run ran in a sandbox", async () => {
     await mount(RUN, RICH);
-    await act(async () => { extras()[1].click(); });
+    await act(async () => { extras()[0].click(); });
     const page = current()!;
     expect([...page.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
-    expect(page.textContent).toContain("Agent37 sandbox");
+    expect(page.textContent).not.toContain("Agent37 sandbox");
     expect(page.textContent).toContain("Your answers");
   });
 

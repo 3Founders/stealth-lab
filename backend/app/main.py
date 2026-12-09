@@ -16,6 +16,7 @@ from app.api import runs
 from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
+from app.api import github_import, internal_sandbox, room_canvas, trials
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
 from app.api import profile as profile_api
@@ -155,11 +156,15 @@ app.add_middleware(
     # PUT: /v1/me/profile; DELETE/OPTIONS: browser preflight for the same. No
     # allow_credentials -- auth is a bearer token, never a cookie, so there is
     # no CSRF surface and the origin allow-list is the only browser gate.
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
 app.include_router(ingest.router)
+app.include_router(github_import.router)
+app.include_router(room_canvas.router)
+app.include_router(trials.router)
+app.include_router(internal_sandbox.router)
 app.include_router(approval.router)
 app.include_router(admin.router)
 app.include_router(trajectories.router)

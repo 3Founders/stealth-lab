@@ -61,23 +61,25 @@ const type = (el: HTMLInputElement, v: string) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v);
   el.dispatchEvent(new Event("input", { bubbles: true }));
 };
-const startButton = () => [...host!.querySelectorAll("button")].find((b) => /Start/.test(b.textContent || "")) as HTMLButtonElement;
+const startButton = () => host!.querySelector("button.dg-way-start") as HTMLButtonElement;
 
 describe("a Way's inputs: answers and files", () => {
   it("draws a text box for an answer and a file picker for a file, from the declared kind", async () => {
     await mountPanel();
     expect(host!.textContent).toContain("Which talk is this for?");
     expect(host!.textContent).toContain("Your source document");
-    const boxes = [...host!.querySelectorAll(".dg-way-inputs input")] as HTMLInputElement[];
-    expect(boxes[0].type).toBe("text");
-    expect(boxes[1].type).toBe("file");
-    expect(boxes[1].getAttribute("accept")).toBe(".pdf,.md");
+    // Each row also carries an "optional" checkbox, so the controls are picked by kind, not position.
+    const answer = host!.querySelector(".dg-way-inputs input:not([type=file]):not([type=checkbox])") as HTMLInputElement;
+    const picker = host!.querySelector(".dg-way-inputs input[type=file]") as HTMLInputElement;
+    expect(answer.type).toBe("text");
+    expect(picker.type).toBe("file");
+    expect(picker.getAttribute("accept")).toBe(".pdf,.md");
   });
 
   it("uploads the file BEFORE starting the run, and starts with the uploaded file's id", async () => {
     const spy = await mountPanel((u) => (u.includes("/files?name=") ? { file_id: "file-9", name: "brief.pdf" } : undefined));
     // The answer box is the first input; a text input carries no `type` attribute, so it is picked by position.
-    type(host!.querySelector(".dg-way-inputs input") as HTMLInputElement, "the ledger");
+    type(host!.querySelector(".dg-way-inputs input:not([type=file]):not([type=checkbox])") as HTMLInputElement, "the ledger");
 
     const picker = host!.querySelector(".dg-way-inputs input[type=file]") as HTMLInputElement;
     const file = new File(["%PDF real bytes"], "brief.pdf", { type: "application/pdf" });
