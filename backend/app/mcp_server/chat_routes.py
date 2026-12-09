@@ -269,7 +269,9 @@ async def _record_run_attempt(pool: Any, request: Request, params: Any, resolved
                 outcome="refused" if isinstance(failure, ProviderCallDenied) else "failed",
                 reason=str(failure or "")[:400])]
         step = (request.headers.get("x-htn-step-coord") or "").strip() or None
-        rows = [attempts.Attempt(**{**row.__dict__, "run_id": run_id, "step_coord": step}) for row in rows]
+        # The kernel sends run-<uuid>; model_attempts.run_id is a uuid column.
+        ident = run_id[4:] if run_id.startswith("run-") else run_id
+        rows = [attempts.Attempt(**{**row.__dict__, "run_id": ident, "step_coord": step}) for row in rows]
         await attempts.record(pool, rows)
     except Exception:  # noqa: BLE001 -- the record must never change the answer
         log.warning("could not record this run's model attempts", exc_info=True)
