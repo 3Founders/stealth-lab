@@ -35,7 +35,8 @@
 //! * **Verification is not special.** Goal verification steps are ordinary steps appended as
 //!   `verify.1`, `verify.2`; they must pass like anything else before the commit queue flushes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 use indexmap::IndexMap;
 use serde_json::Value;
@@ -151,6 +152,13 @@ pub struct Engine {
     pub trust_ceiling: TrustLevel,
     /// How long a `htn://human` step stays open before the runner may take its fallback.
     pub human_ttl_ms: u64,
+    /// Opt-in shared threads for `context_group` (docs/blinkit/slice03spec.md 3.7): group name ->
+    /// `(coord, turns)` in the order the steps ran. Only model steps that declared the group appear,
+    /// so a run with no groups carries nothing and every step stays one isolated prompt.
+    context_threads: Mutex<HashMap<String, Vec<(String, Vec<Value>)>>>,
+    /// The turns `prepare` composed for a step that is about to run, so completion can append the
+    /// exact prompt that was asked (not a re-interpolation against fields that have since moved).
+    pending_turns: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl Engine {
@@ -289,6 +297,8 @@ impl Engine {
             sanitizers,
             trust_ceiling: procedure.trust_ceiling,
             human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
+            context_threads: Mutex::new(HashMap::new()),
+            pending_turns: Mutex::new(HashMap::new()),
         };
         Ok((engine, doc))
     }
@@ -374,6 +384,8 @@ impl Engine {
             sanitizers,
             trust_ceiling: procedure.trust_ceiling,
             human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
+            context_threads: Mutex::new(HashMap::new()),
+            pending_turns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -640,9 +652,92 @@ impl Engine {
         }
         let inputs = Value::Object(map);
         if step.executor == Executor::Model && step.prompt.is_some() {
-            return Ok(compose_chat_body(step, &inputs));
+            let mut body = compose_chat_body(step, &inputs);
+            self.thread_the_step(step, &mut body);
+            return Ok(body);
         }
         Ok(inputs)
+    }
+
+    /// `context_group`: give a model step the turns of the steps before it in the same group.
+    ///
+    /// Default isolation is untouched: a step that declared no group composes exactly its own one
+    /// prompt. A step that DID declare one gets the group's earlier turns prepended, and -- if the
+    /// step had already run and is being re-run -- everything from its own coordinate onward is
+    /// dropped first, so a re-run replays from that step rather than on top of a stale thread.
+    ///
+    /// The thread lives in this Engine, i.e. in the process running the room. A resumed run starts
+    /// with empty groups: the blackboard is the record, and a group is a convenience for a sequence
+    /// of turns inside one dispatch, never a second source of truth.
+    fn thread_the_step(&self, step: &Step, body: &mut Value) {
+        let Some(group) = step.context_group.as_deref() else {
+            return;
+        };
+        let own = match body.get("messages").and_then(Value::as_array) {
+            Some(messages) => messages.clone(),
+            None => return,
+        };
+        let prior: Vec<Value> = {
+            let mut threads = self
+                .context_threads
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let turns = threads.entry(group.to_string()).or_default();
+            if let Some(position) = turns
+                .iter()
+                .position(|(coord, _)| coord == &step.coord.raw_id)
+            {
+                turns.truncate(position);
+            }
+            turns.iter().flat_map(|(_, turn)| turn.clone()).collect()
+        };
+        if !prior.is_empty() {
+            let combined: Vec<Value> = prior.into_iter().chain(own.iter().cloned()).collect();
+            if let Some(object) = body.as_object_mut() {
+                object.insert("messages".to_string(), Value::Array(combined));
+            }
+        }
+        self.pending_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(step.coord.raw_id.clone(), own);
+    }
+
+    /// Append this step's turn (its own prompt plus the model's reply) to its group's thread.
+    fn remember_turn(&self, step: &Step, output: &Value) {
+        let Some(group) = step.context_group.as_deref() else {
+            return;
+        };
+        let own = self
+            .pending_turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&step.coord.raw_id)
+            .unwrap_or_default();
+        let reply = output
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                output
+                    .pointer("/choices/0/message/content")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            });
+        let mut turn = own;
+        if let Some(text) = reply {
+            turn.push(serde_json::json!({ "role": "assistant", "content": text }));
+        }
+        // No reply the document kept means no assistant turn: inventing one would be putting words
+        // in the model's mouth in every later prompt in the group.
+        let mut threads = self
+            .context_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        threads
+            .entry(group.to_string())
+            .or_default()
+            .push((step.coord.raw_id.clone(), turn));
     }
 
     fn finish(&self, doc: &mut BlackboardDoc, now_ms: u64) -> Result<KernelAction> {
@@ -804,6 +899,9 @@ impl Engine {
             Some(StepStatus::Stale { .. })
         );
 
+        if let Some(step) = self.step_def(coord) {
+            self.remember_turn(step, &raw_output);
+        }
         doc.steps.get_mut(coord).expect("checked above").status = StepStatus::Done {
             completed_at_ms: now_ms,
             actual_cost_inr,

@@ -38,6 +38,8 @@ from app.providers import chat as _chat
 from app.providers import shims
 from app.providers.types import ProviderCallDenied, ProviderCallFailed, estimate_tokens
 from app.services import auth_context as _ac
+from app.providers import secrets as _secrets
+from app.services import user_models
 from app.services.access import AccessScope
 
 #: The body field that names `auto` or `pinned` (docs/blinkit/slice03spec.md §3.3). Not part of the OpenAI schema, so
@@ -103,6 +105,10 @@ def _failure_response(exc: Exception, fail: Fail) -> JSONResponse:
         return fail(400, str(exc), "invalid_request_error", "invalid_request")
     if isinstance(exc, ProviderCallDenied) and _message(exc).startswith("unknown data_class"):
         return fail(403, _message(exc), "permission_error", "policy_denied")
+    # A strict data class on an endpoint that has not declared zero retention (docs/blinkit/slice03spec.md §3.3).
+    # 422: the request is well-formed and the caller is allowed; this endpoint is not approved for this data.
+    if isinstance(exc, ProviderCallDenied) and "has not declared zero data retention" in _message(exc):
+        return fail(422, _message(exc), "invalid_request_error", "data_class_not_allowed")
     # A pinned model that could not answer (docs/blinkit/slice03spec.md §3.3). It is not a permission problem and not
     # an invalid request: the request was fine, the model was not there, and it was not substituted. 503 with its own
     # code, so a client can wait and retry the SAME model rather than "fix" a request that was never wrong.
@@ -147,6 +153,31 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
         return None, None, _failure_response(exc, fail)
     pool = request.app.state.pool
     ctx = await get_auth_context(request)
+
+    # A kernel run's model call (docs/blinkit/slice03spec.md §3.2). The kernel sends X-HTN-Run-Id on every
+    # step it executes; when that header is present and the caller is a verified SERVICE, the credential is
+    # the run's, not the caller's: the creator's key for that Way, else the buyer's own key, else the
+    # platform's. A human request never carries the header, and a header on a human request is ignored.
+    run_id = (request.headers.get("x-htn-run-id") or "").strip() or None
+    step_coord = (request.headers.get("x-htn-step-coord") or "").strip() or None
+    resolved = user_models.RunModel(tier="platform")
+    connections = None
+    if run_id and isinstance(ctx, _ac.ServiceAuthContext):
+        try:
+            platform_provider = await _platform_provider(scope, params.unit)
+            resolved = await user_models.resolve_for_run(
+                pool, run_id=run_id, model=params.unit, platform_provider=platform_provider)
+        except user_models.UserModelError as exc:
+            await _record_attempts(pool, ctx, scope, params, None, exc, ctl, run_id=run_id, step_coord=step_coord,
+                                   tier="platform")
+            return None, None, _refusal_response(exc, fail)
+        if resolved.key is not None:
+            # The plaintext exists for this request only: it is decrypted when the adapter asks for it and the
+            # closure that holds it dies when the call returns (§3.4). It never reaches the kernel or a sandbox.
+            _secrets.register_secret_resolver("userkey", user_models.UserKeyResolver(pool))
+            conn, spec = user_models.connection_for_key(resolved.key, model=params.unit, listing=resolved.listing)
+            connections = [(conn, spec)]
+
     recorder = make_cost_recorder(pool, limit_key, TOOL_NAME)
 
     async def on_done(prompt_text: str, response_text: str, provider: str, model: str) -> None:
@@ -157,40 +188,70 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
             pool, scope, params, fallback_models=ctl.fallbacks, actor=ctx.actor_id,
             tenant_id=ctl.org or (scope.org_ids[0] if scope.org_ids else None), org_id=ctl.org,
             governed=settings.deployment_mode == "shared", data_class=ctl.data_class, max_cost_usd=ctl.max_cost_usd,
-            tool=TOOL_NAME, on_done=on_done, mode=params.mode)
+            tool=TOOL_NAME, on_done=on_done, mode=params.mode, connections=connections)
     except (ProviderCallDenied, ProviderCallFailed) as exc:
         # A refusal is an attempt too (S03 §3.3): "this Way runs on model X" is only a promise if the failure to run
         # on X is visible. Recorded here, not inside `chat`, so nothing about the record can change the refusal.
-        await _record_attempts(pool, ctx, scope, params, None, exc, ctl)
+        await _record_attempts(pool, ctx, scope, params, None, exc, ctl, run_id=run_id, step_coord=step_coord,
+                               tier=resolved.tier)
         return None, None, _failure_response(exc, fail)
-    await _record_attempts(pool, ctx, scope, params, outcome, None, ctl)
+    await _record_attempts(pool, ctx, scope, params, outcome, None, ctl, run_id=run_id, step_coord=step_coord,
+                           tier=resolved.tier)
     return params, outcome, None
+
+
+async def _platform_provider(scope: AccessScope, unit: str) -> Optional[str]:
+    """Which provider the platform would send this model to, so a BYO key for the same provider may be found."""
+    try:
+        conn, _spec = await _service_find_unit(scope, unit)
+    except Exception:  # noqa: BLE001 -- no platform route is simply "no provider hint"
+        return None
+    return (conn.provider or "").strip().lower() or None
+
+
+async def _service_find_unit(scope: AccessScope, unit: str):
+    from app.providers import service as _provider_service
+
+    return await _provider_service.find_unit(scope, unit)
+
+
+def _refusal_response(exc: BaseException, fail: Fail) -> JSONResponse:
+    """A refusal that names its own HTTP answer (a creator key used on another Way, or a run at its cap)."""
+    status = int(getattr(exc, "status", 403) or 403)
+    text = _message(exc)
+    if text.startswith("BUDGET_EXCEEDED"):
+        return fail(402, text, "permission_error", "budget_exceeded")
+    return fail(status, text, "permission_error", "policy_denied")
 
 
 async def _record_attempts(pool: Any, ctx: Any, scope: AccessScope, params: _chat.ChatParams,
                            outcome: Optional[_chat.ChatOutcome], failure: Optional[BaseException],
-                           ctl: Controls) -> None:
+                           ctl: Controls, *, run_id: Optional[str] = None, step_coord: Optional[str] = None,
+                           tier: str = "platform") -> None:
     """One `model_attempts` row per attempt this call made (docs/blinkit/slice03spec.md §3.1, §3.3).
 
     For chat the run is the caller and the tier is the platform's: a chat request is a person's own call, never a
-    Way run, so it is never `creator` (a Way's key is looked up by the Way and never here, §3.2). Never raises.
+    Way run, so it is never `creator` (a Way's key is looked up by the Way and never here, §3.2). A kernel run's
+    call arrives with its tier already decided by `user_models.resolve_for_run`, and is recorded against the run
+    and the step so cost attribution can sum it (§3.1, exit test 7). Never raises.
     """
     from app.providers import attempts
 
     try:
         mode = params.mode or _chat.chat_mode(params.unit)
         if outcome is not None:
-            rows = attempts.attempts_for(outcome.fell_back, requested=params.unit, mode=mode, tier="platform",
+            rows = attempts.attempts_for(outcome.fell_back, requested=params.unit, mode=mode, tier=tier,
                                          final={"connection_id": outcome.connection_id, "provider": outcome.provider,
                                                 "model": outcome.model, "latency_ms": outcome.usage.get("latency_ms"),
                                                 "cost_usd": outcome.usage.get("cost_usd")})
         else:
             rows = [attempts.Attempt(
-                requested=params.unit, mode=mode, tier="platform",
+                requested=params.unit, mode=mode, tier=tier,
                 connection="(none answered)", provider="", model=params.unit,
                 outcome="refused" if isinstance(failure, ProviderCallDenied) else "failed",
                 reason=str(failure or "")[:400])]
-        rows = [attempts.Attempt(**{**row.__dict__, "owner_id": getattr(ctx, "subject", None)}) for row in rows]
+        rows = [attempts.Attempt(**{**row.__dict__, "owner_id": getattr(ctx, "subject", None),
+                                    "run_id": run_id, "step_coord": step_coord}) for row in rows]
         await attempts.record(pool, rows)
     except Exception:  # noqa: BLE001 -- the record must never change the answer or the refusal
         log.warning("could not record the chat call's model attempts", exc_info=True)

@@ -292,6 +292,7 @@ fn only_hypertext_paths_are_sub_workflows() {
         prompt: None,
         system: None,
         model_name: None,
+        context_group: None,
         after: Vec::new(),
         depends_on: Vec::new(),
         description: String::new(),

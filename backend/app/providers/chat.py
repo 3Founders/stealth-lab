@@ -225,7 +225,8 @@ async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_mo
                actor: Optional[str], tenant_id: Optional[str], org_id: Optional[str], governed: bool,
                data_class: str = "USER_PRIVATE", max_cost_usd: Optional[float] = None,
                tool: str = "chat_completions", on_done: Optional[OnDone] = None,
-               mode: Optional[str] = None) -> ChatOutcome:
+               mode: Optional[str] = None,
+               connections: Optional[Sequence[tuple[Any, Any]]] = None) -> ChatOutcome:
     """Serve one chat-completions request. Tries the requested model, then `fallback_models` in order, when every
     endpoint of the earlier model is down, refused by policy, or says that MODEL is not allowed for this account
     (an allowlist, no access, an unknown model). A request the provider says is bad (a generic 400) stops at once.
@@ -253,7 +254,8 @@ async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_mo
         try:
             outcome = await _chat_unit(pool, scope, unit, params, actor=actor, tenant_id=tenant_id, org_id=org_id,
                                        governed=governed, data_class=data_class, max_cost_usd=max_cost_usd, tool=tool,
-                                       on_done=on_done)
+                                       on_done=on_done,
+                                       connections=connections if unit == params.unit else None)
         except ProviderCallFailed as exc:
             if pinned:
                 refusal = attempts.substitute_error(params.unit, mode="pinned", why=str(exc))
@@ -277,8 +279,14 @@ async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_mo
 
 
 async def _chat_unit(pool, scope, unit, params, *, actor, tenant_id, org_id, governed, data_class, max_cost_usd, tool,
-                     on_done) -> ChatOutcome:
-    offers = await service.offering_connections(scope, unit)
+                     on_done, connections=None) -> ChatOutcome:
+    # A run's own credential (creator or BYO) arrives as the ONE connection to use for the requested
+    # model. It is tried first and is the only offer for that model, because the key is the thing that
+    # was chosen; the registry's own routes stay available for the fallbacks of an `auto` request.
+    if connections:
+        offers = list(connections)
+    else:
+        offers = await service.offering_connections(scope, unit)
     if not offers:
         raise ProviderCallDenied(f"no connection available to you offers {unit!r}")
     attempts: list[dict[str, Any]] = []
@@ -320,6 +328,21 @@ async def _chat_unit(pool, scope, unit, params, *, actor, tenant_id, org_id, gov
         transport=True, attempts=attempts)
 
 
+def strict_data_refusal(conn: Connection, data_class: str) -> Optional[str]:
+    """Why this data class may not go to this endpoint, or None (`docs/blinkit/slice03spec.md` §3.3).
+
+    `USER_PRIVATE` is the gateway's default and is what platform endpoints accept. The stricter
+    classes (a secret, personal or confidential data) require a DECLARED zero-retention endpoint:
+    an unanswered declaration is "unknown", and unknown must never read as a promise.
+    """
+    from app.services.user_models import STRICT_CLASSES
+
+    if data_class in STRICT_CLASSES and not conn.zdr:
+        return (f"connection {conn.connection_id!r} has not declared zero data retention, so {data_class} "
+                f"data may not be sent to it")
+    return None
+
+
 def _body_for(conn: Connection, spec: UnitSpec, params: ChatParams, cap: int) -> dict[str, Any]:
     body: dict[str, Any] = {**params.body, "model": spec.sent_model, "max_tokens": cap}
     for key, value in conn.request_extras.items():               # ours always win: extras only ADD fields
@@ -336,6 +359,9 @@ async def _start_one(pool, scope, unit, conn: Connection, spec: UnitSpec, params
         raise ProviderCallDenied(f"connection {conn.connection_id!r} is not an OpenAI-compatible endpoint")
     started = time.monotonic()
     cap = min(params.max_tokens, spec.max_output_tokens or params.max_tokens)
+    refusal = strict_data_refusal(conn, data_class)
+    if refusal:
+        raise ProviderCallDenied(refusal)
     estimate = CallRequest(prompt=params.prompt_text, max_tokens=cap, data_class=data_class)
     await service.pre_checks(pool, unit, conn, spec, estimate, actor=actor, tenant_id=tenant_id,
                              max_cost_usd=max_cost_usd)

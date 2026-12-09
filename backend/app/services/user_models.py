@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
+from app.providers.types import Connection, UnitSpec
 from app.services import secret_box
 from app.utils.ids import uuid7_str
 
@@ -344,3 +345,174 @@ def as_json(value: Any) -> Any:  # small helper for callers that hold a jsonb co
         except ValueError:
             return value
     return value
+
+
+# ------------------------------------------------------------------ which credential a RUN uses
+
+#: Data classes that may only be sent to an endpoint that has DECLARED zero retention. `USER_PRIVATE`
+#: is the gateway's default and is what platform endpoints accept; these are the stricter ones, where
+#: "we do not keep it" has to be a declaration rather than an assumption.
+STRICT_CLASSES = frozenset({
+    "EXECUTION_SECRET", "PERSONAL_DATA", "CONFIDENTIAL_DATA", "SECURITY_DATA", "AUDIT_DATA",
+})
+
+
+@dataclass(frozen=True)
+class RunModel:
+    """The credential choice for one run's model call."""
+
+    tier: str                       # platform | creator | byo
+    key: Optional[StoredKey] = None
+    listing: Optional[dict[str, Any]] = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class RunRow:
+    owner_id: Optional[str]
+    way_row_id: Optional[str]
+
+
+async def run_row(pool: Any, run_id: str) -> Optional[RunRow]:
+    """The buyer and the Way behind a run. The kernel sends `run-<uuid>`; the row is keyed by uuid."""
+    if not run_id:
+        return None
+    ident = run_id.strip()
+    if ident.startswith("run-"):
+        ident = ident[4:]
+    row = await pool.fetchrow(
+        "SELECT owner_id, procedure_row_id FROM way_runs WHERE id = $1::uuid", ident)
+    if row is None:
+        return None
+    way = row["procedure_row_id"]
+    return RunRow(owner_id=(str(row["owner_id"]) if row["owner_id"] else None),
+                  way_row_id=(str(way) if way else None))
+
+
+async def listing_for_model(pool: Any, *, model: str, owner_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """The listing that names this model: the caller's own first, then a public one (zero buyer keys).
+
+    A public listing is how a creator lets a buyer run their model without the buyer owning a key
+    (docs/blinkit/slice03spec.md 3.2); a private listing is usable only by the person who made it.
+    """
+    rows = await pool.fetch(
+        """SELECT * FROM custom_model_listings
+            WHERE model = $1 AND revoked_at IS NULL
+              AND (visibility = 'public' OR owner_id = $2)
+            ORDER BY (owner_id = $2) DESC, created_at DESC
+            LIMIT 1""", (model or "").strip(), owner_id)
+    return dict(rows[0]) if rows else None
+
+
+async def key_row(pool: Any, key_id: str) -> Optional[StoredKey]:
+    row = await pool.fetchrow(
+        "SELECT * FROM user_provider_keys WHERE id = $1::uuid AND revoked_at IS NULL", str(key_id))
+    return _stored(row) if row is not None else None
+
+
+async def run_spend_usd(pool: Any, run_id: str) -> float:
+    """What this run has spent so far, summed from the record the attempts module writes."""
+    ident = (run_id or "").strip()
+    if ident.startswith("run-"):
+        ident = ident[4:]
+    if not ident:
+        return 0.0
+    try:
+        total = await pool.fetchval(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM model_attempts WHERE run_id = $1::uuid", ident)
+    except Exception:  # noqa: BLE001 -- a missing record means "unknown", and unknown is not over a cap
+        return 0.0
+    return float(total or 0.0)
+
+
+def connection_for_key(key: StoredKey, *, model: str, listing: Optional[dict[str, Any]] = None,
+                       provider_model: Optional[str] = None) -> tuple[Connection, UnitSpec]:
+    """A one-model connection over a stored key, so the whole gateway (failover, budget, ledger,
+    health) runs unchanged: the key is just another credential reference on an endpoint.
+
+    `base_url` comes from the KEY, not from a registry record: that binding is what stops a stolen
+    row being replayed somewhere its owner never named (3.4).
+    """
+    price_in = listing.get("input_per_mtok") if listing else None
+    price_out = listing.get("output_per_mtok") if listing else None
+    spec = UnitSpec(
+        model=model,
+        provider_model=provider_model,
+        input_per_mtok=float(price_in) if price_in is not None else None,
+        output_per_mtok=float(price_out) if price_out is not None else None,
+    )
+    allowed = tuple(listing["allowed_data_classes"]) if listing and listing.get("allowed_data_classes") else ("public",)
+    conn = Connection(
+        connection_id=f"userkey:{key.id}",
+        kind="openai_compatible",
+        base_url=key.base_url,
+        units=(spec,),
+        owner=key.owner_id,
+        provider=key.provider,
+        credential_ref=f"userkey:{key.id}",
+        credential_owner="customer",
+        allowed_data_classes=allowed,
+    )
+    return conn, spec
+
+
+async def resolve_for_run(pool: Any, *, run_id: str, model: str,
+                          platform_provider: Optional[str] = None) -> RunModel:
+    """Pick the tier for this run's model call (3.2). Never raises for "no key": platform is the default.
+
+    The Way is the buyer's, the credential is the creator's. A creator key is chosen BY THE WAY THE
+    RUN NAMES, never by the caller, so a buyer cannot spend somebody else's account on a different Way.
+    """
+    row = await run_row(pool, run_id)
+    listing = await listing_for_model(pool, model=model, owner_id=row.owner_id if row else None)
+    if listing and listing.get("provider_key"):
+        key = await key_row(pool, str(listing["provider_key"]))
+        if key is not None:
+            if key.scope == "way":
+                if not row or not row.way_row_id or str(key.way_row_id) != row.way_row_id:
+                    raise UserModelError(
+                        "this model is served by a creator key for a different Way; a key is used only by the "
+                        "Way that owns it", 403)
+                tier = "creator"
+            else:
+                if not row or not row.owner_id or key.owner_id != row.owner_id:
+                    raise UserModelError(
+                        "that model is listed privately by somebody else; a person's key is never used for "
+                        "another person's run", 403)
+                tier = "byo"
+            await _check_run_cap(pool, run_id=run_id, key=key, model=model)
+            return RunModel(tier=tier, key=key, listing=listing,
+                            reason=f"{tier} key {key.key_hint or key.id}")
+    # No listing: a person's own key may still serve their own run for this model when the platform
+    # connection that offers it speaks to the same provider. A key for another provider is not used.
+    if row and row.owner_id and platform_provider:
+        for key in await keys_for_owner(pool, owner_id=row.owner_id):
+            if (key.provider or "").strip().lower() == (platform_provider or "").strip().lower():
+                await _check_run_cap(pool, run_id=run_id, key=key, model=model)
+                return RunModel(tier="byo", key=key, listing=listing, reason=f"your {key.provider} key")
+    return RunModel(tier="platform", reason="the platform's key")
+
+
+async def _check_run_cap(pool: Any, *, run_id: str, key: StoredKey, model: str) -> None:
+    """A per-key per-run cap refuses; it never reroutes to something cheaper (3.3)."""
+    if key.per_run_cap_paise is None:
+        return
+    cap_usd = float(key.per_run_cap_paise) / 100.0 / 83.0      # paise -> rupees -> a conservative USD
+    spent = await run_spend_usd(pool, run_id)
+    if spent >= cap_usd:
+        raise UserModelError(
+            f"BUDGET_EXCEEDED: {model} has used {spent:.4f} of its {cap_usd:.4f} USD cap on this run; this is "
+            f"refused rather than run on a cheaper model, because the price was measured on this one", 402)
+
+
+class UserKeyResolver:
+    """`userkey:<id>` -> the plaintext, for exactly one call. Registered under the `userkey` scheme."""
+
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    async def resolve(self, ref: str) -> str:
+        key_id = ref.partition(":")[2]
+        if not key_id:
+            raise UserModelError("a user key reference is empty")
+        return await open_key(self._pool, key_id=key_id)

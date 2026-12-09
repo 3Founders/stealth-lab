@@ -653,6 +653,10 @@ pub struct Step {
     pub system: Option<String>,
     /// For a `model` step: the body's `model` field. Absent = the endpoint's own default.
     pub model_name: Option<String>,
+    /// Opt-in shared thread (`docs/blinkit/slice03spec.md` 3.7). Sequential model steps in the same
+    /// group see each other's turns; without it every step is one isolated prompt, which is the
+    /// default and the reason a step can be re-run on its own.
+    pub context_group: Option<String>,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -680,6 +684,7 @@ impl Step {
             prompt: None,
             system: None,
             model_name: None,
+            context_group: None,
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -954,6 +959,12 @@ fn check_executor(coord: &StepCoord, executor: Executor, url: &str) -> Result<()
 /// time, when the field would already have left the machine.
 fn check_prompt(step: &Step) -> Result<()> {
     if step.prompt.is_none() {
+        if step.context_group.is_some() && (step.executor != Executor::Model || step.prompt.is_none()) {
+            return Err(KernelError::Parse(format!(
+                "step {}: `context_group` only means something on a `model` step with `prompt`",
+                step.coord.raw_id
+            )));
+        }
         if step.system.is_some() || step.model_name.is_some() {
             return Err(KernelError::Parse(format!(
                 "step {}: `system` and `model_name` only mean something with `prompt`",
@@ -1405,6 +1416,7 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
             "prompt" => step.prompt = Some(scalar(value)),
             "system" => step.system = Some(scalar(value)),
             "model_name" => step.model_name = Some(scalar(value)),
+            "context_group" => step.context_group = Some(scalar(value)),
             // Unknown attributes are ignored so a newer document still parses here.
             _ => {}
         }
