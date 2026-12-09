@@ -73,7 +73,8 @@ describe("the [ Guided | Workspace ] toggle", () => {
     await mount();
     const tabs = Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
     expect(tabs.map((t) => t.textContent)).toEqual(["Guided", "Workspace"]);
-    expect(host!.querySelector(".dg-way-workspace")).toBeNull();
+    // Mounted from the start (so switching never re-fetches), but hidden while the deck is shown.
+    expect(host!.querySelector(".dg-way-workspace")!.closest("[hidden]")).not.toBeNull();
 
     await click(tabs[1]);
     const ws = host!.querySelector(".dg-way-workspace");
@@ -89,12 +90,15 @@ describe("the [ Guided | Workspace ] toggle", () => {
     expect(topicRow!.textContent).toContain("human:founder");
   });
 
-  it("the deck is still there when you come back", async () => {
+  it("the deck is still there when you come back, and the workspace is hidden rather than gone", async () => {
     await mount();
     const tabs = () => Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
     await click(tabs()[1]);
     await click(tabs()[0]);
-    expect(host!.querySelector(".dg-way-workspace")).toBeNull();
+    // Hidden, not unmounted: the inspector keeps the workspace.html it already fetched (0e989810).
+    const ws = host!.querySelector(".dg-way-workspace");
+    expect(ws).not.toBeNull();
+    expect(ws!.closest("[hidden]")).not.toBeNull();
     expect(host!.querySelector(".wr-page")).not.toBeNull();
   });
 });
@@ -143,5 +147,21 @@ describe("pin / unpin", () => {
     const section = Array.from(host!.querySelectorAll(".dg-way-used")).find((s) => s.textContent?.includes("Pinned values"));
     expect(section).toBeTruthy();
     expect(section!.textContent).toContain("Graph memory");
+  });
+
+  it("switching between Guided and Workspace does not re-fetch workspace.html", async () => {
+    // 0e989810: the inspector was unmounted whenever the deck was shown, so every switch back asked the kernel for
+    // the whole workspace document again. Both views stay mounted now; the inactive one is hidden.
+    await mount();
+    const workspaceFetches = () => calls.filter((c) => c.url.endsWith("/canvas")).length;
+    const tabs = () => Array.from(host!.querySelectorAll<HTMLButtonElement>(".dg-way-pane-tab"));
+
+    expect(workspaceFetches()).toBe(1);          // loaded once, on the first mount
+
+    await click(tabs()[1]);                      // Workspace
+    await click(tabs()[0]);                      // Guided
+    await click(tabs()[1]);                      // Workspace again
+
+    expect(workspaceFetches()).toBe(1);
   });
 });

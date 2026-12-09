@@ -1051,10 +1051,14 @@ export default function WayRunPanel({
           </button>
         ))}
       </div>
-      {pane === "workspace" ? (
+      {/* Both views stay mounted: switching is a display change (S02 §3.5), and unmounting the workspace made every
+          switch re-fetch workspace.html from the kernel (0e989810). `hidden` keeps the inactive view out of the
+          layout and the accessibility tree while its loaded source and state survive. */}
+      <div className="dg-way-pane" data-pane="workspace" hidden={pane !== "workspace"}>
         <WorkspaceInspector board={board} revision={board?.revision} busy={busy} editing={editing}
           onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
-      ) : (<>
+      </div>
+      {pane !== "workspace" && (<>
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
