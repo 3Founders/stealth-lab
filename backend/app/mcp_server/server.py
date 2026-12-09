@@ -176,6 +176,10 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
             _ledger_task.cancel()
         if _drain_task is not None:
             _drain_task.cancel()
+        # The chat rooms' LISTEN connection (room_routes.RoomHub) is opened lazily on the first stream; close it
+        # before the pool so a reload does not leave a listener holding a connection to a pool that is gone.
+        from app.mcp_server import room_routes as _room_routes
+        await _room_routes.shutdown_hub()
         _LIFESPAN_STATE.pop("pool", None)
         _rest_routes.set_pool(None)
         await pool.close()

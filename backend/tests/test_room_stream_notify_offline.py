@@ -165,6 +165,40 @@ def test_ensure_started_listens_and_delivers_to_subscribers():
     assert seq == 4
 
 
+def test_shutdown_hub_closes_the_listener_and_is_safe_when_none_started():
+    class _Conn:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def add_listener(self, _channel: str, _callback: Any) -> None:
+            return None
+
+        async def wait_for_notification(self) -> Any:
+            await asyncio.sleep(3600)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def scenario() -> tuple[Any, bool, bool]:
+        rr._HUB = None
+        await rr.shutdown_hub()                    # nothing ever started: must not raise
+
+        conn = _Conn()
+
+        async def connect(_dsn: str) -> Any:
+            return conn
+
+        hub = rr.RoomHub("postgres://example/db", connect=connect)
+        assert await hub.ensure_started(timeout=1.0) is True
+        rr._HUB = hub
+        await rr.shutdown_hub()
+        return rr._HUB, hub.available, conn.closed
+
+    leftover, available, closed = asyncio.run(scenario())
+    assert leftover is None, "the module must not keep a hub it has closed"
+    assert available is False and closed is True
+
+
 # --------------------------------------------------------------------------- _stream
 
 

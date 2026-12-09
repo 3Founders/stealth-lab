@@ -476,6 +476,19 @@ def _hub() -> RoomHub:
     return _HUB
 
 
+async def shutdown_hub() -> None:
+    """Close the worker's `LISTEN` connection. Called from the app lifespan; safe when nothing ever started.
+
+    Without this the listener outlives the pool on a reload: the process exiting closes the socket anyway, so
+    this is tidiness rather than correctness — but a listener holding a connection while the pool is closed is
+    the kind of thing that only shows up as a stuck shutdown.
+    """
+    global _HUB
+    hub, _HUB = _HUB, None
+    if hub is not None:
+        await hub.stop()
+
+
 async def _stream(pool: Any, subject: str, room_id: str, after: int, hub: Optional[RoomHub] = None, *,
                   poll_seconds: float = POLL_SECONDS, keepalive: float = KEEPALIVE_SECONDS) -> AsyncIterator[bytes]:
     """Events after `after`, then new ones as they happen.
