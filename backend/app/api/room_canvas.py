@@ -16,7 +16,13 @@ Two rules this file exists to enforce:
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
 import os
+import secrets
+import time
 from collections import OrderedDict
 from typing import Any, Optional
 from urllib.parse import quote
@@ -36,6 +42,58 @@ router = APIRouter(prefix="/v1/rooms", tags=["trial-canvas"])
 
 def _kernel() -> str:
     return (os.environ.get("HTN_KERNEL_URL") or "http://127.0.0.1:8080").rstrip("/")
+
+
+#: The one audience a kernel accepts in `X-HTN-Subject-Token`. A token minted for anything else is
+#: refused there, so a leak cannot be replayed against another service that shares the key.
+SUBJECT_TOKEN_AUDIENCE = "kell-kernel"
+
+#: How long a subject token lives. A room call is made in the same second it is minted, so this only
+#: needs to cover a retry; it is deliberately far shorter than an internal-token rotation.
+SUBJECT_TOKEN_TTL_S = 60
+
+
+def _signing_key() -> Optional[str]:
+    """The key the kernel verifies subject tokens with (`HTN_SUBJECT_SIGNING_KEY` on both sides)."""
+    key = (os.environ.get("HTN_SUBJECT_SIGNING_KEY") or "").strip()
+    return key or None
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def subject_token(subject: str, tenant: Optional[str] = None, *, key: Optional[str] = None,
+                  now: Optional[int] = None, ttl_s: int = SUBJECT_TOKEN_TTL_S) -> Optional[str]:
+    """The signature over the claim: `X-HTN-Subject` says who, and this says the gateway said it.
+
+    `X-HTN-Internal-Token` proves the caller holds the deployment's secret. That is one static string
+    with no expiry and no audience, shared by every service in the deployment, so whoever reads it can
+    act as the gateway for anybody, forever. A signed token narrows that: it names one subject and one
+    tenant, it is addressed to `kell-kernel` alone, it lives sixty seconds, and it cannot be minted
+    without the key. The kernel reads the subject out of these verified claims rather than out of a
+    header a client could have written.
+
+    `None` when no key is configured: the caller then sends the older headers, and the kernel's own
+    posture (token + header) applies. That is what makes the upgrade deployable in two steps - the
+    gateway starts signing first, and the kernel starts requiring it second.
+    """
+    signing = key if key is not None else _signing_key()
+    if not signing or not subject:
+        return None
+    issued = int(time.time()) if now is None else int(now)
+    header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64(json.dumps({
+        "sub": subject,
+        "tenant": tenant,
+        "aud": SUBJECT_TOKEN_AUDIENCE,
+        "iat": issued,
+        "exp": issued + int(ttl_s),
+        "jti": secrets.token_urlsafe(12),
+    }, separators=(",", ":")).encode())
+    signing_input = f"{header}.{payload}"
+    signature = _b64(hmac.new(signing.encode(), signing_input.encode(), hashlib.sha256).digest())
+    return f"{signing_input}.{signature}"
 
 
 def _internal_token() -> Optional[str]:
@@ -104,6 +162,12 @@ async def _kernel_call(
     token = _internal_token()
     if token:
         headers["X-HTN-Internal-Token"] = token
+    signed = subject_token(subject, tenant) if subject else None
+    if signed:
+        # The kernel verifies this when it is configured with the same key, and reads the subject
+        # from it. The plain header above is still sent so a kernel that has not been updated yet
+        # keeps working: the signing is the upgrade, not a flag day.
+        headers["X-HTN-Subject-Token"] = signed
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             return await client.request(

@@ -103,11 +103,35 @@ A restart rebuilds nothing: the row is the state.
 X-HTN-Subject: <principal.subject>
 X-HTN-Tenant:  <principal.tenant_id or principal.subject>
 X-HTN-Internal-Token: <shared secret, when configured>
+X-HTN-Subject-Token: <HS256 JWT, when HTN_SUBJECT_SIGNING_KEY is configured>
 ```
 
 `htn-server` trusts `X-HTN-Subject` only when `X-HTN-Internal-Token` matches, or when the
 request arrives on the private network with no token configured (today's behaviour). A
 client-supplied subject must never reach `authorize`.
+
+**The token is the claim, the signature is the fact.** `X-HTN-Internal-Token` is one static
+secret with no expiry, no audience and no subject, shared by every service in the deployment:
+whoever reads it can act as the gateway for anybody. When `HTN_SUBJECT_SIGNING_KEY` is set on
+both sides, the gateway mints a 60-second HS256 JWT naming `sub`, `tenant` and
+`aud = "kell-kernel"`, and the kernel:
+
+- requires the token (`401` when it is absent) and verifies the signature in constant time;
+- refuses any algorithm other than HS256 (never reads `alg` from the caller's header as a choice);
+- refuses a token minted for another audience, one past `exp` (60s grace), one issued in the
+  future, one that claims more than 600s of life, and one with no subject;
+- takes the subject and tenant from the **verified claims**, and refuses when a plain
+  `X-HTN-Subject` header names somebody else.
+
+Deployment order is two steps, because the signing is an upgrade and not a flag day: the gateway
+starts sending `X-HTN-Subject-Token` first (older kernels ignore the header), then the kernel is
+given the same key and starts requiring it. Nothing about this replaces `authorize`: a signature
+says *who*, never *which room*, and the role check against the row still decides.
+
+The honest limit, unchanged: a subject token is a bearer credential, so a replay inside its
+sixty-second life works. `jti` is carried for a replay cache when the slice needs one; the short
+window is what bounds the risk today.
+
 
 ### 3.5 Canonical byte store (`object_storage.py` + `raw_objects`) and room-scoped authorization (`room_blobs`)
 

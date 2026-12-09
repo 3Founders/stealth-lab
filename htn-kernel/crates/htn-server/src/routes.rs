@@ -1512,7 +1512,41 @@ async fn authorize(
         }
     }
 
-    let (subject, tenant) = room_caller(headers);
+    // Behind a signing key, the subject is taken from a VERIFIED token, never from the bare header
+    // (see `crate::identity`). The header is still read so a gateway that names a different person in
+    // the two is refused rather than quietly believed in one of them.
+    let (subject, tenant) = match state.subject_signing_key.as_deref() {
+        Some(key) => {
+            let token = headers
+                .get("x-htn-subject-token")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if token.trim().is_empty() {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    "this kernel verifies X-HTN-Subject-Token; the gateway sent none".to_string(),
+                ));
+            }
+            let now_s = state.now() / 1000;
+            let claims = crate::identity::verify(key, token, now_s).map_err(|reason| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    format!("the subject token was refused: {reason}"),
+                )
+            })?;
+            let (header_subject, header_tenant) = room_caller(headers);
+            if let Some(header_subject) = header_subject {
+                if header_subject != claims.subject {
+                    return Err((
+                        StatusCode::UNAUTHORIZED,
+                        "X-HTN-Subject disagrees with the signed subject".to_string(),
+                    ));
+                }
+            }
+            (Some(claims.subject), claims.tenant.or(header_tenant))
+        }
+        None => room_caller(headers),
+    };
 
     if let (Some(tenant), Some(row_tenant)) = (&tenant, row.tenant_id.as_deref()) {
         if tenant != row_tenant {

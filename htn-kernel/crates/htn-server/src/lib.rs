@@ -24,6 +24,7 @@
 pub mod blobs;
 pub mod clearinghouse;
 pub mod db;
+pub mod identity;
 pub mod knowledge;
 pub mod pg_rooms;
 pub mod problem_bank;
@@ -158,6 +159,10 @@ pub struct AppState {
     pub knowledge: Arc<dyn crate::knowledge::EmbeddingProvider>,
     /// The shared secret a gateway presents. See [`ServerConfig::internal_token`].
     pub internal_token: Option<String>,
+    /// The key the gateway signs `X-HTN-Subject-Token` with. When set, the kernel reads the subject
+    /// from a VERIFIED token and ignores the bare header: a signature says who minted the claim, and
+    /// the short `exp` bounds how long a leaked one lasts. See [`identity`].
+    pub subject_signing_key: Option<String>,
     /// Where `bb://` bytes come from when the product owns them. See [`ServerConfig::blob_gateway`].
     pub blob_gateway: Option<String>,
     /// Trust `X-HTN-Subject` when NO `HTN_INTERNAL_TOKEN` is configured. Off unless `HTN_TRUST_SUBJECT_HEADER=1`: a
@@ -316,6 +321,9 @@ pub struct ServerConfig {
     /// (a private network, a single process, a test). Set in any deployment where the kernel is
     /// reachable by anything other than its own gateway.
     pub internal_token: Option<String>,
+    /// The key the gateway signs subject tokens with (`HTN_SUBJECT_SIGNING_KEY`). `None` keeps the
+    /// older posture: the token proves the caller, the header names the subject.
+    pub subject_signing_key: Option<String>,
     /// The product's blob endpoint. When set, `bb://sha256/<hex>` is fetched from
     /// `{base}/internal/blobs/{room}/{digest}` instead of the sealed `way_run_blobs` table, so the
     /// bytes live once, in object storage, and authorization is the product's `room_blobs`.
@@ -342,6 +350,7 @@ impl ServerConfig {
             model_endpoint: None,
             model_token: None,
             internal_token: std::env::var("HTN_INTERNAL_TOKEN").ok(),
+            subject_signing_key: std::env::var("HTN_SUBJECT_SIGNING_KEY").ok(),
             blob_gateway: std::env::var("HTN_BLOB_GATEWAY").ok(),
             trust_subject_header: matches!(
                 std::env::var("HTN_TRUST_SUBJECT_HEADER").as_deref(),
@@ -413,6 +422,7 @@ impl Server {
             wake: Arc::new(Notify::new()),
             knowledge: Arc::from(crate::knowledge::provider_from_env()),
             internal_token: config.internal_token,
+            subject_signing_key: config.subject_signing_key,
             blob_gateway: config.blob_gateway,
             trust_subject_header: config.trust_subject_header,
             ring: Mutex::new(EventRing::default()),

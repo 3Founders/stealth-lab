@@ -136,3 +136,148 @@ async fn behind_a_token_a_missing_subject_is_a_refusal_not_the_owner() {
     // The gateway proved it IS the gateway, then said nobody: "no subject" must not mean "the owner".
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+// ---------------------------------------------------------------- signed subject tokens (§4.4)
+
+const SIGNING_KEY: &str = "the-gateway-signing-key";
+
+fn signed_config(database: &std::path::Path) -> htn_server::ServerConfig {
+    let mut cfg = config(database, false);
+    cfg.internal_token = Some("the-shared-secret".to_string());
+    cfg.subject_signing_key = Some(SIGNING_KEY.to_string());
+    cfg
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn token(subject: &str) -> String {
+    htn_server::identity::mint(SIGNING_KEY, subject, Some("tenant-a"), now_s(), 60)
+}
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+fn sign(key: &str, bytes: &[u8]) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).expect("HMAC takes any key");
+    mac.update(bytes);
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+
+#[tokio::test]
+async fn behind_a_signing_key_a_signed_subject_is_believed() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = htn_server::Server::start(signed_config(&dir.path().join("gate6.sqlite")))
+        .await
+        .expect("the server starts");
+    let room = make_room(&server).await;
+    let signed = token("owner-1");
+    let (status, body) = get(
+        &server.base_url(),
+        &format!("/api/rooms/{room}"),
+        &[
+            ("x-htn-internal-token", "the-shared-secret"),
+            ("x-htn-subject-token", &signed),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the signed subject is the owner: {body}");
+}
+
+#[tokio::test]
+async fn behind_a_signing_key_a_bare_subject_header_is_not_enough() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = htn_server::Server::start(signed_config(&dir.path().join("gate7.sqlite")))
+        .await
+        .expect("the server starts");
+    let room = make_room(&server).await;
+    let (status, _) = get(
+        &server.base_url(),
+        &format!("/api/rooms/{room}"),
+        &[
+            ("x-htn-internal-token", "the-shared-secret"),
+            ("x-htn-subject", "owner-1"),
+        ],
+    )
+    .await;
+    // The token proves the caller; the signature proves WHO. With signing on, a bare header is a claim again.
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_token_signed_for_another_audience_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = htn_server::Server::start(signed_config(&dir.path().join("gate8.sqlite")))
+        .await
+        .expect("the server starts");
+    let room = make_room(&server).await;
+    // Signed with the same key, but minted for another service: a leaked gateway token must not open
+    // every service that shares the key.
+    let payload = format!(
+        r#"{{"sub":"owner-1","aud":"kell-mcp","iat":{},"exp":{}}}"#,
+        now_s(),
+        now_s() + 60
+    );
+    let inner = format!("{}.{}", b64(br#"{"alg":"HS256","typ":"JWT"}"#), b64(payload.as_bytes()));
+    let signed = format!("{inner}.{}", sign(SIGNING_KEY, inner.as_bytes()));
+    let (status, _) = get(
+        &server.base_url(),
+        &format!("/api/rooms/{room}"),
+        &[
+            ("x-htn-internal-token", "the-shared-secret"),
+            ("x-htn-subject-token", &signed),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_header_that_disagrees_with_the_signed_subject_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = htn_server::Server::start(signed_config(&dir.path().join("gate9.sqlite")))
+        .await
+        .expect("the server starts");
+    let room = make_room(&server).await;
+    let signed = token("owner-1");
+    let (status, _) = get(
+        &server.base_url(),
+        &format!("/api/rooms/{room}"),
+        &[
+            ("x-htn-internal-token", "the-shared-secret"),
+            ("x-htn-subject-token", &signed),
+            ("x-htn-subject", "somebody-else"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_token_past_its_expiry_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = htn_server::Server::start(signed_config(&dir.path().join("gate10.sqlite")))
+        .await
+        .expect("the server starts");
+    let room = make_room(&server).await;
+    // Minted an hour ago with a 60s life: the signature is genuine, the token is not.
+    let stale = htn_server::identity::mint(SIGNING_KEY, "owner-1", Some("tenant-a"), now_s() - 3_600, 60);
+    let (status, _) = get(
+        &server.base_url(),
+        &format!("/api/rooms/{room}"),
+        &[
+            ("x-htn-internal-token", "the-shared-secret"),
+            ("x-htn-subject-token", &stale),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
