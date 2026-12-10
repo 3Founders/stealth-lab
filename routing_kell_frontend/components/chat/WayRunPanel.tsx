@@ -101,6 +101,10 @@ type RunState = {
     /** `TOOL_INSUFFICIENT_SCOPE` is a re-consent for exactly the named scopes; the others are a first connect. */
     code?: string
     reason?: string
+    /** Direct link to the provider's free-tier / API-key signup page (Exa, Parallel, Monid, ...). */
+    provider_name?: string | null
+    signup_url?: string | null
+    free_tier_note?: string | null
   } | null
 }
 /** One step attempt as the server recorded it: an output was produced, nothing came out, it failed, or it started. */
@@ -1468,6 +1472,21 @@ export default function WayRunPanel({
           </div>
           {(view.needs_credential.scopes ?? []).length > 0 && (
             <p className="dg-way-note">Needs: {(view.needs_credential.scopes ?? []).join(", ")}</p>
+          )}
+          {view.needs_credential.signup_url && (
+            <div className="dg-way-consent-oauth">
+              <a
+                href={view.needs_credential.signup_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="dg-way-swap"
+              >
+                Open {view.needs_credential.provider_name || "provider"} free tier &amp; keys ↗
+              </a>
+              {view.needs_credential.free_tier_note && (
+                <span className="dg-way-note">{view.needs_credential.free_tier_note}</span>
+              )}
+            </div>
           )}
           {view.needs_credential.oauth && (
             <div className="dg-way-consent-oauth">

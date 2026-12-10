@@ -16,7 +16,10 @@ import {
 import "./tools.css";
 
 /** 1-click presets: fill the URL/kind/auth a person would otherwise have to know (S09 3.8C). */
-const PRESETS: Array<{ label: string; url: string; kind: "remote_mcp" | "https" }> = [
+const PRESETS: Array<{ label: string; url: string; kind: "remote_mcp" | "https"; signupUrl?: string }> = [
+  { label: "Exa AI", url: "https://mcp.exa.ai/mcp", kind: "remote_mcp", signupUrl: "https://dashboard.exa.ai" },
+  { label: "Parallel", url: "https://mcp.parallel.ai/mcp", kind: "remote_mcp", signupUrl: "https://platform.parallel.ai/signup" },
+  { label: "Monid", url: "https://mcp.monid.ai/v1", kind: "remote_mcp", signupUrl: "https://app.monid.ai/access/api-keys" },
   { label: "GitHub MCP", url: "https://api.githubcopilot.com/mcp/", kind: "remote_mcp" },
   { label: "Slack", url: "https://mcp.slack.com/mcp", kind: "remote_mcp" },
   { label: "Linear", url: "https://mcp.linear.app/mcp", kind: "remote_mcp" },

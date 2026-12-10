@@ -1044,6 +1044,43 @@ async def _tier_of(pool: Any, *, submission_id: str, owner_id: Optional[str]) ->
             "limit": None if limit is None else float(limit)}
 
 
+_KNOWN_TOOL_PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
+    ("exa.ai", "Exa AI", "https://dashboard.exa.ai",
+     "Exa includes free monthly search credits — open your Exa dashboard, copy an API key, and paste it below to resume."),
+    ("parallel.ai", "Parallel", "https://platform.parallel.ai/signup",
+     "Parallel includes a free tier for web search & research — sign up on Parallel, copy your key (or sign in with OAuth), and resume."),
+    ("monid.ai", "Monid", "https://app.monid.ai/access/api-keys",
+     "Monid includes starter free credits — sign in with OAuth or create an API key on Monid and paste it below to resume."),
+    ("githubcopilot.com", "GitHub", "https://github.com/settings/tokens",
+     "Sign in with GitHub OAuth or paste a personal access token to resume."),
+    ("slack.com", "Slack", "https://api.slack.com/apps",
+     "Connect your Slack workspace via OAuth or paste a bot token to resume."),
+    ("linear.app", "Linear", "https://linear.app/settings/api",
+     "Connect Linear via OAuth or create a personal API key to resume."),
+    ("notion.com", "Notion", "https://www.notion.so/profile/integrations",
+     "Connect Notion via OAuth or create an integration token to resume."),
+    ("explee.com", "Explee", "https://explee.com",
+     "Open Explee to copy your API key, then paste it below to resume."),
+)
+
+
+def _provider_signup_info(resource: Optional[str]) -> dict[str, Optional[str]]:
+    if not resource:
+        return {"provider_name": None, "signup_url": None, "free_tier_note": None}
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(str(resource)).hostname or "").lower()
+    except Exception:  # noqa: BLE001
+        host = ""
+    for suffix, name, url, note in _KNOWN_TOOL_PROVIDERS:
+        if host == suffix or host.endswith("." + suffix):
+            return {"provider_name": name, "signup_url": url, "free_tier_note": note}
+    if host:
+        return {"provider_name": host, "signup_url": f"https://{host}", "free_tier_note": None}
+    return {"provider_name": None, "signup_url": None, "free_tier_note": None}
+
+
 async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
     """The tool credential this run is parked on, or None (S04 §3.5).
 
@@ -1075,10 +1112,15 @@ async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
             detail = None
     detail = detail if isinstance(detail, dict) else {}
     code = str(row["code"]) if ("code" in keys and row["code"]) else "TOOL_CREDENTIAL_MISSING"
+    resource = detail.get("resource")
+    provider = _provider_signup_info(resource)
     return {"registration": str(row["registration"]) if ("registration" in keys and row["registration"]) else None,
             "tool": row["tool_name"],
-            "resource": detail.get("resource"),
+            "resource": resource,
             "scopes": detail.get("scopes") or [],
+            "provider_name": provider["provider_name"],
+            "signup_url": provider["signup_url"],
+            "free_tier_note": provider["free_tier_note"],
             # A tool that demanded a scope is OAuth by definition; otherwise the gateway's discovery decides,
             # so the room offers the consent that can actually work.
             "oauth": bool(detail.get("oauth_supported")) or code == "TOOL_INSUFFICIENT_SCOPE",
