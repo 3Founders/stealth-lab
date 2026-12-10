@@ -132,9 +132,11 @@ export default function CreatorStudio() {
     setMdStatus(null);
     if (docKind === "procedure") {
       setProcedureMd(raw);
-      const parsed = parseProcedureMd(raw);
-      setDraft(parsed);
-      setGoalMd(draftToGoalMd(parsed));
+      setDraft((prev) => {
+        const parsed = parseProcedureMd(raw, prev);
+        setGoalMd(draftToGoalMd(parsed));
+        return parsed;
+      });
     } else {
       setGoalMd(raw);
       setDraft((prev) => {
@@ -150,7 +152,11 @@ export default function CreatorStudio() {
     const params = new URLSearchParams(window.location.search);
     const id = params.get("id");
     const t = params.get("tab") as StudioTab | null;
-    if (id) setEditingId(id);
+    if (id) {
+      setEditingId(id);
+      prevTab.current = "ways";
+      setTab("ways");
+    }
     if (t && TAB_ORDER.includes(t)) {
       prevTab.current = t;
       setTab(t);
@@ -211,13 +217,14 @@ export default function CreatorStudio() {
     canvasScroll.scrollTo(0);
   };
 
-  const openForEdit = (id: string) => {
+  const openSubmittedWay = (id: string) => {
     setEditingId(id);
-    switchTab("create");
+    void loadWays();
+    switchTab("ways");
   };
 
   const activeMd = docKind === "procedure" ? procedureMd : goalMd;
-  const isSplit = tab === "create" && authorMode === "split" && !editingId;
+  const isSplit = tab === "create" && authorMode === "split";
 
   const copyMarkdown = async () => {
     try {
@@ -289,7 +296,7 @@ export default function CreatorStudio() {
                 aria-selected={tab === "create"}
                 onClick={() => switchTab("create")}
               >
-                <span>{editingId ? "Edit Way" : "Author Way"}</span>
+                <span>Author Way</span>
                 <span className="st-tab-count mono">01</span>
               </button>
               <button
@@ -332,49 +339,42 @@ export default function CreatorStudio() {
             {tab === "create" && (
               <div key="create" className={`st-pane${isSplit ? " st-pane-split" : ""}`} data-dir={dir}>
                 <div className="st-section-head">
-                  <h2>{editingId ? "Refine Way draft" : "Create a new Way"}</h2>
+                  <h2>Create a new Way</h2>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                    {!editingId && (
-                      <div
-                        className="st-seg"
-                        role="tablist"
-                        aria-label="Authoring format"
-                        ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
+                    <div
+                      className="st-seg"
+                      role="tablist"
+                      aria-label="Authoring format"
+                      ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        className="st-seg-btn"
+                        aria-selected={authorMode === "split"}
+                        onClick={() => setAuthorMode("split")}
                       >
-                        <button
-                          type="button"
-                          role="tab"
-                          className="st-seg-btn"
-                          aria-selected={authorMode === "split"}
-                          onClick={() => setAuthorMode("split")}
-                        >
-                          Split view
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          className="st-seg-btn"
-                          aria-selected={authorMode === "guided"}
-                          onClick={() => setAuthorMode("guided")}
-                        >
-                          Guided form
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          className="st-seg-btn"
-                          aria-selected={authorMode === "markdown"}
-                          onClick={() => setAuthorMode("markdown")}
-                        >
-                          goal.md / procedure.md
-                        </button>
-                      </div>
-                    )}
-                    {editingId && (
-                      <button type="button" className="st-btn" onClick={() => setEditingId(undefined)}>
-                        + Start fresh
+                        Split view
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        role="tab"
+                        className="st-seg-btn"
+                        aria-selected={authorMode === "guided"}
+                        onClick={() => setAuthorMode("guided")}
+                      >
+                        Guided form
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        className="st-seg-btn"
+                        aria-selected={authorMode === "markdown"}
+                        onClick={() => setAuthorMode("markdown")}
+                      >
+                        goal.md / procedure.md
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -387,8 +387,10 @@ export default function CreatorStudio() {
                       <SubmitWay
                         api={api}
                         hideTabs
+                        initialView="new"
                         draft={draft}
                         onDraftChange={handleFormDraftChange}
+                        onSubmitted={openSubmittedWay}
                         key="new-split"
                       />
                       <div style={{ marginTop: 20 }}>
@@ -444,7 +446,7 @@ export default function CreatorStudio() {
                       {mdStatus && <p className="small dim" role="status">{mdStatus}</p>}
                     </div>
                   </div>
-                ) : authorMode === "guided" || editingId ? (
+                ) : authorMode === "guided" ? (
                   <>
                     <div className="submit-import">
                       <GithubImportDialog defaultMode="publish_way" />
@@ -452,10 +454,11 @@ export default function CreatorStudio() {
                     <SubmitWay
                       api={api}
                       hideTabs
-                      initial={editingId}
-                      draft={editingId ? undefined : draft}
-                      onDraftChange={editingId ? undefined : handleFormDraftChange}
-                      key={editingId || "new-guided"}
+                      initialView="new"
+                      draft={draft}
+                      onDraftChange={handleFormDraftChange}
+                      onSubmitted={openSubmittedWay}
+                      key="new-guided"
                     />
                     <div style={{ marginTop: 20 }}>
                       <ThumbnailSuggestion />
@@ -516,49 +519,65 @@ export default function CreatorStudio() {
             {tab === "ways" && (
               <div key="ways" className="st-pane" data-dir={dir}>
                 <div className="st-section-head">
-                  <h2>Your Ways</h2>
-                  <button type="button" className="st-btn" onClick={() => void loadWays()}>
-                    Refresh
-                  </button>
-                </div>
-
-                {waysState === "loading" && <p className="small dim" role="status">Loading your Ways…</p>}
-                {waysState === "error" && <p className="small" role="alert">{waysError}</p>}
-                {waysState === "ok" && ways.length === 0 && (
-                  <div>
-                    <p className="st-card-desc" style={{ marginBottom: 14 }}>
-                      You have not submitted a Way yet. Start with a 1-line Goal, edit procedure.md, or import a GitHub repository.
-                    </p>
+                  <h2>My Ways</h2>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {editingId && (
+                      <button type="button" className="st-btn" onClick={() => setEditingId(undefined)}>
+                        All Ways
+                      </button>
+                    )}
+                    <button type="button" className="st-btn" onClick={() => void loadWays()}>
+                      Refresh
+                    </button>
                     <button type="button" className="st-btn st-btn-primary" onClick={() => switchTab("create")}>
-                      Create your first Way
+                      + New Way
                     </button>
                   </div>
-                )}
+                </div>
 
-                {ways.length > 0 && (
-                  <ul className="st-way-list">
-                    {ways.map((row, i) => (
-                      <li
-                        key={row.id}
-                        className="st-way-row"
-                        style={{ ["--st-i" as string]: i }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div className="st-card-title">{row.goal_name}</div>
-                          <div className="st-card-desc mono" style={{ fontSize: 12, marginTop: 4 }}>
-                            {row.steps} steps · {formatPrice(row)}
-                            {row.rejected > 0 ? ` · ${row.rejected} needs fix` : ""}
-                          </div>
-                        </div>
-                        <div className="st-way-actions">
-                          <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
-                          <button type="button" className="st-btn" onClick={() => openForEdit(row.id)}>
-                            Open in Studio
-                          </button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
+                {editingId ? (
+                  <SubmitWay api={api} hideTabs initial={editingId} key={`one-${editingId}`} />
+                ) : (
+                  <>
+                    {waysState === "loading" && <p className="small dim" role="status">Loading your Ways…</p>}
+                    {waysState === "error" && <p className="small" role="alert">{waysError}</p>}
+                    {waysState === "ok" && ways.length === 0 && (
+                      <div>
+                        <p className="st-card-desc" style={{ marginBottom: 14 }}>
+                          You have not submitted a Way yet. Start with a 1-line Goal, edit procedure.md, or import a GitHub repository.
+                        </p>
+                        <button type="button" className="st-btn st-btn-primary" onClick={() => switchTab("create")}>
+                          Create your first Way
+                        </button>
+                      </div>
+                    )}
+
+                    {ways.length > 0 && (
+                      <ul className="st-way-list">
+                        {ways.map((row, i) => (
+                          <li
+                            key={row.id}
+                            className="st-way-row"
+                            style={{ ["--st-i" as string]: i }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div className="st-card-title">{row.goal_name}</div>
+                              <div className="st-card-desc mono" style={{ fontSize: 12, marginTop: 4 }}>
+                                {row.steps} steps · {formatPrice(row)}
+                                {row.rejected > 0 ? ` · ${row.rejected} needs fix` : ""}
+                              </div>
+                            </div>
+                            <div className="st-way-actions">
+                              <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
+                              <button type="button" className="st-btn" onClick={() => setEditingId(row.id)}>
+                                Review &amp; Run →
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
                 )}
               </div>
             )}

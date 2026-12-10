@@ -4,7 +4,7 @@ import {
   cleanInputs, pricingLabel, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn,
   type StepInput, type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
 } from "@/lib/submissions-api";
-import type { WayDraft } from "@/lib/studio-markdown";
+import type { WayDataClass, WayDraft, WayPricingMode, WayVisibility } from "@/lib/studio-markdown";
 import LocatorField from "./LocatorField";
 import "./submit.css";
 
@@ -32,18 +32,24 @@ export default function SubmitWay({
   api,
   compact = false,
   initial,
+  initialView,
   draft,
   onDraftChange,
+  onSubmitted,
   hideTabs = false,
 }: {
   api: SubmissionsApi;
   compact?: boolean;
   initial?: string;
+  initialView?: "new" | "list";
   draft?: WayDraft;
   onDraftChange?: (next: WayDraft) => void;
+  onSubmitted?: (id: string) => void;
   hideTabs?: boolean;
 }) {
-  const [view, setView] = useState<View>(initial ? { kind: "one", id: initial } : { kind: "new" });
+  const [view, setView] = useState<View>(
+    initial ? { kind: "one", id: initial } : initialView === "list" ? { kind: "list" } : { kind: "new" },
+  );
   return (
     <div className="sw" data-compact={compact || undefined}>
       {!hideTabs && (
@@ -57,11 +63,21 @@ export default function SubmitWay({
           api={api}
           draft={draft}
           onDraftChange={onDraftChange}
-          onDone={(id) => setView({ kind: "one", id })}
+          onDone={(id) => {
+            if (onSubmitted) onSubmitted(id);
+            else setView({ kind: "one", id });
+          }}
         />
       )}
       {view.kind === "list" && <Mine api={api} onOpen={(id) => setView({ kind: "one", id })} />}
-      {view.kind === "one" && <One api={api} id={view.id} onOpen={(id) => setView({ kind: "one", id })} />}
+      {view.kind === "one" && (
+        <One
+          api={api}
+          id={view.id}
+          onOpen={(id) => setView({ kind: "one", id })}
+          onBack={hideTabs ? () => setView({ kind: "list" }) : undefined}
+        />
+      )}
     </div>
   );
 }
@@ -193,18 +209,21 @@ function NewWay({
   }
 
   const setGoal = (next: string) => {
-    if (controlled) onDraftChange({ goal: next, description, steps: draft.steps });
+    if (controlled) onDraftChange({ ...draft, goal: next });
     else setLocalGoal(next);
   };
   const setDescription = (next: string) => {
-    if (controlled) onDraftChange({ goal, description: next, steps: draft.steps });
+    if (controlled) onDraftChange({ ...draft, description: next });
     else setLocalDescription(next);
+  };
+  const patchDraft = (patch: Partial<WayDraft>) => {
+    if (controlled) onDraftChange({ ...draft, ...patch });
   };
   const setSteps = (updater: DraftStep[] | ((all: DraftStep[]) => DraftStep[])) => {
     if (controlled) {
       const next = typeof updater === "function" ? updater(steps) : updater;
       controlledIdsRef.current = next.map((s) => s.id);
-      onDraftChange({ goal, description, steps: stripStepIds(next) });
+      onDraftChange({ ...draft, steps: stripStepIds(next) });
     } else {
       setLocalSteps(updater);
     }
@@ -356,6 +375,91 @@ function NewWay({
         <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="One or two sentences" />
       </label>
 
+      {controlled && (
+        <details className="sw-advanced">
+          <summary>Way settings &amp; verification <em>(parent goal, visibility, pricing, data class, goal.md verify)</em></summary>
+          <div className="sw-advanced-grid">
+            <label className="sw-field">
+              <span>Parent Goal / Specializes <em>(optional)</em></span>
+              <input
+                value={draft.specializes || ""}
+                onChange={(e) => patchDraft({ specializes: e.target.value })}
+                placeholder="e.g. Series A Readiness"
+              />
+            </label>
+
+            <div className="sw-meta-row">
+              <div className="sw-meta-group">
+                <span className="sw-meta-label">Visibility</span>
+                <span className="sw-seg" role="radiogroup" aria-label="Way visibility">
+                  {(["public", "unlisted", "private"] as WayVisibility[]).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="radio"
+                      aria-checked={(draft.visibility || "public") === v}
+                      onClick={() => patchDraft({ visibility: v })}
+                    >
+                      {v[0].toUpperCase() + v.slice(1)}
+                    </button>
+                  ))}
+                </span>
+              </div>
+
+              <div className="sw-meta-group">
+                <span className="sw-meta-label">Pricing</span>
+                <span className="sw-seg" role="radiogroup" aria-label="Way pricing">
+                  {([
+                    { id: "auto_paid", label: "Auto-priced" },
+                    { id: "free", label: "Free" },
+                  ] as { id: WayPricingMode; label: string }[]).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={(draft.pricing || "auto_paid") === p.id}
+                      onClick={() => patchDraft({ pricing: p.id })}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+
+              <div className="sw-meta-group">
+                <span className="sw-meta-label">Data class</span>
+                <span className="sw-seg" role="radiogroup" aria-label="Data class">
+                  {([
+                    { id: "standard", label: "Standard" },
+                    { id: "strict_zdr", label: "Strict ZDR" },
+                  ] as { id: WayDataClass; label: string }[]).map((dc) => (
+                    <button
+                      key={dc.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={(draft.data_class || "standard") === dc.id}
+                      onClick={() => patchDraft({ data_class: dc.id })}
+                    >
+                      {dc.label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            </div>
+
+            <label className="sw-field">
+              <span>Outcome verification (<code>goal.md</code>) <em>(one check per line)</em></span>
+              <textarea
+                rows={2}
+                value={draft.verify || ""}
+                onChange={(e) => patchDraft({ verify: e.target.value })}
+                placeholder="$.verified == true"
+              />
+            </label>
+          </div>
+        </details>
+      )}
+
       <ol className="sw-steps" ref={listRef}>
         {steps.map((s, i) => (
           <li key={s.id} className="sw-step">
@@ -429,13 +533,109 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
       <input aria-label={`Heading for step ${n}`} value={step.title || ""} onChange={(e) => set("title", e.target.value)}
         placeholder="Heading for this step (optional: kell writes one from the words below)" />
       {step.kind === "human" ? (
-        <textarea rows={2} aria-label={`What the person does in step ${n}`} value={step.description || ""} onChange={(e) => set("description", e.target.value)}
-          placeholder="Exactly what the person does, e.g. Search 'diffusion transformers' on arxiv.org and copy the top 5 links" />
+        <>
+          <textarea rows={2} aria-label={`What the person does in step ${n}`} value={step.description || ""} onChange={(e) => set("description", e.target.value)}
+            placeholder="Exactly what the person does, e.g. Search 'diffusion transformers' on arxiv.org and copy the top 5 links" />
+          <div className="sw-step-meta">
+            <span className="sw-seg" role="radiogroup" aria-label={`Who is assigned step ${n}`}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={(step.assignee || "buyer") === "buyer"}
+                onClick={() => onChange({ ...step, assignee: "buyer" })}
+                title="The person running this Way completes this step (human:self — great for study or self-check)"
+              >
+                Buyer (self)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={step.assignee === "reviewer"}
+                onClick={() => onChange({ ...step, assignee: "reviewer" })}
+                title="Dispatched to a specialist reviewer in the review queue (human:expert)"
+              >
+                Expert reviewer
+              </button>
+            </span>
+          </div>
+          <details className="sw-step-opts">
+            <summary>Step options <em>(TTL, outputs, check)</em></summary>
+            <div className="sw-step-opts-grid">
+              <input
+                aria-label={`Max wait TTL for step ${n}`}
+                value={step.ttl || ""}
+                onChange={(e) => onChange({ ...step, ttl: e.target.value })}
+                placeholder="Max wait TTL, e.g. 24h"
+              />
+              <input
+                aria-label={`Outputs for step ${n}`}
+                value={step.outputs || ""}
+                onChange={(e) => onChange({ ...step, outputs: e.target.value })}
+                placeholder="Outputs, e.g. approved_notes"
+              />
+              <input
+                aria-label={`Verification check for step ${n}`}
+                value={step.check || ""}
+                onChange={(e) => onChange({ ...step, check: e.target.value })}
+                placeholder="Check, e.g. $.approved == true"
+              />
+            </div>
+          </details>
+        </>
       ) : (
         <>
           <textarea rows={2} aria-label={`Prompt for step ${n}`} value={step.prompt || ""} onChange={(e) => set("prompt", e.target.value)}
             placeholder="A prompt for kell, e.g. For each link from step 1, write its method and main result in two lines" />
           <LocatorField n={n} value={locator} onChange={(v) => onChange({ ...step, locator: v })} />
+          <details className="sw-step-opts">
+            <summary>Execution options <em>(model, context group, check, outputs, sub-Way)</em></summary>
+            <div className="sw-step-opts-grid">
+              <input
+                aria-label={`Model for step ${n}`}
+                value={step.model || ""}
+                onChange={(e) => onChange({ ...step, model: e.target.value })}
+                placeholder="Model (default: auto, or pin model id)"
+              />
+              <input
+                aria-label={`Context group for step ${n}`}
+                value={step.context_group || ""}
+                onChange={(e) => onChange({ ...step, context_group: e.target.value })}
+                placeholder="Context group, e.g. draft"
+              />
+              <input
+                aria-label={`Assertion check for step ${n}`}
+                value={step.check || ""}
+                onChange={(e) => onChange({ ...step, check: e.target.value })}
+                placeholder="Check / assertion, e.g. $.runway_months > 0"
+              />
+              <input
+                aria-label={`Outputs for step ${n}`}
+                value={step.outputs || ""}
+                onChange={(e) => onChange({ ...step, outputs: e.target.value })}
+                placeholder="Outputs, e.g. runway_months, memo_md"
+              />
+              <input
+                aria-label={`Sub-Way or Goal for step ${n}`}
+                value={step.sub_goal || ""}
+                onChange={(e) => onChange({ ...step, sub_goal: e.target.value })}
+                placeholder="Sub-Way child room, e.g. goal:extract-financials"
+              />
+              <input
+                type="number"
+                min={1}
+                max={100}
+                aria-label={`Budget share percent for step ${n}`}
+                value={step.budget_pct ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    ...step,
+                    budget_pct: e.target.value ? Number(e.target.value) : undefined,
+                  })
+                }
+                placeholder="Child budget % (optional)"
+              />
+            </div>
+          </details>
         </>
       )}
       <InputsEditor n={n} inputs={step.inputs || []} onChange={(inputs) => onChange({ ...step, inputs })} />
@@ -497,6 +697,24 @@ function InputsEditor({ n, inputs, onChange }: { n: number; inputs: StepInput[];
           <input aria-label={`Value step ${n} asks for, ${k + 1}`} value={x.label || ""}
             onChange={(e) => put(k, { label: e.target.value })}
             placeholder={x.kind === "file" ? "Which file do you need, e.g. Your source document" : "What you need from the person, e.g. Which talk is this for?"} />
+          {x.kind === "file" && (
+            <input
+              className="sw-input-accept"
+              aria-label={`Accepted file types for value ${k + 1} in step ${n}`}
+              value={x.accept || ""}
+              onChange={(e) => put(k, { accept: e.target.value })}
+              placeholder=".pdf,.csv"
+            />
+          )}
+          <button
+            type="button"
+            className="sw-input-kind"
+            aria-pressed={x.required !== false}
+            title={x.required === false ? "Optional input" : "Required before run starts"}
+            onClick={() => put(k, { required: x.required === false })}
+          >
+            {x.required === false ? "Optional" : "Required"}
+          </button>
           <button type="button" className="sw-input-drop" onClick={() => drop(k)}
             aria-label={`Remove value ${k + 1} from step ${n}`} title="Remove this value">×</button>
         </div>
@@ -548,7 +766,7 @@ function Mine({ api, onOpen }: { api: SubmissionsApi; onOpen: (id: string) => vo
 
 // --------------------------------------------------------------------------------------------------------- one submission
 
-function One({ api, id, onOpen }: { api: SubmissionsApi; id: string; onOpen: (id: string) => void }) {
+function One({ api, id, onOpen, onBack }: { api: SubmissionsApi; id: string; onOpen: (id: string) => void; onBack?: () => void }) {
   const [sub, setSub] = useState<Submission | null>(null);
   const [error, setError] = useState("");
   const [fixing, setFixing] = useState<{ order: number; step: StepIn } | null>(null);
@@ -641,6 +859,11 @@ function One({ api, id, onOpen }: { api: SubmissionsApi; id: string; onOpen: (id
   }
   return (
     <div className="sw-one">
+      {onBack && (
+        <div>
+          <button type="button" className="btn-line sw-btn" onClick={onBack}>← Back to My Ways</button>
+        </div>
+      )}
       <div className="sw-one-head">
         <h3>{sub.goal_name}</h3>
         <span className="sw-pill" data-status={sub.status} key={sub.status}>{STATUS_LABEL[sub.status]}</span>

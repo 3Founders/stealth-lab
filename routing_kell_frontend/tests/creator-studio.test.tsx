@@ -107,18 +107,29 @@ describe("studio-markdown two-way parser", () => {
     const draft: WayDraft = {
       goal: "Series A Readiness for Biotech",
       description: "Prepare investor memo from financials.",
+      specializes: "Series A Readiness",
+      visibility: "unlisted",
+      pricing: "free",
+      data_class: "strict_zdr",
+      verify: "$.runway_months > 0\n$.verified == true",
       steps: [
         {
           kind: "automated",
           title: "Extract runway",
           prompt: "Compute monthly burn and runway.",
           locator: "https://example.com/model",
-          inputs: [{ key: "financial_csv", label: "Financial CSV", kind: "file", required: true }],
+          model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          context_group: "draft",
+          check: "$.runway_months > 0",
+          outputs: "runway_months, memo_md",
+          inputs: [{ key: "financial_csv", label: "Financial CSV", kind: "file", accept: ".csv", required: false }],
         },
         {
           kind: "human",
           title: "Check clinical milestones",
           description: "Verify trial dates with founder.",
+          assignee: "reviewer",
+          ttl: "24h",
           inputs: [],
         },
       ],
@@ -126,23 +137,44 @@ describe("studio-markdown two-way parser", () => {
 
     const md = draftToProcedureMd(draft);
     expect(md).toContain("# Series A Readiness for Biotech");
+    expect(md).toContain("Specializes: Series A Readiness");
+    expect(md).toContain("Visibility: unlisted");
+    expect(md).toContain("Pricing: free");
+    expect(md).toContain("Data-Class: strict_zdr");
+    expect(md).toContain("[Extract runway][model][deepseek-ai/DeepSeek-V4.1-Flash-1017]");
     expect(md).toContain("- prompt: Compute monthly burn and runway.");
     expect(md).toContain("- locator: https://example.com/model");
-    expect(md).toContain("[Check clinical milestones][human][human:self]");
+    expect(md).toContain("- group: draft");
+    expect(md).toContain("- outputs: runway_months, memo_md");
+    expect(md).toContain("- check: $.runway_months > 0");
+    expect(md).toContain("[Check clinical milestones][human][human:expert]");
+    expect(md).toContain("- assignee: reviewer");
+    expect(md).toContain("- ttl: 24h");
 
-    const parsed = parseProcedureMd(md);
+    const parsed = parseProcedureMd(md, draft);
     expect(parsed.goal).toBe("Series A Readiness for Biotech");
+    expect(parsed.specializes).toBe("Series A Readiness");
+    expect(parsed.visibility).toBe("unlisted");
+    expect(parsed.pricing).toBe("free");
+    expect(parsed.data_class).toBe("strict_zdr");
     expect(parsed.description).toBe("Prepare investor memo from financials.");
     expect(parsed.steps).toHaveLength(2);
     expect(parsed.steps[0].kind).toBe("automated");
-    expect(parsed.steps[0].title).toBe("Extract runway");
-    expect(parsed.steps[0].prompt).toBe("Compute monthly burn and runway.");
-    expect(parsed.steps[0].locator).toBe("https://example.com/model");
+    expect(parsed.steps[0].model).toBe("deepseek-ai/DeepSeek-V4.1-Flash-1017");
+    expect(parsed.steps[0].context_group).toBe("draft");
+    expect(parsed.steps[0].check).toBe("$.runway_months > 0");
+    expect(parsed.steps[0].outputs).toBe("runway_months, memo_md");
     expect(parsed.steps[0].inputs?.[0].kind).toBe("file");
+    expect(parsed.steps[0].inputs?.[0].accept).toBe(".csv");
+    expect(parsed.steps[0].inputs?.[0].required).toBe(false);
     expect(parsed.steps[1].kind).toBe("human");
+    expect(parsed.steps[1].assignee).toBe("reviewer");
+    expect(parsed.steps[1].ttl).toBe("24h");
     expect(parsed.steps[1].description).toBe("Verify trial dates with founder.");
 
     const goalMd = draftToGoalMd(parsed);
+    expect(goalMd).toContain("Specializes: Series A Readiness");
+    expect(goalMd).toContain("- check: $.runway_months > 0");
     const updatedFromGoal = parseGoalMd(goalMd.replace("Series A Readiness for Biotech", "Seed Deck Audit"), parsed);
     expect(updatedFromGoal.goal).toBe("Seed Deck Audit");
     expect(updatedFromGoal.steps).toHaveLength(2);

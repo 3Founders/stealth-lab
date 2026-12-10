@@ -15,9 +15,21 @@ export type LocatorType = "url" | "file" | "script" | "tool";
  */
 export interface StepInput { key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }
 export interface StepIn {
-  kind: StepKind; title?: string; description?: string; prompt?: string;
+  kind: StepKind;
+  title?: string;
+  description?: string;
+  prompt?: string;
   locator?: string | { type: LocatorType; value: string };
   inputs?: StepInput[];
+  /** Optional exhaustive Studio/kernel authoring fields (serialized to procedure.md; stripped by cleanStep for legacy /submissions). */
+  model?: string;
+  context_group?: string;
+  check?: string;
+  outputs?: string;
+  assignee?: "buyer" | "reviewer";
+  ttl?: string;
+  sub_goal?: string;
+  budget_pct?: number;
 }
 export interface SubmissionIn { goal: string; description?: string; steps: StepIn[] }
 
