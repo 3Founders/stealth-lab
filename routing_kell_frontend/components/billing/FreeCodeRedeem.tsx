@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import "@/components/billing/free-code.css";
 import { type billingApi } from "@/lib/billing";
 import { getSupabase } from "@/lib/supabase";
 
@@ -63,29 +64,27 @@ export default function FreeCodeRedeem({ api, onRedeemed, initialCode = "", bare
   }
 
   return (
-    <div className={bare ? undefined : "profile-card"} aria-labelledby={bare ? undefined : "free-code-title"}>
+    <div className={bare ? undefined : "fcr-card"} aria-labelledby={bare ? undefined : "free-code-title"}>
       {bare ? null : <><h2 className="h3" id="free-code-title">Have a trial code?</h2>
       <p className="small dim">A trial code adds a small amount of free kell credits to your account. No payment is taken.</p></>}
       {step === "phone" ? (
-        <form onSubmit={sendCode} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98765 43210" aria-label="Phone number" inputMode="tel" autoComplete="tel"
-            style={{ flex: "1 1 160px", minWidth: 0, minHeight: 44, fontSize: 16 }} />
-          <button className="btn-ink" type="submit" disabled={busy || !phone.trim()} style={{ minHeight: 44 }}>{busy ? "Sending…" : "Text me a code"}</button>
+        <form onSubmit={sendCode} className="fcr-form">
+          <input className="fcr-input" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98765 43210" aria-label="Phone number" inputMode="tel" autoComplete="tel" />
+          <button className="fcr-btn" type="submit" disabled={busy || !phone.trim()}>{busy ? "Sending…" : "Text me a code"}</button>
         </form>
       ) : step === "otp" ? (
-        <form onSubmit={confirmCode} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-          <input value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="6-digit code" aria-label="Code from the text message" inputMode="numeric" autoComplete="one-time-code"
-            style={{ flex: "1 1 160px", minWidth: 0, minHeight: 44, fontSize: 16 }} />
-          <button className="btn-ink" type="submit" disabled={busy || !otp.trim()} style={{ minHeight: 44 }}>{busy ? "Checking…" : "Confirm and use code"}</button>
+        <form onSubmit={confirmCode} className="fcr-form">
+          <input className="fcr-input" value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="6-digit code" aria-label="Code from the text message" inputMode="numeric" autoComplete="one-time-code" />
+          <button className="fcr-btn" type="submit" disabled={busy || !otp.trim()}>{busy ? "Checking…" : "Confirm and use code"}</button>
         </form>
       ) : (
-      <form onSubmit={redeem} style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
-        <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Your code" aria-label="Trial code" autoCapitalize="characters"
-          autoComplete="off" spellCheck={false} style={{ flex: "1 1 160px", minWidth: 0, minHeight: 44, fontSize: 16 }} />
-        <button className="btn-ink" type="submit" disabled={busy || !value.trim()} style={{ minHeight: 44 }}>{busy ? "Checking…" : "Use code"}</button>
+      <form onSubmit={redeem} className="fcr-form">
+        <input className="fcr-input" value={value} onChange={(e) => setValue(e.target.value)} placeholder="Your code" aria-label="Trial code" autoCapitalize="characters"
+          autoComplete="off" spellCheck={false} />
+        <button className="fcr-btn" type="submit" disabled={busy || !value.trim()}>{busy ? "Checking…" : "Use code"}</button>
       </form>
       )}
-      {note ? <p className="small" role="status" style={{ marginTop: 10 }}>{note}</p> : null}
+      {note ? <p className="small fcr-note" role="status">{note}</p> : null}
     </div>
   );
 }

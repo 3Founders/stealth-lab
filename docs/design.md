@@ -1,8 +1,10 @@
 # Design System & Surface Language (`docs/design.md`)
 
-> Single source of truth for visual styling, elevation, **Buttons**, **File Upload Regions**, and motion across `routing_kell_frontend/`.
+> Single source of truth for visual styling, elevation, **Buttons**, **File Upload Regions**, **Text Inputs & Form Fields**, and motion across `routing_kell_frontend/`.
 > Motion physics & scroll rules live in [`docs/ios_animation.md`](./ios_animation.md).
 > Canonical implementation reference: [`routing_kell_frontend/components/chat/WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx), [`routing_kell_frontend/components/chat/FilePick.tsx`](../routing_kell_frontend/components/chat/FilePick.tsx), and [`routing_kell_frontend/app/chat/chat.css`](../routing_kell_frontend/app/chat/chat.css).
+>
+> **Mandatory Usage-Registry Rule:** Whenever you add, reuse, or modify any UI component or design-system style (Buttons, File Upload Regions, Text Inputs / Fields, Cards), you **MUST** list every file and surface where that component or style is used in its corresponding section of this document. Never introduce a new styled control without registering its call sites here so site-wide visual updates stay a single deterministic pass.
 
 ---
 
@@ -95,9 +97,35 @@ Never render raw browser `<input type="file" />` controls or ad-hoc hidden input
 
 ---
 
-## 4. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+## 4. Official Text Input & Form Field Format
 
-Every surface implementing Sections 2–3 must also satisfy:
+Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements (or hard `1px solid` black outlines). All text fields across the app follow one tonal, no-stroke contract:
+
+### 4.1 Canonical Field Contract
+* **Surface & border:** `border: 0; border-radius: 10px; background: var(--paper); color: var(--ink);` when placed inside a `--surface` card (or `background: var(--surface); box-shadow: var(--shadow-btn);` when placed directly on `--paper`).
+* **Subtle rest definition & focus:** `box-shadow: inset 0 0 0 1px var(--rule);` at rest, transitioning on `--dg-micro` (`160ms`) to `outline: 0; box-shadow: inset 0 0 0 2px var(--ink);` on `:focus`.
+* **Sizing & typography:** `font: inherit; font-size: 14px–15px; min-height: 44px` for standalone single-line inputs (touch-safe), `padding: 10px 14px`, placeholder in `var(--grey)`.
+* **Dark-mode safe:** Always use `var(--paper)` / `var(--surface)` / `var(--ink)` / `var(--rule)` tokens — never hardcoded `#fff` or `#000`.
+* **Reduced motion:** Disable `transition` under `@media (prefers-reduced-motion: reduce)`.
+
+### 4.2 Complete Inventory of Text Input & Form Field Surfaces in `routing_kell_frontend/`
+
+* **Billing & Codes (`components/billing/`):**
+  [`FreeCodeRedeem.tsx`](../routing_kell_frontend/components/billing/FreeCodeRedeem.tsx) (`free-code.css`, `.fcr-input` — trial code, phone, OTP), [`SponsoredPlacements.tsx`](../routing_kell_frontend/components/billing/SponsoredPlacements.tsx) (`sponsored.css`, `.sponsored input/select`), [`ReferralCode.tsx`](../routing_kell_frontend/components/billing/ReferralCode.tsx).
+* **Chat & Way Room (`components/chat/`):**
+  [`WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx) (`chat.css`, `.dg-way-inputs input/textarea/select`, `.dg-way-task`), [`RunName.tsx`](../routing_kell_frontend/components/chat/RunName.tsx), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx), [`AddAgentDialog.tsx`](../routing_kell_frontend/components/chat/AddAgentDialog.tsx), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx).
+* **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
+  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx).
+* **Account, Tools & Models (`app/account/`, `components/models/`):**
+  [`app/account/tools/page.tsx`](../routing_kell_frontend/app/account/tools/page.tsx) (`tools.css`), [`app/account/models/page.tsx`](../routing_kell_frontend/app/account/models/page.tsx) (`models.css`), [`app/account/profile/page.tsx`](../routing_kell_frontend/app/account/profile/page.tsx), [`components/models/ModelKeys.tsx`](../routing_kell_frontend/components/models/ModelKeys.tsx).
+* **Review, Discovery, Org & Auth:**
+  [`components/review/HumanForm.tsx`](../routing_kell_frontend/components/review/HumanForm.tsx), [`app/task/page.tsx`](../routing_kell_frontend/app/task/page.tsx), [`app/join/page.tsx`](../routing_kell_frontend/app/join/page.tsx), [`app/sign-in/page.tsx`](../routing_kell_frontend/app/sign-in/page.tsx), [`app/onboarding/page.tsx`](../routing_kell_frontend/app/onboarding/page.tsx), [`app/contact/page.tsx`](../routing_kell_frontend/app/contact/page.tsx).
+
+---
+
+## 5. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+
+Every surface implementing Sections 2–4 must also satisfy:
 1. Inject `springVars()` (`lib/chat/spring.ts`) with `@supports not (transition-timing-function: linear(0, 1))` fallbacks.
 2. Use `useSmoothScroll` for scrollable panes and `useSlideHighlight` (`.dg-slide::before`) for tabs/lists (keeping row entrances opacity-only so transformed rows never misplace the highlight).
 3. Animate **only `transform` and `opacity`** (never `filter: blur(...)` or layout geometry).
