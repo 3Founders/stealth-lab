@@ -56,7 +56,9 @@ Every file below renders `<button>` controls and must adopt the 4 canonical no-s
 * **Ways, Discovery & Trial (`components/way/`, `components/trial/`, `app/task/`, `app/way/`, `app/trial/`):**
   `WayPage.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
 * **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
-  `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
+  `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`, `.st-guide-close`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
+* **Docs (`app/docs/`, `components/DocsSidebar.tsx`):**
+  `DocsSidebar.tsx` (`app/docs/docs.css`, `.dk-docs-btn`, `.dk-code-copy`).
 * **Review & Moderation (`app/review/`, `components/review/`, `components/moderation/`):**
   `app/review/page.tsx`, `app/review/[id]/page.tsx`, `HumanForm.tsx`, `ModerationQueue.tsx`, `MarginsBoard.tsx`.
 * **Account, Billing, Models & Tools (`app/account/`, `components/billing/`, `components/models/`):**
@@ -119,8 +121,8 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
   [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx), [`ThumbnailSuggestion.tsx`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx), [`GithubImportDialog.tsx`](../routing_kell_frontend/components/trial/GithubImportDialog.tsx) (`app/trial/trial.css`).
 * **Account, Tools & Models (`app/account/`, `components/models/`):**
   [`app/account/tools/page.tsx`](../routing_kell_frontend/app/account/tools/page.tsx) (`tools.css`), [`app/account/models/page.tsx`](../routing_kell_frontend/app/account/models/page.tsx) (`models.css`), [`app/account/profile/page.tsx`](../routing_kell_frontend/app/account/profile/page.tsx), [`components/models/ModelKeys.tsx`](../routing_kell_frontend/components/models/ModelKeys.tsx).
-* **Review, Discovery, Org & Auth:**
-  [`components/review/HumanForm.tsx`](../routing_kell_frontend/components/review/HumanForm.tsx), [`app/task/page.tsx`](../routing_kell_frontend/app/task/page.tsx), [`app/join/page.tsx`](../routing_kell_frontend/app/join/page.tsx), [`app/sign-in/page.tsx`](../routing_kell_frontend/app/sign-in/page.tsx), [`app/onboarding/page.tsx`](../routing_kell_frontend/app/onboarding/page.tsx), [`app/contact/page.tsx`](../routing_kell_frontend/app/contact/page.tsx).
+* **Review, Discovery, Docs, Org & Auth:**
+  [`components/review/HumanForm.tsx`](../routing_kell_frontend/components/review/HumanForm.tsx), [`components/DocsSidebar.tsx`](../routing_kell_frontend/components/DocsSidebar.tsx) (`app/docs/docs.css`, `.dk-docs-search`), [`app/task/page.tsx`](../routing_kell_frontend/app/task/page.tsx), [`app/join/page.tsx`](../routing_kell_frontend/app/join/page.tsx), [`app/sign-in/page.tsx`](../routing_kell_frontend/app/sign-in/page.tsx), [`app/onboarding/page.tsx`](../routing_kell_frontend/app/onboarding/page.tsx), [`app/contact/page.tsx`](../routing_kell_frontend/app/contact/page.tsx).
 
 ---
 

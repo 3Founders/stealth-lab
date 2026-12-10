@@ -1,0 +1,444 @@
+/* Documentation (/docs) — Stripe/Mintlify-inspired 3-column layout built on docs/design.md
+ * (zero outer strokes, tonal --paper/--surface layering, soft drop shadows) and docs/ios_animation.md.
+ */
+
+.dk-docs-hero {
+  padding-bottom: 24px;
+}
+
+.dk-docs-shell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr) 232px;
+  gap: 28px;
+  align-items: start;
+  padding-bottom: 112px;
+}
+
+@media (max-width: 1100px) {
+  .dk-docs-shell {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+  .dk-docs-aside {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .dk-docs-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+}
+
+/* Left navigation column */
+.dk-docs-rail {
+  position: sticky;
+  top: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 780px) {
+  .dk-docs-rail {
+    position: static;
+  }
+}
+
+.dk-docs-search {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  box-shadow: var(--shadow-btn);
+  box-sizing: border-box;
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+
+.dk-docs-search:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink), var(--shadow-btn);
+}
+
+.dk-docs-search::placeholder {
+  color: var(--grey);
+}
+
+.dk-docs-nav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 10px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.dk-docs-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dk-docs-group-label {
+  padding: 4px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.dk-docs-link {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.dk-docs-link:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+}
+
+.dk-docs-link[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 500;
+  background: var(--soft);
+}
+
+.dk-docs-link:active {
+  transform: scale(0.98);
+}
+
+/* Center content column */
+.dk-docs-main {
+  min-width: 0;
+  padding: 28px 32px 40px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  animation: dk-doc-in 280ms cubic-bezier(.32, .72, 0, 1) both;
+}
+
+@media (max-width: 640px) {
+  .dk-docs-main {
+    padding: 20px 18px 28px;
+  }
+}
+
+.dk-docs-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  margin-bottom: 12px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.dk-docs-main h2 {
+  margin: 0 0 12px;
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.dk-docs-main h3 {
+  margin: 28px 0 10px;
+  font-size: 19px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.dk-docs-lead {
+  font-size: 16.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  max-width: 44em;
+  margin: 0 0 20px;
+}
+
+.dk-docs-main p,
+.dk-docs-main li {
+  font-size: 15.5px;
+  line-height: 1.65;
+  color: var(--ink);
+  max-width: 44em;
+}
+
+.dk-docs-main p + p,
+.dk-docs-main ul,
+.dk-docs-main ol {
+  margin-top: 12px;
+}
+
+.dk-docs-main ul,
+.dk-docs-main ol {
+  padding-left: 20px;
+}
+
+.dk-docs-main li + li {
+  margin-top: 6px;
+}
+
+.dk-docs-main a {
+  color: var(--cobalt);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dk-docs-main code:not(pre code) {
+  background: var(--soft);
+  color: var(--ink);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 0.88em;
+}
+
+/* Copyable code block */
+.dk-code-card {
+  margin-top: 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  overflow: hidden;
+  max-width: 48em;
+}
+
+.dk-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.dk-code-copy {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.dk-code-copy:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+
+.dk-code-copy:active {
+  transform: scale(0.96);
+}
+
+.dk-code-card pre {
+  margin: 0;
+  padding: 14px 16px;
+  font-size: 13px;
+  line-height: 1.58;
+  overflow-x: auto;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+/* Reference table */
+.dk-docs-table {
+  width: 100%;
+  max-width: 48em;
+  border-collapse: collapse;
+  margin-top: 14px;
+  font-size: 14.5px;
+}
+
+.dk-docs-table th {
+  text-align: left;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--grey);
+  padding: 8px 12px 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.dk-docs-table td {
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+  line-height: 1.55;
+}
+
+.dk-docs-table tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Callout card */
+.dk-docs-callout {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: inset 3px 0 0 var(--yellow);
+  font-size: 14.5px;
+  line-height: 1.58;
+  max-width: 46em;
+}
+
+/* Action pills at bottom of section */
+.dk-docs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.dk-docs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink) !important;
+  text-decoration: none !important;
+  box-shadow: var(--shadow-btn);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.dk-docs-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+
+.dk-docs-btn:active {
+  transform: scale(0.97);
+}
+
+.dk-docs-btn-primary {
+  background: var(--ink);
+  color: var(--paper) !important;
+}
+
+/* Right contextual rail */
+.dk-docs-aside {
+  position: sticky;
+  top: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dk-aside-card {
+  padding: 16px 18px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dk-aside-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--grey);
+}
+
+.dk-aside-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--text-2);
+  text-decoration: none;
+  transition: color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.dk-aside-link:hover {
+  color: var(--ink);
+  background: var(--paper);
+  transform: translateX(2px);
+}
+
+.dk-legal-list {
+  list-style: none;
+  padding: 0 !important;
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dk-legal-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-btn-active);
+}
+
+@keyframes dk-doc-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dk-docs-main { animation: none !important; }
+  .dk-docs-link, .dk-code-copy, .dk-docs-btn, .dk-aside-link, .dk-docs-search {
+    transition: none !important;
+    transform: none !important;
+  }
+}

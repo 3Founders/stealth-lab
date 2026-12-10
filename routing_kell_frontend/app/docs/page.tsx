@@ -8,13 +8,13 @@ export const metadata: Metadata = { title: "Docs" };
 export default function Docs() {
   return (
     <>
-      <section className="page-hero frame grid">
+      <section className="page-hero frame grid dk-docs-hero">
         <div className="marker caption" style={{ gridColumn: "1 / -1" }}><b>DOCS</b></div>
         <h1 className="display"><AnimatedHeading>Docs</AnimatedHeading></h1>
-        <p className="lead">Finding, running and publishing Ways; the desktop app, rooms and coding agents; teams and the legal documents.</p>
+        <p className="lead">Running Ways, authoring procedure.md / goal.md / SKILL.md workflows, connecting MCP tools &amp; models, and creator settlements.</p>
       </section>
 
-      <div className="frame docs">
+      <div className="frame">
         <DocsSidebar legalDocs={LEGAL_DOCS} />
       </div>
     </>

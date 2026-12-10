@@ -31,6 +31,30 @@ type DocKind = "procedure" | "goal" | "skill";
 
 const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
 const DRAFT_KEY = "kell:submit-draft";
+const GUIDE_SEEN_KEY = "kell:studio-guide-seen";
+
+const STUDIO_DOC_LINKS = [
+  {
+    href: "/docs#authoring",
+    title: "Authoring Ways, procedure.md & SKILL.md",
+    desc: "Step syntax, uploading Markdown files, Specializes hierarchy, and verify checks.",
+  },
+  {
+    href: "/docs#tools",
+    title: "MCP & HTTPS Tools (Exa, Parallel, Monid)",
+    desc: "1-click free-tier presets, tool:// URIs, OAuth redirects, and async 202 tool jobs.",
+  },
+  {
+    href: "/docs#models",
+    title: "Models & BYO API Keys",
+    desc: "Pinning DeepInfra / Hugging Face / custom models per step and step-level retries.",
+  },
+  {
+    href: "/docs#billing",
+    title: "Pricing, Quality Checks & Payouts",
+    desc: "How runs are priced, verified, refunded, and settled monthly to bank or UPI.",
+  },
+] as const;
 
 interface RolloutState {
   stage?: string;
@@ -117,6 +141,34 @@ export default function CreatorStudio() {
   const [waysState, setWaysState] = useState<"idle" | "loading" | "ok" | "error">("idle");
   const [waysError, setWaysError] = useState<string>("");
   const [rollout, setRollout] = useState<RolloutState | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideDialogRef = useRef<HTMLDialogElement>(null);
+
+  // Open the Studio Guide popup once on a creator's first browser visit (never blocks returning creators or jsdom tests).
+  useEffect(() => {
+    if (!session) return;
+    try {
+      const seen = window.localStorage.getItem(GUIDE_SEEN_KEY);
+      if (!seen && typeof HTMLDialogElement !== "undefined" && typeof HTMLDialogElement.prototype.showModal === "function") {
+        setGuideOpen(true);
+      }
+    } catch { /* storage blocked */ }
+  }, [session]);
+
+  useEffect(() => {
+    const d = guideDialogRef.current;
+    if (!d) return;
+    if (guideOpen && !d.open && typeof d.showModal === "function") {
+      d.showModal();
+    } else if (!guideOpen && d.open && typeof d.close === "function") {
+      d.close();
+    }
+  }, [guideOpen]);
+
+  const closeGuide = useCallback(() => {
+    try { window.localStorage.setItem(GUIDE_SEEN_KEY, "1"); } catch { /* storage blocked */ }
+    setGuideOpen(false);
+  }, []);
 
   const api = useMemo(() => submissionsApi({ token: getAccessToken }), []);
   const slide = useSlideHighlight();
@@ -401,6 +453,10 @@ export default function CreatorStudio() {
               <Link href="/account/tools" className="st-rail-link"><span>Tools & MCP</span><span aria-hidden="true">→</span></Link>
               <Link href="/account/earnings" className="st-rail-link"><span>Earnings</span><span aria-hidden="true">→</span></Link>
               <Link href="/account/billing" className="st-rail-link"><span>Sponsorships</span><span aria-hidden="true">→</span></Link>
+              <button type="button" className="st-rail-link st-rail-guide-btn" onClick={() => setGuideOpen(true)}>
+                <span>Studio Guide &amp; Docs</span>
+                <span aria-hidden="true">?</span>
+              </button>
             </div>
           </aside>
 
@@ -415,6 +471,9 @@ export default function CreatorStudio() {
                 <div className="st-section-head">
                   <h2>Create a new Way</h2>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <button type="button" className="st-btn" onClick={() => setGuideOpen(true)}>
+                      Guide &amp; Docs
+                    </button>
                     <div
                       className="st-seg"
                       role="tablist"
@@ -812,6 +871,70 @@ Needs: financial CSV, stage
           )}
         </div>
       )}
+
+      <dialog
+        ref={guideDialogRef}
+        className="st-guide-dialog"
+        data-lenis-prevent
+        aria-labelledby="st-guide-title"
+        onCancel={(e) => { e.preventDefault(); closeGuide(); }}
+        onClick={(e) => { if (e.target === guideDialogRef.current) closeGuide(); }}
+      >
+        <div className="st-guide-frame">
+          <header className="st-guide-head">
+            <div>
+              <span className="st-guide-kicker mono">Creator Studio · Quick Guide</span>
+              <h2 id="st-guide-title">Build &amp; ship executable Ways</h2>
+            </div>
+            <button type="button" className="st-guide-close" aria-label="Close guide" onClick={closeGuide}>
+              ×
+            </button>
+          </header>
+
+          <div className="st-guide-body">
+            <ol className="st-guide-steps">
+              <li>
+                <b>Write, upload, or import:</b> Author in the Guided Form, live-edit <code>procedure.md</code> / <code>goal.md</code> / <code>SKILL.md</code>, drop an existing Markdown file, or import a GitHub repo.
+              </li>
+              <li>
+                <b>Wire MCP tools &amp; models:</b> Switch any automated step to <b>Tool / MCP</b> to pick registered Exa, Parallel, Monid, or custom MCP tools, and pin models per step.
+              </li>
+              <li>
+                <b>Submit &amp; earn:</b> Every step is verified automatically. Buyers run your Way in isolated rooms and you earn through monthly settlements.
+              </li>
+            </ol>
+
+            <div className="st-guide-docs">
+              <span className="st-rail-title mono">Relevant Documentation</span>
+              <div className="st-guide-grid">
+                {STUDIO_DOC_LINKS.map((item) => (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className="st-guide-doc-card"
+                    onClick={closeGuide}
+                  >
+                    <div className="st-card-top">
+                      <span className="st-guide-doc-title">{item.title}</span>
+                      <span className="dim" aria-hidden="true">→</span>
+                    </div>
+                    <p className="st-card-desc">{item.desc}</p>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <footer className="st-guide-foot">
+            <Link href="/docs" className="st-btn" onClick={closeGuide}>
+              Open full Docs →
+            </Link>
+            <button type="button" className="st-btn st-btn-primary" onClick={closeGuide}>
+              Got it, start building
+            </button>
+          </footer>
+        </div>
+      </dialog>
     </section>
   );
 }
