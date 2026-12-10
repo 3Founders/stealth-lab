@@ -49,7 +49,8 @@ from app.services.authn import install_actor_middleware
 #: Paths whose identity is a website session. `github_import`, `trials`, `account_models` and `tools` carry their own
 #: prefixes; the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
-USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools")
+USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools",
+                 "/v1/search")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -73,7 +74,7 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import account_models, github_import, room_canvas, tools, trials
+    from app.api import account_models, github_import, room_canvas, search, tools, trials
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -91,6 +92,11 @@ def _build_user_app() -> FastAPI:
     app.include_router(room_canvas.router)
     app.include_router(account_models.router)
     app.include_router(tools.router)
+    # `GET /v1/search` is mounted here as well as on `app.main` (S06 parity): `/task` reads
+    # MCP_ORIGIN, so a Goal group has to exist on that origin or the UI cannot render it without a
+    # second, different search shape. Same router, same response: `{query, object_types, results,
+    # counts}`.
+    app.include_router(search.router)
     return app
 
 

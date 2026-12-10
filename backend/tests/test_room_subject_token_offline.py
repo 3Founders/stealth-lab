@@ -84,6 +84,8 @@ async def test_the_bridge_sends_the_signed_subject_alongside_the_token(monkeypat
 
             return httpx.Response(200, json={"ok": True})
 
+    # The bridge now keeps one pooled client per process; reset it so this test's fake is the one used.
+    monkeypatch.setattr(room_canvas, "_KERNEL_CLIENT", None)
     monkeypatch.setattr(room_canvas.httpx, "AsyncClient", lambda **kwargs: _Client())
     await room_canvas._kernel_call("GET", "/api/rooms/x", subject="user:abc", tenant="tenant-a")
 

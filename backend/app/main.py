@@ -17,7 +17,7 @@ from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
-from app.api import github_import, internal_blobs, internal_sandbox, room_canvas, trials
+from app.api import github_import, internal_blobs, internal_sandbox, review, room_canvas, trials
 from app.api import internal_tools, tools
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
@@ -121,6 +121,10 @@ async def lifespan(app: FastAPI):
         if _rank_task is not None:
             _rank_task.cancel()
         await ingestion_scheduler.stop(app)
+        # The room canvas keeps one pooled kernel client (S06 latency); close it before the loop ends.
+        from app.api import room_canvas as _room_canvas
+
+        await _room_canvas.aclose_kernel_client()
         await close_pool()
 
 
@@ -225,6 +229,9 @@ app.include_router(chat_completions.router)
 app.include_router(account_models.router)
 app.include_router(tools.router)
 app.include_router(internal_tools.router)
+# The Human Review Queue (S06): the queue, the claim/answer routes and the verification slots.
+app.include_router(review.router)
+app.include_router(review.admin)
 
 
 @app.get("/health")

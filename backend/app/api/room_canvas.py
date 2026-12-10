@@ -16,6 +16,7 @@ Two rules this file exists to enforce:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -42,6 +43,83 @@ router = APIRouter(prefix="/v1/rooms", tags=["trial-canvas"])
 
 def _kernel() -> str:
     return (os.environ.get("HTN_KERNEL_URL") or "http://127.0.0.1:8080").rstrip("/")
+
+
+# One client for the process, not one per request. Opening a connection per canvas read meant a
+# fresh TCP + TLS handshake for every keystroke the room polled, which is most of the room-open
+# latency in .scratch/research/room_load/REPORT.md. The SSE route still builds its own streaming
+# client: it must not share a 30s timeout with a request that is meant to stay open.
+_KERNEL_CLIENT: Optional[httpx.AsyncClient] = None
+_KERNEL_CLIENT_LOCK = asyncio.Lock()
+
+
+def _client() -> httpx.AsyncClient:
+    global _KERNEL_CLIENT
+    if _KERNEL_CLIENT is None:
+        _KERNEL_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=5.0),
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=30.0),
+        )
+    return _KERNEL_CLIENT
+
+
+async def aclose_kernel_client() -> None:
+    """Close the pooled client on shutdown. Safe to call when it was never opened."""
+    global _KERNEL_CLIENT
+    client, _KERNEL_CLIENT = _KERNEL_CLIENT, None
+    if client is not None:
+        try:
+            await client.aclose()
+        except Exception:  # noqa: BLE001 -- shutdown must not fail on a socket already gone
+            pass
+
+
+#: (run_id, revision) -> (body, content_type). A room's document is immutable for a revision, so a
+#: re-read at the same revision is the same bytes: re-fetching it is pure latency, especially for a
+#: terminal room that will never change again. Bounded, and the revision is the key, so a write that
+#: bumps it simply misses.
+_CANVAS_CACHE: "OrderedDict[tuple[str, str], tuple[bytes, str]]" = OrderedDict()
+_CANVAS_CACHE_MAX = 128
+
+
+def _cache_get(key: tuple[str, str]) -> Optional[tuple[bytes, str]]:
+    hit = _CANVAS_CACHE.get(key)
+    if hit is not None:
+        _CANVAS_CACHE.move_to_end(key)
+    return hit
+
+
+def _cache_put(key: tuple[str, str], body: bytes, content_type: str) -> None:
+    _CANVAS_CACHE[key] = (body, content_type)
+    _CANVAS_CACHE.move_to_end(key)
+    while len(_CANVAS_CACHE) > _CANVAS_CACHE_MAX:
+        _CANVAS_CACHE.popitem(last=False)
+
+
+async def _revision(pool: Any, run_id: str) -> str:
+    """The run's current revision, or '' when the row is not readable yet."""
+    try:
+        value = await pool.fetchval(
+            "SELECT COALESCE(current_revision, 0)::text FROM way_runs WHERE id = $1::uuid", str(run_id))
+    except Exception:  # noqa: BLE001 -- a missing column/row simply means "do not cache"
+        return ""
+    return str(value or "")
+
+
+async def _cached_document(pool: Any, run_id: str, path: str, *, subject: str,
+                           tenant: Optional[str], accept: str = "application/json") -> Response:
+    revision = await _revision(pool, run_id)
+    key = (str(run_id), revision)
+    if revision:
+        hit = _cache_get(key)
+        if hit is not None:
+            body, content_type = hit
+            return Response(content=body, status_code=200, media_type=content_type)
+    response = await _kernel_call("GET", path, accept=accept, subject=subject, tenant=tenant)
+    forwarded = _forward(response)
+    if revision and forwarded.status_code == 200:
+        _cache_put(key, forwarded.body, forwarded.media_type or "application/json")
+    return forwarded
 
 
 #: The one audience a kernel accepts in `X-HTN-Subject-Token`. A token minted for anything else is
@@ -169,10 +247,10 @@ async def _kernel_call(
         # keeps working: the signing is the upgrade, not a flag day.
         headers["X-HTN-Subject-Token"] = signed
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await client.request(
-                method, f"{_kernel()}{path}", json=json_body, headers=headers
-            )
+        # The pooled client, not a fresh connection per request (see `_client`).
+        return await _client().request(
+            method, f"{_kernel()}{path}", json=json_body, headers=headers
+        )
     except httpx.HTTPError as error:
         raise HTTPException(
             status_code=502, detail=f"the execution kernel is unreachable: {error}"
@@ -193,17 +271,17 @@ async def canvas(
     request: Request,
     principal: AuthContext = Depends(require_authenticated_user),
 ):
-    """The kernel's `workspace.html` for this room's run, as the raw document."""
+    """The kernel's `workspace.html` for this room's run, as the raw document.
+
+    Served from the revision cache when the room has not moved: the document is immutable for a
+    revision, and a terminal room never moves again (S06 room-open latency).
+    """
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    response = await _kernel_call(
-        "GET",
-        f"/rooms/{quote(run_id)}",
-        accept="text/html",
-        subject=principal.subject,
-        tenant=principal.tenant_id or principal.subject,
-    )
-    return _forward(response)
+    return await _cached_document(
+        request.app.state.pool, run_id, f"/rooms/{quote(run_id)}",
+        accept="text/html", subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject)
 
 
 @router.get("/{room_id}/canvas/document")
@@ -212,16 +290,12 @@ async def canvas_document(
     request: Request,
     principal: AuthContext = Depends(require_authenticated_user),
 ):
-    """`snapshot_json()` — the blackboard as data, for the React editor."""
+    """`snapshot_json()` — the blackboard as data, for the React editor. Revision-cached."""
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    response = await _kernel_call(
-        "GET",
-        f"/api/rooms/{quote(run_id)}",
-        subject=principal.subject,
-        tenant=principal.tenant_id or principal.subject,
-    )
-    return _forward(response)
+    return await _cached_document(
+        request.app.state.pool, run_id, f"/api/rooms/{quote(run_id)}",
+        subject=principal.subject, tenant=principal.tenant_id or principal.subject)
 
 
 @router.get("/{room_id}/events")

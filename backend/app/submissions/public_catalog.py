@@ -21,18 +21,31 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
 
     term = (q or "").strip()
     rows = await pool.fetch(
-        f"""SELECT g.id::text AS id, g.goal_name, g.description, g.mode, g.status, g.created_at,
+        f"""SELECT g.id::text AS id, g.owner_id AS owner_sub, g.goal_name, g.description, g.mode, g.status, g.created_at,
                   g.parent_procedure_id::text AS parent_procedure_id,
                   p.price_paise, p.price_currency,
                   th.thumb_sha, th.thumb_stored_in,
+                  cr.display_name AS creator_name, cr.username AS creator_username,
                   count(s.*) AS steps
            FROM goal_submissions g
            LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
            LEFT JOIN procedures p ON p.id = g.parent_procedure_id
+           -- The byline the /task and /search tiles draw (S06 parity): the creator's display name and
+           -- public ke? username, never their email or internal ids beyond the subject the Way already
+           -- carries. `owner_id` is a bare uuid here, so match both the internal id and the external
+           -- subject a Supabase token carries.
+           LEFT JOIN LATERAL (
+               SELECT u.display_name, cp.username
+                 FROM users u
+                 LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                WHERE u.id::text = g.owner_id OR u.external_subject = g.owner_id
+                LIMIT 1
+           ) cr ON true
            {thumbs.ACTIVE_LATERAL}
            WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL
              AND ($1 = '' OR g.goal_name ILIKE '%' || $1 || '%' OR g.description ILIKE '%' || $1 || '%')
-           GROUP BY g.id, p.price_paise, p.price_currency, th.thumb_sha, th.thumb_stored_in
+           GROUP BY g.id, g.owner_id, p.price_paise, p.price_currency, th.thumb_sha, th.thumb_stored_in,
+                    cr.display_name, cr.username
            ORDER BY g.created_at DESC, g.id DESC LIMIT $2 OFFSET $3""",
         term, int(limit), max(0, int(offset)))
     out = []
@@ -40,6 +53,11 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
     for r in rows:
         row = _plain(dict(r))
         sha, where = row.pop("thumb_sha", None), row.pop("thumb_stored_in", None)
+        # `creator` is what a card renders: the subject it already has, plus a name and a username
+        # when the person has one. Nulls are honest - an unclaimed import has no byline yet.
+        row["creator"] = {"sub": row.pop("owner_sub", None),
+                          "name": row.pop("creator_name", None),
+                          "username": row.pop("creator_username", None)}
         row["thumb_url"] = thumbs.url_for(sha, where)
         if not sha:
             missing.append(row["id"])
