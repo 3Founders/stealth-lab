@@ -265,7 +265,7 @@ async fn a_stored_procedure_and_goal_run_in_the_background_and_sync_back() {
     assert_eq!(mock.extract.load(Ordering::SeqCst), 1);
 
     // The row itself carries the revision, the spend and the lease state.
-    let row = server
+    let mut row = server
         .state
         .db
         .load(&room_id)
@@ -274,6 +274,21 @@ async fn a_stored_procedure_and_goal_run_in_the_background_and_sync_back() {
         .expect("the room row exists");
     assert_eq!(row.status, "VERIFIED");
     assert!(row.current_revision > 1);
+    // `persist` writes VERIFIED and `park` then releases the lease, so a read can land between the two writes.
+    // Wait for the release instead of assuming both were observed together; the assertion is unchanged.
+    for _ in 0..200 {
+        if row.lease_owner.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        row = server
+            .state
+            .db
+            .load(&room_id)
+            .await
+            .unwrap()
+            .expect("the room row exists");
+    }
     assert_eq!(row.lease_owner, None, "a finished room holds no lease");
     assert!(row.escrow_spent_inr.unwrap_or(0.0) >= 0.0);
     assert_eq!(row.attempt_count, 1);

@@ -650,6 +650,27 @@ async fn drive(
                 if !persist(state, doc, db::SUSPENDED, None, lease).await {
                     return RoomOutcome::LeaseLost;
                 }
+                // The product's review queue (S06 §3.8). This is best effort on purpose: the pause is already
+                // recorded in `way_run_callbacks` and durable, and a database that has no `human_jobs` table (or a
+                // product that will call `sync_run` later) must not fail the run over a queue row.
+                let title = doc
+                    .steps
+                    .get(&coord)
+                    .map(|record| record.label.clone())
+                    .unwrap_or_default();
+                if let Err(error) = state
+                    .rooms
+                    .open_human_job(
+                        &run_id,
+                        &coord.raw_id,
+                        &callback_id,
+                        &title,
+                        expires_at_ms.map(|ms| ms as i64),
+                    )
+                    .await
+                {
+                    eprintln!("room {run_id}: could not open a review job for step {}: {error}", coord.raw_id);
+                }
                 return RoomOutcome::Parked {
                     status: db::SUSPENDED.to_string(),
                     wake_at_ms: None,

@@ -442,12 +442,11 @@ impl Clearinghouse {
                     challenger.stage = Stage::ClusterRing;
                 }
             }
-            Stage::ClusterRing => {
+            Stage::ClusterRing
                 if challenger.stats.runs >= STAGE2_MIN_RUNS
-                    && challenger.stats.verified == challenger.stats.runs
-                {
-                    challenger.stage = Stage::Global;
-                }
+                    && challenger.stats.verified == challenger.stats.runs =>
+            {
+                challenger.stage = Stage::Global;
             }
             _ => {}
         }

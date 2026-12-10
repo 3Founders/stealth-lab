@@ -886,7 +886,7 @@ fn decode_value(raw: &str, type_name: &str) -> Value {
     match type_name {
         "string" => Value::String(raw.to_string()),
         "boolean" => Value::Bool(raw == "true"),
-        "number" => serde_json::from_str(raw).unwrap_or_else(|_| Value::Null),
+        "number" => serde_json::from_str(raw).unwrap_or(Value::Null),
         _ => serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string())),
     }
 }

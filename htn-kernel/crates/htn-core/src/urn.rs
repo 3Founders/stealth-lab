@@ -32,6 +32,13 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("langserve:", "langserve+"),
 ];
 
+/// Legacy spellings that are not simply a modern prefix plus a rest, so `modern` needs them named.
+///
+/// `a2a://host` is a whole-scheme form (the adapter's `card_url` takes the host), while `a2a+https://…` keeps the
+/// inner scheme. Both mean "an A2A agent at this address", and both normalize to `a2a:<rest>`; `legacy` turns the
+/// single-colon form into the `a2a+` spelling the adapter parses, so the two paths meet there.
+const LEGACY_ALIASES: &[(&str, &str)] = &[("a2a://", "a2a:")];
+
 /// The legacy `scheme://` spelling of `url`, when `url` uses the single-colon form. Anything else is returned
 /// unchanged, borrowed, so a legacy document costs nothing.
 pub fn legacy(url: &str) -> Cow<'_, str> {
@@ -51,8 +58,21 @@ pub fn legacy(url: &str) -> Cow<'_, str> {
 }
 
 /// The single-colon spelling of `url`, for anything that has to *emit* an address rather than parse one.
+///
+/// Bare `htn://human` (no trailing slash, which is how a hand-written document often ends) is a human step and
+/// becomes `human:`; `a2a://host` becomes `a2a:host`. Both are the symmetric counterparts of what `legacy` accepts,
+/// which is the property that matters: a document must not change meaning when it is normalized and read back.
 pub fn modern(url: &str) -> Cow<'_, str> {
     let trimmed = url.trim();
+    // The one legacy spelling with no trailing separator of its own.
+    if trimmed == "htn://human" {
+        return Cow::Owned("human:".to_string());
+    }
+    for (old, modern) in LEGACY_ALIASES {
+        if let Some(rest) = trimmed.strip_prefix(old) {
+            return Cow::Owned(format!("{modern}{rest}"));
+        }
+    }
     for (modern, old) in SPELLINGS {
         if let Some(rest) = trimmed.strip_prefix(old) {
             if rest.starts_with('/') {
@@ -120,6 +140,24 @@ mod tests {
         for url in ["https://api.example/x", "mailto:a@b.c", "ftp://x/y"] {
             assert_eq!(legacy(url), url);
             assert_eq!(modern(url), url);
+        }
+    }
+
+    #[test]
+    fn bare_human_and_whole_scheme_a2a_normalize_symmetrically() {
+        // `revision.md` 1: a hand-written step often ends at the scheme (`htn://human`, no slash), and an A2A
+        // address is written as a whole scheme (`a2a://host`) rather than the `a2a+` spelling the adapter parses.
+        assert_eq!(modern("htn://human"), "human:");
+        assert_eq!(legacy("human:"), "htn://human/");
+        assert!(legacy("human:").starts_with("htn://human"));
+
+        assert_eq!(modern("a2a://agent.example/card"), "a2a:agent.example/card");
+        assert_eq!(legacy("a2a:agent.example/card"), "a2a+agent.example/card");
+        assert_eq!(modern("a2a+https://agent.example"), "a2a:https://agent.example");
+        // Neither spelling grows a second pair of slashes on the way through.
+        for url in ["a2a://agent.example", "a2a+https://agent.example", "a2a:agent.example"] {
+            assert!(!legacy(url).contains("////"), "{url}");
+            assert!(!modern(url).contains("////"), "{url}");
         }
     }
 }

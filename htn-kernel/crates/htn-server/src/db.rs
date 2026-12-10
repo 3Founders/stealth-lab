@@ -1617,6 +1617,29 @@ pub trait RoomStore: Send + Sync {
     /// The room a purchase already opened, if any.
     async fn load_by_purchase(&self, purchase_id: &str) -> Result<Option<RoomRow>, sqlx::Error>;
 
+    /// Open — or refresh — the product's review job for a human pause (S06 §3.8).
+    ///
+    /// The Rust worker records the pause in `way_run_callbacks`; `human_jobs` is the product's queue. Writing it
+    /// here is what makes `/v1/review/jobs` populate the moment a run parks, instead of waiting for somebody to open
+    /// the canvas and trigger `sync_run`. Postgres owns the table; the standalone SQLite kernel has no review queue,
+    /// so it writes nothing and says so by succeeding.
+    async fn open_human_job(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        title: &str,
+        expires_at_ms: Option<i64>,
+    ) -> Result<(), sqlx::Error>;
+
+    /// `(claimed_by, status)` for the review job on this step, when one exists. `None` means the step is not a
+    /// review job at all (no row, or a kernel with no queue), and the ACL alone decides who may answer.
+    async fn human_job_claim(
+        &self,
+        run_id: &str,
+        coord: &str,
+    ) -> Result<Option<(Option<String>, String)>, sqlx::Error>;
+
     /// Persist the document and the room's own view of it. Fenced.
     #[allow(clippy::too_many_arguments)]
     async fn save_room_state(
@@ -1805,6 +1828,26 @@ impl RoomStore for Db {
 
     async fn load_by_purchase(&self, purchase_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
         Db::load_by_purchase(self, purchase_id).await
+    }
+
+    async fn open_human_job(
+        &self,
+        _run_id: &str,
+        _coord: &str,
+        _callback_id: &str,
+        _title: &str,
+        _expires_at_ms: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        // No product database, no review queue: a standalone kernel runs its own steps and asks its own operator.
+        Ok(())
+    }
+
+    async fn human_job_claim(
+        &self,
+        _run_id: &str,
+        _coord: &str,
+    ) -> Result<Option<(Option<String>, String)>, sqlx::Error> {
+        Ok(None)
     }
 
     async fn save_room_state(

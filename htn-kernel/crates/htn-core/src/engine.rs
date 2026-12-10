@@ -135,6 +135,9 @@ pub struct ParentLink {
     pub budget_frame: String,
 }
 
+/// One context group's turns: `(coord, turns)` in the order the steps ran.
+type ContextThread = Vec<(String, Vec<Value>)>;
+
 #[derive(Debug)]
 pub struct Engine {
     pub run_id: String,
@@ -155,7 +158,7 @@ pub struct Engine {
     /// Opt-in shared threads for `context_group` (docs/blinkit/slice03spec.md 3.7): group name ->
     /// `(coord, turns)` in the order the steps ran. Only model steps that declared the group appear,
     /// so a run with no groups carries nothing and every step stays one isolated prompt.
-    context_threads: Mutex<HashMap<String, Vec<(String, Vec<Value>)>>>,
+    context_threads: Mutex<HashMap<String, ContextThread>>,
     /// The turns `prepare` composed for a step that is about to run, so completion can append the
     /// exact prompt that was asked (not a re-interpolation against fields that have since moved).
     pending_turns: Mutex<HashMap<String, Vec<Value>>>,

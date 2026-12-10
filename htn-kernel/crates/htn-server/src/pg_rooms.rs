@@ -257,6 +257,59 @@ impl RoomStore for PgRooms {
         Ok(row.as_ref().map(room_from))
     }
 
+    async fn open_human_job(
+        &self,
+        run_id: &str,
+        coord: &str,
+        callback_id: &str,
+        title: &str,
+        expires_at_ms: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        // `human_jobs` belongs to the product; `run_id` there is the bare uuid, while the kernel names a run
+        // `run-<uuid>`. The SELECT is the join, so the room and the owner come from the row the kernel wrote rather
+        // than from anything the caller could pass.
+        //
+        // The update is scoped to `status = 'open'`: once a reviewer has claimed the job, a re-suspension of the
+        // same step must not silently rewrite the token under them. A claimed or answered row is left alone.
+        sqlx::query(
+            "INSERT INTO human_jobs (room_id, run_id, coord, callback_id, owner_id, title, brief, tier, due_at, expires_at)
+             SELECT COALESCE(w.room_id, w.id), w.id, $2, $3, COALESCE(NULLIF(w.owner_id, ''), 'unknown'), $4,
+                    'A step is waiting for a person.', 'normal',
+                    now() + interval '20 minutes',
+                    CASE WHEN $5::bigint IS NULL THEN NULL ELSE to_timestamp($5::bigint / 1000.0) END
+               FROM way_runs w
+              WHERE w.id = $1::uuid
+             ON CONFLICT (run_id, coord) DO UPDATE
+                SET callback_id = EXCLUDED.callback_id,
+                    expires_at = EXCLUDED.expires_at,
+                    updated_at = now()
+              WHERE human_jobs.status = 'open'",
+        )
+        .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+        .bind(coord)
+        .bind(callback_id)
+        .bind(title)
+        .bind(expires_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn human_job_claim(
+        &self,
+        run_id: &str,
+        coord: &str,
+    ) -> Result<Option<(Option<String>, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT claimed_by, status FROM human_jobs WHERE run_id = $1::uuid AND coord = $2",
+        )
+        .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+        .bind(coord)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| (row.get("claimed_by"), row.get("status"))))
+    }
+
     async fn save_room_state(
         &self,
         run_id: &str,

@@ -4,6 +4,10 @@
 //! permission — `way_run_acl` carries the role, and `authorize` reads it — but nothing proved which verbs a reviewer
 //! gets. The line is deliberate: answering the question the step is waiting for is the job; changing the blackboard
 //! the answer is checked against is not. A reviewer who could edit a field could make their own answer true.
+//!
+//! The *claim* half of the rule (`claimed_by = subject AND status = 'claimed'` for this coord) needs a `human_jobs`
+//! row, which only Postgres has, so it is covered by `pg_rooms.rs::a_human_pause_opens_a_review_job_and_reports_its_claim`
+//! and the SQLite store's `human_job_claim` answering `None` is what keeps these tests on the ACL alone.
 
 use std::time::Duration;
 

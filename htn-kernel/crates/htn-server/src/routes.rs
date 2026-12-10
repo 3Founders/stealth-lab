@@ -1524,6 +1524,24 @@ fn room_caller(headers: &axum::http::HeaderMap) -> (Option<String>, Option<Strin
     (subject, tenant)
 }
 
+/// Who is asking, read the way `authorize` reads it. Only for a route that has already authorized: it re-derives the
+/// subject (a signed token when one is configured, the bare header otherwise) so a coord-scoped rule can compare it
+/// against a claim.
+fn caller_subject(state: &AppState, headers: &axum::http::HeaderMap) -> Option<String> {
+    match state.subject_signing_key.as_deref() {
+        Some(key) => {
+            let token = headers
+                .get("x-htn-subject-token")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            crate::identity::verify(key, token, state.now() / 1000)
+                .ok()
+                .map(|claims| claims.subject)
+        }
+        None => room_caller(headers).0,
+    }
+}
+
 async fn authorize(
     state: &AppState,
     row: &RoomRow,
@@ -1909,8 +1927,23 @@ async fn room_callback(
     Json(body): Json<Callback>,
 ) -> ApiResult<Json<Value>> {
     let row = load_room(&state, &room_id).await?;
-    authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
+    let role = authorize(&state, &row, &headers, crate::db::RoomRole::Reviewer).await?;
 
+    // A claim is coord-scoped (S06 §3.4/§3.8). `way_run_acl` grants a reviewer the *room*, so without this a
+    // reviewer who claimed step A could answer step B — a different question, at a different price, whose answer
+    // they never read. The buyer is not held to it: they own the run and may answer their own step.
+    if role != crate::db::RoomRole::Owner {
+        let subject = caller_subject(&state, &headers);
+        match state.rooms.human_job_claim(&row.run_id, &coord).await.map_err(bad)? {
+            Some((claimed_by, status)) if status == "claimed" && claimed_by.as_deref() != subject.as_deref() => {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    "this step is claimed by another reviewer".to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
     // The token comes from the document, not from memory: the document is persisted with the room,
     // so this works after a restart. A wrong token is 401 (an authentication failure); a token that
     // is right but already used is 409 (a replay). The two must not be the same answer.

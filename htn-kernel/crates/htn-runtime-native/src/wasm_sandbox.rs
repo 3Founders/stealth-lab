@@ -212,9 +212,10 @@ impl WasmSandbox {
         let engine = self.engine.clone();
         let (stop, wait) = mpsc::channel::<()>();
         let timeout = Duration::from_millis(self.limits.timeout_ms);
-        let watchdog = std::thread::spawn(move || match wait.recv_timeout(timeout) {
-            Err(mpsc::RecvTimeoutError::Timeout) => engine.increment_epoch(),
-            _ => {}
+        let watchdog = std::thread::spawn(move || {
+            if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
+                engine.increment_epoch();
+            }
         });
 
         let started = Instant::now();

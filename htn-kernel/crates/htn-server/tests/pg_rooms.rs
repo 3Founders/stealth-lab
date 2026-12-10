@@ -862,6 +862,90 @@ async fn a_room_without_a_purchase_is_never_a_conflict() {
 
 #[tokio::test]
 #[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_human_pause_opens_a_review_job_and_reports_its_claim() {
+    // S06 §3.8: the kernel writes the product's queue row when it parks, so `/v1/review/jobs` has the job before
+    // anybody opens the canvas. And the claim is what a callback checks, so a re-suspension must not rewrite the
+    // token under a reviewer who already claimed it.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    let fixture = Fixture::new("kernel-human-job-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+    let _ = sqlx::query("DELETE FROM human_jobs WHERE run_id = $1::uuid")
+        .bind(fixture.run_id.strip_prefix("run-").unwrap_or(&fixture.run_id))
+        .execute(rooms.pool())
+        .await;
+
+    rooms
+        .open_human_job(&fixture.run_id, "2.1", "token-1", "Check the invoice", Some(now_ms() + 60_000))
+        .await
+        .expect("open the job");
+    let (claimed_by, status) = rooms
+        .human_job_claim(&fixture.run_id, "2.1")
+        .await
+        .expect("read the claim")
+        .expect("the job exists");
+    assert_eq!(status, "open");
+    assert_eq!(claimed_by, None);
+
+    // A second suspension of the same step refreshes the token rather than making a second job.
+    rooms
+        .open_human_job(&fixture.run_id, "2.1", "token-2", "Check the invoice", Some(now_ms() + 60_000))
+        .await
+        .expect("refresh the job");
+    let count: (i64,) = sqlx::query_as("SELECT count(*) FROM human_jobs WHERE run_id = $1::uuid")
+        .bind(fixture.run_id.strip_prefix("run-").unwrap_or(&fixture.run_id))
+        .fetch_one(rooms.pool())
+        .await
+        .expect("count");
+    assert_eq!(count.0, 1, "one job per (run, coord)");
+
+    // A reviewer claims it.
+    sqlx::query(
+        "UPDATE human_jobs SET status = 'claimed', claimed_by = 'bob',
+                claim_expires_at = now() + interval '20 minutes'
+          WHERE run_id = $1::uuid AND coord = '2.1'",
+    )
+    .bind(fixture.run_id.strip_prefix("run-").unwrap_or(&fixture.run_id))
+    .execute(rooms.pool())
+    .await
+    .expect("claim");
+    let (claimed_by, status) = rooms
+        .human_job_claim(&fixture.run_id, "2.1")
+        .await
+        .expect("read the claim")
+        .expect("the job exists");
+    assert_eq!(claimed_by.as_deref(), Some("bob"));
+    assert_eq!(status, "claimed");
+
+    // Re-suspending a claimed step leaves it alone: the token the reviewer was handed stays the live one.
+    rooms
+        .open_human_job(&fixture.run_id, "2.1", "token-3", "Check the invoice", Some(now_ms() + 60_000))
+        .await
+        .expect("re-open");
+    let stored: (String,) = sqlx::query_as("SELECT callback_id FROM human_jobs WHERE run_id = $1::uuid AND coord = '2.1'")
+        .bind(fixture.run_id.strip_prefix("run-").unwrap_or(&fixture.run_id))
+        .fetch_one(rooms.pool())
+        .await
+        .expect("read the token");
+    assert_eq!(stored.0, "token-2", "a claimed job keeps its token");
+
+    // A step with no job is not a review step, and the ACL alone decides.
+    assert!(rooms
+        .human_job_claim(&fixture.run_id, "9.9")
+        .await
+        .expect("read")
+        .is_none());
+
+    let _ = sqlx::query("DELETE FROM human_jobs WHERE run_id = $1::uuid")
+        .bind(fixture.run_id.strip_prefix("run-").unwrap_or(&fixture.run_id))
+        .execute(rooms.pool())
+        .await;
+    fixture.cleanup(&rooms).await;
+}
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
 async fn a_credential_pause_that_expires_fails_the_run_and_releases_its_lease() {
     // S04 exit test 9. A room suspended on a tool credential is parked with `next_wake_at_ms` and an S01
     // callback carrying a `cred:` id and a TTL. Nothing else moves it: `claim_due` only picks `queued` and

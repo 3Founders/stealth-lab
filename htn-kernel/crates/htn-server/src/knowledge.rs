@@ -656,6 +656,7 @@ pub struct Ingested {
 }
 
 /// Chunk, embed and store one blob's text.
+#[allow(clippy::too_many_arguments)]
 pub async fn ingest(
     db: &crate::db::Db,
     provider: &dyn EmbeddingProvider,

@@ -206,6 +206,9 @@ pub enum Sensitivity {
     Private,
 }
 
+/// The default is the middle variant (`Internal`), which is why this is written rather than derived: a derived
+/// default would pick `Public`, and a field would be published by accident.
+#[allow(clippy::derivable_impls)]
 impl Default for Sensitivity {
     fn default() -> Self {
         Sensitivity::Internal
@@ -1695,7 +1698,7 @@ fn fm_f64(meta: &serde_yaml::Value, key: &str) -> Option<f64> {
 // ----------------------------------------------------------------------- DAG
 
 /// Turn listing order plus coordinates into dependency edges.
-fn build_dag(steps: &mut Vec<Step>) -> Result<()> {
+fn build_dag(steps: &mut [Step]) -> Result<()> {
     let mut seen: HashSet<StepCoord> = HashSet::new();
 
     for i in 0..steps.len() {
