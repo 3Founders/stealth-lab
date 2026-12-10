@@ -56,9 +56,6 @@ CREATE TABLE IF NOT EXISTS runs (
     goal_id             TEXT
 );
 
-CREATE INDEX IF NOT EXISTS runs_due
-    ON runs (status, next_wake_at_ms);
-
 -- Sealed blob bytes for a standalone kernel (no Postgres, no object storage). The hosted
 -- deployment does not use this table: there the bytes live in object storage indexed by
 -- `raw_objects`, and authorization lives in Postgres `room_blobs` (db/250). Same name, different
@@ -129,9 +126,6 @@ CREATE TABLE IF NOT EXISTS registry_settlements (
     -- no-op instead of a second row (docs/blinkit/slice05spec.md 3.3).
     room_id         TEXT
 );
-
-CREATE UNIQUE INDEX IF NOT EXISTS registry_settlements_room
-    ON registry_settlements (room_id) WHERE room_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS registry_settlements_procedure
     ON registry_settlements (procedure_id);
@@ -504,6 +498,7 @@ impl Db {
         sqlx::query(SCHEMA).execute(&pool).await?;
         ensure_room_columns(&pool).await?;
         ensure_callback_columns(&pool).await?;
+        ensure_settlement_columns(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -2073,6 +2068,39 @@ async fn ensure_room_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             columns.push(name.to_string());
         }
     }
+    // The index belongs here, not in `SCHEMA`: `SCHEMA` runs against whatever `runs` table the volume already
+    // holds, and an index over a column that predates this version does not exist yet fails the whole script —
+    // the server then panics at startup and the volume can never be upgraded. A production volume hit exactly
+    // that with `registry_settlements.room_id`.
+    sqlx::query("CREATE INDEX IF NOT EXISTS runs_due ON runs (status, next_wake_at_ms)")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Add `room_id` to a `registry_settlements` table created before settlements were tied to a room (S05 §3.3),
+/// then create the index that makes a retried settlement a no-op. Same rule as above: alter first, index after.
+async fn ensure_settlement_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query("PRAGMA table_info(registry_settlements)")
+        .fetch_all(pool)
+        .await?;
+    let mut columns: Vec<String> = rows
+        .iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect();
+    if !columns.iter().any(|column| column == "room_id") {
+        sqlx::query("ALTER TABLE registry_settlements ADD COLUMN room_id TEXT")
+            .execute(pool)
+            .await?;
+        columns.push("room_id".to_string());
+    }
+    let _ = columns;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS registry_settlements_room
+             ON registry_settlements (room_id) WHERE room_id IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
