@@ -577,7 +577,7 @@ export function WayCard({ way }: { way: Submission }) {
               sub={way.creator?.sub ?? undefined}
               selfSub=""
               initials={initialsOf(way.creator?.display_name || way.creator?.username || "kell")}
-              photoUrl={way.creator?.username ? `${MCP_ORIGIN}/v1/contributors/by-username/${encodeURIComponent(way.creator.username)}/avatar` : null}
+              photoUrl={way.creator?.sub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(way.creator.sub)}/photo` : null}
               className="wp-avatar"
             />
             <div className="wp-titlecopy">

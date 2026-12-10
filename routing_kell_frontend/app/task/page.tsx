@@ -6,6 +6,7 @@ import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
 import WayThumb from "@/components/way/WayThumb";
 import PersonAvatar from "@/components/chat/PersonAvatar";
+import { MCP_ORIGIN } from "@/lib/connector";
 import "./route.css";
 
 function initials(name?: string | null, handle?: string | null): string {
@@ -131,6 +132,7 @@ export default function TaskPage() {
                         sub={way.creator?.sub ?? undefined}
                         selfSub=""
                         initials={initials(way.creator?.display_name, way.creator?.username)}
+                        photoUrl={way.creator?.sub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(way.creator.sub)}/photo` : null}
                         className="way-card-avatar"
                       />
                       <div className="way-card-copy">

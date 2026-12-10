@@ -85,24 +85,39 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
     async def person_photo(request: Request) -> Response:
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=cors_headers(request))
-        me, refusal = await gate.subject(request)
-        if refusal is not None:
-            return _error(request, refusal[0], refusal[1])
         pool = pool_getter()
         if pool is None:
             return _error(request, "the server is starting; retry shortly", 503)
         other = request.path_params.get("sub", "")
         if not other or len(other) > 128:
             return _error(request, "no photo", 404)
-        if other != me:
-            shares = await pool.fetchval(
-                "SELECT 1 FROM room_members a JOIN room_members b ON b.room_id = a.room_id "
-                "WHERE a.member_sub = $1 AND b.member_sub = $2 AND a.removed_at IS NULL AND b.removed_at IS NULL LIMIT 1", me, other)
-            if not shares:
-                return _error(request, "no photo", 404)
+
+        # Public Way creators' display pictures are visible on /way/[id] and /task to every visitor.
+        is_public_creator = False
+        try:
+            is_public_creator = bool(await pool.fetchval(
+                "SELECT 1 FROM goal_submissions "
+                "WHERE owner_id = $1 AND status IN ('ai_approved', 'approved') LIMIT 1",
+                other,
+            ))
+        except Exception:  # noqa: BLE001 -- minimal offline test pools without goal_submissions
+            is_public_creator = False
+
+        if not is_public_creator:
+            me, refusal = await gate.subject(request)
+            if refusal is not None:
+                return _error(request, refusal[0], refusal[1])
+            if other != me:
+                shares = await pool.fetchval(
+                    "SELECT 1 FROM room_members a JOIN room_members b ON b.room_id = a.room_id "
+                    "WHERE a.member_sub = $1 AND b.member_sub = $2 AND a.removed_at IS NULL AND b.removed_at IS NULL LIMIT 1", me, other)
+                if not shares:
+                    return _error(request, "no photo", 404)
+
         row = await pool.fetchrow("SELECT content_type, data, updated_at FROM profile_photos WHERE sub = $1", other)
         if row is None:
             return _error(request, "no photo", 404)
+        cache_ctl = "public, max-age=300" if is_public_creator else "private, max-age=300"
         return Response(bytes(row["data"]), media_type=row["content_type"], headers={
-            **cors_headers(request), "Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff",
+            **cors_headers(request), "Cache-Control": cache_ctl, "X-Content-Type-Options": "nosniff",
             "X-Photo-Updated": row["updated_at"].isoformat()})
