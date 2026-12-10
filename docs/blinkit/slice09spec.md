@@ -1,7 +1,7 @@
 # Slice S09 - Way Room recommendations ("Up Next"), per-file attribution & free-tier ads
 
 **Last edited:** 2026-12-10
-**Status:** 🟡 **Core S09 (`17bd4720`, `9597ef6a`, `803c9697`, `279f0fad`, deployed to `kell-mcp`) + Creator Studio `/studio` + pre-Guided flash fix done. Remaining:** `§3.6` study/self-answered `human:` steps (`assignee: buyer` skipping `human_jobs`) and `[model]` step `goal` heading + optional `- prompt:` + `- locator:` across `parser.rs`, `publication.py`, `native_hal.rs`, and `WayRunPanel.tsx`.**
+**Status:** 🟡 **Core S09 (`17bd4720`, `9597ef6a`, `803c9697`, `279f0fad`, deployed to `kell-mcp`) + Creator Studio `/studio` + pre-Guided flash fix (`5cc710a6`, `3f118aa0`) done. Remaining:** `§3.6` study steps & `[model]` `prompt:`/`locator:` schema, `§3.7` main-page hybrid search + zero-empty-state card fallback, removing margin mention on `/account/earnings`, and retiring `/download` & `/connect` pages.**
 
 > Source: Reuses [`backend/app/api/search.py`](../../backend/app/api/search.py) (`POST /v1/search/recommend`, `domain_search.find_best_way`), [`WayPage.tsx`](../../routing_kell_frontend/components/way/WayPage.tsx) (`similar` logic), `room_blobs.created_by` / `FieldEntry.author`, [`RoomRail.tsx`](../../routing_kell_frontend/components/chat/RoomRail.tsx) (`<aside className="dg-rail">`), [`RunFilePanel.tsx`](../../routing_kell_frontend/components/chat/RunFilePanel.tsx), and [`RoomView.tsx`](../../routing_kell_frontend/components/chat/RoomView.tsx).
 
@@ -171,6 +171,15 @@ To support interactive learning, coaching, and self-assessment Ways (e.g., study
      - The step's `[label]` (or `### N. <Step Goal>` shorthand in Simple Markdown) is the **step goal**.
      - Optional `- prompt:` (`Step.prompt: Option<String>`, already present at `parser.rs:679`, extended cleanly for multi-line indented text) provides the explicit model instruction; when omitted, the kernel uses the step goal (`label`).
      - Optional `- locator:` (`Step.locator: Option<String>` — e.g. `https://...`, `tool:...`, `bb:sha256/...`, or `{type, value}` matching `goal_submission_steps.locator` in `SubmitWay.tsx`) is parsed onto `Step` in `htn-core/src/parser.rs`, preserved by `publication.py`, and forwarded to the kernel's model execution (`native_hal.rs::run_model`) and `room_runs.py` / `WayRunPanel.tsx` so both the LLM and the Guided View step card can reference the exact resource without violating URL-template bans.
+
+### 3.7 Main-Page Search & Zero-Empty-State Fix, Earnings Copy, and Route Cleanup
+
+1. **Fix Case-Insensitive Hybrid Search & Goals on `kell.org.in` (`domain_search.py:495-575`, `public_catalog.py:46,76`, `use-public-ways.ts:32-54`, `app/task/page.tsx`):**
+   - **Goal search (`domain_search.py:_search_goals`):** Pass `raw.lower()` as `$4` (currently passes un-lowercased `raw` against `lower(...)`), replace bare `websearch_to_tsquery('simple', $4)` with prefix-enabled FTS (`to_tsquery` / `:*` on tokens) + `pg_trgm` `word_similarity(h.hay, $4)` + `ILIKE` token match, and remove reliance on an unverified SQL `normalize_goal_name(...)` function (use `lower(regexp_replace(trim(...), '\s+', ' ', 'g'))` in SQL so the query never silently fails and hides Goals).
+   - **Way catalogue search (`public_catalog.py:list_public`):** Replace single-substring `ILIKE '%' || $1 || '%'` with case-insensitive multi-token + `pg_trgm` `word_similarity` + FTS (`websearch_to_tsquery('english', ...)`) + semantic/vector RRF fallback (`pgvector` `hnsw.iterative_scan`), so case changes, word-order changes, and partial prefixes always match.
+   - **Never show empty card grid / bare names (`use-public-ways.ts`, `app/task/page.tsx`):** When a search returns `0` exact Way matches, keep fallback/popular Way cards rendered underneath a calm banner (`"No exact matches for '<query>' — showing related Ways"`), and render full cards (never bare goal/procedure titles alone).
+2. **Remove margin / split percentage mention on `/account/earnings` (`app/account/earnings/page.tsx:98-101`):** Remove `"you earn 25% of what kell receives for it"` / margin wording and update the CTA link from `/submit` to `/studio`.
+3. **Retire `/download` and `/connect` pages:** Remove `routing_kell_frontend/app/download/`, `routing_kell_frontend/app/connect/`, and all navigation/footer references to them (`Header.tsx`, `Footer.tsx`, `about/page.tsx`, `desktop/page.tsx`).
 
 ## 4. Allowed Files
 

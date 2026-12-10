@@ -1,0 +1,52 @@
+# Slice S10 — Paid & Async Commercial Tools (Explee-Class) + No-Stroke Elevation Polish
+
+**Last edited:** 2026-12-10
+**Status:** ⬜ **Spec ready** *(depends on S04, S05, S09; design contract in [`docs/design.md`](../design.md) & [`docs/ios_animation.md`](../ios_animation.md))*
+
+## 1. Goal & Measurable Success Criteria
+
+1. **Self-serve paid & async SaaS tools (e.g., Explee explainer videos, commercial render/API tools):** Publishers register a public MCP or HTTPS tool, seal their own API key (`destination_host` bound), set a `per_call` or `metered` price in paise + daily spend/call caps, support long-running `202 Accepted` renders without hitting the 15 s HTTP timeout, stream finished media artifacts into `room_blobs` (`bb:sha256/...`), and get paid automatically via `creator_earnings(kind='tool_usage')`.
+2. **No-stroke, soft-elevation UI overhaul ([`docs/design.md`](../design.md)):** Remove `1px` borders/strokes from all buttons across the site and from all cards/containers on Creator Studio (`/studio`), replacing them with layered soft drop shadows (`--shadow-btn`, `--shadow-card`) and tonal contrast (`--surface` on `--paper`, dark-mode parity), preserving `docs/ios_animation.md` motion rules.
+
+## 2. Non-Goals
+
+* Building a bespoke video editor inside kell (external tools render; kell ingests artifacts into `RunFilePanel`).
+* Replacing RazorpayX or `creator_earnings` with a second payout engine.
+
+## 3. Contracts
+
+### 3.1 Schema (`backend/db/265_paid_async_tools.sql`, additive & idempotent)
+* Extend `tool_registrations`:
+  * Widen `pricing_model CHECK` to `('free', 'per_call', 'metered', 'byo_only')`.
+  * Add `unit_label text NOT NULL DEFAULT 'call'`, `max_unit_price_paise bigint NOT NULL DEFAULT 0`, `execution_mode text NOT NULL DEFAULT 'sync' CHECK (execution_mode IN ('sync', 'async_poll', 'async_webhook'))`, `max_duration_s integer NOT NULL DEFAULT 60 CHECK (max_duration_s BETWEEN 5 AND 600)`, `daily_call_cap integer`, `daily_spend_cap_paise bigint`.
+* Extend `tool_calls`:
+  * Add `charged_paise bigint NOT NULL DEFAULT 0 CHECK (charged_paise >= 0)` and `units numeric(10,3)` so settlement uses exact integer paise (not float `cost_usd`).
+
+### 3.2 Pre-Call Budget, Caps & Async `202 Accepted` Bridge (`internal_tools.py`, `tool_registry.py`, `htn-server`)
+* **Pre-call entitlement guard:** Before dialing a paid `public` tool (`pricing_model IN ('per_call','metered')` and `unit_price_paise > 0`):
+  1. Check publisher's `daily_call_cap` / `daily_spend_cap_paise` (protecting the publisher's Explee API balance from abuse).
+  2. Verify the run's upfront paid budget covers `max_cost_paise` OR reserve atomically from the buyer's wallet (`pg_advisory_xact_lock("wallet:...")`); on insufficient balance, return typed `402 TOOL_BUDGET_REQUIRED` so the room parks with an inline top-up CTA.
+* **Async render flow (`202 Accepted`):**
+  * When an `async_poll` / `async_webhook` tool returns `202` with `job_id` / `poll_url` (validated by `url_guard` on the **same `destination_host`**), `internal_tools.py` returns `202` to `htn-server`, which parks the step (`SUSPENDED` with `wake_at_ms` + `max_duration_s` deadline) instead of holding a 15 s socket.
+  * On completion, ingest returned media URLs (`.mp4`/`.png`/`.pdf`, size-capped) into `raw_objects` + `room_blobs` (`bb:sha256/...`), record exact `charged_paise` (clamped to `max_unit_price_paise`) in `tool_calls`, and wake the room.
+  * **Failure = ₹0:** Refused, timed-out, or 5xx calls record `charged_paise = 0` and release any wallet reservation.
+* **Settlement:** `procedure_billing.settle_run` sums `tool_calls.charged_paise` per tool owner into `creator_earnings(kind='tool_usage')` (platform clearing fee 10–15%, remainder to publisher). Require a configured payout account before setting `unit_price_paise > 0`.
+
+### 3.3 No-Stroke / Soft-Elevation UI Overhaul (`docs/design.md`)
+* Define `--shadow-btn`, `--shadow-btn-hover`, `--shadow-btn-active`, `--shadow-card`, `--shadow-card-hover` (light + dark mode) in `routing_kell_frontend/app/globals.css`.
+* **Buttons everywhere:** Replace `border: 1px solid ...` strokes with `border: 0` + `box-shadow: var(--shadow-btn)` + `--dg-micro` lift/press transitions across `globals.css`, `chat.css`, `submit.css`, `review.css`, `moderation.css`, and `studio.css`.
+* **Creator Studio (`/studio`):** Remove every box stroke on `.st-nav`, `.st-rail-links`, `.st-canvas`, `.st-card`, `.st-way-row`, `.st-insp-box`, `.st-code`, and `.sw-step`; rely on clean tonal layering (`--surface` over `--paper`) + soft drop shadows + whitespace.
+* **`/account/tools` & `WayRunPanel`:** Add publisher pricing + async render settings (`per_call` / `metered`, `unit_price_paise`, `execution_mode`, `daily_call_cap`) on `/account/tools`, show live `"Rendering in <Tool>…"` progress during `202` park, and play ingested `.mp4`/`.pdf` in `RunFilePanel` (`Range: 206`) with per-file attribution (`Made by @<tool_owner>`).
+
+## 4. Allowed Files
+* `backend/db/265_paid_async_tools.sql` *(new)*
+* `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/procedure_billing.py`
+* `htn-kernel/crates/htn-server/src/room_worker.rs` (async `202` tool park/wake)
+* `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/submit/submit.css`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `components/chat/WayRunPanel.tsx`
+
+## 5. Exit Tests
+1. Paid `public` `per_call` tool records `charged_paise` in `tool_calls` and credits `creator_earnings(kind='tool_usage')` on verified run; failed/5xx tool call charges `0`.
+2. Free run calling a paid tool without wallet funds returns `402 TOOL_BUDGET_REQUIRED` before dialing the external host.
+3. `202 Accepted` async render parks the room cleanly without 15 s timeout, ingests output `.mp4` into `room_blobs`, and wakes the room.
+4. Publisher `daily_call_cap` / `daily_spend_cap_paise` stops runaway spend before dialing the host.
+5. `npx vitest run`, `npx tsc --noEmit`, `npm run build` green; zero button/card strokes left on `/studio` and primary site buttons.
