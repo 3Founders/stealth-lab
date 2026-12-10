@@ -62,11 +62,25 @@ async def list_for(pool: Any, submission_id: str, *, limit: int = DEFAULT_LIMIT)
     """
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     rows = await pool.fetch(
-        """SELECT id::text AS id, author_name, rating, body, created_at,
-                  COUNT(*) OVER () AS total, AVG(rating) OVER () AS average
-             FROM way_reviews
-            WHERE submission_id::text = $1 AND hidden = FALSE
-            ORDER BY created_at DESC
+        """SELECT r.id::text AS id,
+                  COALESCE(
+                      NULLIF(NULLIF(trim(r.author_name), ''), 'kell user'),
+                      NULLIF(trim(u.display_name), ''),
+                      NULLIF(trim(cp.username), ''),
+                      'kell user'
+                  ) AS author_name,
+                  r.rating, r.body, r.created_at,
+                  COUNT(*) OVER () AS total, AVG(r.rating) OVER () AS average
+             FROM way_reviews r
+             LEFT JOIN LATERAL (
+                 SELECT id, display_name
+                   FROM users
+                  WHERE external_subject = r.author_user_id::text OR id = r.author_user_id
+                  LIMIT 1
+             ) u ON true
+             LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+            WHERE r.submission_id::text = $1 AND r.hidden = FALSE
+            ORDER BY r.created_at DESC
             LIMIT $2""",
         str(submission_id), limit)
     items = [_row(r) for r in rows]
@@ -100,8 +114,15 @@ async def upsert(pool: Any, *, submission_id: str, author_user_id: Any, rating: 
     version_row = str(procedure_row_id) if procedure_row_id else way.get("parent")
 
     # A display name is copied at write time: a later rename does not rewrite history, and the
-    # review never carries an email, a subject id or any other identifier.
-    name = await pool.fetchval("SELECT display_name FROM users WHERE id::text = $1", author)
+    # review never carries an email, a subject id or any other identifier. Match both
+    # `external_subject` (Supabase sub) and `users.id`.
+    name = await pool.fetchval(
+        """SELECT COALESCE(NULLIF(trim(u.display_name), ''), NULLIF(trim(cp.username), ''))
+             FROM users u
+             LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+            WHERE u.external_subject = $1 OR u.id::text = $1
+            LIMIT 1""",
+        author)
     author_name = (str(name).strip()[:80] if name else "kell user")
 
     row = await pool.fetchrow(
