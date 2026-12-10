@@ -104,6 +104,11 @@ async fn main() {
     let has_store = config.database_url.is_some();
     let has_runner = config.script_runner.is_some();
     let has_model = config.model_endpoint.is_some();
+    let has_tool_gateway = config
+        .tool_gateway
+        .as_deref()
+        .map(|base| !base.trim().is_empty())
+        .unwrap_or(false);
     let rooms_in_postgres = config.rooms_url.is_some();
     let workers = config.workers.workers;
     let database_shown = config.database.display().to_string();
@@ -142,6 +147,17 @@ async fn main() {
             "the product's Postgres (HTN_ROOMS_URL) — durable across a restart"
         } else {
             "this server's SQLite file (set HTN_ROOMS_URL for Postgres)"
+        }
+    );
+    // A `tool://` step is only runnable through the product's bridge. Saying which way this kernel is configured
+    // is the difference between "the gateway is wired" and "we think it is": the only other symptom is a refusal
+    // at the moment a Way first calls a tool.
+    println!(
+        "  tool bridge       {}",
+        if has_tool_gateway {
+            "configured (HTN_TOOL_GATEWAY) — a tool:// step is run by the product's bridge"
+        } else {
+            "none — a tool:// step will refuse"
         }
     );
     println!("  database          {database_shown}");
