@@ -700,7 +700,7 @@ body:has(.dg-shell) { overflow: hidden; }
 body:has(.dg-shell) { overscroll-behavior: none; }
 /* Rooms, the add forms, and relay tasks. */
 .dg-rooms { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
-.dg-rooms li { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; overflow: hidden; }
+.dg-rooms li { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; overflow: visible; }
 .dg-x { flex: none; background: none; border: 0; color: inherit; opacity: .5; cursor: pointer; font-size: 16px; min-width: 28px; min-height: 28px; border-radius: 6px; }
 .dg-x:hover, .dg-x:focus-visible { opacity: 1; background: rgba(127,127,127,.18); }
 .dg-form { display: grid; gap: 6px; margin: 8px 6px 0; padding: 10px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface); font-size: 13.5px; }

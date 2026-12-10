@@ -590,7 +590,17 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
-    lines = [f"# {goal['goal_name'] if goal else 'Way'}", "## Steps", ""]
+    lines = [
+        "---",
+        "htn_type: procedure",
+        "trust_ceiling: PINNED_DOMAIN",
+        "max_cost_inr: 50",
+        "---",
+        f"# {goal['goal_name'] if goal else 'Way'}",
+        "",
+        "## Steps",
+        "",
+    ]
     for step in steps or []:
         order = int(step["step_order"])
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
@@ -601,20 +611,27 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             lines.append(f"{order}. [{title}][human][human:self]")
             lines.append("   - assignee: buyer")
             if step.get("description"):
-                lines.append(f"   - prompt: {str(step['description']).strip()}")
+                lines.append(f"   - prompt: {json.dumps(str(step['description']).strip())}")
+            lines.append(f"   - outputs: {{ step_{order}: $.text }}")
         elif kind == "tool" and loc_val:
             tool_url = loc_val if loc_val.startswith("tool:") else f"tool:{loc_val}"
             lines.append(f"{order}. [{title}][tool][{tool_url}]")
+            lines.append("   - trust: PinnedDomain")
+            lines.append("   - max_cost_inr: 5")
             if step.get("prompt") or step.get("description"):
-                lines.append(f"   - prompt: {str(step.get('prompt') or step.get('description')).strip()}")
+                lines.append(f"   - prompt: {json.dumps(str(step.get('prompt') or step.get('description')).strip())}")
+            lines.append(f"   - outputs: {{ step_{order}: $.body }}")
         else:
             lines.append(f"{order}. [{title}][model][{model_url}]")
+            lines.append("   - trust: PinnedDomain")
+            lines.append("   - max_cost_inr: 10")
             lines.append("   - model_name: glm-5.3-flash")
             instr = str(step.get("prompt") or step.get("description") or "").strip()
             if instr:
-                lines.append(f"   - prompt: {instr}")
+                lines.append(f"   - prompt: {json.dumps(instr)}")
             if loc_val:
-                lines.append(f"   - locator: {loc_val}")
+                lines.append(f"   - locator: {json.dumps(loc_val)}")
+            lines.append(f"   - outputs: {{ step_{order}: $.text }}")
     return "\n".join(lines).rstrip() + "\n"
 
 
