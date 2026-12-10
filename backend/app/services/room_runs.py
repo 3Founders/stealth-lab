@@ -102,7 +102,7 @@ async def prepare(pool: Any, *, owner_sub: str, submission_id: str, new_room: bo
             candidate = f"{title}-{n}"
             n += 1
         base_name = str(row.get("goal_name") or candidate).strip()
-        display_name = f"{base_name} #{n - 1}" if candidate != title else base_name
+        display_name = base_name
         from app.services import rooms as rooms_service
         from app.utils.ids import uuid7
 

@@ -1793,7 +1793,20 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         </button>
         <h2>Rooms</h2>
         <ul className="dg-rooms">
-          {roomList.rooms.map((r) => {
+          {[...roomList.rooms]
+            .sort((a, b) => {
+              const ta = tempRef.current.has(a) ? 1 : 0;
+              const tb = tempRef.current.has(b) ? 1 : 0;
+              if (ta !== tb) return tb - ta;
+              // Server room IDs are UUIDv7 (time-ordered), so descending ID puts most recent runs first.
+              const ida = info[a]?.id || "";
+              const idb = info[b]?.id || "";
+              if (ida && idb && ida !== idb) return idb.localeCompare(ida);
+              if (idb && !ida) return 1;
+              if (ida && !idb) return -1;
+              return 0;
+            })
+            .map((r) => {
             const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
             const active = r === room;
             const measureTitle = (btn: HTMLElement | null) => {
