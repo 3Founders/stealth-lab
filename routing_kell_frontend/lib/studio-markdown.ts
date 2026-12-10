@@ -772,31 +772,109 @@ export interface StudioTemplate {
 }
 
 /**
- * Compact copy-paste prompt that teaches any AI (ChatGPT, Claude, Gemini, Cursor)
- * to turn a user's workflow description into exact Kell `procedure.md` + `goal.md` files.
+ * Self-contained copy-paste prompt for any LLM (Gemini, Claude, ChatGPT, Cursor) that has
+ * zero prior knowledge of Kell, `procedure.md`, or `goal.md`.
  */
-export const KELL_WAY_AUTHOR_PROMPT = `Convert my workflow below into two ready-to-paste Kell files: \`procedure.md\` and \`goal.md\`.
+export const KELL_WAY_AUTHOR_PROMPT = `You are writing an executable workflow ("Way") for **Kell**, a platform that runs multi-step human + AI + tool workflows from two plain Markdown files:
+1. \`procedure.md\` — the step-by-step execution plan (human inputs, AI model steps, MCP/HTTPS tools, and sub-workflows).
+2. \`goal.md\` — the outcome definition and final verification checks.
 
-Rules for \`procedure.md\`:
-- Start with \`# <Clear Goal Title>\`, then a 1-2 sentence description.
-- Optional header lines: \`Specializes: <Parent Goal>\`, \`Visibility: public | unlisted | private\`, \`Pricing: auto_paid | free\`, \`Data-Class: standard | strict_zdr\`, \`Needs: <comma-separated inputs>\`.
-- Add \`## Steps\` with numbered steps using these exact tags:
-  1. Human intake or checkpoint: \`1. [Step title][human][human:self]\` (or \`[human:expert]\` for specialist review)
-     - \`- assignee: buyer\` (or \`reviewer\`)
-     - \`- do: <what the person does>\`
-     - \`- needs: Label, File label (file:.pdf,.md,.csv)\` (NEVER put \`- prompt:\` on a human step)
-  2. Model step: \`2. [Step title][model][auto]\` (or a specific model id)
-     - \`- prompt: <clear instruction referencing prior outputs>\`
-     - Optional: \`- locator: <URL or script>\`, \`- group: <context group>\`, \`- outputs: <comma-separated field names>\`, \`- check: <assertion e.g. $.brief_md != ''>\`
-  3. MCP / HTTPS tool step: \`3. [Step title][tool][tool://<registration>/<tool_name>]\` with \`- outputs: <field>\`
-  4. Reusable sub-Way step: \`4. [Step title][goal][goal:<slug>]\`
+Follow this EXACT syntax so Kell's parser loads both files cleanly with zero errors.
 
-Rules for \`goal.md\`:
-- \`# <Same Goal Title>\`, optional \`Specializes: <Parent Goal>\`, 1-2 sentence outcome description, then \`## Verify\` with numbered checks:
-  \`1. [Verify final outcome][model][auto]\`
+=== 1. \`procedure.md\` SYNTAX ===
+Top header (before \`## Steps\`):
+- Line 1: \`# <Clear, specific goal title>\`
+- Line 2: 1-2 sentence plain-English description of what this Way produces and who it is for.
+- Optional metadata lines (one per line, exact keys):
+  - \`Specializes: <Broader parent goal name, e.g. Deep Research>\`
+  - \`Visibility: public\` (or \`unlisted\` | \`private\`)
+  - \`Pricing: auto_paid\` (or \`free\`)
+  - \`Data-Class: standard\` (or \`strict_zdr\` for sensitive/private data)
+  - \`Needs: <comma-separated summary of inputs the user must provide>\`
+
+Then add \`## Steps\` followed by a numbered list (\`1.\`, \`2.\`, \`3.\`, ...). Every step heading uses 3 square-bracket tags:
+\`N. [Step Title][kind][target]\`
+
+Allowed step kinds & their exact indented \`- key: value\` properties (indent by 3 spaces):
+
+A) Human intake or checkpoint step:
+   \`1. [Attach document and focus][human][human:self]\`
+   (Use \`human:self\` when the person running the Way answers it, or \`human:expert\` when a specialist reviewer checks it.)
+   - \`- assignee: buyer\` (for \`human:self\`) or \`- assignee: reviewer\` (for \`human:expert\`)
+   - \`- do: <exact instruction for the person>\`
+   - \`- needs: <Label>, <File label> (file:.pdf,.md,.csv), <Optional note> (optional)\`
+     * Wrap file inputs in \`(file:.ext1,.ext2)\`; add \`optional\` inside the same parentheses if not required.
+   - Optional: \`- ttl: 24h\`, \`- outputs: <snake_case_name>\`, \`- check: <boolean expression>\`
+   - STRICT RULE: NEVER put \`- prompt:\` on a \`human\` step.
+
+B) AI model step:
+   \`2. [Synthesize executive brief][model][auto]\`
+   (Use \`auto\` for automatic model routing, or a specific model id if requested.)
+   - \`- prompt: <detailed instruction referencing prior inputs/outputs>\`
+   - Optional: \`- locator: <public URL or public .py/.sh/.js script URL>\`
+   - Optional: \`- group: <context group name, e.g. draft or review>\`
+   - Optional: \`- outputs: <comma-separated snake_case field names, e.g. brief_md, key_risks>\`
+   - Optional: \`- check: <assertion on outputs using $.field_name, e.g. $.brief_md != ''>\`
+   - STRICT RULE: NEVER put \`- do:\` on a \`model\` step.
+
+C) MCP or HTTPS tool step:
+   \`3. [Search live web sources][tool][tool://<registration>/<tool_name>]\`
+   (If the user names a service like Exa, Parallel, Monid, GitHub, Slack, or Linear without an id, write \`tool://<service>/<tool_name>\` as a clear placeholder.)
+   - Optional: \`- prompt: <what to query or pass to the tool>\`
+   - Optional: \`- outputs: <snake_case field name>\`
+   - Optional: \`- check: <assertion>\`
+
+D) Reusable sub-Way (child workflow) step:
+   \`4. [Run sub-workflow][goal][goal:<slug>]\`
+   - Optional: \`- budget_pct: 30\`, \`- outputs: <field>\`
+
+=== 2. \`goal.md\` SYNTAX ===
+- \`# <Exact same goal title as procedure.md>\`
+- Optional: \`Specializes: <Same parent goal>\`
+- Blank line + 1-2 sentence description of the finished deliverable.
+- \`## Verify\` followed by numbered checks:
+  \`1. [Verify final deliverable][model][auto]\`
   \`   - check: $.verified == true\`
 
-Output ONLY two fenced markdown blocks labelled \`procedure.md\` and \`goal.md\`. Here is my workflow:
+=== COMPLETE MINI-EXAMPLE ===
+\`\`\`markdown
+# Live Competitive Research Brief
+Gather recent web sources on a product space and write a cited 1-page competitive memo.
+Specializes: Deep Research
+Visibility: public
+Pricing: auto_paid
+Needs: Topic, Competitor list (optional)
+
+## Steps
+1. [Define the topic][human][human:self]
+   - assignee: buyer
+   - do: Enter the market or product space to research and any must-include competitors.
+   - needs: Topic, Competitor list (optional)
+2. [Search recent sources][tool][tool://exa/web_search_exa]
+   - prompt: Find recent product launches, pricing pages, and user reviews for the topic.
+   - outputs: sources_json
+3. [Write cited competitive brief][model][auto]
+   - prompt: Using the buyer's topic and sources_json, write a concise 5-section competitive brief with citations and a comparison table.
+   - group: synthesis
+   - outputs: brief_md
+   - check: $.brief_md != ''
+\`\`\`
+
+\`\`\`markdown
+# Live Competitive Research Brief
+Specializes: Deep Research
+
+A cited 1-page competitive memo covering positioning, pricing, and key differentiators.
+
+## Verify
+1. [Verify brief is non-empty and cited][model][auto]
+   - check: $.brief_md != ''
+\`\`\`
+
+=== YOUR TASK ===
+Convert the workflow I describe below into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections or YAML frontmatter. Ask no follow-up questions — make sensible defaults where details are omitted.
+
+My workflow:
 `;
 
 export const STUDIO_TEMPLATES: StudioTemplate[] = [
