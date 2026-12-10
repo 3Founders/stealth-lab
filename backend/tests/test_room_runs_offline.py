@@ -148,6 +148,13 @@ class _PaidPool(FakePool):
             return self.price_paise
         if "parent_procedure_id::text FROM goal_submissions" in sql:
             return PROC
+        # S05: a room is keyed by the purchase, so these two queries decide whether this Start reuses
+        # a room. This fake models a buyer who has an unbought output (purchase="paid") and no room
+        # for it yet, which is the case these tests are about.
+        if "FROM procedure_purchases" in sql and "buyer_user_id" in sql:
+            return "purchase-1" if self.purchase == "paid" else None
+        if "FROM way_runs WHERE purchase_id" in sql:
+            return None
         return await super().fetchval(sql, *args)
 
     async def fetch(self, sql, *args):

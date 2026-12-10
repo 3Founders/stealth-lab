@@ -105,6 +105,7 @@ from uuid import UUID
 import asyncpg
 
 from app.services.access import AccessScope, TenantScope, scope_predicates
+from app.services.goals import normalize_goal_name
 from app.services.applicability import (
     ProcedureNotFound,
     check_procedure_reuse,
@@ -133,7 +134,7 @@ def _q_tag(query: str) -> str:
     return f"len={len(query)} h={hashlib.sha256(query.encode('utf-8')).hexdigest()[:10]}"
 
 
-VALID_OBJECT_TYPES: tuple[str, ...] = ("procedure", "task", "claim")
+VALID_OBJECT_TYPES: tuple[str, ...] = ("procedure", "task", "claim", "goal")
 
 # object types the directive names (§37) that are NOT real, addressable
 # entities yet -- see module docstring. Named explicitly so the error
@@ -176,9 +177,15 @@ def _reject_unsupported_object_types(object_types: list[str]) -> None:
             )
 
 
+#: The types a caller gets when it names none. Goals are searchable but NOT in the default set: a
+#: browse that suddenly grew a fourth group would change every existing client's payload, and
+#: /v1/search?object_types=goal is how the slice asks for them (docs/blinkit/slice05spec.md 3.6).
+DEFAULT_OBJECT_TYPES: tuple[str, ...] = ("procedure", "task", "claim")
+
+
 def _resolve_object_types(object_types: Optional[list[str]]) -> list[str]:
     if object_types is None:
-        return list(VALID_OBJECT_TYPES)
+        return list(DEFAULT_OBJECT_TYPES)
     _reject_unsupported_object_types(object_types)
     # De-dup while preserving order -- a caller passing duplicates
     # shouldn't get duplicated result buckets.
@@ -485,6 +492,61 @@ async def _search_tasks(
     return out
 
 
+async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[dict[str, Any]]:
+    """Goals as a searchable object type (docs/blinkit/slice05spec.md 3.6).
+
+    Ranking is exact `normalize_goal_name(canonical_name)` first, then a unique alias, then a fuzzy
+    name match. Alias expansion is GUARDED: a term carried by more than one goal is polysemous, so the
+    candidates are returned and nothing is expanded - the SKOS lesson that synonym expansion without a
+    uniqueness guard causes intent drift.
+
+    `procedure_count` counts the published, visible Ways that name the goal, so the number a person
+    sees is the same one the catalogue would show them.
+    """
+    name = normalize_goal_name(query)
+    if not name:
+        return []
+    like = f"%{query.strip()}%"
+    rows = await pool.fetch(
+        """
+        WITH matches AS (
+            SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
+                   normalize_goal_name(g.canonical_name) = $1 AS exact,
+                   EXISTS (SELECT 1 FROM unnest(COALESCE(g.aliases, '{}'::text[])) a
+                            WHERE normalize_goal_name(a) = $1) AS alias,
+                   (g.canonical_name ILIKE $2 OR EXISTS (
+                        SELECT 1 FROM unnest(COALESCE(g.aliases, '{}'::text[])) a WHERE a ILIKE $2)) AS fuzzy
+              FROM goals g
+             WHERE g.merged_into_id IS NULL
+        )
+        SELECT m.id::text AS id, m.canonical_name, m.aliases, m.exact, m.alias,
+               (SELECT count(*) FROM procedures p
+                 WHERE p.achieves_goal_id = m.id
+                   AND p.approval_status IN ('approved', 'ai_approved')
+                   AND p.visibility = 'public') AS procedure_count
+          FROM matches m
+         WHERE m.exact OR m.alias OR m.fuzzy
+         ORDER BY m.exact DESC, m.alias DESC, m.fuzzy DESC, m.canonical_name ASC
+         LIMIT $3
+        """, name, like, max(1, int(limit)))
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if row["exact"]:
+            score = 1.0
+        elif row["alias"]:
+            score = 0.9
+        else:
+            score = 0.5
+        out.append({
+            "id": row["id"],
+            "canonical_name": row["canonical_name"],
+            "aliases": list(row["aliases"] or []),
+            "procedure_count": int(row["procedure_count"] or 0),
+            "score": score,
+        })
+    return out
+
+
 async def search_global(
     pool: asyncpg.Pool,
     query: str,
@@ -550,6 +612,9 @@ async def search_global(
             limit=limit,
             scope_type=scope_type, repository_id=repository_id, project_id=project_id,
         )
+
+    if "goal" in resolved_types:
+        results["goal"] = await _search_goals(pool, query, limit=limit)
 
     if "claim" in resolved_types:
         results["claim"] = await _search_claims(

@@ -446,10 +446,25 @@ class HttpGithubClient:
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "kell-importer"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        self._client = httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True)
+        # Redirects are NOT followed blindly: GitHub occasionally answers a 30x to another host, and a
+        # client that follows it hands the request (with our bearer token) to whatever that host is
+        # (docs/blinkit/slice05spec.md 3.10, fix 4). `_get` allows one hop, to api.github.com only.
+        self._client = httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=False)
+
+    async def _get(self, url: str, **kwargs: Any) -> Any:
+        response = await self._client.get(url, **kwargs)
+        if response.is_redirect:
+            location = response.headers.get("location") or ""
+            target = httpx.URL(location)
+            if target.scheme != "https" or (target.host or "").lower() != "api.github.com":
+                raise ImportRefused(
+                    f"GitHub redirected to {target.host or 'another origin'}; refusing to follow it",
+                    status=502, code="REDIRECT_REFUSED")
+            response = await self._client.get(str(target), **kwargs)
+        return response
 
     async def _json(self, url: str) -> Any:
-        response = await self._client.get(url)
+        response = await self._get(url)
         if response.status_code == 404:
             raise ImportRefused(f"GitHub has no such repository or path ({url})", status=404, code="NOT_FOUND")
         if response.status_code >= 400:
@@ -487,7 +502,7 @@ class HttpGithubClient:
         return spdx, text
 
     async def file_text(self, owner: str, repo: str, ref: str, path: str) -> str:
-        response = await self._client.get(
+        response = await self._get(
             f"https://api.github.com/repos/{owner}/{repo}/contents/{path}", params={"ref": ref}
         )
         if response.status_code == 404:

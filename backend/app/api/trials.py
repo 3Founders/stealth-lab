@@ -86,7 +86,7 @@ async def create_trial(
         body.goal_md,
     )
     await pool.execute("UPDATE rooms SET room_type = 'trial' WHERE id = $1::uuid", room_id)
-    return {"room_id": room_id, "room_url": f"/trial/{room_id}", "title": room["title"]}
+    return {"room_id": room_id, "room_url": f"/chat?room={room_id}", "title": room["title"]}
 
 
 class TrialFile(BaseModel):
@@ -244,6 +244,10 @@ class RunInputs(BaseModel):
     """The values the procedure declares. Keys are the document's `## Inputs` keys."""
 
     inputs: dict[str, Any] = Field(default_factory=dict)
+    #: The paid output this run is drawing on, when there is one. Its measured tier carries the hard
+    #: input cap (docs/blinkit/slice05spec.md 3.8): a purchase bought as "25 pages" must not run a
+    #: 60-page file, and the refusal has to happen before anything spends.
+    purchase_id: Optional[str] = None
 
 
 @router.post("/{room_id}/run")
@@ -270,6 +274,30 @@ async def run_trial(
     if document is None:
         raise HTTPException(status_code=409, detail="this room has no documents to run")
 
+    # The cap, before any kernel call: measure the same way the tier was priced, and fail closed.
+    values = dict(body.inputs) if body else {}
+    if body and body.purchase_id:
+        purchase = await pool.fetchrow(
+            """SELECT size_limit, measure FROM procedure_purchases
+                WHERE id = $1::uuid AND buyer_user_id::text = $2 AND status = 'paid'""",
+            str(body.purchase_id), str(principal.subject))
+        if purchase is None:
+            raise HTTPException(status_code=404, detail="no such paid output for you")
+        if purchase["size_limit"] is not None:
+            from app.services import way_tiers
+
+            text = "\n".join(str(v) for _, v in sorted(values.items()) if isinstance(v, str) and v.strip())
+            measured = way_tiers.run_size(purchase["measure"] or "words", task=text, step_inputs=values)
+            limit = float(purchase["size_limit"])
+            if measured > limit:
+                raise HTTPException(status_code=422, detail={
+                    "code": "InputExceedsTier",
+                    "message": f"this input is {measured:g} {purchase['measure']}; this output was bought for "
+                               f"up to {limit:g}",
+                    "measured": measured, "size_limit": limit, "unit": purchase["measure"],
+                    "upgrade_tier": None,
+                })
+
     payload = {
         "procedure": document["procedure_md"],
         "procedure_path": "trial.procedure.md",
@@ -281,7 +309,7 @@ async def run_trial(
         # The values the form collected. The kernel seeds the blackboard from these before the
         # first step runs, so a step that reads `$.invoice_text` finds it instead of failing with
         # "no such path".
-        "inputs": (body.inputs if body else {}),
+        "inputs": values,
     }
     response = await _kernel_call(
         "POST",

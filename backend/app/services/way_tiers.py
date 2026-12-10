@@ -267,6 +267,57 @@ async def quote(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict]
                       for x in tiers]}
 
 
+class InputExceedsTier(ValueError):
+    """The measured input is bigger than the tier it would run on (docs/blinkit/slice05spec.md 3.8).
+
+    Fail closed, before any model, embedding or sandbox call: a Rs 50 run must never ingest a
+    500-page PDF, and silently truncating one would produce a plausible document from a fraction of
+    the input. `as_json` is the exact body the route answers with.
+    """
+
+    def __init__(self, *, measured: float, size_limit: Optional[float], unit: str,
+                 upgrade_tier: Optional[dict[str, Any]], message: str) -> None:
+        super().__init__(message)
+        self.measured, self.size_limit, self.unit = measured, size_limit, unit
+        self.upgrade_tier = upgrade_tier
+        self.message = message
+
+    def as_json(self) -> dict[str, Any]:
+        return {"code": "InputExceedsTier", "message": self.message, "measured": self.measured,
+                "size_limit": self.size_limit, "unit": self.unit, "upgrade_tier": self.upgrade_tier}
+
+
+async def enforce(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict] = (),
+                  step_inputs: Optional[dict] = None) -> Optional[dict]:
+    """Preflight, or raise `InputExceedsTier`. None when the Way has no measured tiers.
+
+    This is the ONE place a run is allowed to check the cap, so both start paths (a Room run and a
+    trial run) refuse with the same body and neither can forget the check.
+    """
+    q = await quote(pool, row_id, task=task, files=files, step_inputs=step_inputs)
+    if q is None or not q.get("refused"):
+        return q
+    limit = q.get("limit")
+    tiers = q.get("tiers") or []
+    upgrade = None
+    for tier in tiers:
+        text = str(tier.get("limit_text") or "")
+        if text.startswith("up to "):
+            try:
+                cap = float(text.split()[2])
+            except (IndexError, ValueError):
+                continue
+            if cap > float(q["size"]):
+                upgrade = tier
+                break
+    raise InputExceedsTier(
+        measured=float(q["size"]), size_limit=None if limit is None else float(limit), unit=str(q["measure"]),
+        upgrade_tier=upgrade,
+        message=(f"this input is {q['size']:g} {q['measure']}; this Way takes "
+                 f"{describe_limit(q['measure'], limit)}" + ("" if upgrade is None else
+                 f" - the next tier takes {upgrade['limit_text']}")))
+
+
 async def shown_prices(pool: Any, items: list[dict], *, key: str = "parent_procedure_id") -> list[dict]:
     """Set each item's `price_paise` to what a buyer pays from: the smallest tier's price, or the Way's own price raised to
     the minimum. Free stays free. Pages showed the raw stored price (Rs 1 for the NeurIPS Way, 2026-12-04) while the

@@ -79,7 +79,7 @@ async def import_github(
 
     return {
         "room_id": result.room_id,
-        "room_url": f"/trial/{result.room_id}",
+        "room_url": f"/chat?room={result.room_id}",
         "title": result.title,
         "commit_sha": result.commit_sha,
         "spdx": result.spdx,

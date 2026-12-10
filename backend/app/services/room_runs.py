@@ -448,12 +448,61 @@ async def start(
     if row is None or not row["parent"]:
         raise RoomRunError("this Way has no procedure version to run", 409)
 
+    # The hard input cap, before anything spends (docs/blinkit/slice05spec.md 3.8): a Rs 50 run must
+    # never ingest a 500-page PDF, and silently truncating one would produce a plausible document from
+    # a fraction of the input. `enforce` measures files, words, items and media and fails closed.
+    from app.services import way_tiers
+
+    summary = "\n".join(f"{v}" for k, v in sorted(dict(supplied).items()) if isinstance(v, str) and v.strip())
+    try:
+        quote = await way_tiers.enforce(pool, row["parent"], task=summary, step_inputs=dict(supplied))
+    except way_tiers.InputExceedsTier as exc:
+        raise RoomRunError(str(exc), 422) from exc
+
     # `way_runs.start` runs the licence gate and binds the purchase itself (one purchase, one run), so this path does
     # not repeat either — doing it twice would bind a purchase twice and fail the second time.
-    summary = "\n".join(f"{v}" for k, v in sorted(dict(supplied).items()) if isinstance(v, str) and v.strip())
-    # The room and the person's answers go in with the run, so every step (the first included) reads them.
-    run = await way_runs.start(pool, row["parent"], owner_id=str(owner_id), input=summary, mode="headless",
-                               room_id=str(room_id), step_inputs=dict(supplied))
+    # One purchase, one room (docs/blinkit/slice05spec.md 3.2). The purchase is the idempotency key:
+    # a retried Start finds the room the first one made and answers with it instead of making another
+    # room that would hold a lease and, in headless mode, a budget.
+    from app.services import procedure_billing as pb
+
+    purchase_id = None
+    if price and purchase == "paid":
+        try:
+            purchase_id = await pb.paid_purchase_id(pool, procedure_row_id=row["parent"],
+                                                   buyer_user_id=str(owner_id or "") or None)
+        except Exception:  # noqa: BLE001 -- before 255 the column is absent: behave as before
+            purchase_id = None
+
+    def _answered(existing: str) -> dict[str, Any]:
+        return {"room_id": str(room_id), "run_id": existing, "state": "running",
+                "run": {"run_id": existing, "status": "running"}, "inputs": needed}
+
+    async def _create() -> dict[str, Any]:
+        # The room and the person's answers go in with the run, so every step (the first included)
+        # reads them. `cost_cap` is the tier's own ceiling: a runaway loop trips it before it can
+        # exceed the margin.
+        made = await way_runs.start(pool, row["parent"], owner_id=str(owner_id), input=summary, mode="headless",
+                                    room_id=str(room_id), step_inputs=dict(supplied),
+                                    cost_cap=(quote or {}).get("cap_rupees"))
+        return made
+
+    if purchase_id:
+        existing = await pb.room_for_purchase(pool, purchase_id)
+        if existing:
+            return _answered(existing)
+        async with pb.purchase_lock(pool, purchase_id):
+            existing = await pb.room_for_purchase(pool, purchase_id)
+            if existing:
+                return _answered(existing)
+            run = await _create()
+            new_id = str(run.get("run_id") or run.get("id") or "")
+            if new_id and not await pb.claim_room_for_purchase(pool, purchase_id, new_id):
+                winner = await pb.room_for_purchase(pool, purchase_id)
+                if winner:
+                    return _answered(winner)
+    else:
+        run = await _create()
     run_id = str(run.get("run_id") or run.get("id") or "")
     # Remember the answers, so the same Start arriving again is answered with THIS run (see _same_inputs_run).
     try:

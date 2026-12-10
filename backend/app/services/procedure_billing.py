@@ -21,6 +21,8 @@ single-user operator (`local-user`) cannot buy, which is correct: there is no ac
 """
 from __future__ import annotations
 
+import contextlib
+
 import argparse
 import asyncio
 import json
@@ -250,6 +252,58 @@ async def release_run(pool: Any, run_id: str) -> None:
     await pool.execute(
         "UPDATE procedure_purchases SET used_by_run_id = NULL "
         "WHERE used_by_run_id = $1::uuid AND consumed_at IS NULL", str(run_id))
+
+
+# ------------------------------------------------------------------ one purchase, one room (db/255)
+
+async def room_for_purchase(pool: Any, purchase_id: str) -> Optional[str]:
+    """The room a purchase already started, if any."""
+    try:
+        return await pool.fetchval(
+            "SELECT id::text FROM way_runs WHERE purchase_id = $1::uuid", str(purchase_id))
+    except Exception:  # noqa: BLE001 -- before 255 is applied a purchase simply has no keyed room
+        return None
+
+
+@contextlib.asynccontextmanager
+async def purchase_lock(pool: Any, purchase_id: str):
+    """Serialize "look up or create the room for this purchase" (docs/blinkit/slice05spec.md 3.2).
+
+    The unique index `uq_way_run_purchase` is the backstop, but the kernel creates the row and this
+    lane cannot change the kernel, so the product side serializes on the purchase id: the second
+    concurrent Start blocks here until the first has created and claimed its room, then finds it and
+    answers 200 with the same room. A retry of the same Start therefore never leaves an orphan room
+    holding a lease.
+    """
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"purchase:{purchase_id}")
+            yield
+
+
+async def claim_room_for_purchase(pool: Any, purchase_id: str, run_id: str) -> bool:
+    """Attach a run to its purchase. False means another run already did, so that one is the room."""
+    try:
+        got = await pool.fetchval(
+            "UPDATE way_runs SET purchase_id = $1::uuid WHERE id = $2::uuid AND purchase_id IS NULL "
+            "RETURNING 1", str(purchase_id), str(run_id))
+    except Exception as exc:  # noqa: BLE001 -- the unique index is the backstop for a lost race
+        if "uq_way_run_purchase" in str(exc) or "duplicate key" in str(exc):
+            return False
+        raise
+    return bool(got)
+
+
+async def paid_purchase_id(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str]) -> Optional[str]:
+    """The unbought paid output this buyer holds on this version, if any."""
+    if not buyer_user_id:
+        return None
+    return await pool.fetchval(
+        """SELECT id::text FROM procedure_purchases
+            WHERE procedure_row_id = $1::uuid AND buyer_user_id::text = $2 AND status = 'paid'
+              AND consumed_at IS NULL AND refund_state IS NULL AND used_by_run_id IS NULL
+            ORDER BY granted_at DESC NULLS LAST, created_at DESC LIMIT 1""",
+        str(procedure_row_id), str(buyer_user_id))
 
 
 # ------------------------------------------------------------------ settlement (db/255)

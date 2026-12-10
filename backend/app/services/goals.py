@@ -647,6 +647,125 @@ async def find_or_create_goal_cached(
     return result
 
 
+#: How many hops a `merged_into_id` chain may be followed before we stop believing it.
+_MERGE_HOPS = 8
+
+
+async def _follow_merge(pool: Any, goal_id: Any) -> Optional[dict[str, Any]]:
+    """Resolve a tombstoned goal to its survivor, and stop on a cycle rather than spin.
+
+    `goals.merged_into_id` is how a duplicate is retired without deleting it; every caller that
+    attaches to a goal by id must follow that pointer or it attaches to a tombstone.
+    """
+    seen: set[str] = set()
+    current = str(goal_id)
+    for _ in range(_MERGE_HOPS):
+        row = await pool.fetchrow(
+            "SELECT id::text AS id, canonical_name, aliases, merged_into_id::text AS merged_into, "
+            "       body_md, visibility, status, scope_type "
+            "  FROM goals WHERE id = $1::uuid", current)
+        if row is None:
+            return None
+        if not row["merged_into"]:
+            return dict(row)
+        if current in seen:
+            return None
+        seen.add(current)
+        current = row["merged_into"]
+    return None
+
+
+async def resolve_or_create_goal(
+    pool: Any,
+    *,
+    canonical_name: str,
+    owner_id: str,
+    aliases: Optional[list[str]] = None,
+    goal_md: Optional[str] = None,
+    description: Optional[str] = None,
+    scope_type: str = "global",
+    scope_entity_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """One line in, one canonical Goal out (docs/blinkit/slice05spec.md 3.5).
+
+    Order is deliberate and each step is a *lookup*, not a guess:
+
+      1. an exact `normalize_goal_name(canonical_name)` match;
+      2. a UNIQUE alias match - a term carried by two goals is polysemous, so the candidates are
+         returned and nothing is picked (SKOS expansion without a uniqueness guard causes intent
+         drift);
+      3. otherwise the goal is created and `place_goal` links it under a broader goal with a
+         `SPECIALIZES` edge, so the taxonomy grows as Ways are published.
+
+    A tombstone is always followed to its survivor, so publishing against a merged duplicate attaches
+    the living goal. -> {"decision", "goal", "candidates"}:
+      "exact" | "alias" | "created" | "ambiguous"
+    """
+    from app.submissions import matching
+
+    name = (canonical_name or "").strip()
+    if not name:
+        raise ValueError("a goal needs a name")
+
+    normalized = normalize_goal_name(name)
+    exact = await pool.fetchrow(
+        "SELECT id::text AS id FROM goals WHERE normalize_goal_name(canonical_name) = $1 LIMIT 1", normalized)
+    if exact is not None:
+        goal = await _follow_merge(pool, exact["id"])
+        if goal is not None:
+            return {"decision": "exact", "goal": goal, "candidates": []}
+
+    # A unique alias. `normalize_goal_name` on each alias keeps this in lock-step with the dedup key
+    # rather than doing a second, looser comparison.
+    alias_rows = await pool.fetch(
+        """SELECT DISTINCT g.id::text AS id
+             FROM goals g, unnest(COALESCE(g.aliases, '{}'::text[])) a
+            WHERE normalize_goal_name(a) = $1 AND g.merged_into_id IS NULL""", normalized)
+    ids = [row["id"] for row in alias_rows]
+    if len(ids) == 1:
+        goal = await _follow_merge(pool, ids[0])
+        if goal is not None:
+            return {"decision": "alias", "goal": goal, "candidates": []}
+    if len(ids) > 1:
+        rows = await pool.fetch(
+            "SELECT id::text AS id, canonical_name FROM goals WHERE id = ANY($1::uuid[])", ids)
+        return {"decision": "ambiguous", "goal": None,
+                "candidates": [dict(r) for r in rows]}
+
+    created = await create_goal_from_user(
+        pool, canonical_name=name, scope_type=scope_type, scope_entity_id=scope_entity_id,
+        owner_id=owner_id, description=description, rationale="published from a Way",
+        allow_create_anyway=True)
+    if created.get("outcome") != "created":
+        # The near-match path found something close enough to be the same goal after all.
+        goal = created.get("goal") or {}
+        if goal.get("id"):
+            followed = await _follow_merge(pool, goal["id"])
+            return {"decision": "exact", "goal": followed or goal, "candidates": []}
+        return {"decision": "ambiguous", "goal": None, "candidates": created.get("candidates") or []}
+
+    goal = created.get("goal") or {}
+    goal_id = (goal.get("id") or goal.get("goal_id"))
+    if goal_md and goal_id:
+        try:
+            await pool.execute("UPDATE goals SET body_md = $2 WHERE id = $1::uuid", str(goal_id), goal_md)
+            goal["body_md"] = goal_md
+        except Exception:  # noqa: BLE001 -- the document is an enrichment, not the goal's identity
+            log.warning("goal %s: could not store body_md", goal_id, exc_info=True)
+    if aliases:
+        try:
+            await pool.execute(
+                "UPDATE goals SET aliases = (SELECT array_agg(DISTINCT x) FROM unnest("
+                "COALESCE(aliases, '{}'::text[]) || $2::text[]) x) WHERE id = $1::uuid",
+                str(goal_id), [a for a in aliases if (a or "").strip()])
+        except Exception:  # noqa: BLE001
+            log.warning("goal %s: could not add aliases", goal_id, exc_info=True)
+    if goal_id:
+        # Best-effort taxonomy growth: the goal is usable whether or not placement finds a parent.
+        await matching.place_goal(pool, str(goal_id))
+    return {"decision": "created", "goal": goal, "candidates": []}
+
+
 async def get_goal(
     pool: asyncpg.Pool,
     goal_id: str,
