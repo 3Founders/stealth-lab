@@ -38,6 +38,17 @@
 * **Creator Studio (`/studio`):** Remove every box stroke on `.st-nav`, `.st-rail-links`, `.st-canvas`, `.st-card`, `.st-way-row`, `.st-insp-box`, `.st-code`, and `.sw-step`; rely on clean tonal layering (`--surface` over `--paper`) + soft drop shadows + whitespace.
 * **`/account/tools` & `WayRunPanel`:** Add publisher pricing + async render settings (`per_call` / `metered`, `unit_price_paise`, `execution_mode`, `daily_call_cap`) on `/account/tools`, show live `"Rendering in <Tool>…"` progress during `202` park, and play ingested `.mp4`/`.pdf` in `RunFilePanel` (`Range: 206`) with per-file attribution (`Made by @<tool_owner>`).
 
+### 3.4 Goal-First Catalogue Filtering (`goal_id` + `SPECIALIZES` Hierarchy) & Explicit Parent Goal Persistence
+* **Backend (`backend/app/submissions/public_catalog.py`, `backend/app/mcp_server/submission_routes.py`):**
+  * Extend `GET /v1/goals/submissions/public` and `public_catalog.list_public(..., goal_id: str = "")` to accept an optional `goal_id` UUID query parameter.
+  * When `goal_id` is provided, collect the target Goal and all descendant Goals reachable via `goal_relations` (`relation_type = 'SPECIALIZES'`, bounded recursive CTE up to depth 5, cycle-safe) and return all approved `goal_submissions` (via `parent_procedure_id → procedures.achieves_goal_id` or `goal_submissions.goal_id`) and published `procedures` whose `achieves_goal_id` is in that set (combining with `q` if also supplied).
+  * Update `domain_search._search_goals` `procedure_count` (or keep fast count) so Goal chips accurately reflect Ways under that Goal + its specializations.
+* **Explicit `Specializes:` edge on submit (`backend/app/submissions/` & `routing_kell_frontend/lib/submissions-api.ts`):**
+  * Accept optional `specializes: str` in `POST /v1/goals/submissions` (sent from `SubmitWay.tsx` when `draft.specializes` is set, including forks from `/studio?fork=<id>`).
+  * When `specializes` is non-empty, resolve or create the parent Goal in `goals` and upsert a `(child_goal_id, 'SPECIALIZES', parent_goal_id)` edge in `goal_relations` (preventing self-loops/cycles).
+* **Frontend (`routing_kell_frontend/lib/use-public-ways.ts`, `routing_kell_frontend/app/task/page.tsx`):**
+  * Clicking a Goal chip on `/task` filters by `goal_id` (URL `/task?goal=<id>&q=<name>`), highlights the active Goal chip (`--soft` pill with clear `×` button), and shows every Way achieving that Goal or its `SPECIALIZES` sub-goals.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*
 * `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/procedure_billing.py`
