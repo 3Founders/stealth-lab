@@ -137,12 +137,30 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         return _json(request, {"ways": ways, "has_more": len(rows) > limit,
                                "next_offset": offset + len(ways)})
 
-    @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "OPTIONS"], include_in_schema=False)
+    @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "PATCH", "OPTIONS"], include_in_schema=False)
     async def submission_get(request: Request) -> Response:
-        # PUBLIC. A Way page is a sales page, so this endpoint is readable without an account (docs/procedure_outputs.md).
-        # A token, when present, is an upgrade: the owner gets their full record, anyone else gets the public view.
+        # PUBLIC GET. A Way page is a sales page, so GET is readable without an account (docs/procedure_outputs.md).
+        # PATCH is owner-only: updates safe listing metadata (description, visibility) without re-reviewing steps.
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=cors_headers(request))
+        if request.method == "PATCH":
+            pool, subject, err = await _begin(request)
+            if err is not None:
+                return err
+            body = await _body(request)
+            from app.submissions import store as _store
+            description = body["description"] if "description" in body else None
+            hidden = bool(body["hidden"]) if "hidden" in body and body["hidden"] is not None else None
+            return await _answer(
+                request,
+                _store.update_listing(
+                    pool,
+                    request.path_params["submission_id"],
+                    subject,
+                    description=description,
+                    hidden=hidden,
+                ),
+            )
         viewer, refusal = await gate.optional_subject(request)
         if refusal is not None:
             return _error(request, refusal[0], refusal[1])

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
+import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
 import FilePick from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
@@ -197,6 +198,7 @@ export default function CreatorStudio() {
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
+  const [editingListingId, setEditingListingId] = useState<string | undefined>(undefined);
   const [ways, setWays] = useState<SubmissionRow[]>([]);
   const [waysState, setWaysState] = useState<"idle" | "loading" | "ok" | "error">("idle");
   const [waysError, setWaysError] = useState<string>("");
@@ -826,8 +828,12 @@ export default function CreatorStudio() {
                 <div className="st-section-head">
                   <h2>My Ways</h2>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    {editingId && (
-                      <button type="button" className="st-btn" onClick={() => setEditingId(undefined)}>
+                    {(editingId || editingListingId) && (
+                      <button
+                        type="button"
+                        className="st-btn"
+                        onClick={() => { setEditingId(undefined); setEditingListingId(undefined); }}
+                      >
                         All Ways
                       </button>
                     )}
@@ -840,7 +846,21 @@ export default function CreatorStudio() {
                   </div>
                 </div>
 
-                {editingId ? (
+                {editingListingId ? (
+                  (() => {
+                    const target = ways.find((w) => w.id === editingListingId);
+                    return target ? (
+                      <WayListingEditor
+                        way={target}
+                        api={api}
+                        onSaved={() => void loadWays()}
+                        onClose={() => setEditingListingId(undefined)}
+                      />
+                    ) : (
+                      <p className="small dim">Loading Way details…</p>
+                    );
+                  })()
+                ) : editingId ? (
                   <SubmitWay api={api} hideTabs initial={editingId} key={`one-${editingId}`} />
                 ) : (
                   <>
@@ -859,27 +879,56 @@ export default function CreatorStudio() {
 
                     {ways.length > 0 && (
                       <ul className="st-way-list">
-                        {ways.map((row, i) => (
-                          <li
-                            key={row.id}
-                            className="st-way-row"
-                            style={{ ["--st-i" as string]: i }}
-                          >
-                            <div style={{ minWidth: 0 }}>
-                              <div className="st-card-title">{row.goal_name}</div>
-                              <div className="st-card-desc mono" style={{ fontSize: 12, marginTop: 4 }}>
-                                {row.steps} steps · {formatPrice(row)}
-                                {row.rejected > 0 ? ` · ${row.rejected} needs fix` : ""}
+                        {ways.map((row, i) => {
+                          const isAccepted = row.status === "approved" || row.status === "ai_approved";
+                          const thumb = resolveThumbUrl(row.thumb_url);
+                          return (
+                            <li
+                              key={row.id}
+                              className="st-way-row"
+                              style={{ ["--st-i" as string]: i }}
+                            >
+                              <div className="st-way-main">
+                                {isAccepted && (
+                                  <div className="st-way-thumb" aria-hidden={!thumb}>
+                                    {thumb ? (
+                                      <img src={thumb} alt={`Thumbnail for ${row.goal_name}`} />
+                                    ) : (
+                                      <span className="st-way-thumb-empty">No image</span>
+                                    )}
+                                  </div>
+                                )}
+                                <div style={{ minWidth: 0 }}>
+                                  <div className="st-card-title">{row.goal_name}</div>
+                                  <div className="st-card-desc mono" style={{ fontSize: 12, marginTop: 4 }}>
+                                    {row.steps} steps · {formatPrice(row)}
+                                    {row.hidden_at ? " · Unlisted" : ""}
+                                    {row.rejected > 0 ? ` · ${row.rejected} needs fix` : ""}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                            <div className="st-way-actions">
-                              <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
-                              <button type="button" className="st-btn" onClick={() => setEditingId(row.id)}>
-                                Review &amp; Run →
-                              </button>
-                            </div>
-                          </li>
-                        ))}
+                              <div className="st-way-actions">
+                                <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
+                                {isAccepted && (
+                                  <button
+                                    type="button"
+                                    className="st-btn"
+                                    onClick={() => { setEditingId(undefined); setEditingListingId(row.id); }}
+                                  >
+                                    Edit listing
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="st-btn"
+                                  onClick={() => { setEditingListingId(undefined); setEditingId(row.id); }}
+                                >
+                                  Review &amp; Run →
+                                </button>
+                              </div>
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </>

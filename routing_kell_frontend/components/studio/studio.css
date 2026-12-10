@@ -927,6 +927,181 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-way-main {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.st-way-thumb {
+  width: 72px;
+  height: 48px;
+  flex: 0 0 72px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn-active);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.st-way-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.st-way-thumb-empty {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+/* Post-approval Way Listing Editor (thumbnail, description, catalog visibility) */
+.st-listing-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.st-listing-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.st-listing-title {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.st-listing-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.st-listing-notice[data-tone="bad"] {
+  background: color-mix(in srgb, #b3261e 11%, transparent);
+  color: #b3261e;
+}
+
+.st-listing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+.st-listing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+}
+
+.st-listing-card h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.st-listing-thumb-box {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn-active);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.st-listing-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.st-listing-thumb-actions,
+.st-listing-save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-listing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.st-listing-textarea {
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rule-strong), var(--shadow-btn-active);
+  resize: vertical;
+}
+
+.st-listing-textarea:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.st-listing-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.st-listing-toggle input {
+  margin-top: 3px;
+}
+
+.st-listing-toggle span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.st-listing-toggle small {
+  font-size: 12px;
+  color: var(--text-2);
 }
 
 /* Official No-Stroke Pill Buttons (docs/design.md §2) */

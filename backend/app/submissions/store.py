@@ -336,16 +336,67 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
 
 
 async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict]:
+    from app.services import way_thumbnails as thumbs
+
     rows = await pool.fetch(
-        """SELECT g.id::text AS id, g.goal_name, g.mode, g.status, g.created_at,
-                  g.parent_procedure_id::text AS parent_procedure_id,
-                  max(p.price_paise) AS price_paise, max(p.measured_runs) AS measured_runs,
-                  count(s.*) AS steps, count(s.*) FILTER (WHERE s.status = 'rejected') AS rejected
-           FROM goal_submissions g
-           LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
-           LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
-           WHERE g.owner_id = $1 GROUP BY g.id ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
-    return [_plain(dict(r)) for r in rows]
+        f"""SELECT g.id::text AS id, g.goal_name, g.description, g.mode, g.status, g.created_at,
+                   g.hidden_at, g.parent_procedure_id::text AS parent_procedure_id,
+                   max(p.price_paise) AS price_paise, max(p.measured_runs) AS measured_runs,
+                   count(s.*) AS steps, count(s.*) FILTER (WHERE s.status = 'rejected') AS rejected,
+                   th.thumb_sha, th.thumb_stored_in, th.thumb_source
+            FROM goal_submissions g
+            LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
+            LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+            {thumbs.ACTIVE_LATERAL}
+            WHERE g.owner_id = $1
+            GROUP BY g.id, th.thumb_sha, th.thumb_stored_in, th.thumb_source
+            ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
+    out = []
+    for r in rows:
+        item = _plain(dict(r))
+        sha = item.pop("thumb_sha", None)
+        where = item.pop("thumb_stored_in", None)
+        item["thumb_url"] = thumbs.url_for(sha, where) if sha else None
+        out.append(item)
+    return out
+
+
+async def update_listing(
+    pool: Any,
+    submission_id: str,
+    owner_id: str,
+    *,
+    description: Optional[str] = None,
+    hidden: Optional[bool] = None,
+) -> dict:
+    """Update creator-editable listing fields (description, catalog visibility) without re-reviewing frozen steps."""
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, description, hidden_at FROM goal_submissions WHERE id = $1::uuid AND owner_id = $2",
+        submission_id, owner_id)
+    if row is None:
+        raise SubmissionError("no such Way owned by you")
+    new_desc = row["description"] if description is None else str(description).strip()[:4000]
+    if hidden is None:
+        await pool.execute(
+            "UPDATE goal_submissions SET description = $2, updated_at = now() WHERE id = $1::uuid",
+            submission_id, new_desc)
+    elif hidden:
+        await pool.execute(
+            """UPDATE goal_submissions
+                  SET description = $2, hidden_at = COALESCE(hidden_at, now()),
+                      hidden_reason = 'creator_unlisted', updated_at = now()
+                WHERE id = $1::uuid""",
+            submission_id, new_desc)
+    else:
+        await pool.execute(
+            """UPDATE goal_submissions
+                  SET description = $2, hidden_at = NULL, hidden_reason = NULL, updated_at = now()
+                WHERE id = $1::uuid""",
+            submission_id, new_desc)
+    updated = await pool.fetchrow(
+        "SELECT id::text AS id, goal_name, description, hidden_at, updated_at FROM goal_submissions WHERE id = $1::uuid",
+        submission_id)
+    return _plain(dict(updated))
 
 
 def _plain(row: dict) -> dict:

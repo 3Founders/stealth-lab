@@ -61,7 +61,20 @@ export interface Submission {
 }
 /** What the author sees about the price: derived from measured cost, never typed (marketplace_pricing_and_quality D3). */
 export interface Pricing { state: "not_approved" | "pricing" | "priced" | "free"; price_paise: number | null; measured_runs: number }
-export interface SubmissionRow { id: string; goal_name: string; mode: string; status: Submission["status"]; created_at: string; steps: number; rejected: number; pricing?: Pricing }
+export interface SubmissionRow {
+  id: string;
+  goal_name: string;
+  description?: string;
+  mode: string;
+  status: Submission["status"];
+  created_at: string;
+  steps: number;
+  rejected: number;
+  pricing?: Pricing;
+  thumb_url?: string | null;
+  thumb_source?: string | null;
+  hidden_at?: string | null;
+}
 export interface Run {
   id: string; status: "running" | "waiting_human" | "waiting_session" | "done" | "failed" | "cancelled"; next_step: number;
   steps?: number; error: string | null; mode?: "session" | "headless";
@@ -209,6 +222,28 @@ export function submissionsApi(deps: SubmissionsDeps) {
     done: (runId: string, note: string) => call<Run>("POST", `/runs/${encodeURIComponent(runId)}/done`, { note }),
     runs: () => call<{ runs: RunRow[] }>("GET", "/runs").then((r) => r.runs),
     cancel: (runId: string) => call<Run>("POST", `/runs/${encodeURIComponent(runId)}/cancel`),
+    updateListing: (id: string, patch: { description?: string; hidden?: boolean }) =>
+      call<{ id: string; goal_name: string; description: string; hidden_at: string | null }>(
+        "PATCH",
+        `/submissions/${encodeURIComponent(id)}`,
+        patch,
+      ),
+    uploadThumbnail: (id: string, image_b64: string) =>
+      call<{ status: string; thumb_url?: string | null; reason?: string }>(
+        "POST",
+        `/submissions/${encodeURIComponent(id)}/thumbnail`,
+        { image_b64 },
+      ),
+    regenerateThumbnail: (id: string) =>
+      call<{ status: string; thumb_url?: string | null; reason?: string }>(
+        "POST",
+        `/submissions/${encodeURIComponent(id)}/thumbnail/regenerate`,
+      ),
+    resetThumbnail: (id: string) =>
+      call<{ status?: string; thumb_url?: string | null }>(
+        "DELETE",
+        `/submissions/${encodeURIComponent(id)}/thumbnail`,
+      ),
   };
 }
 export type SubmissionsApi = ReturnType<typeof submissionsApi>;
