@@ -96,7 +96,7 @@ async function logEvent(body: Record<string, unknown>): Promise<void> {
 /**
  * The same published Ways the Tasks page shows, minus the Way this room runs. Every room gets them, not only a Way's.
  */
-export default function RoomRail({ wayId, roomId, creator }: { wayId?: string; roomId?: string; creator?: Creator | null }) {
+export default function RoomRail({ wayId, roomId, creator, hidden = false }: { wayId?: string; roomId?: string; creator?: Creator | null; hidden?: boolean }) {
   const [items, setItems] = useState<Recommendation[]>([])
   const [sponsored, setSponsored] = useState<SponsoredCard | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -141,7 +141,7 @@ export default function RoomRail({ wayId, roomId, creator }: { wayId?: string; r
 
   const shown = items.filter((w) => w.id !== wayId).slice(0, 12)
   return (
-    <aside className="dg-rail" aria-label="More Ways">
+    <aside className="dg-rail" aria-label="More Ways" data-hidden={hidden ? "true" : undefined} aria-hidden={hidden || undefined}>
       {/* Who built the Way this room runs (slice02spec 3.8 #4). Above the Ways because it answers "whose
           procedure am I trusting?", which is the question a room that runs someone else's steps raises. */}
       {creator && (

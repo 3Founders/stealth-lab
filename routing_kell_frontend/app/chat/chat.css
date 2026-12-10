@@ -2664,7 +2664,21 @@ span.dg-replyq { cursor: default; }
 /* S10 zero-stroke sweep + tonal 3-pane separation (docs/design.md §1):
    .dg-rail sits on --paper (matching the left sidebar) with even padding and a subtle inset divider so
    the white --surface center pane and the floating --surface rail cards separate cleanly in light & dark mode. */
-.dg-rail { background: var(--paper); padding: 14px; box-shadow: inset 1px 0 0 var(--rule); }
+.dg-shell { position: relative; }
+.dg-rail {
+  background: var(--paper); padding: 14px; box-shadow: inset 1px 0 0 var(--rule);
+  transition: transform .32s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)),
+    opacity .24s var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
+  will-change: transform, opacity;
+}
+.dg-rail[data-hidden="true"] {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  opacity: 0; transform: translate3d(28px, 0, 0); pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dg-rail { transition: none; }
+  .dg-rail[data-hidden="true"] { transform: none; display: none; }
+}
 .dg-rail-card { border: 0; box-shadow: var(--shadow-card); }
 .dg-rail-ad { border: 0; box-shadow: var(--shadow-card); }
 .dg-rail-cta { border: 0; box-shadow: var(--shadow-btn); border-radius: 999px; padding: 7px 14px;
