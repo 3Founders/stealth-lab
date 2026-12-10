@@ -1282,8 +1282,10 @@ export default function WayRunPanel({
   const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
   // The triad is a three-way selector, so it gets the same sliding shape the step rail has (ios_animation.md §4.2).
   const slideTriad = highlight(".dg-way-triad-btn", '[data-on="true"]')
-  // Spring scrolling (docs/ios_animation.md 4.1) for both boxes: the wheel glides instead of jumping by lines, and the
-  // two moves the deck makes itself (a new page starts at its top, the selected step is kept in view) are springs too.
+  // New run / Previous run segmented switcher uses the same iOS sliding pill (docs/design.md §2.1, ios_animation.md §4.2).
+  const slideRunSwitch = highlight(".dg-way-triad-btn", '[data-on="true"]')
+  // Spring scrolling (docs/ios_animation.md 4.1) for the panel and deck boxes: the wheel glides instead of jumping by lines.
+  const mainScroll = useSmoothScroll()
   const railScroll = useSmoothScroll()
   const paneScroll = useSmoothScroll()
   // One stable ref for both jobs, so a poll (every 3 s) does not tear the highlight's listeners down and rewire them.
@@ -1330,7 +1332,7 @@ export default function WayRunPanel({
   }, [idx, pages.length])
 
   return (
-    <section className="dg-way-main" data-run={pages.length > 0 ? "on" : undefined} data-pane={pane}
+    <section className="dg-way-main" ref={mainScroll.attach} data-run={pages.length > 0 ? "on" : undefined} data-pane={pane}
       aria-label={title ? `${title}: steps and run` : "Way run"}>
       {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
           `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
@@ -1403,6 +1405,25 @@ export default function WayRunPanel({
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
           from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
           waiting on you. */}
+      {finished && canRun && Boolean(view?.run?.run_id) && (
+        <div className="dg-run-switch-bar">
+          <div className="dg-way-triad dg-run-switch" role="tablist" aria-label="Switch between new run and previous run"
+            ref={slideRunSwitch}>
+            <button type="button" role="tab" aria-selected={showAgain} className="dg-way-triad-btn"
+              data-on={showAgain ? "true" : undefined}
+              disabled={busy}
+              onClick={() => { setShowAgain(true); mainScroll.scrollTo(0) }}>
+              New run
+            </button>
+            <button type="button" role="tab" aria-selected={!showAgain} className="dg-way-triad-btn"
+              data-on={!showAgain ? "true" : undefined}
+              disabled={busy}
+              onClick={() => { setShowAgain(false); mainScroll.scrollTo(0) }}>
+              Previous run
+            </button>
+          </div>
+        </div>
+      )}
       {(paused || running) && (
         <header className="dg-way-head">
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>

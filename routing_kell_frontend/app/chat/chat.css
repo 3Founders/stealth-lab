@@ -2702,6 +2702,65 @@ span.dg-replyq { cursor: default; }
 .dg-menu-pop > button, .dg-menu-pop > a { font-size: 14px; font-weight: 500; padding: 9px 12px; border-radius: 10px; }
 .dg-bell-list li button { border: 0; border-radius: 10px; background: var(--paper); box-shadow: var(--shadow-btn);
   transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease), box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease); }
+
+/* docs/design.md §2.1 & docs/ios_animation.md §4.1–§4.7:
+   Zero-stroke soft-elevation secondary pills (.dg-way-swap, .dg-way-return),
+   sticky New run / Previous run segmented switcher (.dg-run-switch), and clean thin scrollbars. */
+.dg-way-main { scrollbar-width: thin; }
+.wr-page { scrollbar-width: thin; overscroll-behavior: contain; }
+.dg-way-swap,
+.dg-way-return button {
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.dg-way-swap:not(:disabled):hover,
+.dg-way-return button:hover {
+  color: var(--ink);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.dg-way-swap:not(:disabled):active,
+.dg-way-return button:active {
+  transform: scale(.96);
+  box-shadow: var(--shadow-btn-active);
+}
+.dg-run-switch-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  padding: 4px 22px 6px;
+  pointer-events: none;
+  animation: dg-note-in var(--dg-smooth-d, .36s) var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.dg-run-switch {
+  pointer-events: auto;
+  border: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+}
+.dg-run-switch .dg-way-triad-btn {
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.dg-run-switch .dg-way-triad-btn:not(:disabled):hover { transform: translateY(-1px); color: var(--ink); }
+.dg-run-switch .dg-way-triad-btn:not(:disabled):active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  .dg-way-swap, .dg-way-return button, .dg-run-switch-bar, .dg-run-switch .dg-way-triad-btn {
+    transition: none; animation: none;
+  }
+  .dg-way-swap:hover, .dg-way-return button:hover, .dg-run-switch .dg-way-triad-btn:hover { transform: none; }
+}
 .dg-bell-list li button:hover { transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
 @media (prefers-reduced-motion: reduce) {
   .dg-bell-list li button { transition: none; }
