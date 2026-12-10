@@ -249,6 +249,7 @@ app.include_router(contact_api.router)
 # harness can use a routed model as its main model (app/providers/chat.py).
 app.include_router(chat_completions.router)
 app.include_router(account_models.router)
+app.include_router(account_models.probe_router)
 app.include_router(tools.router)
 app.include_router(internal_tools.router)
 # The Human Review Queue (S06): the queue, the claim/answer routes and the verification slots.

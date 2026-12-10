@@ -25,8 +25,12 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
-from app.providers.types import Connection, UnitSpec
+import httpx
+
+from app.providers import url_guard
+from app.providers.types import Connection, ProviderCallDenied, UnitSpec
 from app.services import secret_box
+from app.services.url_guard import AuthUrlError, check_auth_url
 from app.utils.ids import uuid7_str
 
 SCOPES = ("chat", "runs", "way")
@@ -67,6 +71,9 @@ class StoredKey:
     scope: str
     way_row_id: Optional[str]
     per_run_cap_paise: Optional[int]
+    daily_spend_cap_paise: Optional[int]
+    auth_url: Optional[str]
+    destination_host: Optional[str]
     key_hint: str
 
 
@@ -125,6 +132,10 @@ def public(row: Mapping[str, Any]) -> dict[str, Any]:
         "scope": row["scope"],
         "way_row_id": str(row["way_row_id"]) if row.get("way_row_id") else None,
         "per_run_cap_paise": int(row["per_run_cap_paise"]) if row.get("per_run_cap_paise") is not None else None,
+        "daily_spend_cap_paise": int(row["daily_spend_cap_paise"])
+        if row.get("daily_spend_cap_paise") is not None else None,
+        "auth_url": row.get("auth_url") or None,
+        "destination_host": row.get("destination_host") or _host(row.get("base_url") or ""),
         "key_hint": row.get("key_hint") or "",
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
         "revoked_at": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
@@ -135,7 +146,9 @@ def public(row: Mapping[str, Any]) -> dict[str, Any]:
 
 async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api_key: str, label: str = "",
                   scope: str = "runs", way_row_id: Optional[str] = None,
-                  per_run_cap_paise: Optional[int] = None) -> dict[str, Any]:
+                  per_run_cap_paise: Optional[int] = None,
+                  daily_spend_cap_paise: Optional[int] = None,
+                  auth_url: Optional[str] = None) -> dict[str, Any]:
     """Store (or replace) one of this person's keys. The same (owner, provider, label) is one row."""
     secret = (api_key or "").strip()
     if not secret:
@@ -149,6 +162,16 @@ async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api
     scope = _check_scope(scope, way_row_id)
     if per_run_cap_paise is not None and per_run_cap_paise < 0:
         raise UserModelError("a per-run cap cannot be negative")
+    if daily_spend_cap_paise is not None and daily_spend_cap_paise < 0:
+        raise UserModelError("a daily cap cannot be negative")
+    # S10 3.6: the optional "get a key here" page is display-only, and it must share the key's own registrable
+    # domain. A key bound to api.exa.ai may not point its signup link at exa-keys.evil.com.
+    auth_url = str(auth_url or "").strip()
+    try:
+        check_auth_url(base_url, auth_url)
+    except AuthUrlError as exc:
+        raise UserModelError(f"{exc.code}: {exc}", exc.status) from exc
+    destination_host = _host(base_url) or None
     label = (label or "").strip()[:80]
     key_id = uuid7_str()
     try:
@@ -157,16 +180,65 @@ async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api
         raise UserModelError(f"keys cannot be stored on this server yet: {exc}", 503) from exc
     row = await pool.fetchrow(
         """INSERT INTO user_provider_keys
-             (id, owner_id, provider, base_url, label, scope, way_row_id, per_run_cap_paise, ciphertext, key_hint)
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10)
+             (id, owner_id, provider, base_url, label, scope, way_row_id, per_run_cap_paise, ciphertext, key_hint,
+              auth_url, destination_host, daily_spend_cap_paise)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::uuid, $8, $9, $10, $11, $12, $13)
            ON CONFLICT (owner_id, provider, label) DO UPDATE SET
              base_url = EXCLUDED.base_url, scope = EXCLUDED.scope, way_row_id = EXCLUDED.way_row_id,
              per_run_cap_paise = EXCLUDED.per_run_cap_paise, ciphertext = EXCLUDED.ciphertext,
-             key_hint = EXCLUDED.key_hint, revoked_at = NULL
+             key_hint = EXCLUDED.key_hint, auth_url = EXCLUDED.auth_url,
+             destination_host = EXCLUDED.destination_host,
+             daily_spend_cap_paise = EXCLUDED.daily_spend_cap_paise, revoked_at = NULL
            RETURNING *""",
         key_id, str(owner_id), provider, base_url, label, scope, way_row_id, per_run_cap_paise, sealed,
-        secret_box.hint(secret))
+        secret_box.hint(secret), auth_url or None, destination_host, daily_spend_cap_paise)
     return public(row)
+
+
+async def probe_models(base_url: str) -> dict[str, Any]:
+    """S10 3.6: `GET {base_url}/models` for the Models page's Detect button.
+
+    Unauthenticated on purpose: the probe answers "does this endpoint speak the OpenAI model list, and does it need
+    a key?", before a person has one stored. A 401/403 is therefore a useful answer (`auth_required: true`), not a
+    failure. Every dialled URL passes the SSRF guard, redirects are refused, and the whole call is capped at 5 s.
+    """
+    raw = str(base_url or "").strip().rstrip("/")
+    if not raw:
+        raise UserModelError("give the model server's base URL")
+    try:
+        await url_guard.check_endpoint(raw)
+    except ProviderCallDenied as exc:
+        raise UserModelError(f"that URL is not allowed: {exc}", 422) from exc
+    host = _host(raw)
+    if not host:
+        raise UserModelError("that base URL has no host")
+    target = f"{raw}/models"
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            response = await client.get(target, headers={"accept": "application/json"})
+    except httpx.HTTPError as exc:
+        raise UserModelError(f"the model server is unreachable: {exc.__class__.__name__}", 502) from exc
+    if response.status_code in (401, 403):
+        return {"base_url": raw, "destination_host": host, "models": [], "auth_required": True}
+    if 300 <= response.status_code < 400:
+        raise UserModelError("the model server redirected; a redirect is a new destination and needs its own check", 502)
+    if response.status_code >= 400:
+        raise UserModelError(f"the model server answered {response.status_code}", 502)
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise UserModelError("the model server did not answer with JSON", 502) from exc
+    items = body.get("data") if isinstance(body, Mapping) else None
+    if not isinstance(items, list) and isinstance(body, Mapping):
+        items = body.get("models")                       # some compatible servers use a `models` key
+    ids: list[str] = []
+    for item in items or []:
+        if not isinstance(item, Mapping):
+            continue
+        model_id = str(item.get("id") or item.get("name") or "").strip()
+        if model_id and model_id not in ids:
+            ids.append(model_id)
+    return {"base_url": raw, "destination_host": host, "models": ids[:200], "auth_required": False}
 
 
 async def revoke_key(pool: Any, *, owner_id: str, key_id: str) -> bool:
@@ -194,6 +266,10 @@ def _stored(row: Mapping[str, Any]) -> StoredKey:
         label=row.get("label") or "", scope=row["scope"],
         way_row_id=str(row["way_row_id"]) if row.get("way_row_id") else None,
         per_run_cap_paise=int(row["per_run_cap_paise"]) if row.get("per_run_cap_paise") is not None else None,
+        daily_spend_cap_paise=int(row["daily_spend_cap_paise"])
+        if row.get("daily_spend_cap_paise") is not None else None,
+        auth_url=row.get("auth_url") or None,
+        destination_host=(row.get("destination_host") or _host(row.get("base_url") or "") or None),
         key_hint=row.get("key_hint") or "")
 
 
@@ -457,7 +533,8 @@ def connection_for_key(key: StoredKey, *, model: str, listing: Optional[dict[str
 
 
 async def resolve_for_run(pool: Any, *, run_id: str, model: str,
-                          platform_provider: Optional[str] = None) -> RunModel:
+                          platform_provider: Optional[str] = None,
+                          platform_destination_host: Optional[str] = None) -> RunModel:
     """Pick the tier for this run's model call (3.2). Never raises for "no key": platform is the default.
 
     The Way is the buyer's, the credential is the creator's. A creator key is chosen BY THE WAY THE
@@ -485,11 +562,22 @@ async def resolve_for_run(pool: Any, *, run_id: str, model: str,
                             reason=f"{tier} key {key.key_hint or key.id}")
     # No listing: a person's own key may still serve their own run for this model when the platform
     # connection that offers it speaks to the same provider. A key for another provider is not used.
-    if row and row.owner_id and platform_provider:
-        for key in await keys_for_owner(pool, owner_id=row.owner_id):
+    if row and row.owner_id and (platform_provider or platform_destination_host):
+        own = await keys_for_owner(pool, owner_id=row.owner_id)
+        for key in own:
             if (key.provider or "").strip().lower() == (platform_provider or "").strip().lower():
                 await _check_run_cap(pool, run_id=run_id, key=key, model=model)
                 return RunModel(tier="byo", key=key, listing=listing, reason=f"your {key.provider} key")
+        # S10 3.6: the same provider may be named differently by the person ("my-exa" gateway), but a key is bound
+        # to a host, and that binding is exact. Reuse it only when the destination host is the one the platform
+        # would have dialled -- never a lookalike.
+        if platform_destination_host:
+            wanted = platform_destination_host.strip().lower()
+            for key in own:
+                if (key.destination_host or _host(key.base_url)) == wanted:
+                    await _check_run_cap(pool, run_id=run_id, key=key, model=model)
+                    return RunModel(tier="byo", key=key, listing=listing,
+                                    reason=f"your key for {wanted}")
     return RunModel(tier="platform", reason="the platform's key")
 
 

@@ -157,15 +157,23 @@ def _expired(when: Optional[datetime]) -> bool:
 
 
 async def usable(pool: Any, owner_id: str, registration: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """The credential a call may use, or None. Expired-and-unrefreshable is None, never an unauthenticated attempt."""
+    """The credential a call may use, or None. Expired-and-unrefreshable is None, never an unauthenticated attempt.
+
+    S10 3.6: a credential for THIS registration wins, but a person who already connected the same provider for
+    another tool is not asked twice. The fallback is the same owner, the same `destination_host`, the most recent
+    live row -- never a different host, so the confused-deputy rule is unchanged. `registration_id` in the returned
+    row says which connection the secret actually came from, so an audit can tell reuse from a direct write.
+    """
     host = destination_host(registration["url"])
     row = await pool.fetchrow(
         """SELECT id::text AS id, owner_id, registration_id::text AS registration_id, destination_host,
                   kind, header_name, header_prefix, ciphertext, refresh_ciphertext, scope, resource,
                   token_expires_at, key_hint
              FROM tool_credentials
-            WHERE owner_id = $1 AND registration_id = $2::uuid AND destination_host = $3
-              AND revoked_at IS NULL""",
+            WHERE owner_id = $1 AND destination_host = $3
+              AND revoked_at IS NULL
+            ORDER BY (registration_id = $2::uuid) DESC, created_at DESC, id DESC
+            LIMIT 1""",
         str(owner_id), str(registration["id"]), host)
     if row is None:
         return None

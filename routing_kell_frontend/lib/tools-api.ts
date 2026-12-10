@@ -14,6 +14,8 @@ export interface ToolRegistration {
   label: string;
   kind: "remote_mcp" | "https";
   url: string;
+  /** The page a person opens to get this tool's credential (S10 3.6); null when the server derives one. */
+  auth_url?: string | null;
   visibility: "private" | "public";
   pricing_model: "free" | "per_call" | "byo_only";
   unit_price_paise: number;
@@ -92,7 +94,7 @@ export const toolsApi = {
     label: string; kind: "remote_mcp" | "https"; url: string;
     visibility?: "private" | "public"; pricing_model?: "free" | "per_call" | "byo_only";
     unit_price_paise?: number; execution_mode?: "sync" | "async_poll" | "async_webhook";
-    async_timeout_sec?: number; webhook_secret?: string;
+    async_timeout_sec?: number; webhook_secret?: string; auth_url?: string | null;
   }) => call<ToolRegistration>("/v1/tools/registrations", { method: "POST", body: JSON.stringify(body) }),
   approve: (id: string) =>
     call<{ id: string; manifest_sha256: string; approved_at: string | null; tools: ToolPin[] }>(

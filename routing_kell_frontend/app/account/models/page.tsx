@@ -102,8 +102,8 @@ function PlatformSection({ data }: { data: ModelsPage }) {
 }
 
 const EMPTY_KEY: { provider: string; base_url: string; api_key: string; label: string;
-  scope: "chat" | "runs" | "way"; way_row_id: string } = {
-  provider: "", base_url: "", api_key: "", label: "", scope: "runs", way_row_id: "",
+  scope: "chat" | "runs" | "way"; way_row_id: string; auth_url: string } = {
+  provider: "", base_url: "", api_key: "", label: "", scope: "runs", way_row_id: "", auth_url: "",
 };
 
 function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
@@ -111,6 +111,24 @@ function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
   setError: (v: string | null) => void;
 }) {
   const [form, setForm] = useState({ ...EMPTY_KEY });
+  const [detecting, setDetecting] = useState(false);
+  const [detected, setDetected] = useState("");
+  const [probed, setProbed] = useState<string[]>([]);
+
+  const detect = async () => {
+    const target = form.base_url.trim();
+    if (!target || detecting) return;
+    setDetecting(true); setDetected(""); setProbed([]);
+    try {
+      const p = await modelsApi.probe(target);
+      setProbed(p.models);
+      setDetected(p.auth_required
+        ? `Reachable — this endpoint needs a key${p.models.length ? ` (${p.models.length} models need auth to list)` : ""}.`
+        : `Reachable — ${p.models.length} model${p.models.length === 1 ? "" : "s"} found.`);
+    } catch (e) {
+      setDetected(String((e as Error)?.message || e));
+    } finally { setDetecting(false); }
+  };
 
   const save = async () => {
     setBusy(true); setError(null);
@@ -119,8 +137,10 @@ function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
         provider: form.provider.trim(), base_url: form.base_url.trim(), api_key: form.api_key,
         label: form.label.trim(), scope: form.scope,
         way_row_id: form.scope === "way" ? form.way_row_id.trim() || null : null,
+        auth_url: form.auth_url.trim() || null,
       });
       setForm({ ...EMPTY_KEY });       // the key is not kept in this page's state once it is stored
+      setDetected(""); setProbed([]);
       await reload();
     } catch (e) {
       setError(String((e as Error)?.message || e));
@@ -154,6 +174,9 @@ function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
                 </span>
               </div>
               <span className="mdl-muted">sent only to {k.base_url}</span>
+              {k.auth_url ? (
+                <a className="mdl-muted" href={k.auth_url} target="_blank" rel="noreferrer">Get a key</a>
+              ) : null}
               <span className="mdl-muted">{spendLine(k.spend)}</span>
               <div>
                 <button type="button" className="mdl-btn" disabled={busy} onClick={() => void revoke(k)}>Revoke</button>
@@ -180,6 +203,10 @@ function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
           <label className="mdl-field">Key
             <input className="mdl-input" type="password" value={form.api_key} autoComplete="off"
               onChange={(e) => setForm((f) => ({ ...f, api_key: e.target.value }))} />
+          </label>
+          <label className="mdl-field">Auth / API-keys URL (optional)
+            <input className="mdl-input" type="url" value={form.auth_url} placeholder="https://dashboard.example.ai"
+              onChange={(e) => setForm((f) => ({ ...f, auth_url: e.target.value }))} />
           </label>
           <label className="mdl-field">Label (optional)
             <input className="mdl-input" value={form.label} placeholder="personal"
@@ -213,6 +240,20 @@ function KeysSection({ data, ways, busy, setBusy, reload, setError }: {
             </label>
           )}
         </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" className="mdl-btn" disabled={busy || detecting || !form.base_url.trim()}
+                  onClick={() => void detect()}>
+            {detecting ? "Detecting…" : "Detect models"}
+          </button>
+          {detected && <span className="mdl-muted" role="status">{detected}</span>}
+        </div>
+        {probed.length > 0 && (
+          <ul className="mdl-list" aria-label="models discovered on this endpoint">
+            {probed.slice(0, 12).map((id) => (
+              <li key={id} className="mdl-item"><code>{id}</code></li>
+            ))}
+          </ul>
+        )}
         <datalist id="models-providers">
           {data.platform.providers.map((p) => <option key={p.provider} value={p.provider}>{p.name}</option>)}
         </datalist>

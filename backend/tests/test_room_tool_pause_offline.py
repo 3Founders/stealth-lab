@@ -37,6 +37,9 @@ def test_a_refused_call_becomes_a_connect_row():
     assert found == {"registration": "reg-1", "tool": "send_email",
                      "resource": "https://mail.example.com/mcp", "scopes": ["write:mail"],
                      "oauth": True, "code": "TOOL_CREDENTIAL_MISSING",
+                     "provider_name": "mail.example.com",
+                     "signup_url": "https://mail.example.com", "signup_host": None,
+                     "free_tier_note": None,
                      "reason": "no usable credential for this tool"}
 
 

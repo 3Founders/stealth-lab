@@ -20,6 +20,9 @@ from app.services import user_models
 from app.services.auth_context import AuthContext
 
 router = APIRouter(prefix="/v1/account/models", tags=["account-models"])
+#: S10 3.6's probe lives at `/v1/models/probe`, beside the OpenAI-compatible `/v1/models` read, not under
+#: `/v1/account/models`. It is mounted on both apps (main + the deployed MCP origin).
+probe_router = APIRouter(prefix="/v1/models", tags=["models"])
 
 
 def _pool(request: Request) -> Any:
@@ -34,6 +37,13 @@ class KeyIn(BaseModel):
     scope: str = Field(default="runs", max_length=10)
     way_row_id: Optional[str] = Field(default=None, max_length=64)
     per_run_cap_paise: Optional[int] = Field(default=None, ge=0)
+    daily_spend_cap_paise: Optional[int] = Field(default=None, ge=0)
+    # The page a person opens to copy this provider's key. Display-only; same registrable domain as `base_url`.
+    auth_url: Optional[str] = Field(default=None, max_length=2000)
+
+
+class ProbeIn(BaseModel):
+    base_url: str = Field(min_length=8, max_length=300)
 
 
 class ModelIn(BaseModel):
@@ -83,7 +93,22 @@ async def add_key(body: KeyIn, request: Request, principal: AuthContext = Depend
         return await user_models.put_key(
             _pool(request), owner_id=principal.subject, provider=body.provider, base_url=body.base_url,
             api_key=body.api_key, label=body.label, scope=body.scope, way_row_id=body.way_row_id,
-            per_run_cap_paise=body.per_run_cap_paise)
+            per_run_cap_paise=body.per_run_cap_paise,
+            daily_spend_cap_paise=body.daily_spend_cap_paise, auth_url=body.auth_url)
+    except user_models.UserModelError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@probe_router.post("/probe")
+async def probe_models(body: ProbeIn, principal: AuthContext = Depends(require_authenticated_user)):
+    """`{base_url}` -> `{base_url, destination_host, models, auth_required}` (S10 3.6).
+
+    Unauthenticated upstream: the probe's job is to tell a person whether the endpoint speaks the OpenAI model
+    list and whether it will need a key, before they paste one. The SSRF guard, redirect refusal, and 5 s deadline
+    are in `user_models.probe_models`.
+    """
+    try:
+        return await user_models.probe_models(body.base_url)
     except user_models.UserModelError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

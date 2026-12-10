@@ -49,7 +49,8 @@ from app.services.authn import install_actor_middleware
 #: Paths whose identity is a website session. `github_import`, `trials`, `account_models` and `tools` carry their own
 #: prefixes; the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
-USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools",
+USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/models/probe",
+                 "/v1/tools",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
                  "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
                  "/v1/admin/metrics", "/v1/me/profile")
@@ -97,6 +98,7 @@ def _build_user_app() -> FastAPI:
     app.include_router(trials.router)
     app.include_router(room_canvas.router)
     app.include_router(account_models.router)
+    app.include_router(account_models.probe_router)
     app.include_router(tools.router)
     # `GET /v1/search` is mounted here as well as on `app.main` (S06 parity): `/task` reads
     # MCP_ORIGIN, so a Goal group has to exist on that origin or the UI cannot render it without a

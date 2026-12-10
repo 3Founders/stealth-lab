@@ -32,6 +32,7 @@ import httpx
 
 from app.providers import url_guard
 from app.providers.types import ProviderCallDenied
+from app.services.url_guard import AuthUrlError, check_auth_url
 from app.utils.ids import uuid7
 
 KINDS = ("remote_mcp", "https")
@@ -131,7 +132,8 @@ async def fetch_manifest(url: str, kind: str, *, client: Optional[httpx.AsyncCli
 async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
                    visibility: str = "private", pricing_model: str = "free",
                    unit_price_paise: int = 0, execution_mode: str = "sync",
-                   async_timeout_sec: int = 300, webhook_secret: str = "") -> dict[str, Any]:
+                   async_timeout_sec: int = 300, webhook_secret: str = "",
+                   auth_url: Optional[str] = None) -> dict[str, Any]:
     """Fetch the manifest and store the registration **unapproved**. Nothing can run from it yet."""
     kind = str(kind or "").strip().lower()
     if kind not in KINDS:
@@ -157,6 +159,13 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
     url = str(url or "").strip()
     if not url:
         raise ToolError("give the tool a URL")
+    # S10 3.6: the optional "get a key here" page must share the registrable domain of the resource. Display-only;
+    # the URL that is actually dialled still passes the SSRF guard in `fetch_manifest` below.
+    auth_url = str(auth_url or "").strip()
+    try:
+        check_auth_url(url, auth_url)
+    except AuthUrlError as exc:
+        raise ToolError(str(exc), status=exc.status, code=exc.code) from exc
     execution_mode = str(execution_mode or "sync").strip().lower()
     if execution_mode not in ("sync", "async_poll", "async_webhook"):
         raise ToolError("execution_mode must be sync, async_poll or async_webhook")
@@ -176,19 +185,21 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
     row = await pool.fetchrow(
         """INSERT INTO tool_registrations
                (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise,
-                manifest_sha256, execution_mode, async_timeout_sec, webhook_secret_enc)
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                manifest_sha256, execution_mode, async_timeout_sec, webhook_secret_enc, auth_url)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            ON CONFLICT (owner_id, url) DO UPDATE
                SET label = EXCLUDED.label, kind = EXCLUDED.kind, visibility = EXCLUDED.visibility,
                    pricing_model = EXCLUDED.pricing_model, unit_price_paise = EXCLUDED.unit_price_paise,
                    manifest_sha256 = EXCLUDED.manifest_sha256, approved_at = NULL,
                    execution_mode = EXCLUDED.execution_mode, async_timeout_sec = EXCLUDED.async_timeout_sec,
                    webhook_secret_enc = COALESCE(EXCLUDED.webhook_secret_enc,
-                                                tool_registrations.webhook_secret_enc)
-           RETURNING id::text AS id, url, manifest_sha256, approved_at""",
+                                                tool_registrations.webhook_secret_enc),
+                   auth_url = EXCLUDED.auth_url
+           RETURNING id::text AS id, url, auth_url, manifest_sha256, approved_at""",
         rid, owner_id, label, kind, url, visibility, pricing_model, price, digest,
-        execution_mode, timeout, sealed_secret)
-    return {"id": row["id"], "url": row["url"], "manifest_sha256": row["manifest_sha256"],
+        execution_mode, timeout, sealed_secret, auth_url or None)
+    return {"id": row["id"], "url": row["url"], "auth_url": row["auth_url"],
+            "manifest_sha256": row["manifest_sha256"],
             "approved_at": None, "execution_mode": execution_mode, "async_timeout_sec": timeout,
             "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)}
                       for t in tools]}
@@ -196,7 +207,7 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
 
 async def _owned(pool: Any, owner_id: str, registration_id: str) -> dict[str, Any]:
     row = await pool.fetchrow(
-        """SELECT id::text AS id, owner_id, label, kind, url, visibility, pricing_model,
+        """SELECT id::text AS id, owner_id, label, kind, url, auth_url, visibility, pricing_model,
                   unit_price_paise, manifest_sha256, approved_at, disabled_at
              FROM tool_registrations WHERE id::text = $1""", str(registration_id))
     if row is None or str(row["owner_id"]) != str(owner_id):
@@ -249,7 +260,7 @@ async def discover(pool: Any, owner_id: str, query: str = "", *, limit: int = 50
     """
     like = f"%{query.strip().lower()}%" if query and query.strip() else "%"
     rows = await pool.fetch(
-        """SELECT r.id::text AS id, r.label, r.kind, r.url, r.visibility, r.pricing_model,
+        """SELECT r.id::text AS id, r.label, r.kind, r.url, r.auth_url, r.visibility, r.pricing_model,
                   r.unit_price_paise, r.manifest_sha256, r.approved_at, r.owner_id,
                   COALESCE(json_agg(json_build_object('name', p.tool_name,
                                                       'definition_sha256', p.definition_sha256)
@@ -271,6 +282,7 @@ async def discover(pool: Any, owner_id: str, query: str = "", *, limit: int = 50
         if isinstance(tools, str):
             tools = json.loads(tools)
         out.append({"id": r["id"], "label": r["label"], "kind": r["kind"], "url": r["url"],
+                    "auth_url": r["auth_url"],
                     "visibility": r["visibility"], "pricing_model": r["pricing_model"],
                     "unit_price_paise": int(r["unit_price_paise"] or 0),
                     "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,
@@ -285,7 +297,7 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
     the authority. `_owned` is for the authoring routes, not this one.
     """
     row = await pool.fetchrow(
-        """SELECT id::text AS id, owner_id, label, kind, url, visibility, pricing_model,
+        """SELECT id::text AS id, owner_id, label, kind, url, auth_url, visibility, pricing_model,
                   unit_price_paise, manifest_sha256, approved_at, disabled_at,
                   execution_mode, async_timeout_sec, webhook_secret_enc
              FROM tool_registrations WHERE id::text = $1""", str(registration_id))

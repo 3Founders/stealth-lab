@@ -20,6 +20,11 @@ export type StoredKey = {
   scope: "chat" | "runs" | "way";
   way_row_id: string | null;
   per_run_cap_paise: number | null;
+  daily_spend_cap_paise?: number | null;
+  /** The page a person opens to get this key; null for a provider kell already knows. */
+  auth_url?: string | null;
+  /** The host this key may be sent to, derived from base_url. A key is reused only for this exact host. */
+  destination_host?: string | null;
   key_hint: string;
   created_at: string | null;
   revoked_at: string | null;
@@ -57,6 +62,16 @@ export type KeyInput = {
   scope?: "chat" | "runs" | "way";
   way_row_id?: string | null;
   per_run_cap_paise?: number | null;
+  daily_spend_cap_paise?: number | null;
+  auth_url?: string | null;
+};
+
+/** S10 3.6 `POST /v1/models/probe`: what an endpoint declares before a key is stored. */
+export type ModelProbe = {
+  base_url: string;
+  destination_host: string;
+  models: string[];
+  auth_required: boolean;
 };
 
 export type ListingInput = {
@@ -76,12 +91,12 @@ export class ModelsApiError extends Error {
   }
 }
 
-async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+async function request<T>(url: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const token = await getAccessToken();
   if (!token) throw new ModelsApiError("Sign in again to change your models.", 401);
   let res: Response;
   try {
-    res = await fetch(`${MCP_ORIGIN}/v1/account/models${path}`, {
+    res = await fetch(url, {
       method: init?.method ?? "GET",
       headers: {
         authorization: `Bearer ${token}`,
@@ -103,12 +118,19 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   return body as T;
 }
 
+async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  return request<T>(`${MCP_ORIGIN}/v1/account/models${path}`, init);
+}
+
 export const modelsApi = {
   load: () => call<ModelsPage>(""),
   addKey: (input: KeyInput) => call<StoredKey>("/keys", { method: "POST", body: input }),
   revokeKey: (id: string) => call<{ revoked: string }>(`/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   addListing: (input: ListingInput) => call<ModelListing>("/listings", { method: "POST", body: input }),
   revokeListing: (id: string) => call<{ revoked: string }>(`/listings/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  /** S10 3.6: `GET {base_url}/models` through the server, so the SSRF guard applies and no key leaves the server. */
+  probe: (baseUrl: string) =>
+    request<ModelProbe>(`${MCP_ORIGIN}/v1/models/probe`, { method: "POST", body: { base_url: baseUrl } }),
 };
 
 /** What a stored key has cost, as a sentence a person reads: "12 calls · $0.041 · last used 3 days ago". */

@@ -101,6 +101,7 @@ export default function ToolsPageView() {
 function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; setError: (m: string | null) => void }) {
   const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
+  const [authUrl, setAuthUrl] = useState("");
   const [kind, setKind] = useState<"remote_mcp" | "https">("remote_mcp");
   const [visibility, setVisibility] = useState<"private" | "public">("private");
   const [pricing, setPricing] = useState<"free" | "per_call" | "byo_only">("free");
@@ -134,8 +135,9 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
     }
   }
 
-  function applyPreset(p: { label: string; url: string; kind: "remote_mcp" | "https" }) {
+  function applyPreset(p: { label: string; url: string; kind: "remote_mcp" | "https"; signupUrl?: string }) {
     setLabel(p.label); setUrl(p.url); setKind(p.kind);
+    setAuthUrl(p.signupUrl || "");
     setAuthMode(p.kind === "https" ? "api_key_header" : "auto_oauth");
   }
 
@@ -149,8 +151,9 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
         unit_price_paise: Math.max(0, Math.round(Number(price) * 100)) || 0,
         execution_mode: executionMode,
         async_timeout_sec: Math.max(5, Math.min(3600, Number(asyncTimeout) || 300)),
+        auth_url: authUrl.trim() || null,
       });
-      setLabel(""); setUrl("");
+      setLabel(""); setUrl(""); setAuthUrl("");
       await onDone();
     } catch (e) {
       setError(String((e as Error)?.message || e));
@@ -191,6 +194,11 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
                   onClick={() => void detect()}>{detecting ? "Detecting…" : "Detect"}</button>
           {detected && <span className={muted}>{detected}</span>}
         </div>
+        <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
+          Auth / API-keys URL (optional)
+          <input className={input} value={authUrl} onChange={(e) => setAuthUrl(e.target.value)} type="url"
+            placeholder="https://dashboard.exa.ai" />
+        </label>
         <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
           Kind
           <select className={input} value={kind} onChange={(e) => setKind(e.target.value as "remote_mcp" | "https")}>

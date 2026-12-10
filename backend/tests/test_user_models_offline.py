@@ -26,10 +26,12 @@ class _Pool:
     async def fetchrow(self, sql: str, *args: Any) -> Any:
         s = " ".join(sql.split())
         if s.startswith("INSERT INTO user_provider_keys"):
-            key_id, owner, provider, base_url, label, scope, way_row_id, cap, ciphertext, hint = args
+            (key_id, owner, provider, base_url, label, scope, way_row_id, cap, ciphertext, hint,
+             auth_url, destination_host, daily_cap) = args
             row = {"id": key_id, "owner_id": owner, "provider": provider, "base_url": base_url, "label": label,
                    "scope": scope, "way_row_id": way_row_id, "per_run_cap_paise": cap, "ciphertext": ciphertext,
-                   "key_hint": hint, "created_at": None, "revoked_at": None}
+                   "key_hint": hint, "auth_url": auth_url, "destination_host": destination_host,
+                   "daily_spend_cap_paise": daily_cap, "created_at": None, "revoked_at": None}
             self.keys[f"{owner}:{provider}:{label}"] = row
             return row
         if s.startswith("SELECT * FROM user_provider_keys WHERE way_row_id"):

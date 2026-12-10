@@ -1121,12 +1121,32 @@ async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
     code = str(row["code"]) if ("code" in keys and row["code"]) else "TOOL_CREDENTIAL_MISSING"
     resource = detail.get("resource")
     provider = _provider_signup_info(resource)
-    return {"registration": str(row["registration"]) if ("registration" in keys and row["registration"]) else None,
+    registration = str(row["registration"]) if ("registration" in keys and row["registration"]) else None
+    # S10 3.6: a registration may name the exact page a person gets the key from. It wins over the hostname-derived
+    # guess below, because a generic `https://<host>` is a homepage and the owner knows their own API-keys screen.
+    signup_url = provider["signup_url"]
+    signup_host: Optional[str] = None
+    if registration:
+        try:
+            stored = await pool.fetchrow(
+                "SELECT auth_url FROM tool_registrations WHERE id = $1::uuid", registration)
+        except Exception:  # noqa: BLE001 -- an older row/fake pool: the derived link is still correct
+            stored = None
+        auth_url = (str(stored["auth_url"] or "").strip()
+                    if stored is not None and "auth_url" in stored else "")
+        if auth_url:
+            from urllib.parse import urlparse
+
+            signup_url = auth_url
+            signup_host = (urlparse(auth_url).hostname or "").lower() or None
+    return {"registration": registration,
             "tool": row["tool_name"],
             "resource": resource,
             "scopes": detail.get("scopes") or [],
             "provider_name": provider["provider_name"],
-            "signup_url": provider["signup_url"],
+            "signup_url": signup_url,
+            # The exact host a person will see in the link, so the room can say "Opens dashboard.exa.ai".
+            "signup_host": signup_host,
             "free_tier_note": provider["free_tier_note"],
             # A tool that demanded a scope is OAuth by definition; otherwise the gateway's discovery decides,
             # so the room offers the consent that can actually work.

@@ -37,6 +37,8 @@ class RegisterBody(BaseModel):
     label: str = Field(min_length=1, max_length=120)
     kind: str = "remote_mcp"
     url: str = Field(min_length=1, max_length=2000)
+    # S10 3.6: the page a person opens to get this tool's credential. Display-only; same registrable domain as `url`.
+    auth_url: Optional[str] = Field(default=None, max_length=2000)
     visibility: str = "private"
     pricing_model: str = "free"
     unit_price_paise: int = Field(default=0, ge=0)
@@ -172,7 +174,8 @@ async def create_registration(body: RegisterBody, request: Request,
             _pool(request), principal.subject, label=body.label, kind=body.kind, url=body.url,
             visibility=body.visibility, pricing_model=body.pricing_model,
             unit_price_paise=body.unit_price_paise, execution_mode=body.execution_mode,
-            async_timeout_sec=body.async_timeout_sec, webhook_secret=body.webhook_secret)
+            async_timeout_sec=body.async_timeout_sec, webhook_secret=body.webhook_secret,
+            auth_url=body.auth_url)
     except tool_registry.ToolError as exc:
         raise _refuse(exc) from exc
 

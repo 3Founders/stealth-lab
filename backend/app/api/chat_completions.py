@@ -143,9 +143,10 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
     connections = None
     if run_id and isinstance(ctx, _ac.ServiceAuthContext):
         try:
-            platform_provider = await _platform_provider(scope, params.unit)
+            platform_provider, platform_host = await _platform_route(scope, params.unit)
             resolved = await user_models.resolve_for_run(
-                pool, run_id=run_id, model=params.model, platform_provider=platform_provider)
+                pool, run_id=run_id, model=params.model, platform_provider=platform_provider,
+                platform_destination_host=platform_host)
         except user_models.UserModelError as exc:
             await _record_attempts(pool, ctx, scope, params, None, exc, ctl, run_id=run_id, step_coord=step_coord,
                                    tier="platform")
@@ -179,13 +180,22 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
     return params, outcome, None
 
 
-async def _platform_provider(scope: AccessScope, unit: str) -> Optional[str]:
-    """Which provider the platform would send this model to, so a BYO key for the same provider may be found."""
+async def _platform_route(scope: AccessScope, unit: str) -> tuple[Optional[str], Optional[str]]:
+    """Which provider and host the platform would send this model to, so a BYO key for either may be found."""
     try:
         conn, _spec = await _service_find_unit(scope, unit)
-    except Exception:  # noqa: BLE001 -- no platform route is simply "no provider hint"
-        return None
-    return (conn.provider or "").strip().lower() or None
+    except Exception:  # noqa: BLE001 -- no platform route is simply "no hint"
+        return None, None
+    from urllib.parse import urlparse
+
+    return ((conn.provider or "").strip().lower() or None,
+            (urlparse(conn.base_url or "").hostname or "").lower() or None)
+
+
+async def _platform_provider(scope: AccessScope, unit: str) -> Optional[str]:
+    """Which provider the platform would send this model to, so a BYO key for the same provider may be found."""
+    provider, _destination = await _platform_route(scope, unit)
+    return provider
 
 
 async def _service_find_unit(scope: AccessScope, unit: str):
