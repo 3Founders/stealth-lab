@@ -85,6 +85,17 @@ function parseInputList(raw: string): StepInput[] {
   return out;
 }
 
+function parseNetwork(raw: string): StepIn["network"] | undefined {
+  const v = raw.trim().toLowerCase().replace(/_/g, "-");
+  if (v === "deny-all" || v === "github") return v;
+  return v === "public-only" ? "public_only" : undefined;
+}
+
+function parseSandbox(raw: string): StepIn["sandbox"] | undefined {
+  const v = raw.trim().toLowerCase();
+  return v === "agent37" || v === "modal" || v === "e2b" || v === "daytona" ? v : undefined;
+}
+
 function locatorValue(loc: StepIn["locator"]): string {
   if (!loc) return "";
   return typeof loc === "string" ? loc : loc.value || "";
@@ -183,6 +194,12 @@ export function draftToProcedureMd(draft: WayDraft): string {
       const loc = locatorValue(step.locator).trim();
       if (loc) {
         lines.push(`   - locator: ${loc}`);
+      }
+      if (step.network && step.network !== "deny-all") {
+        lines.push(`   - network: ${step.network}`);
+      }
+      if (step.sandbox) {
+        lines.push(`   - sandbox: ${step.sandbox}`);
       }
       if (step.context_group?.trim()) {
         lines.push(`   - group: ${step.context_group.trim()}`);
@@ -376,6 +393,14 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           activeField = "description";
         } else if (key === "locator") {
           current.locator = val;
+          activeField = null;
+        } else if (key === "network") {
+          const net = parseNetwork(val);
+          if (net) current.network = net;
+          activeField = null;
+        } else if (key === "sandbox") {
+          const sb = parseSandbox(val);
+          if (sb) current.sandbox = sb;
           activeField = null;
         } else if (key === "group" || key === "context_group") {
           current.context_group = val;
@@ -710,6 +735,8 @@ export function parseSkillMd(md: string, prev?: WayDraft): WayDraft {
         else if (k === "outputs") current.outputs = v;
         else if (k === "check" || k === "assert") current.check = v;
         else if (k === "model") current.model = v;
+        else if (k === "network") { const net = parseNetwork(v); if (net) current.network = net; }
+        else if (k === "sandbox") { const sb = parseSandbox(v); if (sb) current.sandbox = sb; }
         continue;
       }
       if (trimmed) {
@@ -815,6 +842,7 @@ B) AI model step:
    - IMPORTANT RUNTIME RULE: \`[model]\` steps have NO direct internet, shell, or git-clone access. If the workflow needs to fetch a GitHub repository, web page, or external API, you MUST add a \`[tool]\` step (e.g. GitHub MCP / Exa MCP / Parallel MCP) BEFORE the \`[model]\` step to fetch that data first.
    - RICH OUTPUTS: Kell renders Markdown (\`*_md\`), self-contained interactive HTML reports/decks (\`*_html\`), JSON (\`*_json\`), and CSV (\`*_csv\`) natively in its Canvas. Prefer **one clear output field per step** so \`- check:\` matches reliably.
    - Optional: \`- locator: <public URL or public .py/.sh/.js script URL>\`
+   - Optional, script steps only: \`- network: github | public_only\` (default is no network at all; \`github\` reaches only github.com / api.github.com / raw.githubusercontent.com / codeload.github.com; \`public_only\` is the public internet and is refused for strict zero-retention data) and \`- sandbox: agent37 | modal | e2b | daytona\`. To read a GitHub repo you usually need neither: add a \`[tool]\` step with Kell's built-in GitHub Fetch tool (\`fetch_github_repo\`) or the GitHub MCP tool BEFORE the \`[model]\` step.
    - Optional: \`- group: <context group name, e.g. draft or review>\`
    - Optional: \`- outputs: <single snake_case field name, e.g. report_html or brief_md>\`
    - Optional: \`- check: <assertion on outputs using $.field_name, e.g. $.brief_md != ''>\`

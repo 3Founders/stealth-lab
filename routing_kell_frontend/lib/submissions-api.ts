@@ -30,6 +30,10 @@ export interface StepIn {
   ttl?: string;
   sub_goal?: string;
   budget_pct?: number;
+  /** Egress for a script step (procedure.md `- network:`); omitted means deny-all. */
+  network?: "deny-all" | "github" | "public_only";
+  /** Which sandbox runs a script step (procedure.md `- sandbox:`); omitted means the deployment's default. */
+  sandbox?: "agent37" | "modal" | "e2b" | "daytona";
 }
 export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string }
 

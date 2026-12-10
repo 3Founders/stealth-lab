@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from app.services import sandbox_providers as providers
 from app.submissions import sandbox
 
 
@@ -37,8 +38,11 @@ def describe() -> dict[str, Any]:
         "configured": bool(active),
         "script_timeout_s": sandbox.SCRIPT_TIMEOUT_S,
         # The one variable that changes the choice, so a deployment can switch without a code change.
-        "switch_with": "SUBMISSION_SANDBOX=agent37 | modal",
+        "switch_with": "SUBMISSION_SANDBOX=agent37 | modal (submission review); SANDBOX_PROVIDER=agent37 | modal | e2b | daytona (script steps)",
+        "providers": {n: bool(providers.ADAPTERS[n].configured()) for n in providers.PROVIDERS},
+        "networks": {n: sorted(providers.ADAPTERS[n].networks) for n in providers.PROVIDERS},
         "options": [
+
             {
                 "id": "agent37",
                 "label": "Agent37",
@@ -61,9 +65,31 @@ def describe() -> dict[str, Any]:
                 "cost_note": "Stronger default isolation and no egress unless asked; choose it when that matters more.",
                 "chosen_when": "SUBMISSION_SANDBOX=modal, or Agent37 is not configured",
             },
+            {
+                "id": "e2b",
+                "label": "E2B",
+                "ready": providers.ADAPTERS["e2b"].configured(),
+                "is_default": False,
+                "isolation": "Firecracker microVM",
+                "network": "deny-all, github allowlist, or public_only per step",
+                "cost_per_2min_run_usd": 0.0034,
+                "cost_note": "Rough estimate from list prices (default 2 vCPU); check the current rate card.",
+                "chosen_when": "E2B_API_KEY is set and SANDBOX_PROVIDER=e2b (or the earlier providers are not configured)",
+            },
+            {
+                "id": "daytona",
+                "label": "Daytona",
+                "ready": providers.ADAPTERS["daytona"].configured(),
+                "is_default": False,
+                "isolation": "container sandbox",
+                "network": "deny-all or public_only per step (networkBlockAll)",
+                "cost_per_2min_run_usd": 0.0028,
+                "cost_note": "Rough estimate from list prices (1 vCPU / 1 GB); check the current rate card.",
+                "chosen_when": "DAYTONA_API_KEY and DAYTONA_API_URL are set and SANDBOX_PROVIDER=daytona (or none earlier)",
+            },
         ],
         "unchosen_reason": None if active else
             "No sandbox is configured, so a script step fails with a sentence saying so. Set AGENT37_API_KEY, "
-            "or MODAL_TOKEN_ID and MODAL_TOKEN_SECRET.",
+            "or MODAL_TOKEN_ID and MODAL_TOKEN_SECRET (script steps also: E2B_API_KEY, or DAYTONA_API_KEY + DAYTONA_API_URL).",
         "deny_egress_on_agent37": (os.environ.get("AGENT37_NETWORK") or "deny-all").strip().lower() == "deny-all",
     }

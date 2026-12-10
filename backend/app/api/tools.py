@@ -213,6 +213,37 @@ async def demo_quote_call(request: Request):
     return {"quote": quote, "topic": topic, "source": "kell-demo-quote"}
 
 
+@router.get("/github/fetch")
+async def github_fetch_manifest():
+    """Built-in Kell HTTPS tool: `fetch_github_repo`. Register this URL like any tool (register + approve), then a Way
+    step can call `tool://<registration_id>/fetch_github_repo`. Covered by the same /v1/tools/* rate guard."""
+    from app.services import github_fetch
+
+    return github_fetch.MANIFEST
+
+
+@router.post("/github/fetch")
+async def github_fetch_call(request: Request):
+    """{repo_url, ref?, paths?, max_files?, max_bytes?} -> {owner, repo, ref, commit_sha, tree, files, truncated}.
+    A private repo needs the caller's GitHub token in `X-GitHub-Token` or `Authorization: Bearer`."""
+    from app.services import github_fetch
+
+    try:
+        args = await request.json()
+    except Exception:  # noqa: BLE001
+        args = {}
+    if not isinstance(args, dict):
+        raise HTTPException(status_code=400, detail={"code": "BAD_ARGUMENTS", "message": "send a JSON object"})
+    token = (request.headers.get("x-github-token") or "").strip()
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    try:
+        return await github_fetch.fetch_repo(args, token=token)
+    except github_fetch.FetchError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": "GITHUB_FETCH_REFUSED", "message": exc.message}) from exc
+
+
 @router.get("/registrations")
 async def my_registrations(request: Request, principal: AuthContext = Depends(require_authenticated_user)):
     found = await tool_registry.discover(_pool(request), principal.subject)
