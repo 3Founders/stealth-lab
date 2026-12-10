@@ -38,7 +38,7 @@ export function usePublicWays(pageSize = 12) {
     // Goals and Ways are one search: the same term, in parallel, and a Goal section that fails to load must not
     // take the Ways down with it. `goalSearch` is therefore not part of the page's state.
     const [page, goalSearch] = await Promise.all([
-      listPublicWaysPage(term, pageSize, 0, goalId),
+      listPublicWaysPage(goalId ? "" : term, pageSize, 0, goalId),
       searchGoals(term),
     ]);
     if (generation !== c.generation) return;          // a newer search already started

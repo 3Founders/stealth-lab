@@ -265,10 +265,23 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
     nothing is startable at once — which is every Way that exists today.
     """
     rows = await pool.fetch(
-        """SELECT step_order, title, inputs FROM goal_submission_steps
+        """SELECT step_order, title, kind, locator, inputs FROM goal_submission_steps
            WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     out: list[dict[str, Any]] = []
+    seen_automated = False
     for r in rows:
+        order = int(r["step_order"])
+        kind = str(r.get("kind") or "").strip().lower()
+        has_locator = bool(r.get("locator"))
+        # Only leading intake steps ask the buyer for values before the run starts:
+        # - A mid-run `human` step (after an automated step) is an HITL checkpoint answered when the run pauses there.
+        # - A downstream `automated` tool/script step (order > 1 with a locator) receives bindings from earlier steps.
+        if kind == "human" and seen_automated:
+            continue
+        if kind == "automated":
+            seen_automated = True
+            if order > 1 and has_locator:
+                continue
         declared = r["inputs"]
         if isinstance(declared, str):
             try:

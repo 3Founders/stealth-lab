@@ -41,8 +41,11 @@ def _plain(row: dict) -> dict:
 async def list_public(pool: Any, *, q: str = "", goal_id: str = "", limit: int = 12, offset: int = 0) -> list[dict]:
     from app.services import way_thumbnails as thumbs
 
-    term = (q or "").strip()
     gid = clean_goal_id(goal_id)
+    # When filtering by a Goal chip (`goal_id`), return every Way achieving that Goal or any of its
+    # `SPECIALIZES` descendants — do not intersect with the parent Goal's exact title string, which
+    # otherwise drops specialized Ways whose titles don't repeat the parent Goal's name verbatim.
+    term = "" if gid else (q or "").strip()
     extra_args: tuple = (gid,) if gid else ()
     sub_goal = f"AND (g.goal_id IN {_GOAL_TREE} OR p.achieves_goal_id IN {_GOAL_TREE})" if gid else ""
     proc_goal = f"AND p.achieves_goal_id IN {_GOAL_TREE}" if gid else ""
