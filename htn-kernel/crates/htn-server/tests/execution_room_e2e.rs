@@ -159,6 +159,7 @@ async fn start_server(
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 256,
+        max_claim_attempts: 8,
     };
     htn_server::Server::start(config)
         .await
@@ -291,7 +292,10 @@ async fn a_stored_procedure_and_goal_run_in_the_background_and_sync_back() {
     }
     assert_eq!(row.lease_owner, None, "a finished room holds no lease");
     assert!(row.escrow_spent_inr.unwrap_or(0.0) >= 0.0);
-    assert_eq!(row.attempt_count, 1);
+    // `attempt_count` counts claims that produced nothing: the checkpoint this run wrote resets it.
+    // The poison-pill cap reads the same counter, so a room that keeps finishing is never mistaken
+    // for one that keeps crashing.
+    assert_eq!(row.attempt_count, 0, "progress resets the poison-pill counter");
 }
 
 // ================================== 2. db:// recursion and tenant isolation
@@ -473,6 +477,7 @@ async fn an_expired_lease_is_reclaimed_and_the_run_resumes_without_rebilling() {
             poll_ms: 10,
             poll_backoff_ms: 20,
             max_transitions: 256,
+            max_claim_attempts: 8,
         },
     )
     .await;
@@ -482,7 +487,10 @@ async fn an_expired_lease_is_reclaimed_and_the_run_resumes_without_rebilling() {
     assert_eq!(room["fields"]["posted"]["value"], json!(true));
 
     let row = server.state.db.load(&room_id).await.unwrap().unwrap();
-    assert_eq!(row.attempt_count, 2, "one attempt died, one finished");
+    // One claim died and one finished, and the finishing one wrote a checkpoint — which is what
+    // resets the counter. The crash is still visible in the document and in `current_revision`; the
+    // counter exists to catch a room that never gets that far (see the poison-pill test).
+    assert_eq!(row.attempt_count, 0, "the resumed claim made progress");
     assert_eq!(row.lease_owner, None);
     assert!(row.current_revision >= 1);
 }
@@ -809,4 +817,148 @@ async fn a_document_that_is_not_a_document_is_a_422() {
     .await;
     assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("contradiction.proce"), "{body}");
+}
+
+// ============ 7. a pause past its TTL is failed through the engine, not the row
+
+#[tokio::test]
+async fn a_human_pause_past_its_ttl_fails_the_step_and_refunds_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = htn_server::ServerConfig::new(&dir.path().join("ttl.sqlite"));
+    config.store = Some(Arc::new(FixtureStore::new()));
+    config.trust_subject_header = true;
+    // The person has a tenth of a second. The pause is over almost immediately.
+    config.human_ttl_ms = 100;
+    config.workers = WorkerConfig {
+        workers: 1,
+        lease_ms: 5_000,
+        poll_ms: 10,
+        poll_backoff_ms: 20,
+        max_transitions: 256,
+        max_claim_attempts: 8,
+    };
+    let server = htn_server::Server::start(config)
+        .await
+        .expect("the server starts");
+
+    let procedure_text = procedure(
+        "1. [Approve](htn://human/approve)\n   - trust: SessionSandbox\n   - max_cost_inr: 5\n   \
+         - outputs: { approved: $.approved }\n",
+    );
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": procedure_text, "owner_id": "alice", "tenant_id": "tenant-a" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    // Nobody answers. The room must not sit suspended forever: `claim_due` queues it when the
+    // callback's TTL passes, and the worker fails the step through the engine, which releases the
+    // hold, refunds, and records why.
+    let room = wait_room(&server.base_url(), &room_id, "ROLLED_BACK", Duration::from_secs(20)).await;
+    assert_eq!(
+        room["status"], "ROLLED_BACK",
+        "the document agrees with the row, so a rollback cannot happen twice"
+    );
+
+    let step = room["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["coord"] == "1")
+        .expect("step 1 is in the document");
+    assert_eq!(step["status"], "FAILED", "{step}");
+    let detail = step["detail"]["message"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("deadline"),
+        "the step says why it failed: {step}"
+    );
+
+    assert_eq!(
+        room["escrow"]["settled_inr"], 0.0,
+        "a failed step charged nothing"
+    );
+    assert_eq!(
+        room["escrow"]["refunded_inr"], room["escrow"]["locked_inr"],
+        "the whole lock went back, exactly once: {}",
+        room["escrow"]
+    );
+
+    // It stays terminal: a TTL reroute must not re-suspend or re-fail on every claim.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let after = get_json(&server.base_url(), &format!("/api/rooms/{room_id}")).await;
+    assert_eq!(after["room_status"], "ROLLED_BACK", "{after}");
+    assert_eq!(after["suspended"], json!([]), "no pause is left open");
+}
+
+// ============ 8. a room that never reaches a checkpoint is quarantined
+
+#[tokio::test]
+async fn a_room_that_never_reaches_a_checkpoint_is_quarantined_instead_of_crashing_forever() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    // Zero workers: the test claims by hand, which is how it controls the attempt count.
+    let server = start_server(&dir.path().join("poison.sqlite"), FixtureStore::new(), 0).await;
+
+    let procedure_text = procedure(&format!(
+        "1. [Extract]({base}/extract)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n",
+        base = mock.base
+    ));
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": procedure_text, "owner_id": "alice" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    // A worker was claimed, died before writing anything, and its lease expired. Three claims, no
+    // checkpoint: `attempt_count` is what says so, because `save_room_state` resets it.
+    let now = server.state.now() as i64;
+    sqlx::query(
+        "UPDATE runs SET lease_owner = 'dead-worker', lease_expires_at_ms = ?2,
+                         status = 'RUNNING', attempt_count = 3
+          WHERE run_id = ?1",
+    )
+    .bind(&room_id)
+    .bind(now - 1)
+    .execute(server.state.db.pool())
+    .await
+    .unwrap();
+
+    let outcome = htn_server::room_worker::drain_once(
+        &server.state,
+        "worker-poison",
+        &WorkerConfig {
+            workers: 1,
+            lease_ms: 5_000,
+            poll_ms: 10,
+            poll_backoff_ms: 20,
+            max_transitions: 256,
+            max_claim_attempts: 2,
+        },
+    )
+    .await;
+
+    match outcome {
+        Some(htn_server::room_worker::RoomOutcome::Failed(message)) => {
+            assert!(message.contains("POISON_PILL"), "{message}");
+        }
+        other => panic!("expected the room to be quarantined, got {other:?}"),
+    }
+
+    let row = server.state.db.load(&room_id).await.unwrap().unwrap();
+    assert_eq!(row.status, "FAILED");
+    assert!(
+        row.last_error.unwrap_or_default().contains("POISON_PILL"),
+        "the reason is on the row, not only in a log"
+    );
+    assert_eq!(
+        mock.extract.load(Ordering::SeqCst),
+        0,
+        "the poisoned room never ran a step"
+    );
+    assert_eq!(row.lease_owner, None, "a terminal room holds no lease");
 }

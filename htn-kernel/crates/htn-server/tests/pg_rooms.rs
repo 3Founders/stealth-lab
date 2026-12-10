@@ -946,11 +946,14 @@ async fn a_human_pause_opens_a_review_job_and_reports_its_claim() {
 
 #[tokio::test]
 #[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
-async fn a_credential_pause_that_expires_fails_the_run_and_releases_its_lease() {
-    // S04 exit test 9. A room suspended on a tool credential is parked with `next_wake_at_ms` and an S01
-    // callback carrying a `cred:` id and a TTL. Nothing else moves it: `claim_due` only picks `queued` and
-    // `running`, so without the sweep an unanswered pause would sit forever holding no lease and doing nothing
-    // while the room still said "waiting on you".
+async fn an_expired_pause_is_queued_for_the_worker_rather_than_failed_by_the_row() {
+    // A room suspended on a tool credential is parked with a `cred:` callback carrying a TTL. Nothing else moves
+    // it: `claim_due` only picks `queued` and `running`, so without the sweep an unanswered pause would sit forever
+    // holding no lease and doing nothing while the room still said "waiting on you".
+    //
+    // The sweep *queues* it. Failing it in the store (what it used to do) left the document suspended with a hold on
+    // money and no step failure to explain it; only the engine can release the hold, refund, and honour
+    // `on_error`/`fallback`.
     let rooms = connect().await;
     sweep(&rooms).await;
     if table_is_busy(&rooms).await {
@@ -983,32 +986,40 @@ async fn a_credential_pause_that_expires_fails_the_run_and_releases_its_lease() 
         .await
         .expect("park");
 
-    // The next claim is what runs the sweep; it must claim nothing and fail the expired pause instead.
-    assert!(
-        rooms
-            .claim_due("worker-b", now_ms(), 30_000)
-            .await
-            .expect("claim")
-            .is_none(),
-        "an expired credential pause is not claimable"
-    );
-    let after = rooms
-        .load(&fixture.run_id)
+    // The next claim runs the sweep. The room comes back to a worker with the marker, so the worker can fail the
+    // step through the engine.
+    let resumed = rooms
+        .claim_due("worker-b", now_ms(), 30_000)
         .await
-        .expect("load")
-        .expect("exists");
-    assert_eq!(after.status, "FAILED");
-    assert_eq!(after.last_error.as_deref(), Some("TOOL_CREDENTIAL_MISSING"));
-    assert_eq!(after.lease_owner, None, "the failed run holds no lease");
+        .expect("claim")
+        .expect("the expired pause is queued for a worker");
+    assert_eq!(resumed.run_id, fixture.run_id);
+    assert_eq!(resumed.status, "RUNNING");
+    assert_eq!(
+        resumed.last_error.as_deref(),
+        Some("TTL_EXPIRED"),
+        "the worker is told why the room woke"
+    );
+
+    let expired = rooms
+        .expired_callbacks(&fixture.run_id, now_ms())
+        .await
+        .expect("list expired callbacks");
+    assert_eq!(
+        expired,
+        vec![("2.1".to_string(), "cred:reg-1:send_email".to_string())],
+        "the coord and the callback id are what the worker needs to fail the right step"
+    );
 
     fixture.cleanup(&rooms).await;
 }
 
 #[tokio::test]
 #[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
-async fn a_human_pause_is_not_swept_by_the_credential_ttl() {
-    // The sweep is scoped to `cred:` callbacks on purpose: a person taking an hour to answer must not have their
-    // run failed underneath them because the credential TTL elapsed.
+async fn a_human_pause_is_swept_only_after_its_own_ttl() {
+    // A human pause has its own TTL (`human_ttl_ms`). Inside it, the room stays suspended — a person is allowed to
+    // take an hour. Past it, the room is queued like a credential pause, because an unanswered question must not
+    // leave a run parked forever.
     let rooms = connect().await;
     sweep(&rooms).await;
     if table_is_busy(&rooms).await {
@@ -1025,8 +1036,9 @@ async fn a_human_pause_is_not_swept_by_the_credential_ttl() {
         .expect("claim")
         .expect("the fixture room is due");
     let lease = htn_server::db::Lease::new("worker-a", claimed.lease_epoch);
+    // Still inside its TTL.
     rooms
-        .open_callback(&fixture.run_id, "2.1", "human-token", Some(now_ms() - 1_000), now_ms())
+        .open_callback(&fixture.run_id, "2.1", "human-token", Some(now_ms() + 60_000), now_ms())
         .await
         .expect("open human callback");
     rooms
@@ -1034,13 +1046,161 @@ async fn a_human_pause_is_not_swept_by_the_credential_ttl() {
         .await
         .expect("park");
 
-    let _ = rooms.claim_due("worker-b", now_ms(), 30_000).await.expect("claim");
-    let after = rooms
-        .load(&fixture.run_id)
+    assert!(
+        rooms
+            .claim_due("worker-b", now_ms(), 30_000)
+            .await
+            .expect("claim")
+            .is_none(),
+        "a human pause inside its TTL is not claimable"
+    );
+    assert_eq!(
+        rooms
+            .load(&fixture.run_id)
+            .await
+            .expect("load")
+            .expect("exists")
+            .status,
+        "SUSPENDED",
+        "a person taking an hour is not a failure"
+    );
+
+    // The same pause, past its deadline, is queued for a worker.
+    rooms
+        .open_callback(&fixture.run_id, "2.1", "human-token", Some(now_ms() - 1_000), now_ms())
         .await
-        .expect("load")
-        .expect("exists");
-    assert_eq!(after.status, "SUSPENDED", "a human pause outlives the credential TTL");
+        .expect("re-open with a past TTL");
+    let resumed = rooms
+        .claim_due("worker-c", now_ms(), 30_000)
+        .await
+        .expect("claim")
+        .expect("the expired human pause is queued");
+    assert_eq!(resumed.last_error.as_deref(), Some("TTL_EXPIRED"));
+    assert_eq!(
+        rooms
+            .expired_callbacks(&fixture.run_id, now_ms())
+            .await
+            .expect("list expired callbacks"),
+        vec![("2.1".to_string(), "human-token".to_string())]
+    );
 
     fixture.cleanup(&rooms).await;
+}
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_blob_is_readable_only_inside_its_tenant() {
+    // The row is keyed by the plaintext digest, so two rooms holding the same file share one row. That must be a
+    // miss for the other tenant, never a read of bytes it did not upload — and a knowledge blob is keyed by
+    // `knowledge:<tenant>`, not by a bare `knowledge` every tenant can reach.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+    let alice = Fixture::new("kernel-blob-a-test");
+    let mallory = Fixture::new("kernel-blob-b-test");
+    alice.cleanup(&rooms).await;
+    mallory.cleanup(&rooms).await;
+    rooms.insert(&alice.row()).await.expect("insert a");
+    rooms.insert(&mallory.row()).await.expect("insert b");
+
+    let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"the same invoice"));
+    let now = now_ms();
+    rooms
+        .put_blob(&digest, &alice.room_key, b"sealed for a", "application/pdf", now)
+        .await
+        .expect("put");
+
+    assert!(
+        rooms
+            .get_blob(&digest, &alice.room_key)
+            .await
+            .expect("get")
+            .is_some(),
+        "the room that uploaded it can read it"
+    );
+    assert!(
+        rooms
+            .get_blob(&digest, &mallory.room_key)
+            .await
+            .expect("get")
+            .is_none(),
+        "a digest collision is a miss for the other room"
+    );
+    assert!(
+        rooms
+            .get_blob_for_tenant(&digest, &alice.owner)
+            .await
+            .expect("get")
+            .is_some()
+    );
+    assert!(
+        rooms
+            .get_blob_for_tenant(&digest, &mallory.owner)
+            .await
+            .expect("get")
+            .is_none(),
+        "another tenant cannot read these bytes"
+    );
+
+    // A second room uploading the same bytes must not overwrite the first writer's row.
+    rooms
+        .put_blob(&digest, &mallory.room_key, b"sealed for b", "application/pdf", now)
+        .await
+        .expect("put");
+    assert_eq!(
+        rooms
+            .get_blob(&digest, &alice.room_key)
+            .await
+            .expect("get")
+            .expect("still there")
+            .0,
+        b"sealed for a",
+        "the first writer's bytes are untouched"
+    );
+
+    // A knowledge blob belongs to one tenant.
+    let knowledge_key = format!("knowledge:{}", alice.owner);
+    let knowledge_digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"shared rules"));
+    rooms
+        .put_blob(&knowledge_digest, &knowledge_key, b"sealed rules", "text/markdown", now)
+        .await
+        .expect("put knowledge");
+    assert!(
+        rooms
+            .get_blob_for_tenant(&knowledge_digest, &alice.owner)
+            .await
+            .expect("get")
+            .is_some()
+    );
+    assert!(
+        rooms
+            .get_blob_for_tenant(&knowledge_digest, &mallory.owner)
+            .await
+            .expect("get")
+            .is_none(),
+        "a knowledge blob is not readable by every tenant"
+    );
+
+    let _ = sqlx::query("DELETE FROM way_run_blobs WHERE room_key = $1")
+        .bind(&knowledge_key)
+        .execute(rooms.pool())
+        .await;
+    alice.cleanup(&rooms).await;
+    mallory.cleanup(&rooms).await;
+}
+
+#[tokio::test]
+#[ignore = "connects to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn the_pool_sets_a_statement_timeout_on_every_connection() {
+    // Eight connections and no ceiling is how one slow scan starves every room: the query keeps its slot long after
+    // the caller has given up. The setting is on the startup packet, so it applies to each pooled connection.
+    let rooms = connect().await;
+    let (timeout,): (String,) = sqlx::query_as("SHOW statement_timeout")
+        .fetch_one(rooms.pool())
+        .await
+        .expect("SHOW statement_timeout");
+    assert_eq!(timeout, "30s");
 }

@@ -599,7 +599,8 @@ impl Db {
                 escrow_locked_inr = ?6,
                 escrow_spent_inr = ?7,
                 last_error = ?8,
-                updated_at_ms = ?9
+                updated_at_ms = ?9,
+                attempt_count = 0
               WHERE run_id = ?1 AND lease_owner = ?10 AND lease_epoch = ?11",
         )
         .bind(run_id)
@@ -775,6 +776,25 @@ impl Db {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error> {
+        // A pause whose callback carries a TTL and was never answered is queued, not failed here:
+        // failing a step is the engine's job (it releases the hold, refunds and honours
+        // `on_error`/`fallback`). The marker tells the worker why the room woke.
+        sqlx::query(
+            "UPDATE runs SET status = 'QUEUED', next_wake_at_ms = ?1, last_error = 'TTL_EXPIRED'
+              WHERE status = 'SUSPENDED' AND room_id IS NOT NULL
+                AND (lease_owner IS NULL
+                     OR lease_expires_at_ms IS NULL
+                     OR lease_expires_at_ms <= ?1)
+                AND EXISTS (
+                    SELECT 1 FROM room_callbacks c
+                     WHERE c.run_id = runs.run_id
+                       AND c.consumed_at_ms IS NULL AND c.answered_at_ms IS NULL
+                       AND c.expires_at_ms IS NOT NULL AND c.expires_at_ms <= ?1)",
+        )
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+
         // `lease_epoch = lease_epoch + 1` is the whole fence: the claim that wins is the only one
         // whose epoch any later write can match. The SQLite store has one process and one clock, so
         // the caller's `now_ms` is the database clock here; the Postgres store uses `now()`.
@@ -997,6 +1017,34 @@ impl Db {
                     row.get::<String, _>("coord"),
                     row.get::<String, _>("callback_id"),
                     row.get::<String, _>("payload"),
+                )
+            })
+            .collect())
+    }
+
+    /// Unanswered callbacks whose TTL has passed, oldest first.
+    pub async fn expired_callbacks(
+        &self,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT coord, COALESCE(callback_id, '') AS callback_id
+               FROM room_callbacks
+              WHERE run_id = ?1 AND consumed_at_ms IS NULL AND answered_at_ms IS NULL
+                AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?2
+              ORDER BY at_ms ASC",
+        )
+        .bind(run_id)
+        .bind(now_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("coord"),
+                    row.get::<String, _>("callback_id"),
                 )
             })
             .collect())
@@ -1579,7 +1627,8 @@ impl Db {
             "SELECT b.ciphertext, b.content_type
                FROM room_blobs b
                LEFT JOIN runs r ON r.room_id = b.room_id
-              WHERE b.digest = ?1 AND (r.tenant_id = ?2 OR b.room_id = 'knowledge')",
+              WHERE b.digest = ?1
+                AND (r.tenant_id = ?2 OR b.room_id = 'knowledge:' || ?2)",
         )
         .bind(digest)
         .bind(tenant)
@@ -1790,6 +1839,13 @@ pub trait RoomStore: Send + Sync {
         &self,
         run_id: &str,
     ) -> Result<Vec<(String, String, String)>, sqlx::Error>;
+
+    /// Unanswered callbacks whose TTL has passed: `(coord, callback_id)`, oldest first.
+    async fn expired_callbacks(
+        &self,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, sqlx::Error>;
 
     /// Mark an answer applied, after the document is persisted.
     async fn consume_callback(
@@ -2037,6 +2093,14 @@ impl RoomStore for Db {
         run_id: &str,
     ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
         Db::answered_callbacks(self, run_id).await
+    }
+
+    async fn expired_callbacks(
+        &self,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, sqlx::Error> {
+        Db::expired_callbacks(self, run_id, now_ms).await
     }
 
     async fn consume_callback(

@@ -37,8 +37,9 @@ pub mod settlement;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use htn_runtime_native::adapters::db::HypertextStore;
 use htn_runtime_native::NativeHal;
@@ -180,6 +181,9 @@ pub struct AppState {
     /// The bounded replay window each run's events go into (§3.2 of the room slice), so a client that
     /// reconnects with `Last-Event-ID: N` gets what happened after N rather than silence.
     pub ring: Mutex<EventRing>,
+    /// Set on `SIGTERM`/`SIGINT`. The pool stops claiming new rooms; the room in flight is allowed
+    /// to reach its next park before the process exits.
+    pub draining: AtomicBool,
 }
 
 impl AppState {
@@ -226,12 +230,37 @@ impl AppState {
         bytes: &[u8],
         content_type: &str,
     ) -> Result<String, String> {
+        self.store_blob_under(room_id, bytes, content_type).await
+    }
+
+    /// Seal bytes that belong to a tenant rather than a room, e.g. a knowledge source or a problem
+    /// fixture.
+    ///
+    /// The row is keyed `knowledge:<tenant>`, never the bare `knowledge`: a shared key with no owner
+    /// is readable by every tenant that knows a digest, which is a cross-tenant read with nothing to
+    /// authorize against.
+    pub async fn store_knowledge_blob(
+        &self,
+        tenant: &str,
+        bytes: &[u8],
+        content_type: &str,
+    ) -> Result<String, String> {
+        self.store_blob_under(&format!("knowledge:{tenant}"), bytes, content_type)
+            .await
+    }
+
+    async fn store_blob_under(
+        &self,
+        room_key: &str,
+        bytes: &[u8],
+        content_type: &str,
+    ) -> Result<String, String> {
         let digest = blobs::digest_of(bytes);
         let ciphertext = blobs::encrypt(&self.blob_key, bytes)?;
         self.rooms
             .put_blob(
                 &digest,
-                room_id,
+                room_key,
                 &ciphertext,
                 content_type,
                 self.now() as i64,
@@ -347,6 +376,10 @@ pub struct ServerConfig {
     /// Trust `X-HTN-Subject` with no `HTN_INTERNAL_TOKEN` configured. Off by default: see
     /// [`AppState::trust_subject_header`].
     pub trust_subject_header: bool,
+    /// Refuse a document-named endpoint whose name resolves to a private address, and refuse a
+    /// redirect from one (`HTN_SSRF_GUARD`). Off in `ServerConfig::new`, because the test mocks and
+    /// the desktop companion talk to loopback on purpose; `main.rs` turns it **on** for the binary.
+    pub ssrf_guard: bool,
 }
 
 impl ServerConfig {
@@ -374,6 +407,7 @@ impl ServerConfig {
                 std::env::var("HTN_TRUST_SUBJECT_HEADER").as_deref(),
                 Ok("1") | Ok("true") | Ok("yes")
             ),
+            ssrf_guard: false,
         }
     }
 }
@@ -408,7 +442,12 @@ impl Server {
             (None, None) => None,
         };
 
-        let mut hal = NativeHal::new()?.with_callback_secret(config.callback_secret.clone());
+        let mut hal = NativeHal::new()?
+            .with_callback_secret(config.callback_secret.clone())
+            // A document may name any URL, so a name that resolves inside the network is refused
+            // before a socket is opened. A deployment that runs against a private endpoint (a local
+            // model gateway, a mock in a test) turns this off with `HTN_SSRF_GUARD=0`.
+            .with_ssrf_guard(config.ssrf_guard);
         if let Some(runner) = config.script_runner.clone() {
             hal = hal.with_script_runner(runner, config.script_runner_token.clone());
         }
@@ -455,6 +494,7 @@ impl Server {
             blob_gateway: config.blob_gateway,
             trust_subject_header: config.trust_subject_header,
             ring: Mutex::new(EventRing::default()),
+            draining: AtomicBool::new(false),
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the
@@ -503,6 +543,26 @@ impl Server {
 
     /// Stop serving, abort every runner, worker and prober. The documents are already persisted.
     pub async fn stop(self) {
+        self.stop_with_grace(Duration::ZERO).await;
+    }
+
+    /// Stop, giving each worker up to `grace` to reach its next park.
+    ///
+    /// A worker checks the drain flag before each claim, so no new room is taken. A room in flight
+    /// is not aborted mid-step: `run_room` returns at every park, so waiting a moment is usually
+    /// enough, and a room that does not finish in time is aborted — its lease then expires and the
+    /// next worker resumes from the last checkpoint, which is the same recovery path a crash takes.
+    pub async fn stop_with_grace(mut self, grace: Duration) {
+        self.state.draining.store(true, Ordering::SeqCst);
+        // Wake idle workers so they see the flag instead of sleeping out the grace window.
+        self.state.wake.notify_waiters();
+        if !grace.is_zero() {
+            let deadline = tokio::time::Instant::now() + grace;
+            for worker in &mut self.workers {
+                let _ = tokio::time::timeout_at(deadline, &mut *worker).await;
+            }
+        }
+
         let handles: Vec<_> = self
             .state
             .runners

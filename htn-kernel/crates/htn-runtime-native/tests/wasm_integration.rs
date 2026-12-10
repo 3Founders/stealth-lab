@@ -536,3 +536,68 @@ fn the_cost_of_a_wasm_step_is_measured_by_the_host() {
         "the meter reads fuel, not the guest's claim: {reading:?}"
     );
 }
+
+// ================== 12. one call's deadline cannot trap another call
+
+/// Wasmtime's epoch is engine-scoped. With one shared engine and `set_epoch_deadline(1)`, the
+/// watchdog that stops a guest which timed out also trapped every *other* call that happened to be
+/// running at that instant. This is that scenario: a spinner that is about to be stopped, and
+/// healthy calls running beside it, which must all succeed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadline_in_one_call_does_not_trap_a_healthy_call_beside_it() {
+    let spinner = assemble(
+        r#"(module
+             (memory (export "memory") 1)
+             (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+             (func (export "run") (param i32 i32) (result i64)
+               (loop $spin (br $spin))
+               (i64.const 0)))"#,
+    );
+    let healthy = assemble(
+        r#"(module
+             (memory (export "memory") 1)
+             (data (i32.const 2048) "{\"ok\":true}")
+             (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+             (func (export "run") (param i32 i32) (result i64)
+               (i64.const 0x000008000000000B)))"#,
+    );
+
+    let sandbox = std::sync::Arc::new(
+        WasmSandbox::new(SandboxLimits {
+            // Long enough that a trivial module finishes well inside it even under load, short
+            // enough that the spinner is stopped while the healthy calls are still running.
+            timeout_ms: 150,
+            max_fuel: 400_000_000,
+            ..SandboxLimits::default()
+        })
+        .expect("the sandbox configures"),
+    );
+
+    let doomed = {
+        let sandbox = std::sync::Arc::clone(&sandbox);
+        tokio::spawn(async move {
+            sandbox
+                .run_metered_off_thread(&spinner, &json!({}), None)
+                .await
+        })
+    };
+
+    // Keep healthy calls in flight for longer than the doomed call's deadline, so several of them
+    // are running at the instant its watchdog fires.
+    for attempt in 0..12 {
+        let outcome = sandbox
+            .run_metered_off_thread(&healthy, &json!({}), None)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("healthy call {attempt} was trapped by another call's deadline: {error}")
+            });
+        assert_eq!(outcome.value["ok"], json!(true));
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let stopped = doomed.await.expect("the doomed call finished");
+    assert!(
+        stopped.is_err(),
+        "the spinner must still be stopped by its own deadline"
+    );
+}

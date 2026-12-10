@@ -55,11 +55,70 @@ pub struct HybridTask {
 
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
+/// Remote `.wasm` bytes, keyed by the URL they came from and bounded.
+///
+/// A step resolves the same module up to four times (validate, imports, run, meter), and each of
+/// those used to be a fresh GET plus a fresh SHA-256. The bytes are immutable code identified by
+/// their digest, so the second look is a map hit. Bounded because a document may name many URLs and
+/// this host serves many documents.
+#[derive(Default)]
+pub struct BoundedWasmCache {
+    entries: HashMap<String, (String, Vec<u8>)>,
+    order: Vec<String>,
+    bytes: usize,
+}
+
+impl BoundedWasmCache {
+    /// 32 modules or 16 MiB, whichever comes first.
+    const MAX_ENTRIES: usize = 32;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    fn get(&self, url: &str) -> Option<(String, Vec<u8>)> {
+        self.entries.get(url).cloned()
+    }
+
+    fn put(&mut self, url: String, digest: String, bytes: Vec<u8>) {
+        if bytes.len() > Self::MAX_BYTES {
+            return;
+        }
+        if let Some((_, old)) = self.entries.insert(url.clone(), (digest, bytes.clone())) {
+            self.bytes = self.bytes.saturating_sub(old.len());
+        } else {
+            self.order.push(url);
+        }
+        self.bytes += bytes.len();
+        while self.order.len() > Self::MAX_ENTRIES || self.bytes > Self::MAX_BYTES {
+            let Some(oldest) = self.order.first().cloned() else {
+                break;
+            };
+            self.order.remove(0);
+            if let Some((_, dropped)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(dropped.len());
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+}
+
 pub struct NativeHal {
     sandbox: WasmSandbox,
     client: reqwest::Client,
+    /// The client for URLs a *document* named: it does not follow redirects, so a 3xx is a refusal
+    /// rather than a hop to an address the guard never saw.
+    guarded: reqwest::Client,
+    /// Refuse a document-named endpoint whose name resolves to a private address. Off in the
+    /// library (the test mocks and the desktop companion talk to loopback on purpose); the
+    /// `htn-server` binary turns it on.
+    ssrf_guard: bool,
     /// url -> wasm bytes, for modules the host already has.
     modules: Mutex<HashMap<String, Vec<u8>>>,
+    /// url -> (digest, bytes) for a remote module that was already fetched and verified.
+    remote_wasm: Mutex<BoundedWasmCache>,
     /// origin -> Ed25519 public key, base64.
     manifest_keys: Mutex<HashMap<String, String>>,
     manifests: Mutex<HashMap<String, HtnManifest>>,
@@ -99,6 +158,12 @@ pub struct NativeHal {
 }
 
 impl NativeHal {
+    /// How many diagnostic call entries are kept. See [`NativeHal::note`].
+    const MAX_CALLS: usize = 512;
+    /// How many in-memory `workspace.html` documents are kept. A file-backed workspace is not
+    /// counted: the directory is the owner's.
+    const MAX_WORKSPACES: usize = 128;
+
     pub fn new() -> Result<Self, HalError> {
         Self::with_limits(SandboxLimits::default())
     }
@@ -107,7 +172,10 @@ impl NativeHal {
         Ok(Self {
             sandbox: WasmSandbox::new(limits)?,
             client: http::client()?,
+            guarded: http::guarded_client()?,
+            ssrf_guard: false,
             modules: Mutex::new(HashMap::new()),
+            remote_wasm: Mutex::new(BoundedWasmCache::default()),
             manifest_keys: Mutex::new(HashMap::new()),
             manifests: Mutex::new(HashMap::new()),
             stdio_servers: Mutex::new(HashMap::new()),
@@ -130,6 +198,14 @@ impl NativeHal {
             tool_gateway: None,
             internal_token: None,
         })
+    }
+
+    /// Refuse a document-named endpoint whose name resolves to a private address, and refuse a
+    /// redirect from one. The `htn-server` binary turns this on (`HTN_SSRF_GUARD`); the library
+    /// default is off because the desktop companion and the test mocks talk to loopback on purpose.
+    pub fn with_ssrf_guard(mut self, on: bool) -> Self {
+        self.ssrf_guard = on;
+        self
     }
 
     /// Point tool steps at the product's bridge, and give the host the shared secret it requires.
@@ -271,6 +347,31 @@ impl NativeHal {
 
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Drop the transient state of a host that is being handed to a different owner.
+    ///
+    /// A server that serves many rooms must **not** call this: `calls`, `workspace` and `hybrid` are
+    /// shared, so clearing them when one room starts would drop another room's pending hybrid task.
+    /// That is why the two unbounded ones are capped instead. A companion that runs one document at
+    /// a time calls this between documents.
+    pub fn reset(&self) {
+        self.calls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.workspace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.hybrid
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.remote_wasm
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
     }
 
     pub fn advance(&self, by_ms: u64) {
@@ -438,8 +539,14 @@ impl NativeHal {
                 let handle = task_handle.ok_or_else(|| {
                     HalError::Protocol("an A2A task has no id".to_string())
                 })?;
-                let response =
-                    http::post_json(&self.client, base, &a2a::get_task_body(handle), &[]).await?;
+                let response = http::guarded_post_json(
+                    &self.guarded,
+                    base,
+                    &a2a::get_task_body(handle),
+                    &[],
+                    self.ssrf_guard,
+                )
+                .await?;
                 return match a2a::state(&response.body).as_deref() {
                     Some("completed") => Ok(AdapterOutcome::Completed {
                         output: a2a::output(&response.body),
@@ -457,7 +564,8 @@ impl NativeHal {
                 };
             }
 
-            let response = http::get_json(&self.client, url, &[]).await?;
+            let response =
+                http::guarded_get_json(&self.guarded, url, &[], self.ssrf_guard).await?;
             match response.status {
                 202 => Ok(AdapterOutcome::AsyncPending {
                     task_handle: task_handle.map(|h| h.to_string()),
@@ -489,7 +597,10 @@ impl NativeHal {
             None => self.fetch_wasm(&invocation.url).await?,
         };
         let digest = WasmSandbox::digest(&bytes);
-        let outcome = self.sandbox.run_metered(&bytes, &invocation.inputs, Some(&digest))?;
+        let outcome = self
+            .sandbox
+            .run_metered_off_thread(&bytes, &invocation.inputs, Some(&digest))
+            .await?;
         let meter = self.record(outcome.fuel_consumed, outcome.elapsed_ms, 0.0);
         Ok(AdapterOutcome::Completed {
             output: outcome.value,
@@ -509,7 +620,14 @@ impl NativeHal {
             });
         }
         let headers = self.headers_for(invocation, run_id);
-        let response = http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
+        let response = http::guarded_post_json(
+            &self.guarded,
+            &invocation.url,
+            &invocation.inputs,
+            &headers,
+            self.ssrf_guard,
+        )
+        .await?;
         self.note(format!("post:{}", invocation.url));
 
         match response.status {
@@ -562,8 +680,17 @@ impl NativeHal {
         ) {
             headers.push((name, value));
         }
-        let response =
-            http::post_json(&self.client, &invocation.url, &invocation.inputs, &headers).await?;
+        let response = http::guarded_post_json(
+            &self.guarded,
+            &invocation.url,
+            &invocation.inputs,
+            &headers,
+            // The one endpoint the deployment configured is trusted even if it is private; every
+            // other model URL a document names is checked like any other document-named endpoint.
+            self.ssrf_guard
+                && self.model_endpoint.as_deref() != Some(invocation.url.as_str()),
+        )
+        .await?;
         self.note(format!("model:{}", invocation.url));
 
         match response.status {
@@ -612,7 +739,7 @@ impl NativeHal {
                 invocation.url
             )));
         };
-        let script = http::get_text(&self.client, &invocation.url).await?;
+        let script = http::guarded_get_text(&self.guarded, &invocation.url, self.ssrf_guard).await?;
         self.note(format!("python:{}", invocation.url));
         let body = json!({
             "language": "python",
@@ -647,7 +774,8 @@ impl NativeHal {
         let url = langserve::strip(&invocation.url).to_string();
         let body = langserve::wrap(&invocation.inputs);
         let headers = self.headers_for(invocation, run_id);
-        let response = http::post_json(&self.client, &url, &body, &headers).await?;
+        let response =
+            http::guarded_post_json(&self.guarded, &url, &body, &headers, self.ssrf_guard).await?;
         self.note(format!("langserve:{url}"));
         match response.status {
             202 => Ok(AdapterOutcome::AsyncPending {
@@ -780,8 +908,10 @@ impl NativeHal {
     ) -> Result<AdapterOutcome, HalError> {
         let base = a2a::strip(&invocation.url).to_string();
 
-        // The card proves the origin is an agent and records which one.
-        let card = http::get_json(&self.client, &a2a::card_url(&base), &[]).await?;
+        // The card proves the origin is an agent and records which one. It is untrusted content: the
+        // URL comes from a document, and the endpoint it names comes from a stranger's answer.
+        let card = http::guarded_get_json(&self.guarded, &a2a::card_url(&base), &[], self.ssrf_guard)
+            .await?;
         if !(200..=299).contains(&card.status) {
             return Err(HalError::Protocol(format!(
                 "{base} has no agent card ({})",
@@ -798,8 +928,15 @@ impl NativeHal {
 
         let message_id = format!("msg-{}", self.next());
         let body = a2a::send_body(&invocation.inputs, &message_id);
-        let headers = self.headers_for(invocation, run_id);
-        let response = http::post_json(&self.client, &endpoint, &body, &headers).await?;
+        let headers = self.headers_for_target(invocation, run_id, &endpoint);
+        let response = http::guarded_post_json(
+            &self.guarded,
+            &endpoint,
+            &body,
+            &headers,
+            self.ssrf_guard,
+        )
+        .await?;
         self.note(format!("a2a:{endpoint}"));
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
@@ -841,7 +978,8 @@ impl NativeHal {
         caller: Option<&str>,
     ) -> Result<(String, String), HalError> {
         if reference.starts_with("http://") || reference.starts_with("https://") {
-            let text = http::get_text(&self.client, reference).await?;
+            let text =
+                http::guarded_get_text(&self.guarded, reference, self.ssrf_guard).await?;
             return Ok((text, reference.to_string()));
         }
         if db::is_db_url(reference) || db::is_db_url(source) {
@@ -866,7 +1004,7 @@ impl NativeHal {
             return Ok((stored.body, stored.source));
         }
         let url = resolve_sibling(source, reference)?;
-        let text = http::get_text(&self.client, &url).await?;
+        let text = http::guarded_get_text(&self.guarded, &url, self.ssrf_guard).await?;
         Ok((text, url))
     }
 
@@ -887,7 +1025,7 @@ impl NativeHal {
         if depth + 1 > htn_core::engine::MAX_DEPTH {
             return Err(HalError::RecursionDepth(depth + 1));
         }
-        let text = http::get_text(&self.client, &invocation.url).await?;
+        let text = http::guarded_get_text(&self.guarded, &invocation.url, self.ssrf_guard).await?;
         self.note(format!("child:{}", invocation.url));
         self.run_child_text(invocation, parent_run_id, depth, &text, &invocation.url, caller)
             .await
@@ -1149,6 +1287,31 @@ impl NativeHal {
         headers
     }
 
+    /// The headers for a request whose target is *not* the invocation's URL.
+    ///
+    /// An A2A agent card names the RPC endpoint, and a card is a stranger's answer. The credential
+    /// broker's rule is per host, so a secret registered for the URL the document wrote must never
+    /// travel to a host the card chose. Same host, same secret; different host, no credential.
+    fn headers_for_target(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+        target: &str,
+    ) -> Vec<(String, String)> {
+        let mut headers = self.headers_for(invocation, run_id);
+        let same_host = match (
+            url::Url::parse(&invocation.url),
+            url::Url::parse(target),
+        ) {
+            (Ok(written), Ok(named)) => written.host_str() == named.host_str(),
+            _ => false,
+        };
+        if !same_host {
+            headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+        }
+        headers
+    }
+
     fn secret_for(&self, url: &str) -> Option<String> {
         let host = url::Url::parse(url).ok()?.host_str()?.to_string();
         self.secrets
@@ -1175,13 +1338,30 @@ impl NativeHal {
     }
 
     /// Fetch a module and, when the origin is pinned, require it to match the signed manifest.
+    ///
+    /// The bytes are cached by URL after they are verified: a step resolves the same module several
+    /// times, and re-fetching executable code on each look is both slower and a second chance for the
+    /// origin to serve something different. The digest travels with the bytes, so a cache hit still
+    /// proves what will run.
     async fn fetch_wasm(&self, url: &str) -> Result<Vec<u8>, HalError> {
-        let bytes = http::get_bytes(&self.client, url).await?;
+        if let Some((_digest, bytes)) = self
+            .remote_wasm
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(url)
+        {
+            return Ok(bytes);
+        }
+
+        let bytes = http::guarded_get_bytes(&self.guarded, url, self.ssrf_guard).await?;
         self.note(format!("wasm:{url}"));
 
         let origin = match adapters::origin_of(url) {
             Some(origin) => origin,
-            None => return Ok(bytes),
+            None => {
+                self.remember_wasm(url, &bytes);
+                return Ok(bytes);
+            }
         };
         let key = self
             .manifest_keys
@@ -1190,6 +1370,7 @@ impl NativeHal {
             .get(&origin)
             .cloned();
         let Some(key) = key else {
+            self.remember_wasm(url, &bytes);
             return Ok(bytes);
         };
 
@@ -1204,7 +1385,16 @@ impl NativeHal {
                 actual,
             });
         }
+        self.remember_wasm(url, &bytes);
         Ok(bytes)
+    }
+
+    fn remember_wasm(&self, url: &str, bytes: &[u8]) {
+        let digest = WasmSandbox::digest(bytes);
+        self.remote_wasm
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .put(url.to_string(), digest, bytes.to_vec());
     }
 
     async fn manifest_for(
@@ -1221,7 +1411,9 @@ impl NativeHal {
         {
             return Ok(manifest);
         }
-        let manifest = manifest::fetch_and_verify(&self.client, origin, key).await?;
+        // The guarded client: the manifest lives on the origin a document named, and a redirect from
+        // there is refused rather than followed to an address the guard never saw.
+        let manifest = manifest::fetch_and_verify(&self.guarded, origin, key).await?;
         self.manifests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1249,10 +1441,13 @@ impl NativeHal {
     }
 
     fn note(&self, what: String) {
-        self.calls
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push(what);
+        let mut calls = self.calls.lock().unwrap_or_else(|p| p.into_inner());
+        // Bounded: this host serves every room in the process, and a log that only grows is a leak
+        // with a friendly name. The newest entries are the ones a person debugging wants.
+        if calls.len() >= Self::MAX_CALLS {
+            calls.remove(0);
+        }
+        calls.push(what);
     }
 
     /// Persist a `workspace.html`. Inherent so it can be awaited from a `Send` future; the trait
@@ -1261,18 +1456,30 @@ impl NativeHal {
         let id = format!("ws-{}", self.next());
         match &self.workspace_dir {
             Some(dir) => {
-                std::fs::create_dir_all(dir)
-                    .map_err(|e| HalError::Other(format!("{}: {e}", dir.display())))?;
+                // A filesystem write on a Tokio worker blocks every task that worker could have run.
+                // The bytes are small; the syscall is what is off the runtime.
+                let dir = dir.clone();
                 let path = dir.join(format!("{id}.html"));
-                std::fs::write(&path, html)
-                    .map_err(|e| HalError::Other(format!("{}: {e}", path.display())))?;
-                Ok(format!("file://{}", path.display()))
+                let shown = format!("file://{}", path.display());
+                let html = html.to_string();
+                tokio::task::spawn_blocking(move || -> Result<(), HalError> {
+                    std::fs::create_dir_all(&dir)
+                        .map_err(|e| HalError::Other(format!("{}: {e}", dir.display())))?;
+                    std::fs::write(&path, html)
+                        .map_err(|e| HalError::Other(format!("{}: {e}", path.display())))
+                })
+                .await
+                .map_err(|e| HalError::Other(format!("the workspace write did not finish: {e}")))??;
+                Ok(shown)
             }
             None => {
-                self.workspace
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(id.clone(), html.to_string());
+                let mut workspace = self.workspace.lock().unwrap_or_else(|p| p.into_inner());
+                if workspace.len() >= Self::MAX_WORKSPACES {
+                    if let Some(oldest) = workspace.keys().next().cloned() {
+                        workspace.remove(&oldest);
+                    }
+                }
+                workspace.insert(id.clone(), html.to_string());
                 Ok(format!("memory://workspace/{id}"))
             }
         }
@@ -1295,7 +1502,7 @@ impl PlatformHal for NativeHal {
         if let Some(scripted) = self.scripted(url) {
             return serde_json::to_vec(&scripted).map_err(|e| e.to_string());
         }
-        http::get_bytes(&self.client, url)
+        http::guarded_get_bytes(&self.guarded, url, self.ssrf_guard)
             .await
             .map_err(|e| e.to_string())
     }
@@ -1312,7 +1519,8 @@ impl PlatformHal for NativeHal {
         let digest = WasmSandbox::digest(&bytes);
         let outcome = self
             .sandbox
-            .run_metered(&bytes, &input, Some(&digest))
+            .run_metered_off_thread(&bytes, &input, Some(&digest))
+            .await
             .map_err(|e| e.to_string())?;
         self.record(outcome.fuel_consumed, outcome.elapsed_ms, 0.0);
         Ok(outcome.value)
@@ -1340,7 +1548,12 @@ impl PlatformHal for NativeHal {
     async fn load_workspace_html(&self, id: &str) -> Result<String, String> {
         self.note(format!("load:{id}"));
         if let Some(path) = id.strip_prefix("file://") {
-            return std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+            let path = path.to_string();
+            let shown = path.clone();
+            return tokio::task::spawn_blocking(move || std::fs::read_to_string(&path))
+                .await
+                .map_err(|e| format!("{shown}: the read did not finish: {e}"))?
+                .map_err(|e| format!("{shown}: {e}"));
         }
         let key = id.strip_prefix("memory://workspace/").unwrap_or(id);
         self.workspace

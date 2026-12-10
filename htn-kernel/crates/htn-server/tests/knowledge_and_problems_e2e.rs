@@ -60,6 +60,7 @@ async fn start_server() -> (Server, tempfile::TempDir) {
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 256,
+        max_claim_attempts: 8,
     };
     let server = Server::start(config).await.expect("the server starts");
     (server, dir)
@@ -170,7 +171,7 @@ async fn ingest_pdf_blob_chunks_embeds_and_retrieves_via_mcp_http() {
 
     let uri = server
         .state
-        .store_blob("knowledge", &two_page_pdf(), "application/pdf")
+        .store_knowledge_blob(TENANT_A, &two_page_pdf(), "application/pdf")
         .await
         .expect("the blob is stored");
     assert!(uri.starts_with("bb://sha256/"), "{uri}");
@@ -260,7 +261,7 @@ async fn ifc_blocks_raw_private_blob_ingestion_until_sanitized() {
 
     let uri = server
         .state
-        .store_blob("knowledge", raw.as_bytes(), "text/plain")
+        .store_knowledge_blob(TENANT_A, raw.as_bytes(), "text/plain")
         .await
         .unwrap();
 
@@ -296,7 +297,7 @@ async fn ifc_blocks_raw_private_blob_ingestion_until_sanitized() {
 
     let safe_uri = server
         .state
-        .store_blob("knowledge", text.as_bytes(), "text/plain")
+        .store_knowledge_blob(TENANT_A, text.as_bytes(), "text/plain")
         .await
         .unwrap();
     let (status, ingested) = post_as(
@@ -319,7 +320,7 @@ async fn cross_tenant_knowledge_isolation_in_mcp_search() {
 
     let uri = server
         .state
-        .store_blob("knowledge", &two_page_pdf(), "application/pdf")
+        .store_knowledge_blob(TENANT_A, &two_page_pdf(), "application/pdf")
         .await
         .unwrap();
     let (status, _) = post_as(
@@ -376,7 +377,7 @@ async fn mint_problem_from_knowledge_validates_goal_and_stores_in_db() {
 
     let uri = server
         .state
-        .store_blob("knowledge", b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
+        .store_knowledge_blob(TENANT_A, b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
         .await
         .unwrap();
     let (status, ingested) = post_as(
@@ -462,7 +463,7 @@ async fn agent_procedure_attempt_on_problem_auto_grades_via_goal_verify() {
 
     let uri = server
         .state
-        .store_blob("knowledge", b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
+        .store_knowledge_blob(TENANT_A, b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
         .await
         .unwrap();
     let (_, ingested) = post_as(
@@ -513,7 +514,7 @@ async fn specialist_human_attempt_solves_problem_and_passes_verify() {
 
     let uri = server
         .state
-        .store_blob("knowledge", b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
+        .store_knowledge_blob(TENANT_A, b"## Rules\n\nTDS is deducted on the taxable value.\n", "text/markdown")
         .await
         .unwrap();
     let (_, ingested) = post_as(

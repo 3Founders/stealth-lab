@@ -54,6 +54,7 @@ async fn start() -> (htn_server::Server, tempfile::TempDir) {
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 256,
+        max_claim_attempts: 8,
     };
     let server = htn_server::Server::start(config).await.expect("the server starts");
     (server, dir)

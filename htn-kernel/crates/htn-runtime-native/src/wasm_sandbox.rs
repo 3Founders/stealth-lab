@@ -34,10 +34,19 @@
 //! cached memory, no instance reuse. That is deliberate — it makes a call reproducible and makes
 //! "the previous step left something behind" impossible.
 //!
-//! The *compiled module* is reused, keyed by its SHA-256. A module is immutable code identified by
-//! its hash, so compiling it again per call buys nothing and costs a second of CPU; the store, the
-//! memory and every bit of state are still fresh. The digest is recomputed on every call from the
-//! bytes the host was handed, so a swapped module is a different cache entry, never a stale hit.
+//! ## One engine per call
+//!
+//! The `Engine` is also fresh per call, and that is load-bearing. Wasmtime's epoch is
+//! *engine-scoped*: with one shared engine and `set_epoch_deadline(1)`, Call A's watchdog
+//! (`increment_epoch`) also tripped Call B — a healthy call that happened to be running at that
+//! instant. Isolating the engine isolates the clock, so a timeout can only ever stop the call that
+//! timed out.
+//!
+//! The cost is that the compiled module cannot be cached across calls: a `Module` belongs to the
+//! engine that compiled it, and reusing one across engines is `unsafe`. This crate forbids `unsafe`,
+//! so each call compiles its own module. Compilation of these small verifier modules is a
+//! millisecond; correctness over the cache. The digest is still checked on every call, from the
+//! exact bytes the host was handed.
 //!
 //! ## Honest scope
 //!
@@ -46,9 +55,7 @@
 //! imports to abuse, bounded memory, bounded time and bounded work — and that the host checks the
 //! digest of the exact bytes it runs.
 
-use std::collections::HashMap;
 use std::sync::mpsc;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -91,23 +98,28 @@ pub struct SandboxOutcome {
 }
 
 pub struct WasmSandbox {
-    engine: Engine,
     limits: SandboxLimits,
-    /// digest -> compiled module. Immutable code, so reuse is safe; state never lives here.
-    compiled: Mutex<HashMap<String, Module>>,
 }
 
 impl WasmSandbox {
     pub fn new(limits: SandboxLimits) -> Result<Self, HalError> {
+        Ok(Self { limits })
+    }
+
+    fn engine_config() -> Config {
         let mut config = Config::new();
         config.consume_fuel(true);
         config.epoch_interruption(true);
-        let engine = Engine::new(&config).map_err(|e| HalError::Setup(e.to_string()))?;
-        Ok(Self {
-            engine,
-            limits,
-            compiled: Mutex::new(HashMap::new()),
-        })
+        config
+    }
+
+    /// One engine per call.
+    ///
+    /// Wasmtime's epoch is *engine-scoped*: a shared engine with `set_epoch_deadline(1)` meant Call A's watchdog
+    /// (`increment_epoch`) also tripped Call B, a healthy call that happened to be running. A per-call engine makes
+    /// the clock per call, which is the property the timeout needs.
+    fn engine(&self) -> Result<Engine, HalError> {
+        Engine::new(&Self::engine_config()).map_err(|e| HalError::Setup(e.to_string()))
     }
 
     pub fn limits(&self) -> SandboxLimits {
@@ -123,36 +135,17 @@ impl WasmSandbox {
 
     /// The module's imports, as `module::name`. Empty is the only acceptable answer.
     pub fn module_imports(&self, wasm: &[u8]) -> Result<Vec<String>, HalError> {
-        let module = self.compiled(wasm)?;
+        let engine = self.engine()?;
+        let module = Self::compiled(&engine, wasm)?;
         Ok(module
             .imports()
             .map(|import| format!("{}::{}", import.module(), import.name()))
             .collect())
     }
 
-    /// Compile once per digest. Compilation is host setup, not guest work, and a module is
-    /// immutable code identified by its hash.
-    fn compiled(&self, wasm: &[u8]) -> Result<Module, HalError> {
-        let digest = Self::digest(wasm);
-        if let Some(module) = self.cached(&digest) {
-            return Ok(module);
-        }
-        let module = Module::new(&self.engine, wasm)
-            .map_err(|e| HalError::Setup(format!("compile: {e}")))?;
-        let mut cache = self
-            .compiled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache.insert(digest, module.clone());
-        Ok(module)
-    }
-
-    fn cached(&self, digest: &str) -> Option<Module> {
-        self.compiled
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(digest)
-            .cloned()
+    /// Compile for the engine that will run the module. Compilation is host setup, not guest work.
+    fn compiled(engine: &Engine, wasm: &[u8]) -> Result<Module, HalError> {
+        Module::new(engine, wasm).map_err(|e| HalError::Setup(format!("compile: {e}")))
     }
 
     /// Run a module and return only its JSON.
@@ -165,9 +158,89 @@ impl WasmSandbox {
         Ok(self.run_metered(wasm, input, expected_sha256)?.value)
     }
 
-    /// Run a module and report what it cost, measured by the host.
+    /// Run a module on the blocking pool, so a guest that burns its fuel never occupies a runtime
+    /// worker.
+    ///
+    /// This is what a host with a runtime calls. Compilation, execution and the deadline are all
+    /// off the async threads: the guest runs inside `spawn_blocking`, and the deadline is a runtime
+    /// timer that increments this call's own epoch. No raw OS thread is spawned and no runtime
+    /// worker waits on a `join()`.
+    pub async fn run_metered_off_thread(
+        &self,
+        wasm: &[u8],
+        input: &Value,
+        expected_sha256: Option<&str>,
+    ) -> Result<SandboxOutcome, HalError> {
+        // `spawn_blocking` and a runtime timer need a runtime. A caller driving this future on a
+        // plain executor has none, and the honest answer there is the synchronous path: there is no
+        // Tokio worker to block.
+        if tokio::runtime::Handle::try_current().is_err() {
+            return self.run_metered(wasm, input, expected_sha256);
+        }
+
+        let limits = self.limits;
+        let wasm = wasm.to_vec();
+        let input = input.clone();
+        let expected = expected_sha256.map(str::to_string);
+
+        // The timer and the engine are this call's own, so the deadline can only stop this call.
+        // It ticks repeatedly rather than once: compilation happens inside this window, and a single
+        // tick that lands during compilation would be spent before the store existed, leaving the
+        // guest with no deadline at all. `set_epoch_deadline(1)` is relative to the engine's epoch at
+        // setup, so the *next* tick after setup is the one that stops the guest.
+        let engine = self.engine()?;
+        let watchdog_engine = engine.clone();
+        let deadline = Duration::from_millis(limits.timeout_ms);
+        let watchdog = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(deadline).await;
+                watchdog_engine.increment_epoch();
+            }
+        });
+
+        let ran = tokio::task::spawn_blocking(move || {
+            let sandbox = WasmSandbox { limits };
+            sandbox.execute_metered(&engine, &wasm, &input, expected.as_deref())
+        })
+        .await;
+
+        // A call that finished first must not be trapped by a timer that fires later.
+        watchdog.abort();
+
+        ran.map_err(|e| HalError::Setup(format!("the sandbox task did not finish: {e}")))?
+    }
+
+    /// Run a module and report what it cost, measured by the host. For a host with no runtime.
     pub fn run_metered(
         &self,
+        wasm: &[u8],
+        input: &Value,
+        expected_sha256: Option<&str>,
+    ) -> Result<SandboxOutcome, HalError> {
+        // The engine is per call, so this call's watchdog can only ever trip this call. It ticks
+        // until it is told to stand down: one tick spent during compilation would otherwise be a
+        // deadline the guest never sees.
+        let engine = self.engine()?;
+        let watchdog_engine = engine.clone();
+        let (stop, wait) = mpsc::channel::<()>();
+        let timeout = Duration::from_millis(self.limits.timeout_ms);
+        let watchdog = std::thread::spawn(move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
+                watchdog_engine.increment_epoch();
+            }
+        });
+
+        let outcome = self.execute_metered(&engine, wasm, input, expected_sha256);
+
+        drop(stop);
+        let _ = watchdog.join();
+        outcome
+    }
+
+    /// The body: digest, compile, instantiate, run, meter. No deadline of its own.
+    fn execute_metered(
+        &self,
+        engine: &Engine,
         wasm: &[u8],
         input: &Value,
         expected_sha256: Option<&str>,
@@ -182,7 +255,8 @@ impl WasmSandbox {
             }
         }
 
-        let module = self.compiled(wasm)?;
+        // The engine is per call, so this call's watchdog can only ever trip this call.
+        let module = Self::compiled(engine, wasm)?;
 
         let imports: Vec<String> = module
             .imports()
@@ -196,7 +270,7 @@ impl WasmSandbox {
             serde_json::to_vec(input).map_err(|e| HalError::Other(format!("input is not JSON: {e}")))?;
 
         let mut store = Store::new(
-            &self.engine,
+            engine,
             StoreLimitsBuilder::new()
                 .memory_size(self.limits.max_memory_bytes)
                 .build(),
@@ -207,25 +281,11 @@ impl WasmSandbox {
             .map_err(|e| HalError::Setup(e.to_string()))?;
         store.set_epoch_deadline(1);
 
-        // The watchdog only fires if the call is still running at the deadline. Dropping the
-        // sender is how it is told to stand down; a disconnected channel is not a timeout.
-        let engine = self.engine.clone();
-        let (stop, wait) = mpsc::channel::<()>();
-        let timeout = Duration::from_millis(self.limits.timeout_ms);
-        let watchdog = std::thread::spawn(move || {
-            if let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(timeout) {
-                engine.increment_epoch();
-            }
-        });
-
         let started = Instant::now();
         let result = self.execute(&mut store, &module, &input_bytes);
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let remaining = store.get_fuel().unwrap_or(0);
         let fuel_consumed = self.limits.max_fuel.saturating_sub(remaining);
-
-        drop(stop);
-        let _ = watchdog.join();
 
         Ok(SandboxOutcome {
             value: result?,
@@ -241,7 +301,7 @@ impl WasmSandbox {
         input: &[u8],
     ) -> Result<Value, HalError> {
         // An empty linker is the capability model: there is nothing to import, so nothing can be.
-        let linker: Linker<StoreLimits> = Linker::new(&self.engine);
+        let linker: Linker<StoreLimits> = Linker::new(store.engine());
         let instance = linker
             .instantiate(&mut *store, module)
             .map_err(trap)?;

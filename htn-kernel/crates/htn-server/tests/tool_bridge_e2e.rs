@@ -106,6 +106,7 @@ async fn start_server(
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 256,
+        max_claim_attempts: 8,
     };
     htn_server::Server::start(config)
         .await

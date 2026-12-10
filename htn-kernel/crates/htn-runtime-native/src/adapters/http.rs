@@ -12,9 +12,29 @@
 //! header is absent the step is charged its bid on completion. Either way the host decides, and
 //! the number is never taken from the response body.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
 use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::HalError;
+
+/// How long one request may take.
+///
+/// It is deliberately *below* the callers' budgets (`room_canvas` allows 30 s for the whole kernel
+/// call, `WayPage` 25 s, the FastAPI session 300 s). A kernel request that outlived its caller would
+/// keep burning a connection after the person had already been told the step failed, and the retry
+/// would then race the original. 60 s is above a slow model call and below the gateway's own
+/// timeout, so the kernel is the one that reports the timeout.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How many requests may be in flight to one host at once.
+///
+/// One slow external host used to be able to hold every worker and every room behind it. The
+/// permit is taken per host, so a stalled `api.slow.example` blocks only itself.
+pub const MAX_IN_FLIGHT_PER_HOST: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct HttpOutcome {
@@ -24,12 +44,50 @@ pub struct HttpOutcome {
     pub body: Value,
 }
 
+/// A client for the host's own configured endpoints: it follows redirects and has a long backstop.
 pub fn client() -> Result<reqwest::Client, HalError> {
     reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
+        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(10))
         .user_agent("kell/0.1")
         .build()
         .map_err(|e| HalError::Transport(format!("building the HTTP client: {e}")))
+}
+
+/// A client for URLs that came out of a document: it does **not** follow redirects.
+///
+/// A redirect is how an SSRF guard is bypassed without ever resolving a private name in the URL:
+/// `https://public.example` answers `302 https://169.254.169.254/`. `check_endpoint` sees a public
+/// host, and the client then goes wherever the answer points. With redirects off, the 3xx is the
+/// answer and [`read`] refuses it.
+pub fn guarded_client() -> Result<reqwest::Client, HalError> {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("kell/0.1")
+        .build()
+        .map_err(|e| HalError::Transport(format!("building the guarded HTTP client: {e}")))
+}
+
+fn bulkheads() -> &'static Mutex<HashMap<String, Arc<Semaphore>>> {
+    static BULKHEADS: OnceLock<Mutex<HashMap<String, Arc<Semaphore>>>> = OnceLock::new();
+    BULKHEADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Take one of a host's permits, waiting rather than refusing: a queue at one host is backpressure,
+/// not an error. The permit is released when it is dropped, which is when the response is read.
+async fn enter(host: &str) -> Result<OwnedSemaphorePermit, HalError> {
+    let semaphore = {
+        let mut map = bulkheads().lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(map.entry(host.to_string()).or_insert_with(|| {
+            Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_HOST))
+        }))
+    };
+    semaphore
+        .acquire_owned()
+        .await
+        .map_err(|_| HalError::Transport(format!("the bulkhead for {host} was closed")))
 }
 
 pub async fn post_json(
@@ -38,7 +96,7 @@ pub async fn post_json(
     body: &Value,
     headers: &[(String, String)],
 ) -> Result<HttpOutcome, HalError> {
-    let mut request = client.post(url).json(body);
+    let mut request = client.post(url).json(body).timeout(REQUEST_TIMEOUT);
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
@@ -49,12 +107,44 @@ pub async fn post_json(
     read(response, url).await
 }
 
+/// A POST to a URL a document named: redirects refused, one host's permits honoured, and — when
+/// `resolve` is set — the name resolved and refused if any address is not public.
+///
+/// `resolve` is off only for a deployment that runs against private endpoints on purpose (a local
+/// model gateway, the test mocks). The binary turns it on; see `NativeHal::with_ssrf_guard`.
+pub async fn guarded_post_json(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    headers: &[(String, String)],
+    resolve: bool,
+) -> Result<HttpOutcome, HalError> {
+    let _permit = enter(&outbound_host(url, resolve).await?).await?;
+    post_json(client, url, body, headers).await
+}
+
+/// The host to hold a bulkhead permit for. With `resolve`, the URL is checked as well, so a private
+/// address is refused before a socket is opened.
+async fn outbound_host(url: &str, resolve: bool) -> Result<String, HalError> {
+    if resolve {
+        return Ok(crate::native_hal::check_endpoint(url)
+            .await?
+            .host_str()
+            .unwrap_or_default()
+            .to_string());
+    }
+    Ok(url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_default())
+}
+
 pub async fn get_json(
     client: &reqwest::Client,
     url: &str,
     headers: &[(String, String)],
 ) -> Result<HttpOutcome, HalError> {
-    let mut request = client.get(url);
+    let mut request = client.get(url).timeout(REQUEST_TIMEOUT);
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
@@ -65,9 +155,20 @@ pub async fn get_json(
     read(response, url).await
 }
 
+pub async fn guarded_get_json(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    resolve: bool,
+) -> Result<HttpOutcome, HalError> {
+    let _permit = enter(&outbound_host(url, resolve).await?).await?;
+    get_json(client, url, headers).await
+}
+
 pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, HalError> {
     let response = client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|e| HalError::Transport(format!("GET {url}: {e}")))?;
@@ -84,12 +185,42 @@ pub async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, H
     Ok(bytes.to_vec())
 }
 
-pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, HalError> {
+/// Fetch a `.wasm` from a URL a document named. The bytes are executable, so a redirect is refused
+/// rather than followed to wherever it points.
+pub async fn guarded_get_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    resolve: bool,
+) -> Result<Vec<u8>, HalError> {
+    let _permit = enter(&outbound_host(url, resolve).await?).await?;
     let response = client
         .get(url)
+        .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|e| HalError::Transport(format!("GET {url}: {e}")))?;
+    refuse_redirect(response.status().as_u16(), url)?;
+    if !response.status().is_success() {
+        return Err(HalError::Transport(format!(
+            "GET {url} answered {}",
+            response.status().as_u16()
+        )));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| HalError::Transport(format!("GET {url} body: {e}")))?;
+    Ok(bytes.to_vec())
+}
+
+pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, HalError> {
+    let response = client
+        .get(url)
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| HalError::Transport(format!("GET {url}: {e}")))?;
+    refuse_redirect(response.status().as_u16(), url)?;
     if !response.status().is_success() {
         return Err(HalError::Transport(format!(
             "GET {url} answered {}",
@@ -102,8 +233,28 @@ pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, Hal
         .map_err(|e| HalError::Transport(format!("GET {url} body: {e}")))
 }
 
+pub async fn guarded_get_text(
+    client: &reqwest::Client,
+    url: &str,
+    resolve: bool,
+) -> Result<String, HalError> {
+    let _permit = enter(&outbound_host(url, resolve).await?).await?;
+    get_text(client, url).await
+}
+
+/// A 3xx from a guarded request is a refusal, not a hop.
+fn refuse_redirect(status: u16, url: &str) -> Result<(), HalError> {
+    if (300..400).contains(&status) {
+        return Err(HalError::Transport(format!(
+            "{url} answered {status}: a document-named endpoint must answer directly, not redirect"
+        )));
+    }
+    Ok(())
+}
+
 async fn read(response: reqwest::Response, url: &str) -> Result<HttpOutcome, HalError> {
     let status = response.status().as_u16();
+    refuse_redirect(status, url)?;
     let location = response
         .headers()
         .get(reqwest::header::LOCATION)

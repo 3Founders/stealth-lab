@@ -28,8 +28,10 @@
 //! own SQLite file even when rooms move to Postgres. They are not rooms, and a standalone kernel
 //! has no Postgres at all.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
-use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use sqlx::Row;
 
 use crate::db::{Lease, RoomResult, RoomRole, RoomRow, RoomStore, RoomStoreError};
@@ -40,7 +42,20 @@ pub struct PgRooms {
 
 impl PgRooms {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
+        let options: PgConnectOptions = url.parse()?;
+        // `statement_timeout` is per session, set on the startup packet so every pooled connection
+        // carries it. Eight connections with no ceiling is how one slow scan starves every room: the
+        // query keeps its slot long after the caller has given up.
+        let options = options
+            .application_name("htn-server")
+            .options([("statement_timeout", "30000")]);
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            // A bounded wait: a caller that cannot get a connection should fail and retry, not queue
+            // behind the eight that are stuck.
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options)
+            .await?;
         Ok(Self { pool })
     }
 
@@ -332,7 +347,10 @@ impl RoomStore for PgRooms {
                 escrow_locked_inr = $6,
                 escrow_spent_inr = $7,
                 last_error = $8,
-                updated_at = to_timestamp($9::bigint / 1000.0)
+                updated_at = to_timestamp($9::bigint / 1000.0),
+                -- Progress resets the poison-pill counter: `attempt_count` counts claims that
+                -- produced nothing, and a persisted document is the proof that this one did.
+                attempt_count = 0
               WHERE id = $1::uuid AND lease_owner = $10 AND lease_epoch = $11",
         )
         .bind(run_uuid(run_id)?)
@@ -507,19 +525,25 @@ impl RoomStore for PgRooms {
         now_ms: i64,
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error> {
-        // A run suspended on a tool credential carries a TTL on its callback, and nothing else would ever move it:
-        // the claim below only picks `queued`/`running`, so an unanswered pause would sit forever holding no lease
-        // and doing nothing. Failing it here records the same code the gateway refused with (S04 §3.5, exit test 9).
-        // Only `cred:` callbacks are swept: a human pause keeps its existing behaviour.
+        // A room parked on a callback that carries a TTL and was never answered would sit forever: the claim below
+        // only picks `queued`/`running`, so nothing would ever move it. The sweep queues it instead of failing it
+        // here, because failing a step is the *engine's* job: only the engine can mark the step failed, release its
+        // reservation, refund the run and let `on_error`/`fallback` decide. `last_error` carries the marker so the
+        // worker knows why the room woke; the callback row carries the coord.
+        //
+        // Both `cred:` and `human:` pauses are swept. A `human:` pause has a TTL (`human_ttl_ms`) and, before this,
+        // an unanswered one held the room suspended with no lease and no wake — the "waiting for you" that never
+        // ends.
         sqlx::query(
             "UPDATE way_runs w
-                SET status = 'failed', last_error = 'TOOL_CREDENTIAL_MISSING',
-                    lease_owner = NULL, lease_expires_at_ms = NULL
+                SET status = 'queued', next_wake_at_ms = $1, last_error = 'TTL_EXPIRED'
               WHERE w.status = 'suspended' AND w.room_key IS NOT NULL
+                AND (w.lease_owner IS NULL
+                     OR w.lease_expires_at_ms IS NULL
+                     OR w.lease_expires_at_ms <= $1)
                 AND EXISTS (
                     SELECT 1 FROM way_run_callbacks c
                      WHERE c.run_id = 'run-' || w.id::text
-                       AND c.callback_id LIKE 'cred:%'
                        AND c.consumed_at IS NULL AND c.answered_at IS NULL
                        AND c.expires_at_ms IS NOT NULL AND c.expires_at_ms <= $1)",
         )
@@ -759,6 +783,30 @@ impl RoomStore for PgRooms {
             .collect())
     }
 
+    async fn expired_callbacks(
+        &self,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, String)>, sqlx::Error> {
+        // Unanswered *and* past its TTL. `answered_at IS NULL` matters: a person who answered one
+        // second before the deadline has answered, and their answer must win.
+        let rows = sqlx::query(
+            "SELECT coord, COALESCE(callback_id, '') AS callback_id
+               FROM way_run_callbacks
+              WHERE run_id = $1 AND consumed_at IS NULL AND answered_at IS NULL
+                AND expires_at_ms IS NOT NULL AND expires_at_ms <= $2
+              ORDER BY at_ms ASC",
+        )
+        .bind(run_id)
+        .bind(now_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|row| (row.get("coord"), row.get("callback_id")))
+            .collect())
+    }
+
     async fn consume_callback(
         &self,
         run_id: &str,
@@ -793,6 +841,11 @@ impl RoomStore for PgRooms {
         content_type: &str,
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
+        // `digest` is the primary key (`240_kernel_rooms.sql`), and it is the *plaintext* digest, so
+        // two rooms that hold the same file share a row. `DO NOTHING` is the only safe conflict
+        // action: the first writer's ciphertext stays, and the second room's `get_blob` (which is
+        // keyed by `room_key`) finds nothing — a missing blob, never another room's bytes. An
+        // `DO UPDATE` here would let anyone who knows a digest overwrite the bytes its owner reads.
         sqlx::query(
             "INSERT INTO way_run_blobs (digest, room_key, ciphertext, content_type, created_at_ms)
              VALUES ($1, $2, $3, $4, $5)
@@ -813,6 +866,8 @@ impl RoomStore for PgRooms {
         digest: &str,
         room_id: &str,
     ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        // Scoped by room: a digest that another room owns is not readable here, so a collision is a
+        // miss rather than a leak.
         let row = sqlx::query(
             "SELECT ciphertext, content_type FROM way_run_blobs WHERE digest = $1 AND room_key = $2",
         )
@@ -828,11 +883,15 @@ impl RoomStore for PgRooms {
         digest: &str,
         tenant: &str,
     ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
+        // A shared knowledge blob is stored under `knowledge:<tenant>`, never under the bare
+        // `knowledge`. The bare key was readable by every tenant that knew a digest, which is a
+        // cross-tenant read path with no owner to authorize against.
         let row = sqlx::query(
             "SELECT b.ciphertext, b.content_type
                FROM way_run_blobs b
                LEFT JOIN way_runs r ON r.room_key = b.room_key
-              WHERE b.digest = $1 AND (r.tenant_key = $2 OR b.room_key = 'knowledge')",
+              WHERE b.digest = $1
+                AND (r.tenant_key = $2 OR b.room_key = 'knowledge:' || $2)",
         )
         .bind(digest)
         .bind(tenant)

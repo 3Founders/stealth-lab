@@ -165,6 +165,7 @@ async fn ten_clients_drop_and_resume_one_live_room_stream() {
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 256,
+        max_claim_attempts: 8,
     };
     let server = htn_server::Server::start(config).await.expect("the server starts");
     let base = server.base_url();

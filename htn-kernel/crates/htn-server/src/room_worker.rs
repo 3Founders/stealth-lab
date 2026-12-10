@@ -56,6 +56,14 @@ pub struct WorkerConfig {
     /// The most transitions one claim will run before parking. A room that needs more is woken
     /// again rather than holding a worker forever.
     pub max_transitions: usize,
+    /// How many claims may fail to persist any progress before the room is quarantined.
+    ///
+    /// `claim_due` increments `attempt_count` and `save_room_state` resets it, so this counts
+    /// *consecutive claims that produced nothing* — a room that panics, or whose worker dies before
+    /// the first checkpoint. A room that parks and resumes resets the counter every time, so a long
+    /// run is not a poison pill. Past the cap the room is `FAILED` with a reason, instead of being
+    /// claimed and crashed forever.
+    pub max_claim_attempts: i64,
 }
 
 impl Default for WorkerConfig {
@@ -66,6 +74,7 @@ impl Default for WorkerConfig {
             poll_ms: 50,
             poll_backoff_ms: 250,
             max_transitions: 256,
+            max_claim_attempts: 8,
         }
     }
 }
@@ -106,14 +115,38 @@ pub fn spawn_pool(state: Arc<AppState>, config: WorkerConfig) -> Vec<JoinHandle<
 
 async fn worker_loop(state: Arc<AppState>, worker: String, config: WorkerConfig) {
     loop {
+        // A shutdown stops the pool *claiming*. The room in flight is allowed to reach its next
+        // stop (`run_room` returns at every park), so a redeploy does not abandon a half-run room
+        // with a live lease that only expires.
+        if state.draining.load(Ordering::SeqCst) {
+            return;
+        }
         let now = state.now() as i64;
         match state.rooms.claim_due(&worker, now, config.lease_ms).await {
             Ok(Some(row)) => {
-                let outcome = run_room(&state, row, &worker, &config).await;
-                if matches!(outcome, RoomOutcome::Failed(_) | RoomOutcome::LeaseLost) {
-                    // The room row already carries the reason; a short pause stops a broken room
-                    // from being claimed and failed in a tight loop.
-                    tokio::time::sleep(Duration::from_millis(config.poll_ms * 4)).await;
+                // The room runs in its own task so a panic inside it does not take the worker with
+                // it. Without this, one poisoned room kills a worker permanently and the pool
+                // shrinks until nobody is left to enforce the cap below.
+                let state_for_run = Arc::clone(&state);
+                let worker_for_run = worker.clone();
+                let config_for_run = config.clone();
+                let outcome = tokio::spawn(async move {
+                    run_room(&state_for_run, row, &worker_for_run, &config_for_run).await
+                })
+                .await;
+                match outcome {
+                    Ok(RoomOutcome::Failed(_) | RoomOutcome::LeaseLost) => {
+                        // The room row already carries the reason; a short pause stops a broken
+                        // room from being claimed and failed in a tight loop.
+                        tokio::time::sleep(Duration::from_millis(config.poll_ms * 4)).await;
+                    }
+                    Ok(_) => {}
+                    Err(join) => {
+                        // A panic is not a room outcome: the lease is left to expire and the next
+                        // claim counts against the poison-pill cap.
+                        eprintln!("worker {worker}: the room panicked: {join}");
+                        tokio::time::sleep(Duration::from_millis(config.poll_ms * 4)).await;
+                    }
                 }
             }
             Ok(None) => {
@@ -161,6 +194,24 @@ pub async fn run_room(
     // claim; every write below presents it. It is an argument, not a task-local, so a write that
     // forgot it does not compile - a `tokio::spawn`ed task cannot silently escape the fence.
     let lease = db::Lease::new(worker.to_string(), row.lease_epoch);
+
+    // The poison pill. `claim_due` increments `attempt_count`; a persisted checkpoint resets it. So
+    // a count over the cap means this room has been claimed that many times in a row without ever
+    // reaching a checkpoint — it panics, or it kills its worker before the first write. Claiming it
+    // again would crash another worker, so it is quarantined here, before any parsing or I/O.
+    if row.attempt_count > config.max_claim_attempts {
+        return fail(
+            state,
+            &run_id,
+            &format!(
+                "POISON_PILL: the room was claimed {} times without reaching a checkpoint \
+                 (cap {}); it is quarantined rather than allowed to keep killing workers",
+                row.attempt_count, config.max_claim_attempts
+            ),
+            &lease,
+        )
+        .await;
+    }
 
     let procedure = match parse_for_path(&row.procedure_text, "room.procedure.md") {
         Ok(procedure) => procedure,
@@ -232,6 +283,62 @@ pub async fn run_room(
                     .consume_callback(&run_id, &coord, state.now() as i64)
                     .await;
             }
+        }
+    }
+
+    // A pause whose TTL passed and that nobody answered. `claim_due` queued the room for this
+    // reason; the step is still `Suspended` in the document, so it is failed here — through the
+    // engine, which is the only place that can release the hold, refund the run, and still honour
+    // `fallback` / `on_error: continue`. Failing the row directly (the old `cred:` sweep) left the
+    // document suspended with a hold on money and no step failure to explain it.
+    let now = state.now();
+    let expired = state
+        .rooms
+        .expired_callbacks(&run_id, now as i64)
+        .await
+        .unwrap_or_default();
+    for (raw_coord, callback_id) in expired {
+        let Ok(coord) = StepCoord::parse(&raw_coord) else {
+            // A coord this engine cannot name is not a step it can fail; consume it so the room is
+            // not woken for it on every claim.
+            let _ = state
+                .rooms
+                .consume_callback(&run_id, &raw_coord, now as i64)
+                .await;
+            continue;
+        };
+        let (code, message) = if callback_id.starts_with("cred:") {
+            (
+                "TOOL_CREDENTIAL_MISSING",
+                format!("step {raw_coord} waited for a tool credential past its deadline"),
+            )
+        } else {
+            (
+                "HUMAN_TIMEOUT",
+                format!("step {raw_coord} waited for a person past its deadline"),
+            )
+        };
+        let outcome = failed_step(
+            state,
+            &mut engine,
+            &mut doc,
+            &room_id,
+            &coord,
+            code,
+            &message,
+            now,
+            &lease,
+        )
+        .await;
+        // Consumed only after the effect is persisted, the same at-least-once rule as an answer.
+        let _ = state
+            .rooms
+            .consume_callback(&run_id, &coord.raw_id, now as i64)
+            .await;
+        match outcome {
+            Ok(Some(outcome)) => return outcome,
+            Ok(None) => {}
+            Err(message) => return fail(state, &run_id, &message, &lease).await,
         }
     }
 

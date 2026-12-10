@@ -12,6 +12,10 @@
 //! | `HTN_BIND` | `0.0.0.0:8080`. Falls back to `PORT` on all interfaces, then to a loopback port. |
 //! | `HTN_SCRIPT_RUNNER_URL` | where a `python` step's script is run. Unset = a `python` step refuses. |
 //! | `HTN_MODEL_ENDPOINT` | the one model URL a bearer token may be sent to. Unset = every `model` step runs unauthenticated. |
+//! | `HTN_SSRF_GUARD` | `0` lets a document reach a private address. On by default: a document may name any URL. |
+//! | `HTN_SHUTDOWN_GRACE_MS` | how long a `SIGTERM` waits for rooms in flight. Default 10000. |
+
+use std::time::Duration;
 
 use htn_server::{Server, ServerConfig};
 
@@ -101,6 +105,19 @@ async fn main() {
         }
     }
 
+    // A document may name any URL. In the binary the guard is ON unless the deployment says it runs
+    // against private endpoints on purpose (`HTN_SSRF_GUARD=0`): a test and the desktop companion
+    // opt out, a container does not.
+    config.ssrf_guard = !matches!(
+        std::env::var("HTN_SSRF_GUARD").as_deref(),
+        Ok("0") | Ok("false") | Ok("no")
+    );
+    let shutdown_grace = std::env::var("HTN_SHUTDOWN_GRACE_MS")
+        .ok()
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(10));
+
     let has_store = config.database_url.is_some();
     let has_runner = config.script_runner.is_some();
     let has_model = config.model_endpoint.is_some();
@@ -166,6 +183,36 @@ async fn main() {
     println!("  GET  /rooms/{{room_id}}/events  server-sent events");
     println!("  POST /api/runs               run inline (no queue)");
 
-    let _ = tokio::signal::ctrl_c().await;
-    server.stop().await;
+    // SIGINT is a person at a terminal; SIGTERM is what Railway (and every container runtime) sends
+    // before it kills the process. Waiting only for SIGINT meant a redeploy was a SIGKILL: the pool
+    // was still claiming rooms and the in-flight lease was left to expire.
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+    shutdown.await;
+    println!("draining: no new rooms, waiting up to {shutdown_grace:?} for the rooms in flight");
+    server.stop_with_grace(shutdown_grace).await;
+}
+
+/// Resolve on the first shutdown signal: `SIGINT` anywhere, and `SIGTERM` on Unix.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = match signal(SignalKind::terminate()) {
+            Ok(term) => term,
+            Err(error) => {
+                eprintln!("SIGTERM handler: {error}; waiting for SIGINT only");
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

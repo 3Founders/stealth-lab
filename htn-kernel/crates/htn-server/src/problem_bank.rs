@@ -227,7 +227,7 @@ pub async fn mint_from_knowledge(
         .map_err(|e| Refused(e.to_string()))?;
         Some(
             state
-                .store_blob("knowledge", &bytes, "application/json")
+                .store_knowledge_blob(tenant, &bytes, "application/json")
                 .await
                 .map_err(Refused)?,
         )

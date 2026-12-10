@@ -25,6 +25,7 @@ fn config(database: &std::path::Path) -> htn_server::ServerConfig {
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 64,
+        max_claim_attempts: 8,
     };
     config
 }

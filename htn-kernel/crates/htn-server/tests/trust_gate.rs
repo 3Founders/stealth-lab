@@ -1,4 +1,4 @@
-﻿//! The kernel's trust gate (docs/blinkit/slice01spec.md §4 contract 4, §7).
+//! The kernel's trust gate (docs/blinkit/slice01spec.md §4 contract 4, §7).
 //!
 //! `X-HTN-Subject` is a claim, not a fact. With `HTN_INTERNAL_TOKEN` set the kernel checks it; with NO token the old
 //! behaviour treated an anonymous caller as the OWNER, which is the wrong default for anything reachable. These pin the
@@ -22,6 +22,7 @@ fn config(database: &std::path::Path, trust: bool) -> htn_server::ServerConfig {
         poll_ms: 10,
         poll_backoff_ms: 20,
         max_transitions: 64,
+        max_claim_attempts: 8,
     };
     config
 }
