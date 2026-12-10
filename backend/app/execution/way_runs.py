@@ -1263,14 +1263,13 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                               finder) == "spliced":
                 continue
         if step["kind"] == "human":
-            # If this is an opening human intake step (no prior outputs to review) and the buyer ALREADY supplied all
-            # of its required declared inputs when starting the run, auto-complete it and advance straight to step 2
-            # instead of popping a duplicate "Waiting on you" dialog asking for the exact same inputs again.
+            # If this is an opening human intake step (no prior outputs to review) and the buyer ALREADY supplied
+            # inputs for it when starting the run (required inputs were already enforced by room_runs.start),
+            # auto-complete it and advance straight to step 2 instead of popping a duplicate "Waiting on you" dialog.
             declared = [d for d in (step.get("inputs") or []) if isinstance(d, dict)]
             req_keys = [str(d.get("key") or "") for d in declared if d.get("required", True) and d.get("key")]
             all_supplied = bool(answers) and not run.get("outputs") and (
-                (bool(req_keys) and all(bool(answers.get(k)) for k in req_keys))
-                or (not req_keys and bool(declared))
+                not req_keys or all(bool(answers.get(k)) for k in req_keys)
             )
             if all_supplied:
                 summary_lines = [
