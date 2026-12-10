@@ -49,6 +49,27 @@
 * **Frontend (`routing_kell_frontend/lib/use-public-ways.ts`, `routing_kell_frontend/app/task/page.tsx`):**
   * Clicking a Goal chip on `/task` filters by `goal_id` (URL `/task?goal=<id>&q=<name>`), highlights the active Goal chip (`--soft` pill with clear `×` button), and shows every Way achieving that Goal or its `SPECIALIZES` sub-goals.
 
+### 3.5 Multi-Provider Sandboxes (Agent37 / Modal / E2B / Daytona) + Safe Per-Step Internet Egress + Built-In GitHub Repo Fetch Tool
+* **Unified Sandbox Provider Layer (`backend/app/services/sandbox_providers.py`, wired behind `backend/app/api/internal_sandbox.py`):**
+  * Abstract `POST /internal/sandbox/exec` behind a single provider router selected by `SANDBOX_PROVIDER=agent37 | modal | e2b | daytona` (or optional per-request `provider` when allowed), with automatic fallback to the first configured provider.
+  * Each adapter implements `exec_script(language, script, stdin, timeout_s, network_policy) -> {exit_code, stdout, stderr, wall_ms, provider}`:
+    * **Agent37** (existing HTTP flow, `AGENT37_API_KEY`).
+    * **Modal** (`MODAL_TOKEN_ID` + `MODAL_TOKEN_SECRET`, gVisor `block_network` toggle).
+    * **E2B** (`E2B_API_KEY`, E2B REST/SDK sandbox exec).
+    * **Daytona** (`DAYTONA_API_KEY` + `DAYTONA_API_URL`, Daytona workspace exec).
+  * **Safe Per-Step Network Policy (`network: "deny-all" | "github" | "public_only"`):**
+    * Default remains `"deny-all"`.
+    * `"github"` allows HTTPS egress to `github.com`, `api.github.com`, `raw.githubusercontent.com`, and `codeload.github.com` only.
+    * `"public_only"` allows public internet HTTPS egress while blocking private/RFC1918/loopback/cloud-metadata IP ranges (`url_guard` parity).
+    * **IFC / ZDR invariant:** Whenever `data_class == "strict_zdr"` (or `PRIVATE` tainted inputs are present), `"public_only"` is refused with `403 ZDR_EGRESS_FORBIDDEN` — only `"deny-all"` (or `"github"` for pre-run repo clone) is permitted.
+* **Built-In GitHub Repo Snapshot Tool (`backend/app/api/tools.py` — `GET/POST /v1/tools/github/fetch`, plus MCP parity):**
+  * Expose a built-in Kell HTTPS tool (`GET /v1/tools/github/fetch` manifest + `POST /v1/tools/github/fetch` execution) that accepts `{repo_url, ref?, paths?, max_files?, max_bytes?}`:
+    * Validates `repo_url` against `github.com` via `url_guard` (SSRF-safe).
+    * Downloads the pinned commit tarball via GitHub API/codeload (using optional buyer GitHub OAuth token for private repos, or unauthenticated for public repos), skips binaries/`node_modules`/`.git`, caps size (`<= 256 KB` summary / `<= 50` key files), and returns `{owner, repo, commit_sha, tree, files: [{path, content}]}` directly into the step's blackboard output.
+  * Seed/register this tool in `tool_registrations` as a public approved tool (and keep Remote GitHub MCP `https://api.githubcopilot.com/mcp/` available as a 1-click preset on `/account/tools` so Ways can use either the built-in zero-config GitHub Fetch tool or full GitHub MCP!).
+* **Studio & Authoring (`routing_kell_frontend/lib/studio-markdown.ts`, `components/submit/LocatorField.tsx`):**
+  * Allow optional `- network: deny-all | github | public_only` and `- sandbox: agent37 | modal | e2b | daytona` on automated/script steps in `procedure.md` + `KELL_WAY_AUTHOR_PROMPT`.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*
 * `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/procedure_billing.py`
