@@ -98,16 +98,23 @@ describe("CreatorStudio", () => {
     expect(nav?.classList.contains("dg-slide")).toBe(true);
     expect(host.querySelector('[data-testid="submit-way"]')?.textContent).toBe("SubmitWay:new");
 
-    const tabs = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')];
-    expect(tabs.length).toBe(3);
+    const navTabs = [...host.querySelectorAll<HTMLButtonElement>('nav.st-nav button[role="tab"]')];
+    expect(navTabs.length).toBe(3);
 
-    await act(async () => { tabs[1].click(); });
+    // Switch authoring mode to goal.md / procedure.md
+    const modeTabs = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Authoring format"] button[role="tab"]')];
+    await act(async () => { modeTabs[1].click(); });
+    expect(host.querySelector('textarea[aria-label="procedure.md editor"]')).not.toBeNull();
+
+    await act(async () => { navTabs[1].click(); });
     expect(host.textContent).toContain("Series A Readiness for Biotech");
     expect(host.textContent).toContain("₹149");
 
-    await act(async () => { tabs[2].click(); });
+    await act(async () => { navTabs[2].click(); });
     expect(host.textContent).toContain("Models & BYO Keys");
     expect(host.textContent).toContain("Registered Tools & MCP");
-    expect(host.textContent).toContain("Expert Review & Verify Queue");
+    expect(host.textContent).toContain("Earnings & Settlements");
+    expect(host.textContent).not.toContain("Expert Review");
+    expect(host.textContent).not.toContain("Razorpay");
   });
 });

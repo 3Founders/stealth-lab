@@ -25,6 +25,11 @@
   --wash-5: rgba(255, 255, 255, .5);
   --wash-6: rgba(255, 255, 255, .6);
   --wash-94: rgba(255, 255, 255, .94);
+  --shadow-btn: 0 1px 2px rgba(23, 23, 23, .08), 0 4px 12px rgba(23, 23, 23, .06);
+  --shadow-btn-hover: 0 2px 5px rgba(23, 23, 23, .11), 0 8px 20px rgba(23, 23, 23, .09);
+  --shadow-btn-active: 0 1px 2px rgba(23, 23, 23, .10);
+  --shadow-card: 0 1px 2px rgba(23, 23, 23, .04), 0 8px 24px rgba(23, 23, 23, .05);
+  --shadow-card-hover: 0 3px 8px rgba(23, 23, 23, .07), 0 14px 32px rgba(23, 23, 23, .08);
   color-scheme: light;
 }
 
@@ -39,6 +44,11 @@
   --wash-5: rgba(255, 255, 255, .05);
   --wash-6: rgba(255, 255, 255, .05);
   --wash-94: rgba(30, 29, 23, .94);
+  --shadow-btn: 0 1px 2px rgba(0, 0, 0, .45), 0 6px 16px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .07);
+  --shadow-btn-hover: 0 2px 6px rgba(0, 0, 0, .55), 0 10px 24px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .10);
+  --shadow-btn-active: 0 1px 2px rgba(0, 0, 0, .50);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .05);
+  --shadow-card-hover: 0 4px 10px rgba(0, 0, 0, .45), 0 16px 36px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .08);
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {

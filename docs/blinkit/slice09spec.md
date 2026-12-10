@@ -181,6 +181,23 @@ To support interactive learning, coaching, and self-assessment Ways (e.g., study
 2. **Remove margin / split percentage mention on `/account/earnings` (`app/account/earnings/page.tsx:98-101`):** Remove `"you earn 25% of what kell receives for it"` / margin wording and update the CTA link from `/submit` to `/studio`.
 3. **Retire `/download` and `/connect` pages:** Remove `routing_kell_frontend/app/download/`, `routing_kell_frontend/app/connect/`, and all navigation/footer references to them (`Header.tsx`, `Footer.tsx`, `about/page.tsx`, `desktop/page.tsx`).
 
+### 3.8 Complete Contextual Sponsorship System, YouTube-Style Settlements & `/account/tools` Redesign
+
+#### A. Sponsorship Data Model (Additive Migration)
+* **`advertiser_wallets` & `advertiser_wallet_ledger`:** Prepaid advertiser balance (`advertiser_sub PK`, `balance_paise >= 0`, `escrowed_paise >= 0`) with append-only double-entry postings (`DEBIT`/`CREDIT`, unique `idempotency_key`), funded via hosted checkout rather than pasting raw payment IDs.
+* **`ad_campaigns` extensions:** Add `pacing_mode IN ('even', 'asap')`, `hourly_cap_paise`, `frequency_cap_per_24h` (default `3`), `creative_headline`, `creative_body`, `creative_cta`, `creative_image_sha256`, `starts_at`, `ends_at`, `rejection_reason`.
+* **`ad_settlement_periods`:** Monthly close ledger (`period_month`, `status IN ('accruing', 'reconciling', 'locked', 'paid')`, `ivt_filtered_events`, `creator_pool_paise`, `locked_at`) supporting YouTube Studio-style estimated vs. finalized settlements.
+
+#### B. Sponsorship Backend Services & YouTube-Style Settlement (`services/ads.py`, `services/creator_earnings.py`)
+* **Stateless Contextual Matcher:** Matches solely on public `goal_id`, public category tags, and coarse locale — zero cookies, zero IP persistence, zero private room/blackboard reads; never served on paid or `PRIVATE` rooms.
+* **Pacing & Ephemeral Frequency Capping:** Hourly token-bucket pacing prevents daily caps from exhausting immediately; an ephemeral 24 h hashed session bucket caps repeat views per creative (`<= 3 / 24h`) without storing user identifiers.
+* **YouTube-Style Monthly Close:** Creator dashboards display real-time *Estimated earnings*; at month-end close, a reconciliation job strips Invalid Traffic (IVT / bot bursts), computes proportional verified creator `ad_share` splits, locks `ad_settlement_periods`, and moves finalized balances to scheduled bank/UPI payouts.
+* **No payment-processor branding in UI/API copy:** Remove user-facing `"Razorpay"` / `"RazorpayX"` mentions from `app/account/earnings/page.tsx`, `SponsoredPlacements.tsx`, `WayPage.tsx`, and `DocsSidebar.tsx` (keep payment rails strictly internal).
+
+#### C. Sponsorship UI & `/account/tools` Redesign (`docs/design.md` + `docs/ios_animation.md`)
+* **Sponsorship UI (`components/billing/SponsoredPlacements.tsx`):** Replace raw payment-ID text input with prepaid advertiser balance + 1-click top-up, live `RoomRail` card preview, pacing/schedule/frequency controls, `FilePick` for creative images, and daily impression/click/spend metrics — built strictly with `docs/design.md` no-stroke shadow cards & pills (`--shadow-card`, `--shadow-btn`).
+* **`/account/tools` (`app/account/tools/page.tsx` + new `tools.css`):** Replace all inline `style={{ ... }}` bordered boxes (`border: 1px solid #ddd`) with `docs/design.md` no-stroke soft-shadow cards/buttons and `docs/ios_animation.md` (`springVars()`, `--dg-micro`, `prefers-reduced-motion`); fix dark-mode `<select>`/`<input>` contrast (`background: var(--paper)` instead of `transparent`); conditionally show price input only when `visibility === "public"` and `pricing === "per_call"`; add inline HTTPS/URL validation and fixed-footprint buttons; and keep Expert Review inside Rooms / `/review` (never on `/studio`).
+
 ## 4. Allowed Files
 
 - `htn-kernel/crates/htn-core/src/parser.rs` (`Step.locator`, `Step.assignee`, multi-line `- prompt:`)
