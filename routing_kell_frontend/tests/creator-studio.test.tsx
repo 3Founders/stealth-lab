@@ -3,6 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 // @ts-ignore this app does not install @types/react-dom; the test only needs createRoot at runtime
 import { createRoot } from "react-dom/client";
+import {
+  draftToGoalMd,
+  draftToProcedureMd,
+  parseGoalMd,
+  parseProcedureMd,
+  type WayDraft,
+} from "@/lib/studio-markdown";
 
 const mockList = vi.fn();
 const mockGetSession = vi.fn();
@@ -31,7 +38,31 @@ vi.mock("@/lib/submissions-api", () => ({
 }));
 
 vi.mock("@/components/submit/SubmitWay", () => ({
-  default: ({ initial }: { initial?: string }) => <div data-testid="submit-way">SubmitWay:{initial ?? "new"}</div>,
+  default: ({
+    initial,
+    draft,
+    onDraftChange,
+  }: {
+    initial?: string;
+    draft?: WayDraft;
+    onDraftChange?: (next: WayDraft) => void;
+  }) => (
+    <div data-testid="submit-way">
+      <span data-testid="sw-id">SubmitWay:{initial ?? "new"}</span>
+      <input
+        aria-label="Mock Goal Input"
+        value={draft?.goal ?? ""}
+        onChange={(e) =>
+          onDraftChange?.({
+            goal: e.target.value,
+            description: draft?.description ?? "",
+            steps: draft?.steps ?? [],
+          })
+        }
+      />
+      <span data-testid="sw-steps">{draft?.steps.length ?? 0}</span>
+    </div>
+  ),
 }));
 
 vi.mock("@/components/submit/ThumbnailSuggestion", () => ({
@@ -47,8 +78,16 @@ import CreatorStudio from "@/components/studio/CreatorStudio";
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
+function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  setter?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  window.localStorage.clear();
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -63,6 +102,53 @@ afterEach(async () => {
   host.remove();
 });
 
+describe("studio-markdown two-way parser", () => {
+  it("round-trips goal, description, human and automated steps, locator, and needs", () => {
+    const draft: WayDraft = {
+      goal: "Series A Readiness for Biotech",
+      description: "Prepare investor memo from financials.",
+      steps: [
+        {
+          kind: "automated",
+          title: "Extract runway",
+          prompt: "Compute monthly burn and runway.",
+          locator: "https://example.com/model",
+          inputs: [{ key: "financial_csv", label: "Financial CSV", kind: "file", required: true }],
+        },
+        {
+          kind: "human",
+          title: "Check clinical milestones",
+          description: "Verify trial dates with founder.",
+          inputs: [],
+        },
+      ],
+    };
+
+    const md = draftToProcedureMd(draft);
+    expect(md).toContain("# Series A Readiness for Biotech");
+    expect(md).toContain("- prompt: Compute monthly burn and runway.");
+    expect(md).toContain("- locator: https://example.com/model");
+    expect(md).toContain("[Check clinical milestones][human][human:self]");
+
+    const parsed = parseProcedureMd(md);
+    expect(parsed.goal).toBe("Series A Readiness for Biotech");
+    expect(parsed.description).toBe("Prepare investor memo from financials.");
+    expect(parsed.steps).toHaveLength(2);
+    expect(parsed.steps[0].kind).toBe("automated");
+    expect(parsed.steps[0].title).toBe("Extract runway");
+    expect(parsed.steps[0].prompt).toBe("Compute monthly burn and runway.");
+    expect(parsed.steps[0].locator).toBe("https://example.com/model");
+    expect(parsed.steps[0].inputs?.[0].kind).toBe("file");
+    expect(parsed.steps[1].kind).toBe("human");
+    expect(parsed.steps[1].description).toBe("Verify trial dates with founder.");
+
+    const goalMd = draftToGoalMd(parsed);
+    const updatedFromGoal = parseGoalMd(goalMd.replace("Series A Readiness for Biotech", "Seed Deck Audit"), parsed);
+    expect(updatedFromGoal.goal).toBe("Seed Deck Audit");
+    expect(updatedFromGoal.steps).toHaveLength(2);
+  });
+});
+
 describe("CreatorStudio", () => {
   it("prompts signed-out visitors to sign in with /studio redirect", async () => {
     mockGetSession.mockResolvedValue(null);
@@ -72,7 +158,7 @@ describe("CreatorStudio", () => {
     expect(link).not.toBeNull();
   });
 
-  it("renders spring motion variables, sliding rail tabs, and switches between Author, My Ways, and Supply", async () => {
+  it("renders StackEdit split view with live two-way sync between Guided form and procedure.md / goal.md", async () => {
     mockGetSession.mockResolvedValue({ user: { id: "u1", email: "c@example.com" } });
     mockGetAccessToken.mockResolvedValue("tok-1");
     mockList.mockResolvedValue([
@@ -96,15 +182,39 @@ describe("CreatorStudio", () => {
 
     const nav = host.querySelector("nav.st-nav");
     expect(nav?.classList.contains("dg-slide")).toBe(true);
-    expect(host.querySelector('[data-testid="submit-way"]')?.textContent).toBe("SubmitWay:new");
+    expect(host.querySelector('[data-testid="sw-id"]')?.textContent).toBe("SubmitWay:new");
 
+    // Default Split view shows BOTH the Guided form and procedure.md editor simultaneously
+    const goalInput = host.querySelector('input[aria-label="Mock Goal Input"]') as HTMLInputElement;
+    const mdArea = host.querySelector('textarea[aria-label="procedure.md editor"]') as HTMLTextAreaElement;
+    expect(goalInput).not.toBeNull();
+    expect(mdArea).not.toBeNull();
+
+    // Form -> Markdown live sync
+    await act(async () => { setNativeValue(goalInput, "Audit SaaS Metrics"); });
+    expect(mdArea.value).toContain("# Audit SaaS Metrics");
+
+    // Markdown -> Form live sync
+    await act(async () => {
+      setNativeValue(
+        mdArea,
+        "# Ship Quarterly Report\n\n## Steps\n1. [Collect CSV][human][human:self]\n   - do: Upload Q4 revenue sheet\n2. [Draft memo][model][auto]\n   - prompt: Summarize ARR growth\n3. [Verify totals][model][auto]\n   - prompt: Check sums\n",
+      );
+    });
+    expect(goalInput.value).toBe("Ship Quarterly Report");
+    expect(host.querySelector('[data-testid="sw-steps"]')?.textContent).toBe("3");
+
+    // goal.md -> Form live sync
+    const docTabs = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Document file"] button[role="tab"]')];
+    await act(async () => { docTabs[1].click(); });
+    const goalMdArea = host.querySelector('textarea[aria-label="goal.md editor"]') as HTMLTextAreaElement;
+    expect(goalMdArea).not.toBeNull();
+    await act(async () => { setNativeValue(goalMdArea, "# Board Pack Readiness\n\n## Verify\n"); });
+    expect(goalInput.value).toBe("Board Pack Readiness");
+
+    // Switch Studio tabs: My Ways & Supply
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>('nav.st-nav button[role="tab"]')];
     expect(navTabs.length).toBe(3);
-
-    // Switch authoring mode to goal.md / procedure.md
-    const modeTabs = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Authoring format"] button[role="tab"]')];
-    await act(async () => { modeTabs[1].click(); });
-    expect(host.querySelector('textarea[aria-label="procedure.md editor"]')).not.toBeNull();
 
     await act(async () => { navTabs[1].click(); });
     expect(host.textContent).toContain("Series A Readiness for Biotech");

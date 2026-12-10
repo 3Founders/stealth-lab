@@ -206,6 +206,10 @@ To support interactive learning, coaching, and self-assessment Ways (e.g., study
   * **YouTube-style avatar + title lockup:** Place the circular creator display picture (`36px × 36px` on catalogue cards, `40px × 40px` on `/way/[id]`) **directly to the left of the title** (`display: flex; align-items: flex-start; gap: 12px`), with the **title bold (`font-weight: 600`) in `Inter` aligned top-left** and creator name / `@handle` / metadata stacked cleanly underneath the title.
   * **No row divider lines:** Remove horizontal rule lines (`border-bottom: 0`) after card rows on `/` and `/task`.
   * **Remove all black strokes on the page:** Replace every `border: 1px solid var(--ink)` / `var(--rule-strong)` black outline across `/task` (`route.css`) and `/way/[id]` (`way.css`) with `border: 0` + `--shadow-btn` / `--shadow-card` per [`docs/design.md`](../design.md).
+* **Creator Studio (`/studio`) StackEdit-Style Split Sync, Scroll Isolation & Zero-Stroke Form (`CreatorStudio.tsx`, `SubmitWay.tsx`, `lib/studio-markdown.ts`, `SmoothScroll.tsx`, `studio.css`):**
+  * **Viewport scroll lock:** Disable page-level Lenis on `/studio` (`SmoothScroll.tsx`) and lock `html:has(.st-shell), body:has(.st-shell)` to `overflow: hidden; overscroll-behavior: none; height: 100dvh` (hiding `.footer` on desktop) so scrolling inside the center form/markdown panes never scrolls the outer page.
+  * **Live two-way StackEdit sync:** Default to a side-by-side `Split view` (`Guided form` on the left, `procedure.md` / `goal.md` on the right) backed by one shared `WayDraft` (`lib/studio-markdown.ts` + controlled `SubmitWay`). Edits in the Guided form immediately regenerate `procedure.md` and `goal.md`; edits in `procedure.md` or `goal.md` immediately parse back into the Guided form without cursor jumps.
+  * **Zero-stroke form controls:** Remove all `1px` borders/strokes on embedded `SubmitWay` / `ThumbnailSuggestion` inputs, textareas, step cards, segmented controls, and buttons inside `.st-page`, replacing them with soft elevation (`--shadow-card`, `--shadow-btn`, subtle surface fills) per [`docs/design.md`](../design.md).
 
 ## 4. Allowed Files
 

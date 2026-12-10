@@ -4,6 +4,7 @@ import {
   cleanInputs, pricingLabel, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn,
   type StepInput, type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
 } from "@/lib/submissions-api";
+import type { WayDraft } from "@/lib/studio-markdown";
 import LocatorField from "./LocatorField";
 import "./submit.css";
 
@@ -27,15 +28,38 @@ const newStepId = () => `step-${Date.now().toString(36)}-${++seq}`;
 const blank = (kind: StepIn["kind"] = "automated"): DraftStep => ({ id: newStepId(), kind, title: "", description: "", prompt: "", locator: "" });
 const DRAFT_KEY = "kell:submit-draft";
 
-export default function SubmitWay({ api, compact = false, initial }: { api: SubmissionsApi; compact?: boolean; initial?: string }) {
+export default function SubmitWay({
+  api,
+  compact = false,
+  initial,
+  draft,
+  onDraftChange,
+  hideTabs = false,
+}: {
+  api: SubmissionsApi;
+  compact?: boolean;
+  initial?: string;
+  draft?: WayDraft;
+  onDraftChange?: (next: WayDraft) => void;
+  hideTabs?: boolean;
+}) {
   const [view, setView] = useState<View>(initial ? { kind: "one", id: initial } : { kind: "new" });
   return (
     <div className="sw" data-compact={compact || undefined}>
-      <nav className="sw-tabs" aria-label="Submissions">
-        <button type="button" aria-pressed={view.kind === "new"} onClick={() => setView({ kind: "new" })}>New Way</button>
-        <button type="button" aria-pressed={view.kind === "list" || view.kind === "one"} onClick={() => setView({ kind: "list" })}>My submissions</button>
-      </nav>
-      {view.kind === "new" && <NewWay api={api} onDone={(id) => setView({ kind: "one", id })} />}
+      {!hideTabs && (
+        <nav className="sw-tabs" aria-label="Submissions">
+          <button type="button" aria-pressed={view.kind === "new"} onClick={() => setView({ kind: "new" })}>New Way</button>
+          <button type="button" aria-pressed={view.kind === "list" || view.kind === "one"} onClick={() => setView({ kind: "list" })}>My submissions</button>
+        </nav>
+      )}
+      {view.kind === "new" && (
+        <NewWay
+          api={api}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onDone={(id) => setView({ kind: "one", id })}
+        />
+      )}
       {view.kind === "list" && <Mine api={api} onOpen={(id) => setView({ kind: "one", id })} />}
       {view.kind === "one" && <One api={api} id={view.id} onOpen={(id) => setView({ kind: "one", id })} />}
     </div>
@@ -133,10 +157,59 @@ function RefinePage({ api, draft, startMode, onBack, children }: {
   );
 }
 
-function NewWay({ api, onDone }: { api: SubmissionsApi; onDone: (id: string) => void }) {
-  const [goal, setGoal] = useState("");
-  const [description, setDescription] = useState("");
-  const [steps, setSteps] = useState<DraftStep[]>(() => [blank("human"), blank()]);
+function stripStepIds(list: DraftStep[]): StepIn[] {
+  return list.map(({ id: _id, ...rest }) => rest);
+}
+
+function NewWay({
+  api,
+  onDone,
+  draft,
+  onDraftChange,
+}: {
+  api: SubmissionsApi;
+  onDone: (id: string) => void;
+  draft?: WayDraft;
+  onDraftChange?: (next: WayDraft) => void;
+}) {
+  const controlled = draft !== undefined && onDraftChange !== undefined;
+  const [localGoal, setLocalGoal] = useState("");
+  const [localDescription, setLocalDescription] = useState("");
+  const [localSteps, setLocalSteps] = useState<DraftStep[]>(() => [blank("human"), blank()]);
+  const controlledIdsRef = useRef<string[]>([]);
+
+  const goal = controlled ? draft.goal : localGoal;
+  const description = controlled ? draft.description : localDescription;
+
+  // Keep stable React keys when controlled so typing in Markdown or the form never remounts inputs.
+  const steps: DraftStep[] = controlled
+    ? draft.steps.map((s, idx) => {
+        if (!controlledIdsRef.current[idx]) controlledIdsRef.current[idx] = newStepId();
+        return { ...s, id: controlledIdsRef.current[idx] };
+      })
+    : localSteps;
+  if (controlled && controlledIdsRef.current.length > draft.steps.length) {
+    controlledIdsRef.current = controlledIdsRef.current.slice(0, draft.steps.length);
+  }
+
+  const setGoal = (next: string) => {
+    if (controlled) onDraftChange({ goal: next, description, steps: draft.steps });
+    else setLocalGoal(next);
+  };
+  const setDescription = (next: string) => {
+    if (controlled) onDraftChange({ goal, description: next, steps: draft.steps });
+    else setLocalDescription(next);
+  };
+  const setSteps = (updater: DraftStep[] | ((all: DraftStep[]) => DraftStep[])) => {
+    if (controlled) {
+      const next = typeof updater === "function" ? updater(steps) : updater;
+      controlledIdsRef.current = next.map((s) => s.id);
+      onDraftChange({ goal, description, steps: stripStepIds(next) });
+    } else {
+      setLocalSteps(updater);
+    }
+  };
+
   const [mode, setMode] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
@@ -148,19 +221,21 @@ function NewWay({ api, onDone }: { api: SubmissionsApi; onDone: (id: string) => 
   // old place to its new one (a FLIP), so the two steps visibly trade places instead of the text changing in place.
   const pendingFlip = useRef<Map<string, number> | null>(null);
 
-  // a draft survives a reload (this device only)
+  // a draft survives a reload (this device only) when uncontrolled
   useEffect(() => {
+    if (controlled) return;
     try {
       const d = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
       if (d && typeof d.goal === "string" && Array.isArray(d.steps) && d.steps.length) {
-        setGoal(d.goal); setDescription(d.description || "");
-        setSteps((d.steps as StepIn[]).map((s) => ({ ...s, id: newStepId() })));
+        setLocalGoal(d.goal); setLocalDescription(d.description || "");
+        setLocalSteps((d.steps as StepIn[]).map((s) => ({ ...s, id: newStepId() })));
       }
     } catch { /* storage blocked */ }
-  }, []);
+  }, [controlled]);
   useEffect(() => {
-    try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ goal, description, steps })); } catch { /* storage blocked */ }
-  }, [goal, description, steps]);
+    if (controlled) return;
+    try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ goal: localGoal, description: localDescription, steps: localSteps })); } catch { /* storage blocked */ }
+  }, [controlled, localGoal, localDescription, localSteps]);
 
   // The mode, from the server's own rule, a moment after the steps change. Nothing is stored.
   const usable = steps.filter((s) => (s.kind === "human" ? s.description?.trim() : s.prompt?.trim() || String(s.locator || "").trim()));
@@ -230,8 +305,13 @@ function NewWay({ api, onDone }: { api: SubmissionsApi; onDone: (id: string) => 
   };
 
   const useProposal = (p: RefineResult) => {
-    setGoal(p.goal); setDescription(p.description);
-    setSteps(p.steps.map((s) => ({ ...s, id: newStepId() })));
+    if (controlled) {
+      controlledIdsRef.current = p.steps.map(() => newStepId());
+      onDraftChange({ goal: p.goal, description: p.description, steps: p.steps });
+    } else {
+      setLocalGoal(p.goal); setLocalDescription(p.description);
+      setLocalSteps(p.steps.map((s) => ({ ...s, id: newStepId() })));
+    }
   };
 
   // "Use this and submit": the proposal is already a valid Way (the server checked it), so the goal and its steps go

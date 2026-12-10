@@ -14,8 +14,8 @@ export default function SmoothScroll() {
   const pathname = usePathname();
 
   useEffect(() => {
-    // The chat is an app surface with its own scroller: a page-level Lenis rAF loop there is pure CPU and memory.
-    if (pathname.startsWith("/chat")) return;
+    // Chat and Creator Studio are app surfaces with their own spring scrollers: a page-level Lenis loop fights their panes.
+    if (pathname.startsWith("/chat") || pathname.startsWith("/studio")) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let lenis: Lenis | null = null;
     let raf = 0;

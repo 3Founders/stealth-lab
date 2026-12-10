@@ -4,6 +4,19 @@
  * prefers-reduced-motion & prefers-reduced-transparency fallbacks).
  */
 
+/* Lock the outer document on desktop so scrolling inside any Studio pane never scrolls the page or footer. */
+@media (min-width: 781px) {
+  html:has(.st-shell),
+  body:has(.st-shell) {
+    overflow: hidden;
+    overscroll-behavior: none;
+    height: 100dvh;
+  }
+  body:has(.st-shell) .footer {
+    display: none;
+  }
+}
+
 .st-page {
   --dg-apple: cubic-bezier(.32, .72, 0, 1);
   --dg-micro: cubic-bezier(.22, 1, .36, 1);
@@ -16,10 +29,10 @@
 
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 64px);
+  height: calc(100dvh - 76px);
   overflow: hidden;
-  padding-top: 20px;
-  padding-bottom: 16px;
+  padding-top: 16px;
+  padding-bottom: 14px;
   color: var(--ink);
 }
 
@@ -85,6 +98,10 @@
   gap: 24px;
   align-items: stretch;
   overflow: hidden;
+}
+
+.st-shell[data-layout="split"] {
+  grid-template-columns: 212px minmax(0, 1fr);
 }
 
 @media (max-width: 1120px) {
@@ -241,11 +258,98 @@
   height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 26px 30px 40px;
+  padding: 24px 28px 36px;
   border: 0;
   border-radius: 16px;
   background: var(--surface);
   box-shadow: var(--shadow-card);
+}
+
+.st-canvas[data-split] {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 24px 20px;
+}
+
+.st-pane-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* StackEdit-style two-way split editor: Guided Form (left) ↔ procedure.md / goal.md (right) */
+.st-split {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  overflow: hidden;
+}
+
+.st-split-pane {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 10px 32px 2px;
+}
+
+.st-split-md {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: inset 0 1px 3px rgba(23, 23, 23, .05);
+  overflow: hidden;
+}
+
+.st-md-area-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  resize: none;
+  padding: 6px 4px;
+  background: transparent;
+  box-shadow: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.st-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn-active);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+@media (max-width: 1060px) {
+  .st-canvas[data-split] {
+    overflow-y: auto;
+  }
+  .st-split {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+  .st-split-pane {
+    height: auto;
+    overflow: visible;
+  }
+  .st-md-area-fill {
+    min-height: 360px;
+  }
 }
 
 @media (max-width: 780px) {
@@ -555,6 +659,79 @@
 
 .st-kv:last-child {
   border-bottom: 0;
+}
+
+/* No-stroke soft-elevation overrides for embedded form controls inside Studio (docs/design.md §1–§2) */
+.st-page .sw input,
+.st-page .sw textarea,
+.st-page .thumb-suggest-input {
+  border: 0;
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: inset 0 1px 3px rgba(23, 23, 23, .06);
+}
+
+.st-page .sw-step,
+.st-page .sw-draft,
+.st-page .sw-proposal,
+.st-page .sw-better,
+.st-page .sw-wait,
+.st-page .sw-out pre {
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+}
+
+.st-page .sw-step:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
+.st-page .sw-step[data-status="rejected"] {
+  box-shadow: inset 3px 0 0 #b3261e, var(--shadow-card);
+}
+
+.st-page .sw-step[data-status="ai_approved"],
+.st-page .sw-step[data-status="approved"] {
+  box-shadow: inset 3px 0 0 #2e9e5b, var(--shadow-card);
+}
+
+.st-page .sw-seg,
+.st-page .sw-pill,
+.st-page .sw-step-tools button,
+.st-page .sw-input-kind,
+.st-page .sw-input-drop,
+.st-page .sw-input-add,
+.st-page .btn-line,
+.st-page .btn-ink {
+  border: 0;
+  box-shadow: var(--shadow-btn);
+}
+
+.st-page .sw-step-tools button,
+.st-page .sw-input-kind,
+.st-page .sw-input-drop,
+.st-page .sw-input-add,
+.st-page .btn-line {
+  background: var(--surface);
+  border-radius: 999px;
+}
+
+.st-page .sw-input-kind[aria-pressed="true"],
+.st-page .btn-ink {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.st-page .sw-tabs,
+.st-page .sw-run,
+.st-page .thumb-suggest {
+  border: 0;
+}
+
+.st-page .sw-list button {
+  border: 0;
+  border-radius: 10px;
 }
 
 @keyframes st-rise {

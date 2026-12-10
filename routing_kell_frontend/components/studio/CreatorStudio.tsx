@@ -11,42 +11,28 @@ import { springVars } from "@/lib/chat/spring";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
 import { submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
+import {
+  draftToGoalMd,
+  draftToProcedureMd,
+  INITIAL_STUDIO_DRAFT,
+  parseGoalMd,
+  parseProcedureMd,
+  type WayDraft,
+} from "@/lib/studio-markdown";
 import "./studio.css";
 
 type StudioTab = "create" | "ways" | "supply";
-type AuthorMode = "guided" | "markdown";
+type AuthorMode = "split" | "guided" | "markdown";
 type DocKind = "procedure" | "goal";
 
 const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
+const DRAFT_KEY = "kell:submit-draft";
 
 interface RolloutState {
   stage?: string;
   canary_pct?: number;
   updated_at?: string | null;
 }
-
-const DEFAULT_PROCEDURE_MD = `# Series A Readiness for Biotech
-Goal: Series A Readiness for Biotech
-Needs: financial_csv (file), stage (Seed or Series A)
-
-## Steps
-1. [Extract metrics and runway][model][auto]
-   - prompt: Parse the uploaded financial CSV and compute burn, runway months, and cohort margins.
-   - group: draft
-2. [Tighten narrative for clinical milestones][model][auto]
-   - prompt: Draft a concise Series A memo tailored to biotech investors.
-   - group: draft
-   - check: $.runway_months > 0
-3. [Self-check assumptions][human][human:self]
-   - assignee: buyer
-`;
-
-const DEFAULT_GOAL_MD = `# Series A Readiness for Biotech
-
-## Verify
-1. [Check runway and clinical milestones][model][auto]
-   - check: $.verified == true
-`;
 
 const SUPPLY_CARDS = [
   {
@@ -89,10 +75,11 @@ function formatPrice(row: SubmissionRow): string {
 export default function CreatorStudio() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [tab, setTab] = useState<StudioTab>("create");
-  const [authorMode, setAuthorMode] = useState<AuthorMode>("guided");
+  const [authorMode, setAuthorMode] = useState<AuthorMode>("split");
   const [docKind, setDocKind] = useState<DocKind>("procedure");
-  const [procedureMd, setProcedureMd] = useState(DEFAULT_PROCEDURE_MD);
-  const [goalMd, setGoalMd] = useState(DEFAULT_GOAL_MD);
+  const [draft, setDraft] = useState<WayDraft>(INITIAL_STUDIO_DRAFT);
+  const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
+  const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -105,9 +92,58 @@ export default function CreatorStudio() {
   const slide = useSlideHighlight();
   const railScroll = useSmoothScroll();
   const canvasScroll = useSmoothScroll();
+  const formPaneScroll = useSmoothScroll();
+  const mdPaneScroll = useSmoothScroll();
   const inspectorScroll = useSmoothScroll();
   const vars = useMemo(() => springVars(), []);
   const prevTab = useRef<StudioTab>("create");
+
+  // Restore saved draft once on mount and keep both Markdown buffers in sync.
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
+      if (saved && typeof saved.goal === "string" && Array.isArray(saved.steps) && saved.steps.length) {
+        const next: WayDraft = {
+          goal: saved.goal,
+          description: saved.description || "",
+          steps: saved.steps,
+        };
+        setDraft(next);
+        setProcedureMd(draftToProcedureMd(next));
+        setGoalMd(draftToGoalMd(next));
+      }
+    } catch { /* storage blocked */ }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    } catch { /* storage blocked */ }
+  }, [draft]);
+
+  const handleFormDraftChange = useCallback((next: WayDraft) => {
+    setDraft(next);
+    setProcedureMd(draftToProcedureMd(next));
+    setGoalMd(draftToGoalMd(next));
+    setMdStatus(null);
+  }, []);
+
+  const handleMarkdownChange = useCallback((raw: string) => {
+    setMdStatus(null);
+    if (docKind === "procedure") {
+      setProcedureMd(raw);
+      const parsed = parseProcedureMd(raw);
+      setDraft(parsed);
+      setGoalMd(draftToGoalMd(parsed));
+    } else {
+      setGoalMd(raw);
+      setDraft((prev) => {
+        const parsed = parseGoalMd(raw, prev);
+        setProcedureMd(draftToProcedureMd(parsed));
+        return parsed;
+      });
+    }
+  }, [docKind]);
 
   useEffect(() => {
     void getSession().then(setSession);
@@ -181,11 +217,7 @@ export default function CreatorStudio() {
   };
 
   const activeMd = docKind === "procedure" ? procedureMd : goalMd;
-  const setActiveMd = (value: string) => {
-    setMdStatus(null);
-    if (docKind === "procedure") setProcedureMd(value);
-    else setGoalMd(value);
-  };
+  const isSplit = tab === "create" && authorMode === "split" && !editingId;
 
   const copyMarkdown = async () => {
     try {
@@ -242,8 +274,8 @@ export default function CreatorStudio() {
       )}
 
       {session && (
-        <div className="st-shell">
-          <aside className="st-rail" ref={railScroll.attach} aria-label="Studio navigation">
+        <div className="st-shell" data-layout={isSplit ? "split" : "default"}>
+          <aside className="st-rail" ref={railScroll.attach} data-lenis-prevent aria-label="Studio navigation">
             <nav
               className="st-nav"
               role="tablist"
@@ -291,37 +323,53 @@ export default function CreatorStudio() {
             </div>
           </aside>
 
-          <main className="st-canvas" ref={canvasScroll.attach}>
+          <main
+            className="st-canvas"
+            data-split={isSplit || undefined}
+            ref={isSplit ? undefined : canvasScroll.attach}
+            data-lenis-prevent
+          >
             {tab === "create" && (
-              <div key="create" className="st-pane" data-dir={dir}>
+              <div key="create" className={`st-pane${isSplit ? " st-pane-split" : ""}`} data-dir={dir}>
                 <div className="st-section-head">
                   <h2>{editingId ? "Refine Way draft" : "Create a new Way"}</h2>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                    <div
-                      className="st-seg"
-                      role="tablist"
-                      aria-label="Authoring format"
-                      ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        className="st-seg-btn"
-                        aria-selected={authorMode === "guided"}
-                        onClick={() => setAuthorMode("guided")}
+                    {!editingId && (
+                      <div
+                        className="st-seg"
+                        role="tablist"
+                        aria-label="Authoring format"
+                        ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
                       >
-                        Guided form
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        className="st-seg-btn"
-                        aria-selected={authorMode === "markdown"}
-                        onClick={() => setAuthorMode("markdown")}
-                      >
-                        goal.md / procedure.md
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          role="tab"
+                          className="st-seg-btn"
+                          aria-selected={authorMode === "split"}
+                          onClick={() => setAuthorMode("split")}
+                        >
+                          Split view
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          className="st-seg-btn"
+                          aria-selected={authorMode === "guided"}
+                          onClick={() => setAuthorMode("guided")}
+                        >
+                          Guided form
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          className="st-seg-btn"
+                          aria-selected={authorMode === "markdown"}
+                          onClick={() => setAuthorMode("markdown")}
+                        >
+                          goal.md / procedure.md
+                        </button>
+                      </div>
+                    )}
                     {editingId && (
                       <button type="button" className="st-btn" onClick={() => setEditingId(undefined)}>
                         + Start fresh
@@ -330,12 +378,85 @@ export default function CreatorStudio() {
                   </div>
                 </div>
 
-                {authorMode === "guided" ? (
+                {isSplit ? (
+                  <div className="st-split">
+                    <div className="st-split-pane" ref={formPaneScroll.attach} data-lenis-prevent>
+                      <div className="submit-import">
+                        <GithubImportDialog defaultMode="publish_way" />
+                      </div>
+                      <SubmitWay
+                        api={api}
+                        hideTabs
+                        draft={draft}
+                        onDraftChange={handleFormDraftChange}
+                        key="new-split"
+                      />
+                      <div style={{ marginTop: 20 }}>
+                        <ThumbnailSuggestion />
+                      </div>
+                    </div>
+
+                    <div className="st-split-pane st-split-md" ref={mdPaneScroll.attach} data-lenis-prevent>
+                      <div className="st-md-bar">
+                        <div
+                          className="st-seg"
+                          role="tablist"
+                          aria-label="Document file"
+                          ref={slide('button.st-doc-btn', '[aria-selected="true"]')}
+                        >
+                          <button
+                            type="button"
+                            role="tab"
+                            className="st-seg-btn st-doc-btn mono"
+                            aria-selected={docKind === "procedure"}
+                            onClick={() => { setDocKind("procedure"); setMdStatus(null); }}
+                          >
+                            procedure.md
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            className="st-seg-btn st-doc-btn mono"
+                            aria-selected={docKind === "goal"}
+                            onClick={() => { setDocKind("goal"); setMdStatus(null); }}
+                          >
+                            goal.md
+                          </button>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                          <span className="st-sync-pill mono" role="status">
+                            <span className="st-pill-dot" aria-hidden="true" />
+                            Live sync · {draft.steps.length} {draft.steps.length === 1 ? "step" : "steps"}
+                          </span>
+                          <button type="button" className="st-btn" onClick={() => void copyMarkdown()}>Copy</button>
+                          <button type="button" className="st-btn st-btn-primary" onClick={downloadMarkdown}>
+                            Download
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        className="st-md-area st-md-area-fill mono"
+                        aria-label={`${docKind}.md editor`}
+                        value={activeMd}
+                        onChange={(e) => handleMarkdownChange(e.target.value)}
+                        spellCheck={false}
+                      />
+                      {mdStatus && <p className="small dim" role="status">{mdStatus}</p>}
+                    </div>
+                  </div>
+                ) : authorMode === "guided" || editingId ? (
                   <>
                     <div className="submit-import">
                       <GithubImportDialog defaultMode="publish_way" />
                     </div>
-                    <SubmitWay api={api} initial={editingId} key={editingId || "new"} />
+                    <SubmitWay
+                      api={api}
+                      hideTabs
+                      initial={editingId}
+                      draft={editingId ? undefined : draft}
+                      onDraftChange={editingId ? undefined : handleFormDraftChange}
+                      key={editingId || "new-guided"}
+                    />
                     <div style={{ marginTop: 20 }}>
                       <ThumbnailSuggestion />
                     </div>
@@ -368,7 +489,11 @@ export default function CreatorStudio() {
                           goal.md
                         </button>
                       </div>
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span className="st-sync-pill mono" role="status">
+                          <span className="st-pill-dot" aria-hidden="true" />
+                          Live sync · {draft.steps.length} {draft.steps.length === 1 ? "step" : "steps"}
+                        </span>
                         <button type="button" className="st-btn" onClick={() => void copyMarkdown()}>Copy</button>
                         <button type="button" className="st-btn st-btn-primary" onClick={downloadMarkdown}>
                           Download {docKind}.md
@@ -379,7 +504,7 @@ export default function CreatorStudio() {
                       className="st-md-area mono"
                       aria-label={`${docKind}.md editor`}
                       value={activeMd}
-                      onChange={(e) => setActiveMd(e.target.value)}
+                      onChange={(e) => handleMarkdownChange(e.target.value)}
                       spellCheck={false}
                     />
                     {mdStatus && <p className="small dim" role="status">{mdStatus}</p>}
@@ -463,7 +588,8 @@ export default function CreatorStudio() {
             )}
           </main>
 
-          <aside className="st-inspector" ref={inspectorScroll.attach} aria-label="Studio inspector">
+          {!isSplit && (
+            <aside className="st-inspector" ref={inspectorScroll.attach} data-lenis-prevent aria-label="Studio inspector">
             <div className="st-insp-box">
               <h3>Simple Markdown Shorthand</h3>
               <p className="st-card-desc">
@@ -499,6 +625,7 @@ Needs: financial CSV, stage
               </div>
             </div>
           </aside>
+          )}
         </div>
       )}
     </section>
