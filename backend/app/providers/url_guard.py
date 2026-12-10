@@ -48,6 +48,10 @@ def validate_url_shape(url: str, *, allow_http_loopback: bool = False) -> tuple[
             raise ProviderCallDenied("endpoint must be https (http is only allowed for loopback in local mode)")
     else:
         raise ProviderCallDenied(f"endpoint scheme {scheme!r} is not allowed")
+    if _numeric_host(host) and not _parses_as_ip(host):
+        # `2130706433`, `0x7f000001`, `0177.0.0.1`: loopback to a resolver, not an address to `ipaddress`.
+        raise ProviderCallDenied(
+            f"endpoint host {host!r} is a numeric form that is not a valid IP address")
     return scheme, host, parts.port or (443 if scheme == "https" else 80)
 
 
@@ -56,6 +60,28 @@ def _is_loopback_name(host: str) -> bool:
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _numeric_host(host: str) -> bool:
+    """A host made only of digits and dots (or a `0x` literal) is never a DNS name.
+
+    `inet_aton` accepts `2130706433`, `0x7f000001` and `0177.0.0.1` as loopback, and a resolver may too, while
+    `ipaddress` (correctly) rejects all three. Refusing the shape is the only way to be sure: a numeric host that
+    is not a valid IP literal has no legitimate use, and guessing what a resolver will do with it is how SSRF
+    filters get bypassed.
+    """
+    raw = host.strip("[]").lower()
+    if raw.startswith("0x"):
+        return all(c in "0123456789abcdef" for c in raw[2:]) and len(raw) > 2
+    return bool(raw) and all(c.isdigit() or c == "." for c in raw)
+
+
+def _parses_as_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
     except ValueError:
         return False
 

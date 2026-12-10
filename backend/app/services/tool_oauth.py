@@ -1,0 +1,279 @@
+"""OAuth 2.1 for a remote MCP server: discovery, PKCE, resource binding, and re-consent.
+
+MCP's own authorization is OAuth 2.1, and the part worth locking is that **the server decides who the authorization
+server is**. A person registers a tool URL; every other URL in the flow is derived from it (RFC 9728 protected
+resource metadata -> authorization server metadata), never typed. A person cannot point the flow at an
+authorization server of their choosing, and every derived URL goes through `url_guard.check_endpoint` because the
+discovery documents are user-supplied URLs too.
+
+The token is stored through `tool_credentials.put_credential`, bound to the resource host and the RFC 8707
+`resource`, so a token minted for server A is not sent to server B (docs/blinkit/slice04spec.md §3.4, exit test 10).
+
+Honest limits:
+
+  * Pending consents live in this process (`_PENDING`). A restart mid-consent loses the PKCE verifier, and the
+    person starts the flow again. That is a re-consent, not a wrong token.
+  * Client identity is a deployment-wide `TOOL_OAUTH_CLIENT_ID`. Dynamic Client Registration (RFC 7591) is **not**
+    implemented: an authorization server that requires it is refused with `TOOL_OAUTH_CLIENT_UNCONFIGURED` rather
+    than guessed at. A Client ID Metadata Document would be the next step.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Optional
+from urllib.parse import urlencode, urlsplit
+
+import httpx
+
+from app.providers import url_guard
+from app.providers.types import ProviderCallDenied
+from app.services import secret_box, tool_credentials
+
+TIMEOUT = 15.0
+PENDING_TTL = 15 * 60
+_MAX_PENDING = 512
+
+#: state -> {owner, registration, verifier, resource, scopes, created}
+_PENDING: dict[str, dict[str, Any]] = {}
+
+
+class OAuthError(ValueError):
+    def __init__(self, message: str, *, status: int = 400, code: str = "TOOL_OAUTH_FAILED") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def pkce_pair() -> tuple[str, str]:
+    """(verifier, S256 challenge). 43-128 chars of unreserved characters, per RFC 7636."""
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _checked(url: str) -> str:
+    try:
+        url_guard.validate_url_shape(url)
+    except ProviderCallDenied as exc:
+        raise OAuthError(f"refusing {url}: {exc}", status=422, code="TOOL_URL_BLOCKED") from exc
+    return url
+
+
+async def _get_json(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
+    _checked(url)
+    try:
+        response = await client.get(url, headers={"accept": "application/json"})
+    except httpx.HTTPError as exc:
+        raise OAuthError(f"{url} is unreachable ({exc.__class__.__name__})",
+                         status=502, code="TOOL_UNREACHABLE") from exc
+    if response.status_code != 200:
+        raise OAuthError(f"{url} answered {response.status_code}", status=502, code="TOOL_OAUTH_DISCOVERY")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise OAuthError(f"{url} did not answer with JSON", status=502, code="TOOL_OAUTH_DISCOVERY") from exc
+    if not isinstance(body, dict):
+        raise OAuthError(f"{url} did not answer with an object", status=502, code="TOOL_OAUTH_DISCOVERY")
+    return body
+
+
+def _well_known(base: str, suffix: str) -> str:
+    parts = urlsplit(base)
+    root = f"{parts.scheme}://{parts.netloc}"
+    return f"{root}/.well-known/{suffix}"
+
+
+async def discover(resource_url: str, *, client: Optional[httpx.AsyncClient] = None) -> dict[str, Any]:
+    """Resource metadata (RFC 9728) then authorization-server metadata. Server-derived, every URL guarded."""
+    _checked(resource_url)
+    own = client is None
+    http = client or httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False)
+    try:
+        try:
+            prm = await _get_json(http, _well_known(resource_url, "oauth-protected-resource"))
+        except OAuthError:
+            # Some servers publish it under the path, e.g. `/.well-known/oauth-protected-resource/mcp`.
+            prm = await _get_json(http, resource_url.rstrip("/") + "/.well-known/oauth-protected-resource")
+        servers = prm.get("authorization_servers") or []
+        if not isinstance(servers, list) or not servers:
+            raise OAuthError("the resource names no authorization server", code="TOOL_OAUTH_DISCOVERY")
+        issuer = str(servers[0])
+        _checked(issuer)
+        try:
+            as_meta = await _get_json(http, _well_known(issuer, "oauth-authorization-server"))
+        except OAuthError:
+            as_meta = await _get_json(http, issuer.rstrip("/") + "/.well-known/openid-configuration")
+    finally:
+        if own:
+            await http.aclose()
+
+    for field in ("authorization_endpoint", "token_endpoint"):
+        if not as_meta.get(field):
+            raise OAuthError(f"the authorization server has no {field}", code="TOOL_OAUTH_DISCOVERY")
+        _checked(str(as_meta[field]))
+    return {
+        "resource": str(prm.get("resource") or resource_url),
+        "scopes_supported": [str(s) for s in (prm.get("scopes_supported") or as_meta.get("scopes_supported") or [])],
+        "authorization_endpoint": str(as_meta["authorization_endpoint"]),
+        "token_endpoint": str(as_meta["token_endpoint"]),
+        "registration_endpoint": (str(as_meta["registration_endpoint"])
+                                  if as_meta.get("registration_endpoint") else None),
+        "code_challenge_methods": [str(m) for m in (as_meta.get("code_challenge_methods_supported") or ["S256"])],
+    }
+
+
+def _client_id(meta: Mapping[str, Any]) -> str:
+    configured = (os.environ.get("TOOL_OAUTH_CLIENT_ID") or "").strip()
+    if configured:
+        return configured
+    raise OAuthError(
+        "this authorization server needs a client identity and no TOOL_OAUTH_CLIENT_ID is configured",
+        status=503, code="TOOL_OAUTH_CLIENT_UNCONFIGURED")
+
+
+def authorization_url(meta: Mapping[str, Any], *, redirect_uri: str, resource: str,
+                      scopes: list[str], state: str, challenge: str) -> str:
+    params = {
+        "response_type": "code",
+        "client_id": _client_id(meta),
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        # RFC 8707: the token is for this server, and the authorization server records that.
+        "resource": resource,
+    }
+    if scopes:
+        params["scope"] = " ".join(scopes)
+    endpoint = str(meta["authorization_endpoint"])
+    return f"{endpoint}{'&' if '?' in endpoint else '?'}{urlencode(params)}"
+
+
+async def start(pool: Any, owner_id: str, registration_id: str, *,
+                redirect_uri: str, scopes: Optional[list[str]] = None) -> dict[str, Any]:
+    """Begin a consent: discover, mint PKCE + state, and return the URL to send the person to."""
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, owner_id, url FROM tool_registrations WHERE id::text = $1", str(registration_id))
+    if row is None or str(row["owner_id"]) != str(owner_id):
+        raise OAuthError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
+    meta = await discover(str(row["url"]))
+    verifier, challenge = pkce_pair()
+    state = secrets.token_urlsafe(24)
+    now = time.time()
+    for key in [k for k, v in _PENDING.items() if now - v["created"] > PENDING_TTL]:
+        _PENDING.pop(key, None)
+    if len(_PENDING) >= _MAX_PENDING:
+        raise OAuthError("too many consents in progress; try again shortly", status=429,
+                         code="TOOL_OAUTH_BUSY")
+    _PENDING[state] = {"owner": str(owner_id), "registration": str(registration_id), "verifier": verifier,
+                       "resource": meta["resource"], "scopes": list(scopes or []), "created": now,
+                       "redirect_uri": redirect_uri}
+    return {"authorization_url": authorization_url(
+                meta, redirect_uri=redirect_uri, resource=meta["resource"],
+                scopes=list(scopes or meta["scopes_supported"]), state=state, challenge=challenge),
+            "state": state, "resource": meta["resource"]}
+
+
+async def finish(pool: Any, state: str, code: str, *, client: Optional[httpx.AsyncClient] = None) -> dict[str, Any]:
+    """Exchange the code and seal the token. The credential is bound to the resource it was minted for."""
+    pending = _PENDING.pop(str(state), None)
+    if pending is None or time.time() - pending["created"] > PENDING_TTL:
+        raise OAuthError("this consent expired; start it again", status=400, code="TOOL_OAUTH_EXPIRED")
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, owner_id, url FROM tool_registrations WHERE id::text = $1", pending["registration"])
+    if row is None:
+        raise OAuthError("the tool was removed", status=404, code="TOOL_NOT_FOUND")
+    meta = await discover(str(row["url"]), client=client)
+    token = await _exchange(client, meta["token_endpoint"], {
+        "grant_type": "authorization_code", "code": code,
+        "client_id": _client_id(meta), "redirect_uri": pending.get("redirect_uri", ""),
+        "code_verifier": pending["verifier"], "resource": pending["resource"],
+    })
+    return await _store(pool, str(row["owner_id"]), str(row["id"]), token, resource=pending["resource"])
+
+
+async def _exchange(client: Optional[httpx.AsyncClient], endpoint: str, form: dict[str, str]) -> dict[str, Any]:
+    _checked(endpoint)
+    own = client is None
+    http = client or httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False)
+    try:
+        try:
+            response = await http.post(endpoint, data=form,
+                                       headers={"accept": "application/json",
+                                                "content-type": "application/x-www-form-urlencoded"})
+        except httpx.HTTPError as exc:
+            raise OAuthError(f"the token endpoint is unreachable ({exc.__class__.__name__})",
+                             status=502, code="TOOL_UNREACHABLE") from exc
+    finally:
+        if own:
+            await http.aclose()
+    if response.status_code >= 400:
+        raise OAuthError(f"the token endpoint answered {response.status_code}",
+                         status=502, code="TOOL_OAUTH_EXCHANGE")
+    body = response.json()
+    if not isinstance(body, dict) or not body.get("access_token"):
+        raise OAuthError("the token endpoint returned no access token", status=502, code="TOOL_OAUTH_EXCHANGE")
+    return body
+
+
+async def _store(pool: Any, owner_id: str, registration_id: str, token: Mapping[str, Any], *,
+                 resource: str) -> dict[str, Any]:
+    expires_at = None
+    if token.get("expires_in"):
+        try:
+            expires_at = datetime.now(timezone.utc) + timedelta(seconds=int(token["expires_in"]))
+        except (TypeError, ValueError):
+            expires_at = None
+    return await tool_credentials.put_credential(
+        pool, owner_id, registration_id, str(token["access_token"]), kind="oauth",
+        scope=str(token.get("scope") or ""), resource=resource,
+        token_expires_at=expires_at, refresh_token=token.get("refresh_token"))
+
+
+async def refresh(pool: Any, credential: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Exchange a refresh token. None means re-consent is needed; it never returns an unauthenticated credential."""
+    if not credential.get("refresh_ciphertext"):
+        return None
+    try:
+        refresh_token = secret_box.open_sealed(
+            credential["refresh_ciphertext"], org_id=str(credential["owner_id"]),
+            connection_id=str(credential["id"]))
+    except Exception:  # noqa: BLE001
+        return None
+    row = await pool.fetchrow(
+        "SELECT url FROM tool_registrations WHERE id::text = $1", str(credential.get("registration_id") or ""))
+    if row is None:
+        return None
+    try:
+        meta = await discover(str(row["url"]))
+        token = await _exchange(None, meta["token_endpoint"], {
+            "grant_type": "refresh_token", "refresh_token": refresh_token,
+            "client_id": _client_id(meta), "resource": str(credential.get("resource") or ""),
+        })
+    except OAuthError:
+        return None
+    await _store(pool, str(credential["owner_id"]), str(credential.get("registration_id") or ""),
+                 token, resource=str(credential.get("resource") or ""))
+    return await tool_credentials.usable(pool, str(credential["owner_id"]),
+                                         {"id": credential.get("registration_id"),
+                                          "url": str(row["url"])})
+
+
+_SCOPE = re.compile(r'scope="([^"]*)"')
+
+
+def insufficient_scope(header_value: str) -> Optional[list[str]]:
+    """The scopes a `403 insufficient_scope` asks for, or None. Only that scope is re-requested, never all of them."""
+    if not header_value or "insufficient_scope" not in header_value:
+        return None
+    match = _SCOPE.search(header_value)
+    if not match:
+        return None
+    return [s for s in match.group(1).split() if s]

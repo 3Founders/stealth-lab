@@ -437,9 +437,29 @@ impl RoomStore for PgRooms {
     async fn claim_due(
         &self,
         worker: &str,
-        _now_ms: i64,
+        now_ms: i64,
         lease_ms: i64,
     ) -> Result<Option<RoomRow>, sqlx::Error> {
+        // A run suspended on a tool credential carries a TTL on its callback, and nothing else would ever move it:
+        // the claim below only picks `queued`/`running`, so an unanswered pause would sit forever holding no lease
+        // and doing nothing. Failing it here records the same code the gateway refused with (S04 §3.5, exit test 9).
+        // Only `cred:` callbacks are swept: a human pause keeps its existing behaviour.
+        sqlx::query(
+            "UPDATE way_runs w
+                SET status = 'failed', error = 'TOOL_CREDENTIAL_MISSING',
+                    lease_owner = NULL, lease_expires_at_ms = NULL
+              WHERE w.status = 'SUSPENDED' AND w.room_key IS NOT NULL
+                AND EXISTS (
+                    SELECT 1 FROM way_run_callbacks c
+                     WHERE c.run_id = 'run-' || w.id::text
+                       AND c.callback_id LIKE 'cred:%'
+                       AND c.consumed_at IS NULL AND c.answered_at IS NULL
+                       AND c.expires_at_ms IS NOT NULL AND c.expires_at_ms <= $1)",
+        )
+        .bind(now_ms)
+        .execute(&self.pool)
+        .await?;
+
         // `FOR UPDATE SKIP LOCKED` inside the subquery is what makes two workers racing safe: the
         // loser's subquery skips the row the winner has locked and finds nothing else. `RETURNING`
         // is the updated row, which is why the columns are listed rather than read back in a

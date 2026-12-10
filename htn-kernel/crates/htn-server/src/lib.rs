@@ -404,6 +404,13 @@ impl Server {
             hal = hal.with_model_auth_header(header);
         }
         }
+        // A `tool://` step is executed by the product's bridge, which holds the credential and the pins (S04 §3.6).
+        if let Some(base) = std::env::var("HTN_TOOL_GATEWAY")
+            .ok()
+            .filter(|b| !b.trim().is_empty())
+        {
+            hal = hal.with_tool_gateway(base, config.internal_token.clone());
+        }
         if let Some(store) = store {
             hal = hal.with_store(store);
         }

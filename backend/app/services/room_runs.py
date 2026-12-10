@@ -488,6 +488,8 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         _tier_of(pool, submission_id=submission_id, owner_id=owner_id),
     )
     purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
+    # A run parked on a tool credential says so in the ledger; the panel renders one Connect row from it.
+    needs_credential = await _needs_credential(pool, live["id"]) if live else None
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
     # buyer -- 'nobody' and 'used' are both refusals the licence gate would make, so `can_run` mirrors it exactly.
     can_run = purchase == "paid" if price else True
@@ -506,10 +508,12 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
                 "can_start_again": bool(finished and can_run),
                 **({"resume": _resume_plan(live, needed)} if state == "failed" else {}),
+                **({"needs_credential": needs_credential} if needs_credential else {}),
                 "price_paise": price, "tier": tier}
     if needed:
         return {"state": "needs_inputs", "run": None, "inputs": needed,
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
+                **({"needs_credential": needs_credential} if needs_credential else {}),
                 "price_paise": price, "tier": tier}
     # No declared inputs: the person still presses Start, because a run must never begin from a page they landed on.
     return {"state": "ready", "run": None, "inputs": [],
@@ -546,6 +550,41 @@ async def _tier_of(pool: Any, *, submission_id: str, owner_id: Optional[str]) ->
     limit = row.get("size_limit")
     return {"measure": str(row["measure"]),
             "limit": None if limit is None else float(limit)}
+
+
+async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
+    """The tool credential this run is parked on, or None (S04 §3.5).
+
+    Read from the ledger rather than a second table: the gateway already wrote a refused `tool_calls` row with the
+    resource and scopes the missing credential would need, and that row *is* the record of why the run stopped. A
+    run whose credential has since been stored still shows the row; the panel hides it when the tool is usable.
+    """
+    try:
+        row = await pool.fetchrow(
+            """SELECT registration, tool_name, detail
+                 FROM tool_calls
+                WHERE run_id = $1::uuid AND code = 'TOOL_CREDENTIAL_MISSING' AND outcome = 'refused'
+                ORDER BY at DESC LIMIT 1""", str(run_id))
+    except Exception:  # noqa: BLE001 -- an older database without tool_calls: no tool pause exists
+        return None
+    if row is None:
+        return None
+    keys = set(row.keys())
+    if "tool_name" not in keys:
+        # A caller's fake (or a row shape from another query) is not a tool refusal. Refuse to guess.
+        return None
+    detail = row["detail"] if "detail" in keys else None
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except ValueError:
+            detail = None
+    detail = detail if isinstance(detail, dict) else {}
+    return {"registration": str(row["registration"]) if ("registration" in keys and row["registration"]) else None,
+            "tool": row["tool_name"],
+            "resource": detail.get("resource"),
+            "scopes": detail.get("scopes") or [],
+            "reason": detail.get("reason") or "a credential is needed before this step can run"}
 
 
 def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:

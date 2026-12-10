@@ -18,6 +18,7 @@ from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
 from app.api import github_import, internal_blobs, internal_sandbox, room_canvas, trials
+from app.api import internal_tools, tools
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
 from app.api import profile as profile_api
@@ -222,6 +223,8 @@ app.include_router(contact_api.router)
 # harness can use a routed model as its main model (app/providers/chat.py).
 app.include_router(chat_completions.router)
 app.include_router(account_models.router)
+app.include_router(tools.router)
+app.include_router(internal_tools.router)
 
 
 @app.get("/health")

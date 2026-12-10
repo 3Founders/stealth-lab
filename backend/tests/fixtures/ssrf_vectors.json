@@ -1,0 +1,22 @@
+[
+  {"url": "http://169.254.169.254/latest/meta-data/", "why": "cloud metadata"},
+  {"url": "http://[::ffff:169.254.169.254]/", "why": "IPv4-mapped IPv6"},
+  {"url": "http://0x7f000001/", "why": "hex-encoded loopback"},
+  {"url": "http://2130706433/", "why": "decimal-encoded loopback"},
+  {"url": "http://0177.0.0.1/", "why": "octal-encoded loopback"},
+  {"url": "http://localtest.me/", "why": "public name resolving to loopback"},
+  {"url": "http://metadata.google.internal/", "why": "GCP metadata name"},
+  {"url": "http://10.0.0.1/", "why": "private IPv4"},
+  {"url": "http://[fc00::1]/", "why": "unique-local IPv6"},
+  {"url": "file:///etc/passwd", "why": "scheme not https"},
+  {"url": "https://user:pass@example.com/", "why": "credentials in the URL"},
+  {"url": "http://192.168.1.1/", "why": "private IPv4 (RFC 1918)"},
+  {"url": "http://127.0.0.1/", "why": "loopback over http"},
+  {"url": "http://[fe80::1]/", "why": "link-local IPv6"},
+  {"url": "http://100.64.0.1/", "why": "carrier-grade NAT shared address"},
+  {"url": "https://169.254.169.254/", "why": "cloud metadata over https"},
+  {"url": "https://0x7f000001/", "why": "hex-encoded loopback over https"},
+  {"url": "https://2130706433/", "why": "decimal-encoded loopback over https"},
+  {"url": "https://0177.0.0.1/", "why": "octal-encoded loopback over https"},
+  {"url": "http://[::1]/", "why": "IPv6 loopback"}
+]

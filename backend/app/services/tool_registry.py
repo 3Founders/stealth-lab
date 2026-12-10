@@ -1,0 +1,330 @@
+"""Self-serve tool registrations: what a person added, what they approved, and what may be called.
+
+The security property this file exists for is **pinning**. A remote MCP server can change a tool's description,
+its `inputSchema`, or its `annotations` between the moment an owner approved it and the moment a run calls it. A
+flipped `readOnlyHint` or `destructiveHint` changes what the model believes it may do (OWASP MCP Security Cheat
+Sheet), so the pin hashes the *complete* definition, not just the description.
+
+A call is permitted only when all of these hold (docs/blinkit/slice04spec.md §3.3):
+
+  * `disabled_at IS NULL`;
+  * `approved_at IS NOT NULL`;
+  * the tool name is in `tool_manifest_pins` for that registration;
+  * the manifest fetched **now** still has the approved hash, and the tool's definition still matches its pin.
+
+Anything else is `TOOL_DEFINITION_CHANGED` (409), not a warning. The registration stays visible; it simply cannot
+run until the owner approves the new manifest.
+
+Honest limits, stated rather than implied:
+
+  * `check_endpoint` resolves the name and `httpx` resolves it again to connect, so a hostile DNS server could
+    answer differently the second time. Closing that needs connection pinning or an egress proxy.
+  * A manifest fetch is itself an outbound request to a user-supplied URL; it goes through the same guard, with
+    redirects disabled.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Mapping, Optional
+
+import httpx
+
+from app.providers import url_guard
+from app.providers.types import ProviderCallDenied
+from app.utils.ids import uuid7
+
+KINDS = ("remote_mcp", "https")
+VISIBILITIES = ("private", "public")
+PRICING_MODELS = ("free", "per_call", "byo_only")
+MAX_TOOLS = 200
+MANIFEST_TIMEOUT = 15.0
+#: What a definition hash covers. A key added here is a corpus change for every pin in the database.
+DEFINITION_FIELDS = ("name", "description", "inputSchema", "outputSchema", "annotations")
+
+
+class ToolError(ValueError):
+    """A refusal with an HTTP status and a stable code. The code is what a client branches on."""
+
+    def __init__(self, message: str, *, status: int = 400, code: str = "TOOL_REFUSED") -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def definition_sha256(tool: Mapping[str, Any]) -> str:
+    """sha256 over the complete definition, so an annotation flip changes the hash.
+
+    `None` and an absent key are the same thing: a server that starts emitting `"annotations": null` where it
+    emitted nothing has not changed the definition.
+    """
+    body = {field: tool.get(field) for field in DEFINITION_FIELDS}
+    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
+
+
+def manifest_sha256(tools: list[Mapping[str, Any]]) -> str:
+    """sha256 over every tool, ordered by name, so reordering a list is not a change and adding one is."""
+    ordered = sorted(tools, key=lambda t: str(t.get("name") or ""))
+    return hashlib.sha256(_canonical([dict(t) for t in ordered]).encode("utf-8")).hexdigest()
+
+
+def _clean_tools(raw: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise ToolError("the server's manifest has no tools list", code="TOOL_MANIFEST_INVALID")
+    out: list[dict[str, Any]] = []
+    for item in raw[:MAX_TOOLS]:
+        if not isinstance(item, Mapping) or not str(item.get("name") or "").strip():
+            continue
+        out.append({field: item.get(field) for field in DEFINITION_FIELDS})
+    if not out:
+        raise ToolError("the server's manifest declares no usable tools", code="TOOL_MANIFEST_INVALID")
+    return out
+
+
+async def fetch_manifest(url: str, kind: str, *, client: Optional[httpx.AsyncClient] = None) -> list[dict[str, Any]]:
+    """The tools a registration's URL currently serves, fetched through the SSRF guard with no redirects.
+
+    `remote_mcp` speaks JSON-RPC `tools/list`; `https` is a plain endpoint that returns `{"tools": [...]}` (an
+    OpenAPI-shaped document is not parsed here — a tool list is the contract, not a schema dialect).
+    """
+    try:
+        await url_guard.check_endpoint(url)
+    except ProviderCallDenied as exc:
+        raise ToolError(str(exc), status=422, code="TOOL_URL_BLOCKED") from exc
+    own = client is None
+    http = client or httpx.AsyncClient(timeout=MANIFEST_TIMEOUT, follow_redirects=False)
+    try:
+        if kind == "remote_mcp":
+            response = await http.post(
+                url,
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                headers={"accept": "application/json, text/event-stream"},
+            )
+        else:
+            response = await http.get(url, headers={"accept": "application/json"})
+    except httpx.HTTPError as exc:
+        raise ToolError(f"the tool server is unreachable: {exc.__class__.__name__}",
+                        status=502, code="TOOL_UNREACHABLE") from exc
+    finally:
+        if own:
+            await http.aclose()
+    if 300 <= response.status_code < 400:
+        raise ToolError("the tool server redirected; a redirect is a new destination and needs its own approval",
+                        status=502, code="TOOL_REDIRECT")
+    if response.status_code >= 400:
+        raise ToolError(f"the tool server answered {response.status_code}",
+                        status=502, code="TOOL_UNREACHABLE")
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ToolError("the tool server did not answer with JSON", status=502, code="TOOL_MANIFEST_INVALID") from exc
+    tools = body.get("tools") if isinstance(body, Mapping) else None
+    if tools is None and isinstance(body, Mapping) and isinstance(body.get("result"), Mapping):
+        tools = body["result"].get("tools")
+    return _clean_tools(tools)
+
+
+async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
+                   visibility: str = "private", pricing_model: str = "free",
+                   unit_price_paise: int = 0) -> dict[str, Any]:
+    """Fetch the manifest and store the registration **unapproved**. Nothing can run from it yet."""
+    kind = str(kind or "").strip().lower()
+    if kind not in KINDS:
+        raise ToolError("kind must be 'remote_mcp' or 'https'")
+    visibility = str(visibility or "private").strip().lower()
+    if visibility not in VISIBILITIES:
+        raise ToolError("visibility must be 'private' or 'public'")
+    pricing_model = str(pricing_model or "free").strip().lower()
+    if pricing_model not in PRICING_MODELS:
+        raise ToolError("pricing_model must be 'free', 'per_call' or 'byo_only'")
+    try:
+        price = int(unit_price_paise or 0)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("unit_price_paise must be a whole number of paise") from exc
+    if price < 0:
+        raise ToolError("unit_price_paise cannot be negative")
+    if pricing_model != "per_call":
+        price = 0                      # a free tool has no price; a byo tool is paid for elsewhere
+
+    label = str(label or "").strip()[:120]
+    if not label:
+        raise ToolError("give the tool a label")
+    url = str(url or "").strip()
+    if not url:
+        raise ToolError("give the tool a URL")
+
+    tools = await fetch_manifest(url, kind)          # refuses before anything is stored
+    digest = manifest_sha256(tools)
+    row = await pool.fetchrow(
+        """INSERT INTO tool_registrations
+               (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise, manifest_sha256)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (owner_id, url) DO UPDATE
+               SET label = EXCLUDED.label, kind = EXCLUDED.kind, visibility = EXCLUDED.visibility,
+                   pricing_model = EXCLUDED.pricing_model, unit_price_paise = EXCLUDED.unit_price_paise,
+                   manifest_sha256 = EXCLUDED.manifest_sha256, approved_at = NULL
+           RETURNING id::text AS id, url, manifest_sha256, approved_at""",
+        str(uuid7()), owner_id, label, kind, url, visibility, pricing_model, price, digest)
+    return {"id": row["id"], "url": row["url"], "manifest_sha256": row["manifest_sha256"],
+            "approved_at": None, "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)}
+                                           for t in tools]}
+
+
+async def _owned(pool: Any, owner_id: str, registration_id: str) -> dict[str, Any]:
+    row = await pool.fetchrow(
+        """SELECT id::text AS id, owner_id, label, kind, url, visibility, pricing_model,
+                  unit_price_paise, manifest_sha256, approved_at, disabled_at
+             FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+    if row is None or str(row["owner_id"]) != str(owner_id):
+        raise ToolError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
+    return dict(row)
+
+
+async def approve(pool: Any, owner_id: str, registration_id: str) -> dict[str, Any]:
+    """Freeze the manifest that is live now: one pin row per tool, and the manifest hash on the registration."""
+    registration = await _owned(pool, owner_id, registration_id)
+    if registration["disabled_at"] is not None:
+        raise ToolError("this tool is disabled", status=409, code="TOOL_DISABLED")
+    tools = await fetch_manifest(registration["url"], registration["kind"])
+    digest = manifest_sha256(tools)
+    async with pool.acquire() as conn:                     # type: ignore[attr-defined]
+        async with conn.transaction():
+            await conn.execute("DELETE FROM tool_manifest_pins WHERE registration_id = $1::uuid", registration["id"])
+            for tool in tools:
+                await conn.execute(
+                    """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                       VALUES ($1::uuid, $2, $3)""",
+                    registration["id"], str(tool["name"]), definition_sha256(tool))
+            row = await conn.fetchrow(
+                """UPDATE tool_registrations SET manifest_sha256 = $2, approved_at = now()
+                    WHERE id = $1::uuid RETURNING approved_at""", registration["id"], digest)
+    return {"id": registration["id"], "manifest_sha256": digest,
+            "approved_at": row["approved_at"].isoformat() if row and row["approved_at"] else None,
+            "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)} for t in tools]}
+
+
+async def check_registration(pool: Any, owner_id: str, registration_id: str) -> dict[str, Any]:
+    """Whether the live manifest still matches what was approved, without changing anything.
+
+    The page calls this when a person asks "has it changed?"; approving is a separate, deliberate act.
+    """
+    registration = await _owned(pool, owner_id, registration_id)
+    tools = await fetch_manifest(registration["url"], registration["kind"])
+    live = manifest_sha256(tools)
+    approved = registration["manifest_sha256"]
+    return {"id": registration["id"], "changed": live != approved and registration["approved_at"] is not None,
+            "approved_manifest_sha256": approved, "live_manifest_sha256": live,
+            "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)} for t in tools]}
+
+
+async def discover(pool: Any, owner_id: str, query: str = "", *, limit: int = 50) -> list[dict[str, Any]]:
+    """Approved public tools (zero buyer keys) plus the caller's own registrations, with their pinned schemas.
+
+    A public tool is one somebody else published and pays the credential for; the buyer sees the price per call
+    (`unit_price_paise`) before running a Way that uses it.
+    """
+    like = f"%{query.strip().lower()}%" if query and query.strip() else "%"
+    rows = await pool.fetch(
+        """SELECT r.id::text AS id, r.label, r.kind, r.url, r.visibility, r.pricing_model,
+                  r.unit_price_paise, r.manifest_sha256, r.approved_at, r.owner_id,
+                  COALESCE(json_agg(json_build_object('name', p.tool_name,
+                                                      'definition_sha256', p.definition_sha256)
+                                    ORDER BY p.tool_name) FILTER (WHERE p.tool_name IS NOT NULL), '[]') AS tools
+             FROM tool_registrations r
+             LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+            WHERE r.disabled_at IS NULL
+              AND (r.owner_id = $1 OR (r.visibility = 'public' AND r.approved_at IS NOT NULL))
+              AND (lower(r.label) LIKE $2 OR EXISTS (
+                    SELECT 1 FROM tool_manifest_pins q
+                     WHERE q.registration_id = r.id AND lower(q.tool_name) LIKE $2))
+            GROUP BY r.id
+            ORDER BY r.approved_at DESC NULLS LAST, r.created_at DESC
+            LIMIT $3""",
+        str(owner_id), like, int(limit))
+    out = []
+    for r in rows:
+        tools = r["tools"]
+        if isinstance(tools, str):
+            tools = json.loads(tools)
+        out.append({"id": r["id"], "label": r["label"], "kind": r["kind"], "url": r["url"],
+                    "visibility": r["visibility"], "pricing_model": r["pricing_model"],
+                    "unit_price_paise": int(r["unit_price_paise"] or 0),
+                    "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,
+                    "mine": str(r["owner_id"]) == str(owner_id), "tools": tools})
+    return out
+
+
+async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(registration, the pinned tool definition) if a call may proceed now; otherwise a typed refusal.
+
+    Reads the registration without an owner filter: the caller of a public tool is not its owner, and the pin is
+    the authority. `_owned` is for the authoring routes, not this one.
+    """
+    row = await pool.fetchrow(
+        """SELECT id::text AS id, owner_id, label, kind, url, visibility, pricing_model,
+                  unit_price_paise, manifest_sha256, approved_at, disabled_at
+             FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+    if row is None:
+        raise ToolError("no such tool", status=404, code="TOOL_NOT_FOUND")
+    registration = dict(row)
+    if registration["disabled_at"] is not None:
+        raise ToolError("this tool is disabled", status=403, code="TOOL_DISABLED")
+    if registration["approved_at"] is None:
+        raise ToolError("this tool has not been approved", status=403, code="TOOL_UNAPPROVED")
+
+    tools = await fetch_manifest(registration["url"], registration["kind"])
+    live_digest = manifest_sha256(tools)
+    if live_digest != registration["manifest_sha256"]:
+        raise ToolError("the tool server's manifest changed since it was approved",
+                        status=409, code="TOOL_DEFINITION_CHANGED")
+    live = next((t for t in tools if str(t["name"]) == str(tool_name)), None)
+    if live is None:
+        raise ToolError(f"the tool server no longer declares {tool_name!r}",
+                        status=409, code="TOOL_DEFINITION_CHANGED")
+    pin = await pool.fetchval(
+        "SELECT definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid AND tool_name = $2",
+        registration["id"], str(tool_name))
+    if pin is None:
+        raise ToolError(f"{tool_name!r} is not in the approved manifest", status=409,
+                        code="TOOL_DEFINITION_CHANGED")
+    if definition_sha256(live) != pin:
+        raise ToolError(f"the definition of {tool_name!r} changed since it was approved",
+                        status=409, code="TOOL_DEFINITION_CHANGED")
+    return registration, live
+
+
+async def record_call(pool: Any, *, run_id: Optional[str], step_coord: Optional[str],
+                      registration: Optional[str], tool_name: str, outcome: str, code: str = "",
+                      latency_ms: Optional[int] = None, cost_usd: Optional[float] = None,
+                      detail: Optional[dict[str, Any]] = None) -> None:
+    """One row per attempt, refused or not. Never raises: a ledger failure must not turn a refusal into a 500."""
+    try:
+        await pool.execute(
+            """INSERT INTO tool_calls (run_id, step_coord, registration, tool_name, outcome, code,
+                                       latency_ms, cost_usd, detail)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)""",
+            _uuid_or_none(run_id), step_coord, _uuid_or_none(registration), str(tool_name),
+            outcome, code, latency_ms, cost_usd, _canonical(detail) if detail else None)
+    except Exception:  # noqa: BLE001 -- the call's outcome is the answer; the ledger is the record
+        import logging
+
+        logging.getLogger(__name__).warning("tool_calls: could not record %s/%s", tool_name, code, exc_info=True)
+
+
+def _uuid_or_none(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    import uuid
+
+    text = str(value).strip()
+    # The kernel's run id is `run-<uuid>` (its room key), while the ledger column is a uuid.
+    if text.startswith("run-"):
+        text = text[4:]
+    try:
+        return str(uuid.UUID(text))
+    except ValueError:
+        return None

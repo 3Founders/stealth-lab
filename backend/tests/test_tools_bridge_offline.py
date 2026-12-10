@@ -1,0 +1,207 @@
+"""The kernel bridge (S04 §3.6, exit tests 2, 3, 6 and 12).
+
+`POST /v1/internal/tools/{id}/call` is the only place a tool credential is attached. These tests hold the three
+things that make it safe: the shared token is the gate, a redirect is refused rather than followed, and every
+attempt — including every refusal — leaves exactly one `tool_calls` row.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import internal_tools
+from app.services import tool_registry as tr
+
+REG = "00000000-0000-0000-0000-00000000000a"
+
+
+class _Pool:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.rows.append({"sql": sql, "args": args})
+        return "INSERT 0 1"
+
+
+def _app(pool: Any) -> FastAPI:
+    app = FastAPI()
+    app.include_router(internal_tools.router)
+    app.state.pool = pool
+    return app
+
+
+@pytest.fixture()
+def token(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("HTN_INTERNAL_TOKEN", "shared-secret")
+    return "shared-secret"
+
+
+def _body(**over: Any) -> dict[str, Any]:
+    body = {"tool": "send_email", "arguments": {"to": "a@b.c"}, "owner_id": "owner-1",
+            "run_id": None, "step_coord": None}
+    body.update(over)
+    return body
+
+
+def _registration(**over: Any) -> dict[str, Any]:
+    row = {"id": REG, "owner_id": "owner-1", "label": "Mail", "kind": "remote_mcp",
+           "url": "https://mail.example.com/mcp", "visibility": "private", "pricing_model": "free",
+           "unit_price_paise": 0, "manifest_sha256": "x", "approved_at": "2026-12-10T00:00:00Z",
+           "disabled_at": None}
+    row.update(over)
+    return row
+
+
+def test_the_bridge_is_closed_when_no_token_is_configured(monkeypatch):
+    monkeypatch.delenv("HTN_INTERNAL_TOKEN", raising=False)
+    client = TestClient(_app(_Pool()))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body())
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "TOOL_BRIDGE_CLOSED"
+
+
+def test_a_wrong_token_is_refused(token):
+    client = TestClient(_app(_Pool()))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "not-it"})
+
+    assert response.status_code == 401
+
+
+def test_a_missing_credential_is_a_typed_refusal_and_one_ledger_row(token, monkeypatch):
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(), {"name": "send_email"}
+
+    async def no_credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return None
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", no_credential)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 403
+    detail = response.json()["detail"]
+    assert detail["code"] == "TOOL_CREDENTIAL_MISSING" and detail["registration"] == REG
+    assert len(pool.rows) == 1, "a refused call writes one row, not zero"
+    assert "'refused'" in pool.rows[0]["sql"] or "refused" in str(pool.rows[0]["args"])
+
+
+def test_a_redirect_is_refused_and_never_followed(token, monkeypatch):
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(), {"name": "send_email"}
+
+    async def credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return {"header_name": "Authorization", "header_prefix": "Bearer ", "secret": "s",
+                "resource": "https://mail.example.com/mcp"}
+
+    class _Resp:
+        status_code = 302
+        headers = {"location": "http://169.254.169.254/"}
+        text = ""
+
+    class _Client:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def post(self, *_a: Any, **_k: Any) -> _Resp:
+            return _Resp()
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", credential)
+    monkeypatch.setattr(internal_tools.httpx, "AsyncClient", _Client)
+    # The guard has its own corpus test; here the host is a fixture name that does not resolve.
+    async def _ok(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(internal_tools.url_guard, "check_endpoint", _ok)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "TOOL_REDIRECT"
+    assert len(pool.rows) == 1
+
+
+def test_a_definition_change_is_a_409_and_one_ledger_row(token, monkeypatch):
+    async def changed(_pool: Any, _reg: str, _tool: str):
+        raise tr.ToolError("the tool changed", status=409, code="TOOL_DEFINITION_CHANGED")
+
+    monkeypatch.setattr(tr, "verify_call", changed)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "TOOL_DEFINITION_CHANGED"
+    assert len(pool.rows) == 1
+
+
+def test_a_successful_call_returns_the_result_and_one_ok_row(token, monkeypatch):
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(), {"name": "send_email"}
+
+    async def credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return {"header_name": "Authorization", "header_prefix": "Bearer ", "secret": "s",
+                "resource": "https://mail.example.com/mcp"}
+
+    class _Resp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self) -> Any:
+            return {"result": {"content": [{"type": "text", "text": "sent"}]}}
+
+    class _Client:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def post(self, *_a: Any, **_k: Any) -> _Resp:
+            return _Resp()
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", credential)
+    monkeypatch.setattr(internal_tools.httpx, "AsyncClient", _Client)
+
+    async def _ok(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(internal_tools.url_guard, "check_endpoint", _ok)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 200
+    assert response.json()["result"]["content"][0]["text"] == "sent"
+    assert len(pool.rows) == 1 and "ok" in str(pool.rows[0]["args"])

@@ -13,6 +13,7 @@
 //! zero.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +25,7 @@ use indexmap::IndexMap;
 use serde_json::{json, Value};
 
 use crate::adapters::db::{self, DbKind, HypertextStore};
-use crate::adapters::{self, a2a, http, human, langserve, mcp_http, mcp_stdio, webmcp, AdapterOutcome};
+use crate::adapters::{self, a2a, http, human, langserve, mcp_stdio, webmcp, AdapterOutcome};
 use crate::manifest::{self, HtnManifest};
 use crate::wasm_sandbox::{SandboxLimits, WasmSandbox};
 use crate::HalError;
@@ -89,6 +90,12 @@ pub struct NativeHal {
     /// whose gateway authenticates services with its own header (kell's `x-stealth-service-token`)
     /// names that instead, and the token is sent as-is (no scheme to guess).
     model_auth_header: String,
+    /// Where a `tool://<registration>/<tool>` step is executed: the product's bridge, which holds the
+    /// credential and the manifest pins. `None` means a tool step refuses — the kernel never dials a
+    /// user-supplied URL itself (S04 §3.6).
+    tool_gateway: Option<String>,
+    /// The shared secret the bridge requires.
+    internal_token: Option<String>,
 }
 
 impl NativeHal {
@@ -120,7 +127,19 @@ impl NativeHal {
             model_endpoint: None,
             model_token: None,
             model_auth_header: "Authorization".to_string(),
+            tool_gateway: None,
+            internal_token: None,
         })
+    }
+
+    /// Point tool steps at the product's bridge, and give the host the shared secret it requires.
+    pub fn with_tool_gateway(mut self, base: impl Into<String>, token: Option<String>) -> Self {
+        let base = base.into();
+        if !base.trim().is_empty() {
+            self.tool_gateway = Some(base.trim().trim_end_matches('/').to_string());
+        }
+        self.internal_token = token.filter(|t| !t.trim().is_empty());
+        self
     }
 
     /// Give the host a script runner, so a `python` step has somewhere to execute.
@@ -655,20 +674,71 @@ impl NativeHal {
         invocation: &StepInvocation,
         run_id: &str,
     ) -> Result<AdapterOutcome, HalError> {
-        let (base, tool) = mcp_http::parse(&invocation.url)?;
-        let mut headers = mcp_http::headers(&tool);
-        headers.extend(self.headers_for(invocation, run_id));
-        let body = mcp_http::call_body(&tool, &invocation.inputs);
-        let response = http::post_json(&self.client, &base, &body, &headers).await?;
-        self.note(format!("mcp:{base}#{tool}"));
+        // A tool step names a *registered* tool, never a host. `tool://<registration>/<tool>` is the only
+        // shape that runs; a raw `mcp+https://…` URL would make a published `.procedure.md` a way to make
+        // the kernel dial a stranger, so it is refused rather than followed (S04 §3.6, exit test 7).
+        if invocation.url.starts_with("tool://") {
+            return self.run_tool_bridge(invocation, run_id).await;
+        }
+        Err(HalError::Protocol(format!(
+            "TOOL_UNREGISTERED: `{}` is a raw URL, not a registered tool; a tool step must name `tool://<registration>/<tool>`",
+            invocation.url
+        )))
+    }
+
+    /// Call a registered tool through the product's bridge. The credential and the manifest pins live there, so
+    /// neither a document nor a sandbox can reach them.
+    async fn run_tool_bridge(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let (registration, tool) = tool_handle(&invocation.url)?;
+        let base = self.tool_gateway.as_deref().ok_or_else(|| {
+            HalError::Protocol(
+                "TOOL_GATEWAY_UNCONFIGURED: this kernel has no tool bridge, so a tool step cannot run".into(),
+            )
+        })?;
+        let url = format!("{base}/v1/internal/tools/{registration}/call");
+        let body = json!({
+            "tool": tool,
+            "arguments": invocation.inputs,
+            "run_id": run_id,
+            "step_coord": invocation.coord.raw_id,
+        });
+        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        if let Some(token) = &self.internal_token {
+            headers.push(("x-htn-internal-token".to_string(), token.clone()));
+        }
+        let response = http::post_json(&self.client, &url, &body, &headers).await?;
+        self.note(format!("tool:{registration}#{tool}"));
+        if response.status == 403 {
+            let detail = response.body.get("detail");
+            let code = detail.and_then(|d| d.get("code")).and_then(Value::as_str).unwrap_or("");
+            if code.starts_with("TOOL_CREDENTIAL") || code == "TOOL_INSUFFICIENT_SCOPE" {
+                // A missing or rejected credential is a pause, not a failure (S04 §3.5). The worker parks the
+                // room and writes the callback row; posting the credential wakes it through the same route a
+                // human answer uses.
+                return Ok(AdapterOutcome::Suspended {
+                    callback_id: format!("cred:{registration}:{tool}"),
+                    expires_at_ms: Some(now_ms() + 15 * 60 * 1000),
+                });
+            }
+            return Err(HalError::Protocol(format!("{code}: {detail:?}")));
+        }
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
-                "MCP {base} answered {}: {}",
+                "tool {registration}#{tool} answered {}: {}",
                 response.status, response.body
             )));
         }
+        let result = response
+            .body
+            .get("result")
+            .cloned()
+            .unwrap_or(response.body);
         Ok(AdapterOutcome::Completed {
-            output: mcp_http::unwrap(&response.body)?,
+            output: result,
             meter: self.record(0, 0, invocation.max_cost_inr),
         })
     }
@@ -1312,6 +1382,142 @@ pub fn parse_workflow_text(text: &str) -> Result<Workflow, HalError> {
 /// It is a free function so the rule can be tested without a server: the token goes to the
 /// configured endpoint and nowhere else. `None` for any other URL is not a failure — the step runs
 /// unauthenticated, which is what a public endpoint wants.
+/// `tool://<registration>/<tool>` -> (registration, tool). The only URL shape a tool step may name.
+///
+/// A raw `https://` step is refused here rather than dialled: a `.procedure.md` from a stranger must not be able to
+/// make the kernel contact a host the person never registered (S04 §3.6, exit test 7).
+pub fn tool_handle(url: &str) -> Result<(String, String), HalError> {
+    let parsed = url::Url::parse(url)
+        .map_err(|e| HalError::Url(format!("`{url}` is not a tool handle: {e}")))?;
+    if parsed.scheme() != "tool" {
+        return Err(HalError::Protocol(format!(
+            "TOOL_UNREGISTERED: `{url}` is a raw URL, not a registered tool; use `tool://<registration>/<tool>`"
+        )));
+    }
+    let registration = parsed
+        .host_str()
+        .ok_or_else(|| HalError::Url(format!("`{url}` names no registration")))?;
+    let tool = parsed.path().trim_start_matches('/');
+    if tool.is_empty() {
+        return Err(HalError::Url(format!(
+            "`{url}` names no tool; use `tool://<registration>/<tool>`"
+        )));
+    }
+    Ok((registration.to_string(), tool.to_string()))
+}
+
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where a user-supplied endpoint may point (S04 §3.2).
+//
+// The same corpus as the Python guard: `backend/tests/fixtures/ssrf_vectors.json`, read by both suites. The rules
+// are the same, in the same order, so a vector added to the file is a failing test in both languages.
+
+/// Refuse anything that is not `https://`, carries credentials, or names a numeric host that is not an IP literal.
+pub fn validate_url_shape(url: &str) -> Result<url::Url, HalError> {
+    let parsed = url::Url::parse(url).map_err(|e| HalError::Url(format!("{url}: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(HalError::Url(format!("{} is not https", parsed.scheme())));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(HalError::Url(
+            "credentials in the endpoint URL are not allowed".into(),
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| HalError::Url("endpoint has no host".into()))?;
+    if numeric_host(host) && host.parse::<IpAddr>().is_err() {
+        // `inet_aton` reads `2130706433`, `0x7f000001` and `0177.0.0.1` as loopback; `IpAddr` does not.
+        return Err(HalError::Url(format!(
+            "{host} is a numeric form that is not a valid IP address"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// Shape plus resolution: every address the name resolves to must be public, and a name that does not resolve is
+/// refused. Honest limit: the resolver is asked twice (here and by reqwest), so a hostile DNS server could answer
+/// differently the second time; closing that needs connection pinning or an egress proxy.
+pub async fn check_endpoint(url: &str) -> Result<url::Url, HalError> {
+    let parsed = validate_url_shape(url)?;
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addresses: Vec<IpAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|e| HalError::Url(format!("{host} does not resolve ({e})")))?
+            .map(|socket| socket.ip())
+            .collect()
+    };
+    if addresses.is_empty() {
+        return Err(HalError::Url(format!("{host} does not resolve")));
+    }
+    for ip in addresses {
+        if !is_public(ip) {
+            return Err(HalError::Url(format!(
+                "{host} resolves to a non-public address"
+            )));
+        }
+    }
+    Ok(parsed)
+}
+
+fn numeric_host(host: &str) -> bool {
+    let raw = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if let Some(hex) = raw.strip_prefix("0x") {
+        return !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// Rust std has no stable `IpAddr::is_global`, so the ranges are written out. The corpus test is the safety net.
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (18..=19).contains(&o[1]))
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(mapped));
+            }
+            let seg = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+                || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0))
+        }
+    }
+}
+
 fn model_auth_header(
     endpoint: Option<&str>,
     token: Option<&str>,
