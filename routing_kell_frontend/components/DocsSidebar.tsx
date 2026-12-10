@@ -225,7 +225,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <h2>Quickstart &amp; Running a Way</h2>
             <p className="dk-docs-lead">
               A <b>Way</b> is an executable, step-by-step workflow backed by verified models, registered MCP/HTTPS tools,
-              and optional human checkpoints. Every run gets its own independent room so your history stays clean and replayable.
+              and optional human checkpoints.
             </p>
 
             <h3>1. Find &amp; start a Way</h3>
