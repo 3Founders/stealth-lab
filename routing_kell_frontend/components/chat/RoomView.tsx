@@ -2018,10 +2018,6 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             <CanvasIcon size={18} />
             {(info[room]?.id && !tempRef.current.has(room) ? docList.filter((d) => (seen[d.id] ?? 0) < d.version).length : canvases.filter((c) => c.room === room && (seen[c.id] ?? 0) < c.versions[c.versions.length - 1].n).length) > 0 && <span className="dg-canvas-dot" aria-hidden="true" />}
           </button>
-          <button type="button" className="dg-canvas-btn" aria-pressed={desktopOpen} aria-label={desktopOpen ? "Close desktop sessions" : "My desktop sessions"} title="My desktop sessions" onClick={() => setDesktopOpen((o) => !o)}>
-            <DesktopIcon size={18} />
-            {desktopPending > 0 && <span className="dg-canvas-dot" aria-hidden="true" />}
-          </button>
           <ThemeToggle className="dg-theme" />
         </header>
         {tempRef.current.has(room) && <div className="dg-temp-note" role="status">Temporary chat: not saved, not synced, and gone when you close this page.</div>}
