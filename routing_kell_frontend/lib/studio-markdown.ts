@@ -1001,11 +1001,11 @@ export const STUDIO_TEMPLATES: StudioTemplate[] = [
   },
   {
     id: "skill-workflow",
-    label: "Agent Skill + MCP",
-    tag: "SKILL.md",
+    label: "PR Security Audit",
+    tag: "GitHub MCP",
     draft: {
-      goal: "PR security & architecture skill audit",
-      description: "Importable SKILL.md workflow that inspects a repo via MCP tools, flags risks, and produces a verified checklist.",
+      goal: "PR security & architecture audit",
+      description: "Inspect a repository PR via GitHub MCP, flag risks, and produce a verified checklist.",
       specializes: "Code Review",
       visibility: "public",
       pricing: "auto_paid",

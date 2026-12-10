@@ -35,7 +35,7 @@ const GUIDE_SEEN_KEY = "kell:studio-guide-seen";
 const STUDIO_DOC_LINKS = [
   {
     href: "/docs#authoring",
-    title: "Authoring Ways, procedure.md & SKILL.md",
+    title: "Authoring Ways, procedure.md & goal.md",
     desc: "Step syntax, uploading Markdown files, Specializes hierarchy, and verify checks.",
   },
   {
@@ -635,7 +635,7 @@ export default function CreatorStudio() {
                           compact
                           as="text"
                           accept=".md,.markdown,.txt"
-                          label="Upload procedure.md / goal.md / SKILL.md"
+                          label="Upload procedure.md / goal.md"
                           value={uploadedName || undefined}
                           onClear={() => setUploadedName("")}
                           onChange={(_ev, results) => {
@@ -994,7 +994,7 @@ Needs: financial CSV, stage
           <div className="st-guide-body">
             <ol className="st-guide-steps">
               <li>
-                <b>Write, upload, or import:</b> Author in the Guided Form, live-edit <code>procedure.md</code> / <code>goal.md</code> / <code>SKILL.md</code>, drop an existing Markdown file, or import a GitHub repo.
+                <b>Write, upload, or import:</b> Author in the Guided Form, live-edit <code>procedure.md</code> / <code>goal.md</code>, drop an existing Markdown file, or import a GitHub repo.
               </li>
               <li>
                 <b>Wire MCP tools &amp; models:</b> Switch any automated step to <b>Tool / MCP</b> to pick registered Exa, Parallel, Monid, or custom MCP tools, and pin models per step.
