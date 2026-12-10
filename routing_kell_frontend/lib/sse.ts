@@ -142,7 +142,7 @@ export async function openRoomStream(roomId: string, token: string, opts: RoomSt
       if (opts.signal.aborted || (err as { name?: string })?.name === "AbortError") return;
       attempt += 1;
       if (attempt > maxRetries) throw err;
-      await wait(backoffMs(attempt - 1));
+      await sleepAbortable(backoffMs(attempt - 1), opts.signal, wait);
       continue;
     }
     if (!res.ok || !res.body) {
@@ -150,21 +150,40 @@ export async function openRoomStream(roomId: string, token: string, opts: RoomSt
       // the caller's fallback to polling.
       throw new Error(`the room stream answered ${res.status}`);
     }
-    attempt = 0;
+    const openedAt = Date.now();
     let frames = 0;
     await readSseFrames(res.body, (e) => {
       frames += 1;
       if (e.id) { cursor = e.id; opts.onId?.(e.id); }
-      if (e.event === "done") done = true;
+      // Every terminal kind the server can send. The kernel's room worker says `room_verified`/`room_failed`; the
+      // runner says `done`. Missing one left the caller reconnecting to a room that had already finished.
+      if (e.event === "done" || e.event === "room_verified" || e.event === "room_failed") done = true;
       opts.onEvent(e);
     });
     if (done || opts.signal.aborted) return;
-    if (frames === 0) {
-      // An empty 200 is a proxy swallowing the stream, not a quiet room: treat it as a drop so the caller's
-      // retry/fallback path runs rather than waiting forever on a dead socket.
-      attempt += 1;
-      if (attempt > maxRetries) return;
-    }
-    await wait(backoffMs(attempt));
+    // A connection is only "healthy" if it delivered something AND lasted. Resetting on every `res.ok` was the
+    // 500 ms reconnect storm: a server that closes after each frame looked like a fresh start every time. A close
+    // after a real stream still resets; a close before one advances the backoff.
+    const healthy = frames > 0 && Date.now() - openedAt >= 2_000;
+    attempt = healthy ? 0 : attempt + 1;
+    if (attempt > maxRetries) return;
+    // Always sleep before reconnecting, and let an abort cut the sleep short: the old code only slept for an empty
+    // 200, so a stream that kept closing reconnected immediately, forever.
+    await sleepAbortable(backoffMs(Math.max(0, attempt - 1)), opts.signal, wait);
+  }
+}
+
+/** A backoff sleep the caller can cut short by aborting, so a closed panel does not hold a timer. */
+async function sleepAbortable(ms: number, signal: AbortSignal, wait: (ms: number) => Promise<void>): Promise<void> {
+  if (signal.aborted) return;
+  let onAbort: (() => void) | null = null;
+  const aborted = new Promise<void>((resolve) => {
+    onAbort = resolve;
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([wait(ms), aborted]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }

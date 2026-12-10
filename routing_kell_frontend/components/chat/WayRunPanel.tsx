@@ -473,6 +473,8 @@ export default function WayRunPanel({
   const [startFiles, setStartFiles] = useState<Picked[]>([])
   /** Files with an answer to a step's question, or with a finished human step. */
   const [answerFiles, setAnswerFiles] = useState<Picked[]>([])
+  /** True while the room stream is delivering frames; the 3 s poll stands down while it is. */
+  const [streamLive, setStreamLive] = useState(false)
   /** Anything added while the run is going: a note and files, sent to /run/add. */
   const [addText, setAddText] = useState("")
   const [addFiles, setAddFiles] = useState<Picked[]>([])
@@ -553,6 +555,19 @@ export default function WayRunPanel({
 
   useEffect(() => { void load() }, [load])
 
+  // A different room is a different run: nothing from the last one may survive into it. Without this, Room B opened
+  // with Room A's answers, files and board for a moment, and its stream resumed from Room A's cursor.
+  useEffect(() => {
+    watch.current?.abort()
+    watch.current = null
+    lastEvent.current = undefined
+    setValues({})
+    setOutputs([])
+    setBoard(null)
+    setError(null)
+    setStreamLive(false)
+  }, [roomId])
+
   // A paused run's answers survive a reload (slice02spec §3.8 #1). Restored once per room; written as they
   // change, debounced so a keystroke does not touch storage on every character. Cleared when a run starts.
   const draftFor = useRef<string | null>(null)
@@ -579,10 +594,13 @@ export default function WayRunPanel({
   useEffect(() => { if (gaveUp) onNothing?.() }, [gaveUp, onNothing])
 
   useEffect(() => {
+    // While the stream is live it says when anything moved, so the poll would only be a second, slower copy of the
+    // same news. It resumes the moment the stream ends (a refusal, five drops), which is the degraded path.
+    if (streamLive) return
     if (view?.state !== "running") return
     timer.current = setTimeout(() => void load(), 3000)
     return () => { if (timer.current) clearTimeout(timer.current) }
-  }, [view, load])
+  }, [view, load, streamLive])
 
   /**
    * The live stream (S02 §3.2, §7). The 3 s poll above is still the source of truth — a reload redraws everything from
@@ -615,9 +633,15 @@ export default function WayRunPanel({
           signal: ctrl.signal,
           onId: (id) => { lastEvent.current = id },
           onEvent: (e) => {
+            // The first frame is proof the stream is up, which is what pauses the poll.
+            setStreamLive(true)
             // A snapshot or a step update means the run has moved; `revision_updated` means a person edited a value.
             // Four a second at most: a fast run emits many, and each reload is a round trip.
-            if (e.event === "done") return
+            if (e.event === "done" || e.event === "room_verified" || e.event === "room_failed") {
+              setStreamLive(false)
+              void loadRef.current()
+              return
+            }
             const now = Date.now()
             if (now - reloading < 250) return
             reloading = now
@@ -626,6 +650,8 @@ export default function WayRunPanel({
         })
       } catch {
         // The stream gave up; the poll above is the fallback and says nothing, because nothing is broken for the person.
+      } finally {
+        if (!ctrl.signal.aborted) setStreamLive(false)
       }
     })()
     return () => { ctrl.abort(); watch.current = null }
@@ -1270,6 +1296,7 @@ export default function WayRunPanel({
               // The published form, when the Way carries one (S06 §3.2). The room's resume route takes text, so the
               // answers are summarised for the kernel; the structured payload goes through /review's own route.
               <HumanForm
+                key={`${roomId}:${waiting.order ?? "?"}`}
                 schema={waiting.form_schema as FormSchema}
                 busy={busy}
                 error={error}

@@ -86,12 +86,19 @@ export function validateIntake(kind: IntakeKind, value: string, def: IntakeDef =
   return null
 }
 
-/** Whether every required value is present and valid. */
+/** Whether every required value is present and valid.
+ *
+ * Inputs are stored keyed `"${step}.${key}"` (`values[def.key]` alone read as empty and left Start permanently
+ * disabled). The bare key is still accepted first, for a caller that keys by the definition.
+ */
 export function intakeComplete(defs: IntakeDef[], values: Record<string, string>): boolean {
   return defs.every((def) => {
     const kind = intakeKind(def)
     if (kind === "file") return true            // a file is checked by the upload, not here
-    return validateIntake(kind, values[def.key] ?? "", def) === null
+    const value = values[def.key]
+      ?? Object.entries(values).find(([key]) => key.endsWith(`.${def.key}`))?.[1]
+      ?? ""
+    return validateIntake(kind, value, def) === null
   })
 }
 
