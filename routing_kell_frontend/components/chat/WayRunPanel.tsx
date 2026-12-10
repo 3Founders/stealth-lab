@@ -1761,14 +1761,14 @@ export default function WayRunPanel({
                 ) : null
               })()}
               {st === "review" && pauseCard}
-              {(() => {
+              {!formOpen && (() => {
                 // On an auto-completed human intake step, the kernel echoes the buyer's supplied inputs back as
                 // `wrote.output`. If those exact values are already shown above (`gave` / `startedEntries`), don't
                 // repeat them a second time under "Your answer".
                 const shownGivenValues = new Set(
                   [
-                    ...(!formOpen && startedEntries.length === 0 ? gave.map(([, v]) => shownAnswer(v).trim()) : []),
-                    ...(!formOpen ? startedEntries.map(([, v]) => (typeof v === "string" ? v : v?.name || "").trim()) : []),
+                    ...(startedEntries.length === 0 ? gave.map(([, v]) => shownAnswer(v).trim()) : []),
+                    ...startedEntries.map(([, v]) => (typeof v === "string" ? v : v?.name || "").trim()),
                   ].filter(Boolean),
                 )
                 const outTrim = (wrote?.output || "").trim()
@@ -1833,8 +1833,9 @@ export default function WayRunPanel({
                 ))} from earlier steps</p>
               )}
               {/* A finished run is a `done` state, so the server sends no `resume` for it: the stored answers come from
-                  the run's own record instead, drawn here unless a block above already showed them. */}
-              {(() => {
+                  the run's own record instead, drawn here unless a block above already showed them (and hidden while
+                  the new-run form is open). */}
+              {!formOpen && (() => {
                 const stored = Object.entries(runInputs)
                   .filter(([k]) => k.startsWith(`${s.order}.`))
                   .map(([k, v]) => [k.slice(String(s.order).length + 1), v] as const)
