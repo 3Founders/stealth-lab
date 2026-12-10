@@ -585,15 +585,36 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     goal = await pool.fetchrow(
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     steps = await pool.fetch(
-        """SELECT step_order, title, description, locator FROM goal_submission_steps
+        """SELECT step_order, kind, title, description, prompt, locator
+             FROM goal_submission_steps
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+    model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
+                 or "https://mcp.kell.org.in/v1/chat/completions").strip()
     lines = [f"# {goal['goal_name'] if goal else 'Way'}", "## Steps", ""]
     for step in steps or []:
-        lines.append(f"{int(step['step_order'])}. [{step['title'] or 'Step'}][model][auto]")
-        if step.get("description"):
-            lines.append(f"   - prompt: {str(step['description']).strip()}")
-        if step.get("locator"):
-            lines.append(f"   - locator: {str(step['locator']).strip()}")
+        order = int(step["step_order"])
+        title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
+        kind = str(step.get("kind") or "prompt").lower()
+        loc = step.get("locator")
+        loc_val = str(loc.get("value") if isinstance(loc, Mapping) else (loc or "")).strip()
+        if kind == "human":
+            lines.append(f"{order}. [{title}][human][human:self]")
+            lines.append("   - assignee: buyer")
+            if step.get("description"):
+                lines.append(f"   - prompt: {str(step['description']).strip()}")
+        elif kind == "tool" and loc_val:
+            tool_url = loc_val if loc_val.startswith("tool:") else f"tool:{loc_val}"
+            lines.append(f"{order}. [{title}][tool][{tool_url}]")
+            if step.get("prompt") or step.get("description"):
+                lines.append(f"   - prompt: {str(step.get('prompt') or step.get('description')).strip()}")
+        else:
+            lines.append(f"{order}. [{title}][model][{model_url}]")
+            lines.append("   - model_name: glm-5.3-flash")
+            instr = str(step.get("prompt") or step.get("description") or "").strip()
+            if instr:
+                lines.append(f"   - prompt: {instr}")
+            if loc_val:
+                lines.append(f"   - locator: {loc_val}")
     return "\n".join(lines).rstrip() + "\n"
 
 
