@@ -802,8 +802,9 @@ A) Human intake or checkpoint step:
    (Use \`human:self\` when the person running the Way answers it, or \`human:expert\` when a specialist reviewer checks it.)
    - \`- assignee: buyer\` (for \`human:self\`) or \`- assignee: reviewer\` (for \`human:expert\`)
    - \`- do: <exact instruction for the person>\`
-   - \`- needs: <Label>, <File label> (file:.pdf,.md,.csv), <Optional note> (optional)\`
-     * Wrap file inputs in \`(file:.ext1,.ext2)\`; add \`optional\` inside the same parentheses if not required.
+   - \`- needs: <Label>, <File label> (file:.pdf,.md,.txt,.csv), <Optional note> (optional)\`
+     * Wrap file inputs in \`(file:.ext1,.ext2)\` (supported text/document formats: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\` — do NOT ask for \`.zip\` or \`.tar.gz\` archives, and NEVER combine a file input and a URL in the same \`needs:\` item; make them two separate items).
+     * Add \`optional\` inside the same parentheses if not required.
    - Optional: \`- ttl: 24h\`, \`- outputs: <snake_case_name>\`, \`- check: <boolean expression>\`
    - STRICT RULE: NEVER put \`- prompt:\` on a \`human\` step.
 
@@ -811,9 +812,11 @@ B) AI model step:
    \`2. [Synthesize executive brief][model][auto]\`
    (Use \`auto\` for automatic model routing, or a specific model id if requested.)
    - \`- prompt: <detailed instruction referencing prior inputs/outputs>\`
+   - IMPORTANT RUNTIME RULE: \`[model]\` steps have NO direct internet, shell, or git-clone access. If the workflow needs to fetch a GitHub repository, web page, or external API, you MUST add a \`[tool]\` step (e.g. GitHub MCP / Exa MCP / Parallel MCP) BEFORE the \`[model]\` step to fetch that data first.
+   - RICH OUTPUTS: Kell renders Markdown (\`*_md\`), self-contained interactive HTML reports/decks (\`*_html\`), JSON (\`*_json\`), and CSV (\`*_csv\`) natively in its Canvas. Prefer **one clear output field per step** so \`- check:\` matches reliably.
    - Optional: \`- locator: <public URL or public .py/.sh/.js script URL>\`
    - Optional: \`- group: <context group name, e.g. draft or review>\`
-   - Optional: \`- outputs: <comma-separated snake_case field names, e.g. brief_md, key_risks>\`
+   - Optional: \`- outputs: <single snake_case field name, e.g. report_html or brief_md>\`
    - Optional: \`- check: <assertion on outputs using $.field_name, e.g. $.brief_md != ''>\`
    - STRICT RULE: NEVER put \`- do:\` on a \`model\` step.
 
