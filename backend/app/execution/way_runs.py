@@ -1276,6 +1276,23 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                     f"{k}: {v.get('name') if isinstance(v, dict) else v}"
                     for k, v in answers.items()
                 ]
+                # Carry any uploaded files from this opening intake step into run["additions"] as a "given"
+                # entry so downstream steps (step 2+) find the real file bytes in the sandbox under inputs/.
+                given_files = [
+                    v for v in answers.values() if isinstance(v, dict) and v.get("b64")
+                ]
+                if given_files:
+                    try:
+                        run.setdefault("additions", []).append(
+                            run_additions.entry(
+                                "given",
+                                text="\n".join(summary_lines),
+                                files=run_additions.files_from(given_files),
+                                order=step["order"],
+                            )
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.warning("run %s: could not attach intake files to additions", run.get("id"), exc_info=True)
                 run["outputs"].append({
                     "order": step["order"],
                     "title": step["title"],

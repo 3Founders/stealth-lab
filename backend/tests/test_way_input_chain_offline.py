@@ -142,11 +142,41 @@ def test_a_tool_step_is_not_told_a_file_is_where_it_cannot_look():
     assert "in the working directory" not in tool_prompt
 
 
+def test_opening_human_intake_auto_completes_and_carries_uploaded_files():
+    """An opening human intake step whose inputs were already supplied at Start auto-completes without popping a
+    duplicate 'Waiting on you' dialog, and attaches uploaded files to run['additions'] so step 2+ finds them."""
+    run = {**_run(_frozen()), "plan": [{**STEP, "kind": "human", "title": "Attach the document", "description": "Attach"}],
+           "next_step": 1, "status": "running", "owner_id": "u-1"}
+
+    class Pool:
+        async def execute(self, sql, *args):
+            return None
+
+    out = asyncio.run(way_runs.advance(Pool(), run))
+    assert out["status"] == "done"
+    assert len(run["outputs"]) == 1
+    assert "brief.pdf" in run["outputs"][0]["output"]
+    assert any(
+        f["name"] == "brief.pdf"
+        for a in run.get("additions", [])
+        for f in a.get("files", [])
+    )
+
+
 def test_a_human_step_is_shown_the_answers_the_run_was_started_with():
-    """A person doing a manual step used to be told about the step but not about the values it depends on, so a Way
-    that asks "which talk?" never showed the answer back."""
-    run = {**_run(_frozen()), "plan": [{**STEP, "kind": "human", "title": "Pick the talk", "description": "Pick the talk"}],
-           "next_step": 1, "status": "running"}
+    """A later manual/review step (after prior output exists) still pauses and is shown the values it depends on."""
+    step2 = {**STEP, "order": 2, "kind": "human", "title": "Review the talk", "description": "Review the talk"}
+    frozen2 = {f"2.{k.split('.', 1)[1]}": v for k, v in _frozen().items()}
+    run = {
+        **_run(frozen2),
+        "plan": [
+            {"order": 1, "kind": "prompt", "title": "Draft", "description": "Draft"},
+            step2,
+        ],
+        "outputs": [{"order": 1, "title": "Draft", "actor": "kell", "output": "Draft text"}],
+        "next_step": 2,
+        "status": "running",
+    }
 
     class Pool:
         """`advance` saves the run as it goes; the human branch writes nothing that this test inspects."""
