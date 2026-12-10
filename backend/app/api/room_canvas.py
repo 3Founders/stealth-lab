@@ -321,13 +321,62 @@ async def room_open(
         except Exception:  # noqa: BLE001
             return None
 
-    card, snapshot = await asyncio.gather(_way_card(), _snapshot())
+    async def _file_authors() -> dict[str, Any]:
+        if not run_id:
+            return {}
+        try:
+            from app.services import recommendations as recs
+
+            return await recs.file_authors_for_room(pool, room_key=str(run_id))
+        except Exception:  # noqa: BLE001 -- attribution is a nicety, never a reason not to open
+            return {}
+
+    card, snapshot, authors = await asyncio.gather(_way_card(), _snapshot(), _file_authors())
     return {
         "room": {k: v for k, v in room.items() if k != "way_run_id"} | {"room_id": str(room.get("id"))},
         "way": card,
         "way_run_id": str(run_id) if run_id else None,
         "canvas": snapshot,
+        # {sha256: {sub, name, display_name}} so RunFilePanel draws a creator chip per file.
+        "file_authors": authors,
     }
+
+
+@router.get("/{room_id}/children")
+async def room_children(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """The child rooms this room's steps spawned (S07), and the refutations they produced.
+
+    A parent does not poll (slice07spec 4): the page shows the tree and each child's status from the
+    product's own `way_runs`, with the child's failure evidence beside it.
+    """
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    run_key = str(room.get("way_run_id") or room.get("id"))
+    bare = run_key[4:] if run_key.startswith("run-") else run_key
+    try:
+        children = await pool.fetch(
+            """SELECT id::text AS run_id, 'run-' || id::text AS room_key, status,
+                      parent_coord AS coord, started_at, updated_at, last_error
+                 FROM way_runs
+                WHERE parent_room_key IN ($1, $2)
+                ORDER BY started_at ASC""", run_key, bare)
+    except Exception:  # noqa: BLE001 -- an older schema has no parent_coord: an empty tree, not a 500
+        children = []
+    try:
+        refutations = await pool.fetch(
+            """SELECT id, run_id, coord, code, outcome, violated, read_set, values, minimal,
+                      module_digest, detail, at
+                 FROM step_refutations
+                WHERE run_id IN ($1, $2) OR room_id::text = $2
+                ORDER BY at DESC LIMIT 200""", run_key, bare)
+    except Exception:  # noqa: BLE001
+        refutations = []
+    return {"children": [dict(r) for r in children],
+            "refutations": [dict(r) for r in refutations]}
 
 
 @router.get("/{room_id}/canvas")

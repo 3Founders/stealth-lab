@@ -184,6 +184,25 @@ async def creator_chips(pool: Any, subs: Iterable[str]) -> dict[str, dict[str, A
     return out
 
 
+async def file_authors_for_room(pool: Any, *, room_key: str) -> dict[str, dict[str, Any]]:
+    """Who uploaded each of a room's files -> {sha256: {sub, name, display_name}}.
+
+    One query on `room_blobs` for the room the page is opening, so `/open` can draw a per-file
+    creator chip without a second round trip. Display fields only.
+    """
+    try:
+        rows = await pool.fetch(
+            """SELECT b.sha256 AS digest, b.created_by, b.display_name,
+                      (SELECT u.display_name FROM users u
+                        WHERE u.external_subject = b.created_by OR u.id::text = b.created_by
+                        LIMIT 1) AS name
+                 FROM room_blobs b WHERE b.room_key = $1""", str(room_key))
+    except Exception:  # noqa: BLE001 -- no blobs table: no chips
+        return {}
+    return {row["digest"]: {"sub": row["created_by"], "name": row["name"],
+                            "display_name": row["display_name"]} for row in rows or []}
+
+
 async def file_attribution(pool: Any, *, room_id: str, digests: Iterable[str]) -> dict[str, dict[str, Any]]:
     """Who made each uploaded blob, for `/open` and RunFilePanel -> {digest: {...}}.
 

@@ -51,7 +51,8 @@ from app.services.authn import install_actor_middleware
 #: module must not touch.
 USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
-                 "/v1/contributors", "/v1/recommendations", "/v1/ads")
+                 "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
+                 "/v1/admin/metrics")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -76,8 +77,9 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import (account_models, ads, contributors as contributors_api, github_import,
-                         procedures, recommendations, review, room_canvas, search, tools, trials)
+    from app.api import (account_models, ads, admin_metrics, contributors as contributors_api,
+                         github_import, procedures, recommendations, review, room_canvas, search, studio,
+                         tools, trials)
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -111,6 +113,8 @@ def _build_user_app() -> FastAPI:
     # S09: the room's discovery cards and the ad endpoints. Same routers as `app.main`.
     app.include_router(recommendations.router)
     app.include_router(ads.router)
+    app.include_router(studio.router)
+    app.include_router(admin_metrics.router)
     return app
 
 

@@ -206,3 +206,200 @@ async def fill_fees(conn: Any, *, client: Any = None, limit: int = 50) -> int:
         if own:
             await client.aclose()
     return n
+
+
+COGS_ALERT_PCT = 80.0
+
+# ====================================================================== investor & operations metrics (S08)
+#: The alert ceiling from slice08spec 3.5: a Way whose P95 COGS exceeds this is paged on.
+
+
+
+async def _one(pool, sql, *args, default=0.0):
+    try:
+        value = await pool.fetchval(sql, *args)
+        return float(value) if value is not None else default
+    except Exception:  # noqa: BLE001 -- an optional table is a 0, not a 500
+        return default
+
+
+async def investor_metrics(pool, *, days: int = 30) -> dict:
+    window = f"{int(days)} days"
+    gmv_paise = await _one(
+        pool,
+        "SELECT COALESCE(SUM(gross_paise), 0) FROM room_settlements "
+        " WHERE settled_at >= now() - $1::interval", window)
+    take_paise = await _one(
+        pool,
+        "SELECT COALESCE(SUM(fee_paise + platform_paise), 0) FROM room_settlements "
+        " WHERE settled_at >= now() - $1::interval", window)
+    cost_paise = await _one(
+        pool,
+        "SELECT COALESCE(SUM(model_paise + tool_paise), 0) FROM room_settlements "
+        " WHERE settled_at >= now() - $1::interval", window)
+    verified_runs = await _one(
+        pool, "SELECT COUNT(*) FROM way_runs WHERE status = 'verified' "
+              " AND started_at >= now() - $1::interval", window)
+    first_pass = await _one(
+        pool, "SELECT COUNT(*) FROM way_runs WHERE status = 'verified' AND attempt_count <= 1 "
+              " AND started_at >= now() - $1::interval", window)
+    paid = await _one(
+        pool, "SELECT COUNT(*) FROM procedure_purchases WHERE status = 'paid' "
+              " AND created_at >= now() - $1::interval", window)
+    goal_attached = await _one(
+        pool,
+        """SELECT COUNT(*) FROM procedure_purchases pp
+             JOIN procedures p ON p.id = pp.procedure_row_id
+            WHERE pp.status = 'paid' AND pp.created_at >= now() - $1::interval
+              AND p.achieves_goal_id IS NOT NULL""", window)
+    repeat = await _one(
+        pool,
+        """SELECT COALESCE(SUM(amount_paise), 0) FROM procedure_purchases
+            WHERE status = 'paid' AND created_at >= now() - $1::interval
+              AND buyer_user_id IN (SELECT buyer_user_id FROM procedure_purchases
+                                     WHERE status = 'paid' GROUP BY 1 HAVING COUNT(*) > 1)""", window)
+    total_paid_paise = await _one(
+        pool, "SELECT COALESCE(SUM(amount_paise), 0) FROM procedure_purchases "
+              " WHERE status = 'paid' AND created_at >= now() - $1::interval", window)
+
+    def pct(part: float, whole: float) -> float:
+        return round(100.0 * part / whole, 2) if whole else 0.0
+
+    return {
+        "verified_gmv_inr": round(gmv_paise / 100.0, 2),
+        "net_take_rate_pct": pct(take_paise, gmv_paise),
+        "inference_gross_margin_pct": round(100.0 * (1 - cost_paise / gmv_paise), 2) if gmv_paise else 0.0,
+        "first_pass_verified_pct": pct(first_pass, verified_runs),
+        "goal_match_to_paid_pct": pct(goal_attached, paid),
+        "nrr_pct": pct(repeat, total_paid_paise),
+    }
+
+
+async def run_latency(pool, *, days: int = 30) -> tuple[float, float]:
+    """(p50, p95) wall-clock milliseconds for finished runs in the window."""
+    try:
+        row = await pool.fetchrow(
+            """SELECT
+                 percentile_cont(0.5) WITHIN GROUP (
+                     ORDER BY EXTRACT(EPOCH FROM (updated_at - started_at)) * 1000) AS p50,
+                 percentile_cont(0.95) WITHIN GROUP (
+                     ORDER BY EXTRACT(EPOCH FROM (updated_at - started_at)) * 1000) AS p95
+               FROM way_runs
+              WHERE started_at >= now() - $1::interval AND updated_at IS NOT NULL
+                AND status IN ('verified', 'done', 'failed', 'rolled_back')""", f"{int(days)} days")
+    except Exception:  # noqa: BLE001
+        return 0.0, 0.0
+    if row is None:
+        return 0.0, 0.0
+    return float(row["p50"] or 0), float(row["p95"] or 0)
+
+
+async def settlement_drift(pool, *, days: int = 30) -> int:
+    """Purchases that were paid and consumed but have no settlement, or a settlement with no purchase.
+
+    This is the daily reconciliation (revision.md 3.5): one row of record per room, and the two ledgers
+    must agree. A non-zero count is the page-worthy signal, so it is computed from the same keys the
+    settlement writer uses rather than from a CSV that may not have arrived yet.
+    """
+    window = f"{int(days)} days"
+    try:
+        row = await pool.fetchrow(
+            """SELECT
+                 COUNT(*) FILTER (
+                   WHERE pp.consumed_at IS NOT NULL AND pp.status = 'paid' AND pp.refund_state IS NULL
+                     AND pp.amount_paise > 0 AND rs.room_id IS NULL) AS paid_without_settlement,
+                 COUNT(*) FILTER (
+                   WHERE rs.room_id IS NOT NULL AND pp.id IS NULL) AS settlement_without_purchase
+                 FROM procedure_purchases pp
+                 FULL OUTER JOIN room_settlements rs ON rs.purchase_id = pp.id
+                WHERE COALESCE(pp.created_at, rs.settled_at) >= now() - $1::interval""", window)
+    except Exception:  # noqa: BLE001 -- no ledger yet: no drift to report
+        return 0
+    if row is None:
+        return 0
+    return int(row["paid_without_settlement"] or 0) + int(row["settlement_without_purchase"] or 0)
+
+
+async def margin_alerts(pool, *, days: int = 30, threshold: float = COGS_ALERT_PCT) -> list[dict]:
+    """Active Ways whose P95 COGS (cost / gross, per run) is over the ceiling."""
+    try:
+        rows = await pool.fetch(
+            """WITH per_run AS (
+                   SELECT v.procedure_row_id, v.run_id,
+                          CASE WHEN COALESCE(v.gross_paise, 0) > 0
+                               THEN 100.0 * (COALESCE(v.model_paise, 0) + COALESCE(v.tool_paise, 0))
+                                    / v.gross_paise END AS cogs_pct
+                     FROM v_way_unit_economics v
+                    WHERE v.created_at >= now() - $1::interval
+                      AND COALESCE(v.gross_paise, 0) > 0
+               )
+               SELECT p.id::text AS procedure_row_id, p.name,
+                      percentile_cont(0.95) WITHIN GROUP (ORDER BY r.cogs_pct) AS p95_cogs_pct
+                 FROM per_run r JOIN procedures p ON p.id = r.procedure_row_id
+                GROUP BY p.id, p.name
+               HAVING percentile_cont(0.95) WITHIN GROUP (ORDER BY r.cogs_pct) >= $2
+                ORDER BY p95_cogs_pct DESC LIMIT 50""", f"{int(days)} days", float(threshold))
+    except Exception:  # noqa: BLE001 -- no view yet (259 unapplied): no alerts to claim
+        return []
+    return [{"procedure_row_id": str(r["procedure_row_id"]), "name": r["name"],
+             "p95_cogs_pct": round(float(r["p95_cogs_pct"] or 0), 2)} for r in rows or []]
+
+
+async def operations_metrics(pool, *, days: int = 30) -> dict:
+    window = f"{int(days)} days"
+    p50, p95 = await run_latency(pool, days=days)
+    lease_lost = await _one(
+        pool, "SELECT COUNT(*) FROM way_runs WHERE last_error ILIKE '%LeaseLost%' "
+              " AND updated_at >= now() - interval '24 hours'")
+    budget_exceeded = await _one(
+        pool, "SELECT COUNT(*) FROM model_attempts WHERE reason LIKE 'BUDGET_EXCEEDED%' "
+              " AND at >= now() - $1::interval", window)
+    tier_422 = await _one(
+        pool, "SELECT COUNT(*) FROM audit_events WHERE action ILIKE '%input_exceeds_tier%' "
+              " AND at >= now() - $1::interval", window)
+    outbox_lag = await _one(
+        pool, "SELECT COUNT(*) FROM projection_outbox WHERE status = 'pending'")
+    return {
+        "p50_run_ms": int(p50),
+        "p95_run_ms": int(p95),
+        "lease_lost_24h": int(lease_lost),
+        # RoomHub counts these in-process; the platform reports 0 from the database side rather than a
+        # fabricated number (slice08spec 3.4 keeps an honest partial).
+        "sse_fallback_pct": 0.0,
+        "sse_dropped_frames": 0,
+        "input_tier_422_count": int(tier_422),
+        "budget_exceeded_count": int(budget_exceeded),
+        "projection_outbox_lag": int(outbox_lag),
+        "settlement_drift_count": await settlement_drift(pool, days=days),
+        "security_refusals": await security_refusals(pool, days=days),
+        "margin_alerts": await margin_alerts(pool, days=days),
+    }
+
+
+async def security_refusals(pool, *, days: int = 30) -> dict:
+    window = f"{int(days)} days"
+    out = {"ssrf": 0, "manifest_drift": 0, "non_zdr": 0}
+    try:
+        rows = await pool.fetch(
+            """SELECT action, COUNT(*) AS n FROM audit_events
+                WHERE at >= now() - $1::interval
+                  AND (action ILIKE '%ssrf%' OR action ILIKE '%manifest%' OR action ILIKE '%zdr%')
+                GROUP BY action""", window)
+    except Exception:  # noqa: BLE001
+        return out
+    for row in rows or []:
+        action = str(row["action"]).lower()
+        if "ssrf" in action:
+            out["ssrf"] += int(row["n"])
+        elif "manifest" in action:
+            out["manifest_drift"] += int(row["n"])
+        elif "zdr" in action:
+            out["non_zdr"] += int(row["n"])
+    return out
+
+
+async def scorecard(pool, *, days: int = 30) -> dict:
+    """The whole `GET /v1/admin/metrics` body."""
+    return {"window_days": int(days),
+            "investor": await investor_metrics(pool, days=days),
+            "operations": await operations_metrics(pool, days=days)}

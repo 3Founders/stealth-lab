@@ -536,6 +536,63 @@ def hard_verifier(body_md: str) -> bool:
     return bool(re.search(r"^\s*-\s*assert:", low, re.M))
 
 
+#: A `procedure:` link in a published document. Depth is a property of the DOCUMENT GRAPH, so it is
+#: read from the text a creator wrote, not guessed from run history.
+_PROCEDURE_LINK = re.compile(r"\bprocedure:([A-Za-z0-9_\-:]+)")
+
+
+def _linked_procedures(body_md: str) -> list[str]:
+    return list(dict.fromkeys(_PROCEDURE_LINK.findall(body_md or "")))
+
+
+async def static_graph_problems(pool: Any, body_md: str, *, max_depth: Optional[int] = None,
+                                row_id: Optional[str] = None) -> list[tuple[int, str]]:
+    """Depth and cycle checks over the PUBLISHED document graph (docs/blinkit/slice07spec.md 7).
+
+    A run that fails at depth 6 has already spent money, so the static case is the one that matters:
+    before a row is stored, walk the `procedure:` links it declares through the bodies already
+    published and refuse a cycle (`CYCLE`) or a chain deeper than `procedure_run_max_recursion_depth`
+    (`TOO_DEEP`).
+
+    Unknown links are allowed: a document may name a Way that is published later, and refusing that
+    would make authoring impossible. Only links we can resolve are walked.
+    """
+    from app.config import settings
+
+    limit = int(max_depth if max_depth is not None else
+                getattr(settings, "procedure_run_max_recursion_depth", 5) or 5)
+    start = _linked_procedures(body_md)
+    if not start:
+        return []
+    seen: dict[str, int] = {}
+    frontier = [(name, 1) for name in start]
+    while frontier:
+        name, depth = frontier.pop()
+        if depth > limit:
+            return [(1, f"this Way nests deeper than {limit} levels; flatten it or split it into a "
+                        f"separate Way a buyer runs deliberately", "TOO_DEEP")]
+        if name in seen and seen[name] <= depth:
+            continue
+        seen[name] = depth
+        try:
+            row = await pool.fetchrow(
+                "SELECT id::text AS id, body_md FROM procedures "
+                " WHERE (procedure_id::text = $1 OR id::text = $1) AND body_md IS NOT NULL LIMIT 1", name)
+        except Exception:  # noqa: BLE001 -- a database without body_md simply has no graph to walk
+            return []
+        if row is None:
+            continue
+        if row_id is not None and str(row["id"]) == str(row_id):
+            return [(1, "this Way calls itself through a `procedure:` link; a cycle can never finish",
+                     "CYCLE")]
+        for child in _linked_procedures(row["body_md"] or ""):
+            if child in start and depth + 1 <= limit:
+                return [(1, "this Way is part of a `procedure:` cycle; it would recurse forever",
+                         "CYCLE")]
+            frontier.append((child, depth + 1))
+    return []
+
+
 async def publish_document(
     pool: Any,
     *,
@@ -557,10 +614,12 @@ async def publish_document(
     from app.services import way_pricing
 
     normalized = normalize_simple_markdown(body_md)
-    problems = validate_document(normalized)
+    problems: list[tuple] = [(line, message, "DOCUMENT_INVALID")
+                             for line, message in validate_document(normalized)]
+    problems += await static_graph_problems(pool, normalized, row_id=source_row_id)
     if problems:
-        line, message = problems[0]
-        raise DocumentRefused(line, message)
+        line, message, code = problems[0]
+        raise DocumentRefused(line, message, code=code)
     digest = content_sha256(normalized)
 
     goal_row = None

@@ -17,8 +17,8 @@ from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
-from app.api import (ads, github_import, internal_blobs, internal_sandbox, recommendations, review,
-                     room_canvas, trials)
+from app.api import (ads, admin_metrics, github_import, internal_blobs, internal_sandbox, recommendations,
+                     review, room_canvas, studio, trials)
 from app.api import internal_tools, tools
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
@@ -243,6 +243,9 @@ app.include_router(review.admin)
 # the deployed service is the MCP one.
 app.include_router(recommendations.router)
 app.include_router(ads.router)
+# S07 Studio rollout + S08 metrics. /v1/admin/margins stays where it is (procedure_billing_routes).
+app.include_router(studio.router)
+app.include_router(admin_metrics.router)
 
 
 @app.get("/health")

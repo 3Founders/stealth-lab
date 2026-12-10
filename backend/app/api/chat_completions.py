@@ -222,7 +222,9 @@ async def _record_attempts(pool: Any, ctx: Any, scope: AccessScope, params: _cha
             rows = attempts.attempts_for(outcome.fell_back, requested=params.unit, mode=mode, tier=tier,
                                          final={"connection_id": outcome.connection_id, "provider": outcome.provider,
                                                 "model": outcome.model, "latency_ms": outcome.usage.get("latency_ms"),
-                                                "cost_usd": outcome.usage.get("cost_usd")})
+                                                "cost_usd": outcome.usage.get("cost_usd"),
+                                                "input_tokens": outcome.usage.get("tokens_in"),
+                                                "cached_tokens": outcome.usage.get("tokens_cache_read")})
         else:
             rows = [attempts.Attempt(
                 requested=params.unit, mode=mode, tier=tier,
