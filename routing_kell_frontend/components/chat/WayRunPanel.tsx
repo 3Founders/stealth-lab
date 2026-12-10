@@ -547,6 +547,8 @@ export default function WayRunPanel({
   onShowChat,
   onOpenFile,
   onNotify,
+  onOpenRoom,
+  onRoomActivity,
   startOnInputs,
 }: {
   roomId?: string
@@ -559,6 +561,10 @@ export default function WayRunPanel({
   onOpenFile?: (file: FileOut) => void
   /** Emit a room notification when a running Way pauses for input, finishes, or stops. */
   onNotify?: (kind: "task" | "approval", title: string, body: string) => void
+  /** Switch directly to a newly created room in the leftmost sidebar without a full page reload. */
+  onOpenRoom?: (next: { room_id: string; title?: string; display_name?: string; way_id?: string }) => void
+  /** Promote the active room to the top of the leftmost sidebar when a run starts or resumes. */
+  onRoomActivity?: () => void
   /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
   startOnInputs?: boolean
 }) {
@@ -944,6 +950,7 @@ export default function WayRunPanel({
     try {
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/continue`, { method: "POST", body: {} })
       setShowAgain(false)
+      onRoomActivity?.()
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
@@ -1273,6 +1280,7 @@ export default function WayRunPanel({
   useEffect(() => {
     if (view?.run?.run_id && view.state !== "done" && view.state !== "failed" && view.state !== "needs_inputs") {
       setShowAgain(false)
+      onRoomActivity?.()
     }
   }, [view?.run?.run_id, view?.state])
   // "Run again" starts a NEW run. Clear the previous run's outputs, additions and error so its history is not drawn
@@ -1302,6 +1310,8 @@ export default function WayRunPanel({
   const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
   // The triad is a three-way selector, so it gets the same sliding shape the step rail has (ios_animation.md §4.2).
   const slideTriad = highlight(".dg-way-triad-btn", '[data-on="true"]')
+  // Guided / Workspace switcher uses the same iOS sliding pill (docs/ios_animation.md §4.2).
+  const slidePane = highlight(".dg-way-pane-tab", '[aria-selected="true"]')
   // Spring scrolling (docs/ios_animation.md 4.1) for the panel and deck boxes: the wheel glides instead of jumping by lines.
   const mainScroll = useSmoothScroll()
   const railScroll = useSmoothScroll()
@@ -1312,15 +1322,26 @@ export default function WayRunPanel({
     if (!wayForRun || busy) return
     setBusy(true); setError(null)
     try {
-      const created = await call<{ room_id?: string }>("/v1/rooms/from-way", {
+      const created = await call<{ room_id?: string; title?: string; display_name?: string }>("/v1/rooms/from-way", {
         method: "POST",
         body: { submission_id: wayForRun, new_room: true },
       })
-      if (created?.room_id && typeof window !== "undefined") {
-        window.location.assign(
-          `/chat?room=${encodeURIComponent(created.room_id)}&way=${encodeURIComponent(wayForRun)}`,
-        )
-        return
+      if (created?.room_id) {
+        if (onOpenRoom) {
+          onOpenRoom({
+            room_id: created.room_id,
+            title: created.title,
+            display_name: created.display_name || title,
+            way_id: wayForRun,
+          })
+          return
+        }
+        if (typeof window !== "undefined") {
+          window.location.assign(
+            `/chat?room=${encodeURIComponent(created.room_id)}&way=${encodeURIComponent(wayForRun)}`,
+          )
+          return
+        }
       }
       setShowAgain(true)
     } catch (e) {
@@ -1335,15 +1356,29 @@ export default function WayRunPanel({
     if (!roomId || !model.trim() || busy) return
     setBusy(true); setError(null)
     try {
-      const res = await call<{ room_id?: string }>(`/v1/rooms/${encodeURIComponent(roomId)}/run/retry-model`, {
-        method: "POST",
-        body: { step: stepOrder, model: model.trim() },
-      })
-      if (res?.room_id && typeof window !== "undefined") {
-        window.location.assign(
-          `/chat?room=${encodeURIComponent(res.room_id)}${wayForRun ? `&way=${encodeURIComponent(wayForRun)}` : ""}`,
-        )
-        return
+      const res = await call<{ room_id?: string; title?: string; display_name?: string }>(
+        `/v1/rooms/${encodeURIComponent(roomId)}/run/retry-model`,
+        {
+          method: "POST",
+          body: { step: stepOrder, model: model.trim() },
+        },
+      )
+      if (res?.room_id) {
+        if (onOpenRoom) {
+          onOpenRoom({
+            room_id: res.room_id,
+            title: res.title,
+            display_name: res.display_name || title,
+            way_id: wayForRun || undefined,
+          })
+          return
+        }
+        if (typeof window !== "undefined") {
+          window.location.assign(
+            `/chat?room=${encodeURIComponent(res.room_id)}${wayForRun ? `&way=${encodeURIComponent(wayForRun)}` : ""}`,
+          )
+          return
+        }
       }
       await load()
     } catch (e) {
@@ -1400,10 +1435,10 @@ export default function WayRunPanel({
       aria-label={title ? `${title}: steps and run` : "Way run"}>
       {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
           `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
-      <div className="dg-way-pane-switch" role="tablist" aria-label="How to read this run">
+      <div className="dg-way-pane-switch" role="tablist" aria-label="How to read this run" ref={slidePane}>
         {(["guided", "workspace"] as const).map((p) => (
           <button key={p} type="button" role="tab" aria-selected={pane === p} className="dg-way-pane-tab"
-            data-on={pane === p ? "on" : undefined} onClick={() => setPane(p)}>
+            data-on={pane === p ? "on" : undefined} onClick={() => { setPane(p); mainScroll.scrollTo(0) }}>
             {p === "guided" ? "Guided" : "Workspace"}
           </button>
         ))}
@@ -1457,13 +1492,13 @@ export default function WayRunPanel({
       {/* Both views stay mounted: switching is a display change (S02 §3.5), and unmounting the workspace made every
           switch re-fetch workspace.html from the kernel (0e989810). `hidden` keeps the inactive view out of the
           layout and the accessibility tree while its loaded source and state survive. */}
-      <div className="dg-way-pane" data-pane="workspace" hidden={pane !== "workspace"}>
+      <div className={`dg-way-pane${pane === "workspace" ? " is-active" : ""}`} data-pane="workspace" hidden={pane !== "workspace"}>
         <WorkspaceInspector board={board} boardLoaded={boardLoaded} hasRun={Boolean(view?.run?.run_id)}
           fallbackInputs={runInputs} fallbackSteps={runSteps} fallbackOutputs={outputs}
           revision={board?.revision} busy={busy} editing={editing}
           onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
       </div>
-      {pane !== "workspace" && (<>
+      {pane !== "workspace" && (<div key="guided-pane" className="dg-way-pane is-active" data-pane="guided">
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
@@ -2137,7 +2172,7 @@ export default function WayRunPanel({
           <button type="button" className="dg-way-swap" onClick={() => { setError(null); void load() }}>Try again</button>
         </p>
       )}
-      </>)}
+      </div>)}
     </section>
   )
 }

@@ -2,7 +2,7 @@
 import { MessageScroller, useMessageScrollerScrollable } from "@shadcn/react/message-scroller";
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Composer from "@/components/chat/Composer";
 import RoomRail from "@/components/chat/RoomRail"
@@ -163,6 +163,45 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   myHandleRef.current = meMember ? personHandle(meMember.name ?? fallbackName(meMember.sub)) : null;
 
   const [roomList, setRoomList] = useState<RoomList>(() => readRooms(kv, subject));
+  /** Live activity timestamps so starting/running an older room promotes it to the top immediately (no reload). */
+  const [roomBump, setRoomBump] = useState<Record<string, number>>({});
+  const [freshRooms, setFreshRooms] = useState<Record<string, number>>({});
+  const roomsUlRef = useRef<HTMLUListElement | null>(null);
+  const roomTopsRef = useRef<Map<string, number>>(new Map());
+  const bumpRoom = useCallback((label: string) => {
+    if (!label) return;
+    setRoomBump((prev) => ({ ...prev, [label]: Date.now() }));
+  }, []);
+  const openCreatedWayRoom = useCallback(
+    (next: { room_id: string; title?: string; display_name?: string; way_id?: string }) => {
+      const label = next.title || `#run-${next.room_id.slice(0, 8)}`;
+      const now = Date.now();
+      setInfo((p) => ({
+        ...p,
+        [label]: {
+          ...(p[label] || { members: [], unread: 0 }),
+          id: next.room_id,
+          display_name: next.display_name || p[label]?.display_name || label,
+          kind: "execution",
+          way_id: next.way_id || p[label]?.way_id || null,
+        },
+      }));
+      setFreshRooms((p) => ({ ...p, [label]: now }));
+      setRoomBump((p) => ({ ...p, [label]: now }));
+      setRoomList((l) => ({
+        rooms: l.rooms.includes(label) ? l.rooms : [label, ...l.rooms],
+        current: label,
+      }));
+      setMenuOpen(false);
+      if (typeof window !== "undefined") {
+        const q = `/chat?room=${encodeURIComponent(next.room_id)}${next.way_id ? `&way=${encodeURIComponent(next.way_id)}` : ""}`;
+        window.history.replaceState(null, "", q);
+        setUrlSearch(window.location.search);
+      }
+      engineRef.current?.watch(label);
+    },
+    [],
+  );
   const room = roomList.current;
   const roomRef = useRef(room);
   roomRef.current = room;
@@ -1776,6 +1815,52 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const full = agents.length >= MAX_AGENTS;
   const count = 1 + agents.length + relayAgents.length;   // kell itself, its instances, and connected agents: all agents
 
+  const sortedRooms = useMemo(
+    () =>
+      [...roomList.rooms].sort((a, b) => {
+        const ta = tempRef.current.has(a) ? 1 : 0;
+        const tb = tempRef.current.has(b) ? 1 : 0;
+        if (ta !== tb) return tb - ta;
+        const ba = roomBump[a] || 0;
+        const bb = roomBump[b] || 0;
+        if (ba !== bb) return bb - ba;
+        // Server room IDs are UUIDv7 (time-ordered), so descending ID puts most recent runs first.
+        const ida = info[a]?.id || "";
+        const idb = info[b]?.id || "";
+        if (ida && idb && ida !== idb) return idb.localeCompare(ida);
+        if (idb && !ida) return 1;
+        if (ida && !idb) return -1;
+        return 0;
+      }),
+    [roomList.rooms, roomBump, info],
+  );
+  // FLIP animation when rooms reorder (docs/ios_animation.md §6: GPU-only transform on Apple ease).
+  useLayoutEffect(() => {
+    const ul = roomsUlRef.current;
+    if (!ul) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const prevTops = roomTopsRef.current;
+    const nextTops = new Map<string, number>();
+    const items = Array.from(ul.querySelectorAll<HTMLLIElement>("li[data-room]"));
+    for (const li of items) {
+      const key = li.dataset.room || "";
+      const top = li.getBoundingClientRect().top;
+      nextTops.set(key, top);
+      if (!reduced && prevTops.has(key)) {
+        const dy = prevTops.get(key)! - top;
+        if (Math.abs(dy) > 1) {
+          li.style.transition = "none";
+          li.style.transform = `translateY(${dy}px)`;
+          requestAnimationFrame(() => {
+            li.style.transition = "transform 380ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1))";
+            li.style.transform = "";
+          });
+        }
+      }
+    }
+    roomTopsRef.current = nextTops;
+  }, [sortedRooms]);
+
   return (
     <FilesContext.Provider value={filesCtx}>
     <CanvasContext.Provider value={canvasCtx}>
@@ -1792,23 +1877,11 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
           <span>Search</span><kbd>Ctrl K</kbd>
         </button>
         <h2>Rooms</h2>
-        <ul className="dg-rooms">
-          {[...roomList.rooms]
-            .sort((a, b) => {
-              const ta = tempRef.current.has(a) ? 1 : 0;
-              const tb = tempRef.current.has(b) ? 1 : 0;
-              if (ta !== tb) return tb - ta;
-              // Server room IDs are UUIDv7 (time-ordered), so descending ID puts most recent runs first.
-              const ida = info[a]?.id || "";
-              const idb = info[b]?.id || "";
-              if (ida && idb && ida !== idb) return idb.localeCompare(ida);
-              if (idb && !ida) return 1;
-              if (ida && !idb) return -1;
-              return 0;
-            })
-            .map((r) => {
+        <ul className="dg-rooms" ref={roomsUlRef}>
+          {sortedRooms.map((r) => {
             const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
             const active = r === room;
+            const isFresh = Boolean(freshRooms[r] && Date.now() - freshRooms[r] < 2000);
             const measureTitle = (btn: HTMLElement | null) => {
               const wrap = btn?.querySelector<HTMLElement>(".dg-room-label");
               const txt = btn?.querySelector<HTMLElement>(".dg-room-text");
@@ -1825,7 +1898,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
               }
             };
             return (
-            <li key={r}>
+            <li key={r} data-room={r} className={isFresh ? "is-fresh" : undefined}>
               <button
                 type="button"
                 className="dg-room"
@@ -2068,6 +2141,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onShowChat={() => setWayChatOpen(true)}
             onOpenFile={setRunFile}
             onNotify={(kind, t, b) => notify(kind, room, t, b)}
+            onOpenRoom={openCreatedWayRoom}
+            onRoomActivity={() => bumpRoom(room)}
             startOnInputs={startOnInputs}
           />
           );
