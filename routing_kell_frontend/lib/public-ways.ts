@@ -29,6 +29,13 @@ export async function listPublicWays(q = "", limit = 12): Promise<ApiState<Publi
   return { kind: "ok", data: page.data.ways };
 }
 
+/** The catalogue sends the creator's name as `name`; the cards read `display_name`. Accept both. */
+function withCreatorName(way: PublicWay): PublicWay {
+  const c = way.creator as (NonNullable<PublicWay["creator"]> & { name?: string | null }) | null | undefined;
+  if (!c || c.display_name || !c.name) return way;
+  return { ...way, creator: { ...c, display_name: c.name } };
+}
+
 export type PublicWayPage = {
   ways: PublicWay[];
   /** True when another page exists; the server answers this without a second count query. */
@@ -55,7 +62,7 @@ export async function listPublicWaysPage(q = "", limit = 12, offset = 0, goalId 
       return { kind: "error", message: `The catalogue answered ${res.status}.`, status: res.status };
     }
     const body = await res.json().catch(() => null);
-    const ways = Array.isArray(body?.ways) ? (body.ways as PublicWay[]) : [];
+    const ways = (Array.isArray(body?.ways) ? (body.ways as PublicWay[]) : []).map(withCreatorName);
     return {
       kind: "ok",
       data: {
