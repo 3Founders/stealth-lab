@@ -565,8 +565,16 @@ export default function CreatorStudio() {
         <div className="st-shell" data-layout={isSplit ? "split" : "default"}>
           <aside className="st-rail" ref={railScroll.attach} data-lenis-prevent aria-label="Studio navigation">
             <div className="st-rail-brand">
-              <div className="marker caption"><b>CREATOR STUDIO</b></div>
-              <Link href="/task" className="st-btn st-rail-browse">Browse Goals →</Link>
+              <div className="st-rail-logo">
+                <span className="st-rail-dot" aria-hidden="true" />
+                <div className="st-rail-logo-text">
+                  <span className="st-rail-brand-title">Creator Studio</span>
+                  <span className="st-rail-brand-sub">Author &amp; manage Ways</span>
+                </div>
+              </div>
+              <Link href="/task" className="st-rail-browse">
+                <span>← Browse Goals</span>
+              </Link>
             </div>
             <nav
               className="st-nav"

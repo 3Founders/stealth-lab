@@ -852,8 +852,8 @@ B) AI model step:
 
 C) MCP or HTTPS tool step:
    \`3. [Search live web sources][tool][tool://<registration>/<tool_name>]\`
-   (If the user names a service like Exa, Parallel, Monid, GitHub, Slack, or Linear without an id, write \`tool://<service>/<tool_name>\` as a clear placeholder.)
-   - Optional: \`- prompt: <what to query or pass to the tool>\`
+   (If the user names a service like Exa, Parallel, Hugging Face, Monid, GitHub, Slack, or Linear without an id, write \`tool://<service>/<tool_name>\` as a clear placeholder.)
+   - REQUIRED: \`- prompt: <1–2 concrete sentences saying exactly what to query/pass to the tool and what fields/citations to return>\` (NEVER leave a tool step with only a URL/locator and no \`- prompt:\`, or the reviewer will reject it.)
    - Optional: \`- outputs: <snake_case field name>\`
    - Optional: \`- check: <assertion>\`
 
