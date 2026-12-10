@@ -23,58 +23,192 @@
 .sw-tabs button[aria-pressed="true"]:hover::after { background: var(--ink); }
 .sw-form, .sw-one { display: flex; flex-direction: column; gap: 14px; }
 .sw-field { display: flex; flex-direction: column; gap: 6px; }
-.sw-field > span { font-weight: 600; }
+.sw-field > span { font-size: 13px; font-weight: 600; color: var(--ink); }
 .sw-field em { font-weight: 400; font-style: normal; color: var(--text-2); }
-.sw input, .sw textarea { font: inherit; width: 100%; padding: 9px 11px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface); color: var(--ink); box-sizing: border-box; transition: border-color var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro); }
-.sw textarea { resize: vertical; }
-.sw input:focus-visible, .sw textarea:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; transform: translateY(-1px); }
-.sw-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.sw-step { display: flex; gap: 10px; align-items: flex-start; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 12px; background: var(--surface); transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro); }
-.sw-step:hover { transform: translateY(-1px); }
-.sw-step:not([data-status]):hover { border-color: var(--rule-strong); }
-.sw-step[data-status="rejected"] { border-color: #b3261e; box-shadow: inset 3px 0 0 #b3261e; }
-.sw-step[data-status="ai_approved"], .sw-step[data-status="approved"] { box-shadow: inset 3px 0 0 #2e9e5b; }
-.sw-step-body { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* Canonical tonal no-stroke fields (docs/design.md §4): --paper inside --surface cards, --surface inside --paper step cards */
+.sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.sw textarea,
+.sw select {
+  font: inherit;
+  font-size: 14.5px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  box-sizing: border-box;
+  transition: box-shadow var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro);
+}
+.sw textarea { resize: vertical; min-height: 76px; }
+.sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
+.sw textarea:focus,
+.sw select:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.sw input::placeholder,
+.sw textarea::placeholder { color: var(--grey); }
+.sw-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.sw-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 16px 18px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro);
+}
+.sw-step input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.sw-step textarea,
+.sw-step select {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--rule), var(--shadow-btn-active);
+}
+.sw-step input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
+.sw-step textarea:focus,
+.sw-step select:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink), var(--shadow-btn);
+}
+.sw-step:hover { transform: translateY(-1px); box-shadow: var(--shadow-card-hover); }
+.sw-step[data-status="rejected"] { box-shadow: inset 3px 0 0 #b3261e, var(--shadow-card); }
+.sw-step[data-status="ai_approved"], .sw-step[data-status="approved"] { box-shadow: inset 3px 0 0 #2e9e5b, var(--shadow-card); }
+.sw-step-body { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .sw-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.sw-step-tools { display: flex; flex-direction: column; gap: 4px; }
-.sw-step-tools button { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro); }
-.sw-step-tools button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 7%, transparent); border-color: var(--rule-strong); transform: translateY(-1px); }
-.sw-step-tools button:active:not(:disabled) { transform: scale(.94); }
+.sw-step-tools { display: flex; flex-direction: column; gap: 6px; }
+.sw-step-tools button {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: color var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro);
+}
+.sw-step-tools button:hover:not(:disabled) { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw-step-tools button:active:not(:disabled) { transform: scale(.95); box-shadow: var(--shadow-btn-active); }
 .sw-step-tools button:disabled { opacity: .4; cursor: default; }
-/* The values a step asks the person running it for (SubmitWay.tsx InputsEditor). A quiet block under the step's own
-   words: one row per value, a label field and a remove button, and one line to add another. Deliberately not a table --
-   most Ways declare none, and the block has to read as optional rather than as a required form section. */
-.sw-inputs { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; }
-.sw-input-row { display: flex; gap: 6px; align-items: center; }
-.sw-input-row input { flex: 1; min-width: 0; }
-/* The kind toggle on an input row: an answer they type, or a file they upload. Two words, so the state is readable
-   without hovering -- an author should see at a glance what they are asking the person for. */
-.sw-input-kind { font: inherit; font-size: 11.5px; padding: 0 9px; height: 30px; flex: none; min-width: 62px;
-  border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer;
-  transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro),
-    color var(--sw-micro-d) var(--sw-micro); }
-.sw-input-kind:hover { border-color: var(--rule-strong); color: var(--ink); }
-.sw-input-kind[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-.sw-input-drop { font: inherit; font-size: 16px; line-height: 1; width: 30px; height: 30px; display: inline-grid;
-  place-items: center; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: transparent;
-  color: var(--text-2); cursor: pointer; flex: none;
-  transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro),
-    color var(--sw-micro-d) var(--sw-micro); }
-.sw-input-drop:hover { border-color: #b3261e; color: #b3261e; }
-.sw-input-add { align-self: flex-start; font: inherit; font-size: 12px; padding: 3px 9px; border: 1px dashed var(--rule-strong);
-  border-radius: 6px; background: transparent; color: var(--text-2); cursor: pointer;
-  transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro); }
-.sw-input-add:hover { background: color-mix(in srgb, currentColor 7%, transparent); color: var(--ink); }
-.sw-seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 999px; overflow: hidden; }
-.sw-seg button { font: inherit; font-size: 12.5px; padding: 4px 11px; border: 0; background: transparent; color: var(--text-2); cursor: pointer; transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro); }
-.sw-seg button[aria-checked="true"] { background: var(--ink); color: var(--paper); }
-.sw-seg button[aria-checked="false"]:hover { background: color-mix(in srgb, currentColor 6%, transparent); color: var(--ink); }
+/* The values a step asks the person running it for (SubmitWay.tsx InputsEditor). */
+.sw-inputs { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.sw-input-row { display: flex; gap: 8px; align-items: center; }
+.sw-input-row input { flex: 1; min-width: 0; min-height: 36px; padding: 7px 11px; }
+.sw-input-kind {
+  font: inherit;
+  font-size: 12px;
+  padding: 0 11px;
+  height: 34px;
+  flex: none;
+  min-width: 64px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro),
+    color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro);
+}
+.sw-input-kind:hover { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw-input-kind[aria-pressed="true"] { background: var(--soft); color: var(--ink); font-weight: 500; }
+.sw-input-drop {
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--grey);
+  cursor: pointer;
+  flex: none;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro);
+}
+.sw-input-drop:hover { background: color-mix(in srgb, #b3261e 12%, transparent); color: #b3261e; }
+.sw-input-drop:active { transform: scale(.94); }
+.sw-input-add {
+  align-self: flex-start;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 13px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: box-shadow var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro);
+}
+.sw-input-add:hover { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw-input-add:active { transform: scale(.96); box-shadow: var(--shadow-btn-active); }
+/* Canonical segmented pill track (docs/design.md §2.1) */
+.sw-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+}
+.sw-seg button {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), transform var(--sw-micro-d) var(--sw-micro);
+}
+.sw-seg button[aria-checked="true"] { background: var(--soft); color: var(--ink); font-weight: 500; }
+.sw-seg button[aria-checked="false"]:hover { color: var(--ink); }
 .sw-seg button:active { transform: scale(.96); }
-.sw-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.sw-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .sw-row input { flex: 1; min-width: 160px; }
-.sw-btn { min-height: 38px; padding: 0 14px; transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro); }
-.sw-btn:hover:not(:disabled) { transform: translateY(-1px); }
-.sw-btn:active:not(:disabled) { transform: scale(.97); }
+/* Canonical Pill Buttons (docs/design.md §2.1) */
+.sw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  box-shadow: var(--shadow-btn);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro);
+}
+.sw .btn-line.sw-btn { background: var(--surface); color: var(--text-2); border: 0; box-shadow: var(--shadow-btn); }
+.sw .btn-line.sw-btn:hover:not(:disabled) { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw .btn-ink.sw-btn {
+  min-height: 44px;
+  min-width: 190px;
+  padding: 10px 22px;
+  font-size: 14.5px;
+  background: var(--ink);
+  color: var(--paper);
+  border: 0;
+  box-shadow: var(--shadow-btn);
+}
+.sw .btn-ink.sw-btn:hover:not(:disabled) { box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw-btn:active:not(:disabled) { transform: scale(.97); box-shadow: var(--shadow-btn-active); }
+.sw-btn:disabled { opacity: .45; cursor: default; }
 /* The mode line sets its own background, so it sets its own text colour too: inherited, it took the panel's text colour and in dark mode
    read as dark on --soft's dark yellow, i.e. invisible (2026-11-18). The same for the whole form, wherever it is mounted. */
 .sw { color: var(--ink); }
@@ -89,18 +223,18 @@
 .sw-list button:hover { background: color-mix(in srgb, currentColor 5%, transparent); transform: translateX(2px); }
 .sw-list button:active { transform: scale(.995); }
 .sw-list .sw-dim { grid-column: 1 / -1; }.sw-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sw-pill { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); white-space: nowrap; transition: background-color var(--sw-micro-d) var(--sw-micro), border-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro); }
-.sw-pill[data-status="ai_approved"], .sw-pill[data-status="approved"] { background: color-mix(in srgb, #2e9e5b 15%, transparent); border-color: #2e9e5b; }
-.sw-pill[data-status="rejected"], .sw-pill[data-status="needs_changes"] { background: color-mix(in srgb, #b3261e 12%, transparent); border-color: #b3261e; }
-.sw-pill[data-status="reviewing"] { background: var(--soft); }
+.sw-pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 0; background: var(--surface); box-shadow: var(--shadow-btn-active); white-space: nowrap; transition: background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro); }
+.sw-pill[data-status="ai_approved"], .sw-pill[data-status="approved"] { background: color-mix(in srgb, #2e9e5b 15%, transparent); color: #1f7a44; }
+.sw-pill[data-status="rejected"], .sw-pill[data-status="needs_changes"] { background: color-mix(in srgb, #b3261e 12%, transparent); color: #b3261e; }
+.sw-pill[data-status="reviewing"] { background: var(--soft); color: var(--ink); }
 .sw-one-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sw-one-head h3 { margin: 0; font-size: 1.15em; }
 .sw-fix { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
-.sw-run { border-top: 1px solid var(--rule-strong); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sw-run { border-top: 0; padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
 .sw-run h4 { margin: 0; }
 .sw-run-out { display: flex; flex-direction: column; gap: 10px; }
-.sw-out pre { margin: 6px 0 0; padding: 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; font-size: .9em; }
-.sw-wait { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 10px; border: 1px solid var(--yellow); box-shadow: inset 3px 0 0 var(--yellow); }
+.sw-out pre { margin: 6px 0 0; padding: 12px 14px; border-radius: 12px; background: var(--paper); border: 0; box-shadow: var(--shadow-card); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; font-size: .9em; }
+.sw-wait { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 14px; border: 0; background: var(--paper); box-shadow: inset 3px 0 0 var(--yellow), var(--shadow-card); }
 .sw-wait p { margin: 0; }
 @media (max-width: 560px) { .sw-step { flex-direction: column; } .sw-step-tools { flex-direction: row; } }
 
@@ -171,35 +305,65 @@
   .sw-tabs button::after { transition: none !important; }
 }
 
-/* Better Ways kell found for a rejected step (2026-11-18). Searched when the panel opens, never stored, so a Way deleted
-   or renamed since cannot appear here. Each one can become this step: taking it is an ordinary fix, re-reviewed. */
-.sw-better { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px dashed var(--rule-strong); border-radius: 10px; }
+/* Better Ways kell found for a rejected step (2026-11-18). */
+.sw-better { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 0; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-card); }
 .sw-better ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sw-better li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 14px; }
 .sw-better li .sw-btn { margin-left: auto; }
 @media (prefers-reduced-motion: reduce) { .sw-better { transition: none; } }
-/* A step's locator: Link / Script / Tool, each with the rule the server will apply, said where the person is typing
-   (2026-11-18). The three tabs read from the value, so a step reopened from a submission lands on the right one. */
-.sw-loc-field { display: flex; flex-direction: column; gap: 6px; }
+/* A step's locator: Link / Script / Tool & MCP */
+.sw-loc-field { display: flex; flex-direction: column; gap: 8px; }
 .sw-loc-kind { align-self: flex-start; }
-.sw-loc-kind button { font-size: 12px; padding: 3px 10px; }
-.sw-loc-field input[data-problem] { border-color: #b3261e; }
+.sw-loc-kind button { font-size: 12px; padding: 4px 11px; }
+.sw-loc-field input[data-problem] { box-shadow: inset 0 0 0 2px #b3261e; }
 .sw-loc-field .sw-loc-problem { color: #b3261e; }
 .sw-loc-field .sw-dim { margin: 0; font-size: 12px; }
 
-/* "Ask kell to fix it" (2026-11-18): the sentence box under a submission, and kell's rewrite of a step shown in its place. */
+/* Live registered MCP & HTTPS tool chips inside LocatorField */
+.sw-tool-picker { display: flex; flex-direction: column; gap: 8px; }
+.sw-tool-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro);
+}
+.sw-tool-chip:hover:not(:disabled) { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw-tool-chip:active:not(:disabled) { transform: scale(.96); box-shadow: var(--shadow-btn-active); }
+.sw-tool-chip[data-active] { background: var(--soft); color: var(--ink); font-weight: 500; }
+.sw-tool-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--text-2);
+}
+.sw-tool-foot { font-size: 12px; }
+.sw-tool-link { color: var(--cobalt); text-decoration: none; font-weight: 500; }
+.sw-tool-link:hover { text-decoration: underline; }
+
+/* "Ask kell to fix it" */
 .sw-askfix { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 
-/* Improve / specialize / abstract (2026-11-20): the rewrite is its own page -- the Way as it stands, what should
-   change, the mode, and the proposal. The proposal is a normal card; it rises 6px as it fades in (transform and
-   opacity only). This block supersedes the earlier dashed .sw-proposal above, so the card wins. */
+/* Improve / specialize / abstract */
 .sw-refine-page { display: flex; flex-direction: column; gap: 14px; }
 .sw-refine-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .sw-refine-title { margin: 0; font-size: 1.1em; }
-.sw-draft { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: color-mix(in srgb, currentColor 3%, transparent); }
+.sw-draft { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-card); }
 .sw-draft p { margin: 0; }
 .sw-draft ol { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 2px; }
-.sw-proposal { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--surface); animation: sw-proposal-in .28s var(--sw-ease) both; }
+.sw-proposal { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 0; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-card); animation: sw-proposal-in .28s var(--sw-ease) both; }
 .sw-proposal-kicker { margin: 0; font-size: .82em; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
 .sw-proposal-goal { margin: 0; font-weight: 600; }
 .sw-proposal-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; }
@@ -208,25 +372,39 @@
 @keyframes sw-proposal-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .sw-proposal { animation: none; } }
 
-/* "Suggest a thumbnail" on /submit (components/submit/ThumbnailSuggestion.tsx). */
-.thumb-suggest { display: grid; gap: 16px; margin-top: 48px; padding-top: 28px; border-top: 1px solid var(--rule); }
-.thumb-suggest-head { display: grid; gap: 6px; }
-.thumb-suggest-head h2 { margin: 0; font-size: 24px; font-weight: 400; letter-spacing: -.02em; }
-.thumb-suggest-form { display: grid; gap: 16px; }
-.thumb-suggest-form label { display: grid; gap: 6px; font-size: 12px; letter-spacing: .06em;
+/* "Suggest a thumbnail" on /submit (components/submit/ThumbnailSuggestion.tsx) — zero-stroke collapsible disclosure */
+.thumb-suggest { display: grid; gap: 16px; margin-top: 24px; padding: 14px 18px; border: 0; border-radius: 14px; background: var(--paper); box-shadow: var(--shadow-card); }
+.thumb-suggest-summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; font-weight: 500; color: var(--ink); }
+.thumb-suggest-summary em { font-style: normal; font-weight: 400; font-size: 12.5px; color: var(--text-2); }
+.thumb-suggest-head { display: grid; gap: 6px; margin-top: 12px; }
+.thumb-suggest-head h2 { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: -.01em; }
+.thumb-suggest-form { display: grid; gap: 14px; margin-top: 12px; }
+.thumb-suggest-form label { display: grid; gap: 6px; font-size: 12px; letter-spacing: .05em;
   text-transform: uppercase; color: var(--grey); }
-.thumb-suggest-input { font: inherit; font-size: 15px; letter-spacing: normal; text-transform: none;
-  width: 100%; padding: 10px 12px; border: 1px solid var(--rule-strong); border-radius: 8px;
-  background: var(--surface); color: var(--ink); }
-.thumb-suggest-input:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; border-color: var(--ink); }
+.thumb-suggest-input {
+  font: inherit;
+  font-size: 14.5px;
+  letter-spacing: normal;
+  text-transform: none;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  box-sizing: border-box;
+  transition: box-shadow var(--sw-micro-d) var(--sw-micro);
+}
+.thumb-suggest-input:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--ink); }
 textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
-.thumb-suggest-file { font: inherit; font-size: 14px; letter-spacing: normal; text-transform: none; color: var(--ink); }
 .thumb-suggest-hint { font-size: 12.5px; letter-spacing: normal; text-transform: none; color: var(--grey); }
-.thumb-suggest-note { margin: 0; padding: 10px 12px; border-left: 2px solid var(--ink); background: var(--soft);
+.thumb-suggest-note { margin: 0; padding: 10px 14px; border: 0; border-radius: 10px; background: var(--soft); color: var(--ink);
   font-size: 13.5px; line-height: 1.5; }
-.thumb-suggest-note[data-tone="bad"] { background: var(--surface); border-left-color: var(--ink); }
+.thumb-suggest-note[data-tone="bad"] { background: color-mix(in srgb, #b3261e 11%, transparent); color: #b3261e; }
 .thumb-suggest-actions { display: flex; gap: 10px; }
+.thumb-suggest-actions .btn-ink { border: 0; border-radius: 999px; min-height: 42px; padding: 8px 20px; background: var(--ink); color: var(--paper); box-shadow: var(--shadow-btn); cursor: pointer; }
 @media (max-width: 640px) {
-  .thumb-suggest { margin-top: 36px; padding-top: 22px; }
-  .thumb-suggest-input, .thumb-suggest-file { font-size: 16px; } /* 16px keeps iOS Safari from zooming */
+  .thumb-suggest-input { font-size: 16px; }
 }

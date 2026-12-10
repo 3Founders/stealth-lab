@@ -56,7 +56,7 @@ Every file below renders `<button>` controls and must adopt the 4 canonical no-s
 * **Ways, Discovery & Trial (`components/way/`, `components/trial/`, `app/task/`, `app/way/`, `app/trial/`):**
   `WayPage.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
 * **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
-  `CreatorStudio.tsx` (`studio.css`), `SubmitWay.tsx` (`submit.css`), `LocatorField.tsx`, `ThumbnailSuggestion.tsx`.
+  `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
 * **Review & Moderation (`app/review/`, `components/review/`, `components/moderation/`):**
   `app/review/page.tsx`, `app/review/[id]/page.tsx`, `HumanForm.tsx`, `ModerationQueue.tsx`, `MarginsBoard.tsx`.
 * **Account, Billing, Models & Tools (`app/account/`, `components/billing/`, `components/models/`):**
@@ -90,7 +90,8 @@ Never render raw browser `<input type="file" />` controls or ad-hoc hidden input
 | [`components/PhotoPrompt.tsx:90`](../routing_kell_frontend/components/PhotoPrompt.tsx#L90) | Raw hidden `<input type="file">` | Replace with `FilePick` (`compact`, `accept={AVATAR_TYPES}`) |
 | [`components/chat/Composer.tsx:232`](../routing_kell_frontend/components/chat/Composer.tsx#L232) | Raw hidden `<input type="file" multiple>` | Align with `FilePick` / `Attach` chip & drop behavior |
 | [`components/way/ObjectionDialog.tsx:219`](../routing_kell_frontend/components/way/ObjectionDialog.tsx#L219) | Raw visible browser `<input type="file">` | Replace with `FilePick` (`read={false}`, `accept={SHOT_TYPES}`) |
-| [`components/submit/ThumbnailSuggestion.tsx:112`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx#L112) | Raw `<input type="file">` | Replace with `FilePick` (`read={false}`, image accept) |
+| [`components/submit/ThumbnailSuggestion.tsx`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx) | Migrated to `FilePick` (`read={false}`, image accept) inside collapsible disclosure | Complete |
+| [`components/studio/CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) | `FilePick` (`compact`, `as="text"`, `.md/.markdown/.txt`) for uploading `procedure.md` / `goal.md` / `SKILL.md` | Complete |
 | [`components/way/WayThumbTools.tsx:144`](../routing_kell_frontend/components/way/WayThumbTools.tsx#L144) | Raw hidden `<input type="file">` (`thumb.css:38`) | Replace with `FilePick` (`compact`, image accept) |
 | [`components/chat/MemoryPanel.tsx:131`](../routing_kell_frontend/components/chat/MemoryPanel.tsx#L131) | Raw hidden `<input type="file" multiple>` | Replace with `FilePick` (`compact`, `multiple`, `read={false}`) |
 | [`components/chat/RoomView.tsx:2097-2098`](../routing_kell_frontend/components/chat/RoomView.tsx#L2097) | Two raw hidden `<input type="file">` (import/restore) | Keep programmatic trigger or wrap with `FilePick` in import dialog |
@@ -114,8 +115,8 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
   [`FreeCodeRedeem.tsx`](../routing_kell_frontend/components/billing/FreeCodeRedeem.tsx) (`free-code.css`, `.fcr-input` — trial code, phone, OTP), [`SponsoredPlacements.tsx`](../routing_kell_frontend/components/billing/SponsoredPlacements.tsx) (`sponsored.css`, `.sponsored input/select`), [`ReferralCode.tsx`](../routing_kell_frontend/components/billing/ReferralCode.tsx).
 * **Chat & Way Room (`components/chat/`):**
   [`WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx) (`chat.css`, `.dg-way-inputs input/textarea/select`, `.dg-way-task`, `.wr-model-pick`), [`RunName.tsx`](../routing_kell_frontend/components/chat/RunName.tsx), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx), [`AddAgentDialog.tsx`](../routing_kell_frontend/components/chat/AddAgentDialog.tsx), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx).
-* **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
-  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx).
+* **Creator Studio & Submit (`components/studio/`, `components/submit/`, `components/trial/`):**
+  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx), [`ThumbnailSuggestion.tsx`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx), [`GithubImportDialog.tsx`](../routing_kell_frontend/components/trial/GithubImportDialog.tsx) (`app/trial/trial.css`).
 * **Account, Tools & Models (`app/account/`, `components/models/`):**
   [`app/account/tools/page.tsx`](../routing_kell_frontend/app/account/tools/page.tsx) (`tools.css`), [`app/account/models/page.tsx`](../routing_kell_frontend/app/account/models/page.tsx) (`models.css`), [`app/account/profile/page.tsx`](../routing_kell_frontend/app/account/profile/page.tsx), [`components/models/ModelKeys.tsx`](../routing_kell_frontend/components/models/ModelKeys.tsx).
 * **Review, Discovery, Org & Auth:**

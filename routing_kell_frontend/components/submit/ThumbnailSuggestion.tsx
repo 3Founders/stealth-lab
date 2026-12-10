@@ -6,8 +6,9 @@
  * private suggestion instead: it is screened, stored for the creator only, and does nothing until they
  * accept it. A Way page links here with ?thumbnail=<way id>.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
+import FilePick from "@/components/chat/FilePick";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken } from "@/lib/session";
 
@@ -39,13 +40,17 @@ export default function ThumbnailSuggestion() {
   const [note, setNote] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
-  const fileInput = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const fromWayPage = new URLSearchParams(window.location.search).get("thumbnail");
-    if (fromWayPage) setWay(fromWayPage);
+    if (fromWayPage) {
+      setWay(fromWayPage);
+      setOpen(true);
+    }
     if (window.location.hash === "#suggest-thumbnail") {
+      setOpen(true);
       requestAnimationFrame(() => document.getElementById("suggest-thumbnail")?.scrollIntoView({ block: "start" }));
     }
   }, []);
@@ -75,7 +80,6 @@ export default function ThumbnailSuggestion() {
       }
       setFile(null);
       setNote("");
-      if (fileInput.current) fileInput.current.value = "";
       setMessage({ tone: "good", text: "Suggestion sent. The creator decides whether to use it." });
     } catch {
       setMessage({ tone: "bad", text: "Could not reach the server. Nothing was sent." });
@@ -85,10 +89,17 @@ export default function ThumbnailSuggestion() {
   }
 
   return (
-    <section className="thumb-suggest" id="suggest-thumbnail" aria-labelledby="thumb-suggest-h">
+    <details
+      className="thumb-suggest"
+      id="suggest-thumbnail"
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary className="thumb-suggest-summary">
+        <span>Suggest a thumbnail for another Way</span>
+        <em>Optional · PNG, JPEG or WebP (16:9)</em>
+      </summary>
       <header className="thumb-suggest-head">
-        <p className="caption">For a Way you do not own</p>
-        <h2 id="thumb-suggest-h">Suggest a thumbnail</h2>
         <p className="small dim">
           The creator sees the picture on their Way page and decides whether to use it. Nothing changes
           on the Way until they accept it.
@@ -105,17 +116,17 @@ export default function ThumbnailSuggestion() {
             autoComplete="off"
           />
         </label>
-        <label>
-          Picture
-          <input
-            className="thumb-suggest-file"
-            type="file"
+        <div>
+          <FilePick
             accept={TYPES.join(",")}
-            ref={fileInput}
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            read={false}
+            label="Drop or choose a thumbnail image"
+            hint="PNG, JPEG or WebP, up to 5 MB. Cropped to 16:9 and screened before the creator sees it."
+            value={file?.name}
+            onClear={() => setFile(null)}
+            onChange={(_ev, results) => setFile(results[0]?.file ?? null)}
           />
-          <span className="thumb-suggest-hint">PNG, JPEG or WebP, up to 5 MB. Cropped to 16:9 and checked before the creator sees it.</span>
-        </label>
+        </div>
         <label>
           Note for the creator (optional)
           <textarea
@@ -134,6 +145,6 @@ export default function ThumbnailSuggestion() {
           </button>
         </div>
       </form>
-    </section>
+    </details>
   );
 }

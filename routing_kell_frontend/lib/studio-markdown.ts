@@ -160,6 +160,17 @@ export function draftToProcedureMd(draft: WayDraft): string {
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
+    } else if (/^tool:\/\//i.test(locatorValue(step.locator).trim())) {
+      const toolUri = locatorValue(step.locator).trim();
+      lines.push(`${n}. [${heading}][tool][${toolUri}]`);
+      if (step.prompt?.trim()) {
+        for (const [li, ln] of step.prompt.trim().split(/\r?\n/).entries()) {
+          lines.push(li === 0 ? `   - prompt: ${ln}` : `     ${ln}`);
+        }
+      }
+      if (step.context_group?.trim()) {
+        lines.push(`   - group: ${step.context_group.trim()}`);
+      }
     } else {
       const modelTarget = (step.model || "").trim() || "auto";
       lines.push(`${n}. [${heading}][model][${modelTarget}]`);
@@ -309,6 +320,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         const targetTok = (bracketMatch[3] || "").trim();
         const isHuman = kindTok === "human" || /^human:/i.test(targetTok);
         const isSubGoal = kindTok === "goal" || /^goal:|^procedure:/i.test(targetTok);
+        const isTool = kindTok === "tool" || /^tool:\/\//i.test(targetTok);
         const title = /^Step\s+\d+$/i.test(rawTitle) ? "" : rawTitle;
         if (isHuman) {
           current = {
@@ -324,6 +336,14 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
             title,
             prompt: "",
             sub_goal: targetTok,
+            inputs: [],
+          };
+        } else if (isTool) {
+          current = {
+            kind: "automated",
+            title,
+            prompt: "",
+            locator: targetTok,
             inputs: [],
           };
         } else {
@@ -468,3 +488,448 @@ export function parseGoalMd(md: string, current: WayDraft): WayDraft {
     verify: verifyLines.length > 0 ? verifyLines.join("\n") : current.verify,
   };
 }
+
+/**
+ * Serialize a `WayDraft` into an Agent Skill (`SKILL.md`) with YAML frontmatter,
+ * declared MCP/HTTPS tools, and executable workflow steps.
+ */
+export function draftToSkillMd(draft: WayDraft): string {
+  const name = slugify(draft.goal.trim() || "untitled-skill").replace(/_/g, "-") || "untitled-skill";
+  const desc = (draft.description || draft.goal || "Executable multi-step skill workflow.").replace(/\r?\n/g, " ").trim();
+  const tools = Array.from(
+    new Set(
+      draft.steps
+        .map((s) => locatorValue(s.locator).trim())
+        .filter((v) => /^tool:\/\//i.test(v) || (v && !/^https?:\/\//i.test(v))),
+    ),
+  );
+
+  const lines: string[] = [
+    "---",
+    `name: ${name}`,
+    `description: ${desc}`,
+  ];
+  if (draft.specializes?.trim()) {
+    lines.push(`specializes: ${draft.specializes.trim()}`);
+  }
+  if (tools.length > 0) {
+    lines.push("tools:");
+    for (const t of tools) lines.push(`  - ${t}`);
+  }
+  lines.push("---", "");
+  lines.push(`# ${draft.goal.trim() || "Untitled Skill"}`);
+  if (draft.description.trim()) {
+    lines.push("", draft.description.trim());
+  }
+  lines.push("", "## Workflow");
+
+  const steps = draft.steps.length > 0 ? draft.steps : INITIAL_STUDIO_DRAFT.steps;
+  steps.forEach((step, idx) => {
+    const n = idx + 1;
+    const heading = (step.title || "").trim() || `Step ${n}`;
+    if (step.kind === "human") {
+      lines.push(`${n}. **${heading}** (human:${step.assignee === "reviewer" ? "expert" : "self"})`);
+      if (step.description?.trim()) lines.push(`   ${step.description.trim()}`);
+    } else {
+      const loc = locatorValue(step.locator).trim();
+      const tag = /^tool:\/\//i.test(loc) ? loc : step.sub_goal?.trim() || (step.model?.trim() || "auto");
+      lines.push(`${n}. **${heading}** (\`${tag}\`)`);
+      if (step.prompt?.trim()) lines.push(`   ${step.prompt.trim()}`);
+      if (loc && !/^tool:\/\//i.test(loc)) lines.push(`   - locator: ${loc}`);
+    }
+    const stepNeeds = (step.inputs || []).map(formatInputToken).filter(Boolean);
+    if (stepNeeds.length > 0) lines.push(`   - needs: ${stepNeeds.join(", ")}`);
+    if (step.outputs?.trim()) lines.push(`   - outputs: ${step.outputs.trim()}`);
+    if (step.check?.trim()) lines.push(`   - check: ${step.check.trim()}`);
+  });
+
+  if (draft.verify?.trim()) {
+    lines.push("", "## Verify");
+    for (const chk of draft.verify.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)) {
+      lines.push(`- ${chk}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * Parse an Agent Skill (`SKILL.md`) with YAML frontmatter and numbered/bulleted steps
+ * into a `WayDraft` so creators can drop or paste any SKILL.md and get a live Way.
+ */
+export function parseSkillMd(md: string, prev?: WayDraft): WayDraft {
+  const normalized = md.replace(/\r\n/g, "\n");
+  let body = normalized;
+  let fmName = "";
+  let fmDesc = "";
+  let fmSpecializes = "";
+  const fmTools: string[] = [];
+
+  const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (fmMatch) {
+    const fmBlock = fmMatch[1];
+    body = fmMatch[2];
+    let inTools = false;
+    for (const line of fmBlock.split("\n")) {
+      const t = line.trim();
+      if (/^name:\s*/i.test(t)) {
+        fmName = t.replace(/^name:\s*/i, "").replace(/^["']|["']$/g, "").trim();
+        inTools = false;
+      } else if (/^description:\s*/i.test(t)) {
+        fmDesc = t.replace(/^description:\s*/i, "").replace(/^["']|["']$/g, "").trim();
+        inTools = false;
+      } else if (/^specializes:\s*/i.test(t)) {
+        fmSpecializes = t.replace(/^specializes:\s*/i, "").replace(/^["']|["']$/g, "").trim();
+        inTools = false;
+      } else if (/^(?:tools|mcp_tools|allowed-tools):\s*(.*)$/i.test(t)) {
+        const inline = t.replace(/^(?:tools|mcp_tools|allowed-tools):\s*/i, "").trim();
+        inTools = true;
+        if (inline) {
+          for (const tok of inline.replace(/^\[|\]$/g, "").split(",")) {
+            const clean = tok.trim().replace(/^["']|["']$/g, "");
+            if (clean) fmTools.push(clean);
+          }
+          inTools = false;
+        }
+      } else if (inTools && /^-\s+/.test(t)) {
+        const clean = t.replace(/^-\s+/, "").replace(/^["']|["']$/g, "").trim();
+        if (clean) fmTools.push(clean);
+      } else if (/^[a-zA-Z_-]+:/.test(t)) {
+        inTools = false;
+      }
+    }
+  }
+
+  let heading = "";
+  const descLines: string[] = [];
+  const verifyLines: string[] = [];
+  const steps: StepIn[] = [];
+  let section: "intro" | "workflow" | "verify" = "intro";
+  let current: StepIn | null = null;
+
+  const pushCurrent = () => {
+    if (current) {
+      steps.push(current);
+      current = null;
+    }
+  };
+
+  for (const rawLine of body.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (/^#\s+/.test(trimmed) && !heading) {
+      const h = trimmed.replace(/^#\s+/, "").trim();
+      heading = h === "Untitled Skill" || h === "Untitled Way" ? "" : h;
+      continue;
+    }
+    if (/^##\s+(?:workflow|steps|procedure|instructions)\b/i.test(trimmed)) {
+      pushCurrent();
+      section = "workflow";
+      continue;
+    }
+    if (/^##\s+verify\b/i.test(trimmed)) {
+      pushCurrent();
+      section = "verify";
+      continue;
+    }
+    if (/^##\s+/.test(trimmed)) {
+      pushCurrent();
+      section = "workflow";
+      continue;
+    }
+
+    if (section === "verify") {
+      const chk = trimmed.replace(/^-\s*(?:check:\s*)?/i, "").trim();
+      if (chk) verifyLines.push(chk);
+      continue;
+    }
+
+    const numMatch = rawLine.match(/^\s*\d+\.\s+(.*)$/);
+    if (numMatch) {
+      section = "workflow";
+      pushCurrent();
+      const rest = numMatch[1].trim();
+      const boldTag = rest.match(/^\*\*([^*]+)\*\*(?:\s*\(`?([^)`]+)`?\))?(?:\s*[-:—]\s*(.*))?$/);
+      if (boldTag) {
+        const title = boldTag[1].trim();
+        const tag = (boldTag[2] || "").trim();
+        const extra = (boldTag[3] || "").trim();
+        if (/^human:/i.test(tag)) {
+          current = {
+            kind: "human",
+            title,
+            description: extra,
+            assignee: /expert|reviewer/i.test(tag) ? "reviewer" : "buyer",
+            inputs: [],
+          };
+        } else if (/^tool:\/\//i.test(tag) || (!/^auto$/i.test(tag) && tag.includes("/"))) {
+          current = {
+            kind: "automated",
+            title,
+            prompt: extra,
+            locator: tag,
+            inputs: [],
+          };
+        } else if (/^goal:|^procedure:/i.test(tag)) {
+          current = {
+            kind: "automated",
+            title,
+            prompt: extra,
+            sub_goal: tag,
+            inputs: [],
+          };
+        } else {
+          current = {
+            kind: "automated",
+            title,
+            prompt: extra,
+            model: tag || "auto",
+            locator: "",
+            inputs: [],
+          };
+        }
+      } else {
+        const cleanTitle = rest.replace(/^\*\*|\*\*$/g, "").trim();
+        current = {
+          kind: "automated",
+          title: cleanTitle.slice(0, 80),
+          prompt: cleanTitle,
+          model: "auto",
+          locator: "",
+          inputs: [],
+        };
+      }
+      continue;
+    }
+
+    if (current) {
+      const propMatch = rawLine.match(/^\s+-\s*([a-zA-Z_-]+)\s*:\s*(.*)$/);
+      if (propMatch) {
+        const k = propMatch[1].toLowerCase();
+        const v = propMatch[2].trim();
+        if (k === "locator" || k === "tool") current.locator = v;
+        else if (k === "needs" || k === "inputs") current.inputs = parseInputList(v);
+        else if (k === "outputs") current.outputs = v;
+        else if (k === "check" || k === "assert") current.check = v;
+        else if (k === "model") current.model = v;
+        continue;
+      }
+      if (trimmed) {
+        if (current.kind === "human") {
+          current.description = current.description ? `${current.description}\n${trimmed}` : trimmed;
+        } else {
+          current.prompt = current.prompt ? `${current.prompt}\n${trimmed}` : trimmed;
+        }
+      }
+    } else if (section === "intro" && trimmed) {
+      descLines.push(trimmed);
+    }
+  }
+  pushCurrent();
+
+  // If frontmatter declared MCP tools and no step referenced them yet, attach the first tool to the first automated step.
+  if (fmTools.length > 0 && steps.length > 0 && !steps.some((s) => locatorValue(s.locator))) {
+    const autoIdx = steps.findIndex((s) => s.kind === "automated");
+    if (autoIdx >= 0) steps[autoIdx] = { ...steps[autoIdx], locator: fmTools[0] };
+  }
+
+  const goalTitle = heading || (fmName ? fmName.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "");
+  const description = descLines.join("\n") || fmDesc;
+
+  return {
+    goal: goalTitle,
+    description,
+    specializes: fmSpecializes || prev?.specializes || "",
+    visibility: prev?.visibility ?? "public",
+    pricing: prev?.pricing ?? "auto_paid",
+    data_class: prev?.data_class ?? "standard",
+    verify: verifyLines.length > 0 ? verifyLines.join("\n") : (prev?.verify ?? "$.verified == true"),
+    steps: steps.length > 0
+      ? steps
+      : [
+          { kind: "human", title: "Provide task details", description: "Describe what you want this skill to run on.", assignee: "buyer", inputs: [{ key: "input", label: "Task input", kind: "text", required: true }] },
+          { kind: "automated", title: goalTitle || "Run skill", prompt: description || body.trim().slice(0, 600), locator: fmTools[0] || "", model: "auto", inputs: [] },
+        ],
+  };
+}
+
+/** Auto-detect whether an uploaded Markdown file is a SKILL.md, goal.md, or procedure.md and parse it. */
+export function parseUploadedMarkdown(filename: string, raw: string, prev?: WayDraft): { kind: "procedure" | "goal" | "skill"; draft: WayDraft } {
+  const lower = filename.toLowerCase();
+  const trimmed = raw.trimStart();
+  if (lower.includes("skill") || trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")) {
+    return { kind: "skill", draft: parseSkillMd(raw, prev) };
+  }
+  if (lower.includes("goal") || (/^##\s+verify\b/im.test(raw) && !/^##\s+steps\b/im.test(raw))) {
+    return { kind: "goal", draft: parseGoalMd(raw, prev ?? INITIAL_STUDIO_DRAFT) };
+  }
+  return { kind: "procedure", draft: parseProcedureMd(raw, prev) };
+}
+
+export interface StudioTemplate {
+  id: string;
+  label: string;
+  tag: string;
+  draft: WayDraft;
+}
+
+export const STUDIO_TEMPLATES: StudioTemplate[] = [
+  {
+    id: "doc-brief",
+    label: "Document Brief",
+    tag: "Human + AI",
+    draft: {
+      goal: "Brief a document you attach",
+      description: "Upload a PDF, Markdown, or text file and get a tight executive brief focused on what matters.",
+      specializes: "Document Summarization",
+      visibility: "public",
+      pricing: "auto_paid",
+      data_class: "standard",
+      verify: "$.brief_md != ''",
+      steps: [
+        {
+          kind: "human",
+          title: "Attach the document and say what matters",
+          description: "Attach a PDF, Markdown, or text file and say in one line what the brief should emphasize.",
+          assignee: "buyer",
+          inputs: [
+            { key: "document", label: "The document", kind: "file", accept: ".pdf,.md,.txt", required: true },
+            { key: "focus", label: "What should the brief emphasize?", kind: "text", required: true },
+          ],
+        },
+        {
+          kind: "automated",
+          title: "Write the executive brief",
+          prompt: "Read the attached document and write a concise 5-point executive brief emphasizing the buyer's focus. Cite exact facts from the document.",
+          model: "auto",
+          outputs: "brief_md",
+          inputs: [],
+        },
+      ],
+    },
+  },
+  {
+    id: "mcp-research",
+    label: "MCP Research Flow",
+    tag: "MCP Tool + AI",
+    draft: {
+      goal: "Live web research brief with MCP search",
+      description: "Query a live MCP search server (Exa, Parallel, or Monid) and synthesize a cited decision memo.",
+      specializes: "Deep Research",
+      visibility: "public",
+      pricing: "auto_paid",
+      data_class: "standard",
+      verify: "$.memo_md != ''",
+      steps: [
+        {
+          kind: "human",
+          title: "Define the research question",
+          description: "Enter the topic or question and any constraints (time range, competitors, or region).",
+          assignee: "buyer",
+          inputs: [
+            { key: "question", label: "Research question", kind: "text", required: true },
+          ],
+        },
+        {
+          kind: "automated",
+          title: "Search live sources via MCP",
+          prompt: "Search for the most authoritative recent sources answering the research question.",
+          locator: "exa/web_search_exa",
+          outputs: "sources_json",
+          inputs: [],
+        },
+        {
+          kind: "automated",
+          title: "Synthesize cited research brief",
+          prompt: "Synthesize the MCP search results into a crisp, cited brief with key takeaways, trade-offs, and source URLs.",
+          model: "auto",
+          outputs: "memo_md",
+          inputs: [],
+        },
+      ],
+    },
+  },
+  {
+    id: "multi-model",
+    label: "Multi-Model + Tool",
+    tag: "Pipeline",
+    draft: {
+      goal: "Multi-model technical decision memo",
+      description: "Fetch live context from a tool, draft with a fast model, then critique and polish with a reasoning model.",
+      specializes: "Technical Architecture Review",
+      visibility: "public",
+      pricing: "auto_paid",
+      data_class: "standard",
+      verify: "$.final_memo != ''",
+      steps: [
+        {
+          kind: "human",
+          title: "Describe the decision & constraints",
+          description: "State the architectural decision, scale targets, and non-negotiable constraints.",
+          assignee: "buyer",
+          inputs: [
+            { key: "decision", label: "Decision to evaluate", kind: "text", required: true },
+          ],
+        },
+        {
+          kind: "automated",
+          title: "Draft initial options",
+          prompt: "Propose 3 concrete architectural options with pros, cons, and operational costs for the buyer's decision.",
+          model: "deepseek-v4.1-flash",
+          context_group: "draft",
+          outputs: "options_md",
+          inputs: [],
+        },
+        {
+          kind: "automated",
+          title: "Critique and recommend",
+          prompt: "Red-team the 3 options, surface hidden failure modes, and write a final recommendation memo.",
+          model: "deepseek-v4-pro",
+          context_group: "review",
+          outputs: "final_memo",
+          inputs: [],
+        },
+      ],
+    },
+  },
+  {
+    id: "skill-workflow",
+    label: "Agent Skill + MCP",
+    tag: "SKILL.md",
+    draft: {
+      goal: "PR security & architecture skill audit",
+      description: "Importable SKILL.md workflow that inspects a repo via MCP tools, flags risks, and produces a verified checklist.",
+      specializes: "Code Review",
+      visibility: "public",
+      pricing: "auto_paid",
+      data_class: "strict_zdr",
+      verify: "$.verified == true",
+      steps: [
+        {
+          kind: "human",
+          title: "Provide target repo or diff",
+          description: "Paste the repository URL or attach the diff to audit.",
+          assignee: "buyer",
+          inputs: [
+            { key: "target", label: "Repo URL or PR link", kind: "text", required: true },
+          ],
+        },
+        {
+          kind: "automated",
+          title: "Inspect files with GitHub MCP",
+          prompt: "Fetch the changed files and metadata for the target PR.",
+          locator: "github/get_pull_request_files",
+          outputs: "diff_context",
+          inputs: [],
+        },
+        {
+          kind: "automated",
+          title: "Run security & invariant audit",
+          prompt: "Audit the fetched diff for auth bypasses, injection vectors, and regressions. Emit a prioritized checklist.",
+          model: "auto",
+          outputs: "audit_md",
+          check: "$.verified == true",
+          inputs: [],
+        },
+      ],
+    },
+  },
+];

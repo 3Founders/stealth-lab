@@ -6,8 +6,11 @@ import { createRoot } from "react-dom/client";
 import {
   draftToGoalMd,
   draftToProcedureMd,
+  draftToSkillMd,
   parseGoalMd,
   parseProcedureMd,
+  parseSkillMd,
+  parseUploadedMarkdown,
   type WayDraft,
 } from "@/lib/studio-markdown";
 
@@ -178,6 +181,49 @@ describe("studio-markdown two-way parser", () => {
     const updatedFromGoal = parseGoalMd(goalMd.replace("Series A Readiness for Biotech", "Seed Deck Audit"), parsed);
     expect(updatedFromGoal.goal).toBe("Seed Deck Audit");
     expect(updatedFromGoal.steps).toHaveLength(2);
+  });
+
+  it("round-trips MCP tool:// steps and parses uploaded SKILL.md workflows", () => {
+    const skillRaw = `---
+name: live-mcp-research
+description: Run live web search via Exa MCP and write a cited brief.
+specializes: Deep Research
+tools:
+  - tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote
+---
+
+# Live MCP Research
+
+## Workflow
+1. **Ask the topic** (human:self)
+   Give the research question.
+   - needs: Research question
+2. **Fetch via MCP** (\`tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote\`)
+   Query the pinned MCP tool.
+   - outputs: raw_quote
+3. **Write brief** (\`deepseek-v4.1-flash\`)
+   Synthesize the result.
+   - outputs: brief_md
+
+## Verify
+- $.brief_md != ''
+`;
+    const detected = parseUploadedMarkdown("SKILL.md", skillRaw);
+    expect(detected.kind).toBe("skill");
+    expect(detected.draft.goal).toBe("Live MCP Research");
+    expect(detected.draft.specializes).toBe("Deep Research");
+    expect(detected.draft.steps).toHaveLength(3);
+    expect(detected.draft.steps[0].kind).toBe("human");
+    expect(detected.draft.steps[1].locator).toBe("tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote");
+
+    const procMd = draftToProcedureMd(detected.draft);
+    expect(procMd).toContain("[Fetch via MCP][tool][tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote]");
+    const roundTripped = parseProcedureMd(procMd, detected.draft);
+    expect(roundTripped.steps[1].locator).toBe("tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote");
+
+    const skillOut = draftToSkillMd(roundTripped);
+    expect(skillOut).toContain("name: live-mcp-research");
+    expect(skillOut).toContain("tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote");
   });
 });
 

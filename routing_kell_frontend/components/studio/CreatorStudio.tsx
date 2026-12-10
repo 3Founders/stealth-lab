@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
 import ThumbnailSuggestion from "@/components/submit/ThumbnailSuggestion";
+import FilePick from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll";
@@ -13,16 +14,20 @@ import { submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
 import {
   draftToGoalMd,
   draftToProcedureMd,
+  draftToSkillMd,
   INITIAL_STUDIO_DRAFT,
   parseGoalMd,
   parseProcedureMd,
+  parseSkillMd,
+  parseUploadedMarkdown,
+  STUDIO_TEMPLATES,
   type WayDraft,
 } from "@/lib/studio-markdown";
 import "./studio.css";
 
 type StudioTab = "create" | "ways" | "supply";
 type AuthorMode = "split" | "guided" | "markdown";
-type DocKind = "procedure" | "goal";
+type DocKind = "procedure" | "goal" | "skill";
 
 const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
 const DRAFT_KEY = "kell:submit-draft";
@@ -103,6 +108,8 @@ export default function CreatorStudio() {
   const [draft, setDraft] = useState<WayDraft>(INITIAL_STUDIO_DRAFT);
   const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
+  const [skillMd, setSkillMd] = useState<string>(() => draftToSkillMd(INITIAL_STUDIO_DRAFT));
+  const [uploadedName, setUploadedName] = useState<string>("");
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -134,6 +141,7 @@ export default function CreatorStudio() {
         setDraft(next);
         setProcedureMd(draftToProcedureMd(next));
         setGoalMd(draftToGoalMd(next));
+        setSkillMd(draftToSkillMd(next));
       }
     } catch { /* storage blocked */ }
   }, []);
@@ -148,6 +156,7 @@ export default function CreatorStudio() {
     setDraft(next);
     setProcedureMd(draftToProcedureMd(next));
     setGoalMd(draftToGoalMd(next));
+    setSkillMd(draftToSkillMd(next));
     setMdStatus(null);
   }, []);
 
@@ -158,17 +167,51 @@ export default function CreatorStudio() {
       setDraft((prev) => {
         const parsed = parseProcedureMd(raw, prev);
         setGoalMd(draftToGoalMd(parsed));
+        setSkillMd(draftToSkillMd(parsed));
         return parsed;
       });
-    } else {
+    } else if (docKind === "goal") {
       setGoalMd(raw);
       setDraft((prev) => {
         const parsed = parseGoalMd(raw, prev);
         setProcedureMd(draftToProcedureMd(parsed));
+        setSkillMd(draftToSkillMd(parsed));
+        return parsed;
+      });
+    } else {
+      setSkillMd(raw);
+      setDraft((prev) => {
+        const parsed = parseSkillMd(raw, prev);
+        setProcedureMd(draftToProcedureMd(parsed));
+        setGoalMd(draftToGoalMd(parsed));
         return parsed;
       });
     }
   }, [docKind]);
+
+  const handleUploadFile = useCallback((filename: string, text: string) => {
+    const { kind, draft: parsed } = parseUploadedMarkdown(filename, text, draft);
+    setUploadedName(filename);
+    setDraft(parsed);
+    setProcedureMd(kind === "procedure" ? text : draftToProcedureMd(parsed));
+    setGoalMd(kind === "goal" ? text : draftToGoalMd(parsed));
+    setSkillMd(kind === "skill" ? text : draftToSkillMd(parsed));
+    setDocKind(kind);
+    setMdStatus(`Loaded ${filename} (${parsed.steps.length} ${parsed.steps.length === 1 ? "step" : "steps"}).`);
+  }, [draft]);
+
+  const applyTemplate = useCallback((tplDraft: WayDraft, label: string) => {
+    const cloned: WayDraft = {
+      ...tplDraft,
+      steps: tplDraft.steps.map((s) => ({ ...s, inputs: s.inputs ? s.inputs.map((i) => ({ ...i })) : [] })),
+    };
+    setUploadedName("");
+    setDraft(cloned);
+    setProcedureMd(draftToProcedureMd(cloned));
+    setGoalMd(draftToGoalMd(cloned));
+    setSkillMd(draftToSkillMd(cloned));
+    setMdStatus(`Loaded "${label}" starter template.`);
+  }, []);
 
   useEffect(() => {
     void getSession().then(setSession);
@@ -265,13 +308,14 @@ export default function CreatorStudio() {
     switchTab("ways");
   };
 
-  const activeMd = docKind === "procedure" ? procedureMd : goalMd;
+  const activeMd = docKind === "procedure" ? procedureMd : docKind === "goal" ? goalMd : skillMd;
+  const activeFilename = docKind === "procedure" ? "procedure.md" : docKind === "goal" ? "goal.md" : "SKILL.md";
   const isSplit = tab === "create" && authorMode === "split";
 
   const copyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(activeMd);
-      setMdStatus(`Copied ${docKind}.md to clipboard.`);
+      setMdStatus(`Copied ${activeFilename} to clipboard.`);
     } catch {
       setMdStatus("Could not copy automatically — select the text and copy.");
     }
@@ -282,12 +326,12 @@ export default function CreatorStudio() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = docKind === "procedure" ? "procedure.md" : "goal.md";
+    a.download = activeFilename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    setMdStatus(`Downloaded ${docKind}.md.`);
+    setMdStatus(`Downloaded ${activeFilename}.`);
   };
 
   return (
@@ -411,8 +455,38 @@ export default function CreatorStudio() {
                 {isSplit ? (
                   <div className="st-split">
                     <div className="st-split-pane" ref={formPaneScroll.attach} data-lenis-prevent>
-                      <div className="submit-import">
+                      <div className="st-import-row">
+                        <FilePick
+                          compact
+                          as="text"
+                          accept=".md,.markdown,.txt"
+                          label="Upload procedure.md / goal.md / SKILL.md"
+                          value={uploadedName || undefined}
+                          onClear={() => setUploadedName("")}
+                          onChange={(_ev, results) => {
+                            const first = results[0];
+                            if (first && typeof first.result === "string") {
+                              handleUploadFile(first.file.name, first.result);
+                            }
+                          }}
+                        />
                         <GithubImportDialog defaultMode="publish_way" />
+                      </div>
+                      <div className="st-templates" aria-label="Starter workflow templates">
+                        <span className="st-tpl-label">Start from a workflow:</span>
+                        <div className="st-tpl-list">
+                          {STUDIO_TEMPLATES.map((tpl) => (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              className="st-tpl-btn"
+                              onClick={() => applyTemplate(tpl.draft, tpl.label)}
+                            >
+                              <span>{tpl.label}</span>
+                              <span className="st-tpl-tag">{tpl.tag}</span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <SubmitWay
                         api={api}
@@ -454,6 +528,15 @@ export default function CreatorStudio() {
                           >
                             goal.md
                           </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            className="st-seg-btn st-doc-btn mono"
+                            aria-selected={docKind === "skill"}
+                            onClick={() => { setDocKind("skill"); setMdStatus(null); }}
+                          >
+                            SKILL.md
+                          </button>
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span className="st-sync-pill mono" role="status">
@@ -468,7 +551,7 @@ export default function CreatorStudio() {
                       </div>
                       <textarea
                         className="st-md-area st-md-area-fill mono"
-                        aria-label={`${docKind}.md editor`}
+                        aria-label={`${activeFilename} editor`}
                         value={activeMd}
                         onChange={(e) => handleMarkdownChange(e.target.value)}
                         spellCheck={false}
@@ -478,8 +561,38 @@ export default function CreatorStudio() {
                   </div>
                 ) : authorMode === "guided" ? (
                   <>
-                    <div className="submit-import">
+                    <div className="st-import-row">
+                      <FilePick
+                        compact
+                        as="text"
+                        accept=".md,.markdown,.txt"
+                        label="Upload procedure.md / goal.md / SKILL.md"
+                        value={uploadedName || undefined}
+                        onClear={() => setUploadedName("")}
+                        onChange={(_ev, results) => {
+                          const first = results[0];
+                          if (first && typeof first.result === "string") {
+                            handleUploadFile(first.file.name, first.result);
+                          }
+                        }}
+                      />
                       <GithubImportDialog defaultMode="publish_way" />
+                    </div>
+                    <div className="st-templates" aria-label="Starter workflow templates">
+                      <span className="st-tpl-label">Start from a workflow:</span>
+                      <div className="st-tpl-list">
+                        {STUDIO_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            className="st-tpl-btn"
+                            onClick={() => applyTemplate(tpl.draft, tpl.label)}
+                          >
+                            <span>{tpl.label}</span>
+                            <span className="st-tpl-tag">{tpl.tag}</span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <SubmitWay
                       api={api}
@@ -521,6 +634,15 @@ export default function CreatorStudio() {
                         >
                           goal.md
                         </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          className="st-seg-btn st-doc-btn mono"
+                          aria-selected={docKind === "skill"}
+                          onClick={() => { setDocKind("skill"); setMdStatus(null); }}
+                        >
+                          SKILL.md
+                        </button>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                         <span className="st-sync-pill mono" role="status">
@@ -529,13 +651,13 @@ export default function CreatorStudio() {
                         </span>
                         <button type="button" className="st-btn" onClick={() => void copyMarkdown()}>Copy</button>
                         <button type="button" className="st-btn st-btn-primary" onClick={downloadMarkdown}>
-                          Download {docKind}.md
+                          Download {activeFilename}
                         </button>
                       </div>
                     </div>
                     <textarea
                       className="st-md-area mono"
-                      aria-label={`${docKind}.md editor`}
+                      aria-label={`${activeFilename} editor`}
                       value={activeMd}
                       onChange={(e) => handleMarkdownChange(e.target.value)}
                       spellCheck={false}

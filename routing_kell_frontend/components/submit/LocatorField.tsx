@@ -12,17 +12,50 @@
 //   * only Python, shell and JavaScript can run (review.py:160 / sandbox.py RUNTIMES) -- writing .rb passes intake and
 //     then fails review, so that is caught here, before the step is written
 //   * the script is fetched and executed, so it must be public
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { MCP_ORIGIN } from "@/lib/connector";
+import { getAccessToken } from "@/lib/session";
 
 const SCRIPT_EXT = [".py", ".sh", ".bash", ".js", ".mjs"];
 const LOCAL_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|~(?:[\\/]|$)|\/(?:Users|home|root|tmp|var|opt|mnt)\b)/;
 
 export type LocatorKind = "url" | "script" | "tool";
 
+interface DiscoveredToolReg {
+  id: string;
+  label: string;
+  kind: string;
+  approved_at?: string | null;
+  tools: { name: string; definition_sha256?: string }[];
+}
+
+let cachedToolsPromise: Promise<DiscoveredToolReg[]> | null = null;
+
+function loadDiscoveredTools(): Promise<DiscoveredToolReg[]> {
+  if (cachedToolsPromise) return cachedToolsPromise;
+  cachedToolsPromise = (async () => {
+    try {
+      const token = await getAccessToken();
+      if (!token) return [];
+      const res = await fetch(`${MCP_ORIGIN}/v1/tools/discover`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { tools?: DiscoveredToolReg[] };
+      return Array.isArray(data.tools) ? data.tools : [];
+    } catch {
+      return [];
+    }
+  })();
+  return cachedToolsPromise;
+}
+
 /** What kind a locator the person already typed looks like, so reopening a step shows the right choice. */
 export function kindOf(value: string): LocatorKind {
   const v = value.trim();
   if (!v) return "url";
+  if (/^tool:\/\//i.test(v)) return "tool";
   const path = v.split("?")[0].split("#")[0].toLowerCase();
   if (SCRIPT_EXT.some((e) => path.endsWith(e))) return "script";
   if (!/^https?:\/\//i.test(v) && !LOCAL_PATH.test(v)) return "tool";
@@ -46,13 +79,13 @@ export function locatorProblem(kind: LocatorKind, value: string): string {
 const PLACEHOLDER: Record<LocatorKind, string> = {
   url: "https://example.com/page-to-read",
   script: "https://raw.githubusercontent.com/you/repo/main/tool.py",
-  tool: "tool-name, or server/tool",
+  tool: "tool://<registration>/<tool_name> or server/tool",
 };
 
 const HINT: Record<LocatorKind, string> = {
   url: "A page kell reads for this step.",
   script: "kell fetches this file and runs it. Python, shell or JavaScript, and public — a GitHub raw link works.",
-  tool: "A tool kell already knows, by name.",
+  tool: "Pick a registered MCP or HTTPS tool below, or enter tool://<registration>/<tool_name>.",
 };
 
 export default function LocatorField({ n, value, onChange, disabled }: {
@@ -65,8 +98,19 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   // but once the person picks one it stays put, including on an empty box. Without the second half, clicking "Script"
   // before typing anything would appear to do nothing, which is how this control failed the first time it was written.
   const [chosen, setChosen] = useState<LocatorKind | null>(null);
+  const [regs, setRegs] = useState<DiscoveredToolReg[]>([]);
   const kind = chosen ?? kindOf(value);
   const problem = locatorProblem(kind, value);
+
+  useEffect(() => {
+    if (kind !== "tool") return;
+    let alive = true;
+    void loadDiscoveredTools().then((list) => {
+      if (alive) setRegs(list);
+    });
+    return () => { alive = false; };
+  }, [kind]);
+
   const pick = (k: LocatorKind) => {
     setChosen(k);
     // A path from another kind is not carried over: a script tab holding a website reads as a mistake. The words the
@@ -74,18 +118,58 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     if (k === "script" && value.trim() && !SCRIPT_EXT.some((e) => value.split("?")[0].toLowerCase().endsWith(e))
         && /^https?:\/\//i.test(value.trim())) onChange("");
   };
+
+  const toolChips = kind === "tool"
+    ? regs.flatMap((r) =>
+        (r.tools || []).map((t) => ({
+          uri: `tool://${r.id}/${t.name}`,
+          label: `${r.label} · ${t.name}`,
+          kind: r.kind === "remote_mcp" ? "MCP" : "HTTPS",
+        })),
+      )
+    : [];
+
   return (
     <div className="sw-loc-field">
       <span className="sw-seg sw-loc-kind" role="radiogroup" aria-label={`What this step needs for step ${n}`}>
         {(["url", "script", "tool"] as const).map((k) => (
           <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={disabled} onClick={() => pick(k)}>
-            {k === "url" ? "Link" : k === "script" ? "Script" : "Tool"}
+            {k === "url" ? "Link" : k === "script" ? "Script" : "Tool / MCP"}
           </button>
         ))}
       </span>
       <input aria-label={`Link or tool for step ${n}`} value={value} disabled={disabled}
         placeholder={PLACEHOLDER[kind]} onChange={(e) => onChange(e.target.value)}
         aria-invalid={problem ? true : undefined} data-problem={problem || undefined} />
+      {kind === "tool" && (
+        <div className="sw-tool-picker">
+          {toolChips.length > 0 && (
+            <div className="sw-tool-chips" role="list" aria-label="Registered MCP and HTTPS tools">
+              {toolChips.slice(0, 12).map((chip) => (
+                <button
+                  key={chip.uri}
+                  type="button"
+                  className="sw-tool-chip"
+                  data-active={value.trim() === chip.uri || undefined}
+                  disabled={disabled}
+                  onClick={() => onChange(chip.uri)}
+                  title={chip.uri}
+                >
+                  <span className="sw-tool-badge">{chip.kind}</span>
+                  <span>{chip.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="sw-tool-foot">
+            <Link href="/account/tools" className="sw-tool-link">
+              {toolChips.length > 0
+                ? "+ Connect Exa, Parallel, Monid or another MCP server →"
+                : "Connect Exa, Parallel, Monid or a custom MCP server in Tools →"}
+            </Link>
+          </div>
+        </div>
+      )}
       <p className="sw-dim">
         {problem
           ? <span className="sw-loc-problem">{problem}</span>
