@@ -98,6 +98,7 @@
      * *OAuth tools:* 1-click **"Connect `<Provider>`"** button passing `return_to=/chat?room=<id>&auto_resume=1` so the OAuth callback returns straight to the room and auto-resumes the step.
   2. **Pre-Run Readiness Strip:** Above the room's **Start** button, show a 1-line readiness pill (`✓ Ready to run` or `Needs: Exa key · Est. ₹2`, with `✓ Exa connected` when a matching `destination_host` credential already exists) so users have zero mid-run surprises.
   3. **Input Draft Persistence & 1-Click Sample Prefill:** Persist typed room inputs in `localStorage` (`kell:room-draft:<roomId>`) across sign-in/OAuth redirects, and allow Ways to expose optional 1-click example input chips so first-time users can try a Way in 1 click.
+  4. **Pre-Start Pace Option (`Auto | Step by step`):** Right beside the **Start** button (zero extra screens, defaulting to `Auto`), offer a compact segmented toggle (`Auto` vs `Step by step`). When `Step by step` is selected (`step_by_step: true` passed to `POST /api/rooms` and stored on the room), `room_worker.rs` parks the room cleanly (`SUSPENDED`) after each automated step finishes so the user can read, edit, or pin that step's output before clicking **Continue to Step N →** (or **Run rest automatically** to switch back to `Auto` mid-run) — with zero fake review steps added to the step list.
 
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*, `backend/db/269_tool_and_model_auth_urls.sql` *(new)*
