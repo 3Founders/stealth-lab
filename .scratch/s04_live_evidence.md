@@ -11,6 +11,12 @@ trimmed to the lines that prove the point.
   never leaves it) with the same `HTN_INTERNAL_TOKEN` as `kell-mcp`:
   `eebe4096…9d037` on both sides (compared via `railway variables`).
 - Deployment `89fa1133` (the volume-upgrade fix) is healthy: `htn-server listening on http://0.0.0.0:8080`.
+- Deployment `a353e4a6` prints the bridge's state at startup, which is the check the earlier builds could not make:
+
+  ```
+  htn-server listening on http://0.0.0.0:8080
+    tool bridge       configured (HTN_TOOL_GATEWAY) — a tool:// step is run by the product's bridge
+  ```
 - Before the mount fix, `/v1/tools/discover` answered **404** on `https://mcp.kell.org.in` — the routes were in the
   image but not on the mounted REST surface. After: **401 authentication required**, which is the route existing and
   refusing an anonymous caller.
