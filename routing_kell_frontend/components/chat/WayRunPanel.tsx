@@ -579,6 +579,7 @@ export default function WayRunPanel({
     }
   }, [view?.state, view?.waiting?.title, view?.run?.error, title, onNotify])
   const [steps, setSteps] = useState<StepDef[]>([])
+  const [stepsLoaded, setStepsLoaded] = useState(false)
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
   // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
@@ -723,6 +724,9 @@ export default function WayRunPanel({
         void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
           .then((c) => setSteps(c.steps || []))
           .catch(() => { /* information only */ })
+          .finally(() => setStepsLoaded(true))
+      } else {
+        setStepsLoaded(true)
       }
     } catch (e) {
       setError(String((e as Error)?.message || e))
@@ -1410,9 +1414,9 @@ export default function WayRunPanel({
             </p>
           )}
         </header>
-      )}      {/* Only render the zero-step fallback once the server snapshot (`view`) has actually arrived, so the
-          "Anything else you want to add?" fields never flash before the Guided deck opens (S09 §3A.3). */}
-      {view !== null && formOpen && steps.length === 0 && (
+      )}      {/* Only render the zero-step fallback once BOTH the run snapshot (`view`) AND `/steps/cost` (`stepsLoaded`)
+          have settled, so "Anything else you want to add?" never flashes before the Guided deck opens on reload. */}
+      {view !== null && stepsLoaded && formOpen && steps.length === 0 && (
         <section className="dg-way-block" aria-label="What this Way needs">
           <h3>Anything else you want to add?</h3>
           <textarea
