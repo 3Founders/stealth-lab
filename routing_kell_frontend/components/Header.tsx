@@ -15,7 +15,6 @@ const links = [
   // The front door is the Ways catalogue (owner, 2026-12-05); what kell is, and its other products, are on /about.
   { href: "/", label: "Ways" },
   { href: "/studio", label: "Creator" },
-  { href: "/desktop", label: "Download" },
   { href: "/docs", label: "Docs" },
   { href: "/pricing", label: "Pricing" },
   { href: "/about", label: "About" },

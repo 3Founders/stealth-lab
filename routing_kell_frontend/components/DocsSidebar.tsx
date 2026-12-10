@@ -57,7 +57,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <h3>Buy one run</h3>
             <p>Sign in, press <b>Buy now</b> and pay through our secure checkout. One payment buys one run. If the Way is sold in sizes (for example &ldquo;up to 10 pages&rdquo;), pick the size that fits what you will give it.</p>
             <h3>Run it</h3>
-            <p>After paying you land in the Way&rsquo;s room on the website, or you can run it in the <Link href="/desktop" style={{ textDecoration: "underline" }}>desktop app</Link>. See <a href="#run" style={{ textDecoration: "underline" }}>Running a Way</a>.</p>
+            <p>After paying you land in the Way&rsquo;s room on the website. See <a href="#run" style={{ textDecoration: "underline" }}>Running a Way</a>.</p>
           </section>
         )}
 
@@ -142,7 +142,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
         {active === "desktop" && (
           <section id="desktop" className="doc-sec">
             <h2>The desktop app</h2>
-            <p>kell for Windows (Linux as an AppImage or .deb) is one app for Ways, rooms and your coding agent. Install it from the <Link href="/desktop" style={{ textDecoration: "underline" }}>Download page</Link>; it updates itself.</p>
+            <p>Ways, rooms, and your connected tools run directly in the browser on <Link href="/chat" style={{ textDecoration: "underline" }}>kell.org.in</Link>.</p>
             <ul>
               <li><b>Run Ways on your computer:</b> a run works in its own folder on your machine and costs less than on the website. Runs are listed under <b>Executions</b>.</li>
               <li><b>Rooms:</b> the same rooms as on the website, with your agents and your team.</li>
