@@ -195,7 +195,11 @@ async def require_authenticated_user(request: Request) -> AuthenticatedPrincipal
             headers={"WWW-Authenticate": "Bearer"},
         )
     try:
-        return await _human_context(request, actor, strict_tenant=True)
+        # Personal/user routes do not require a single organization: with strict_tenant=False, a user in
+        # multiple organizations gets `organization_id=None` (never silently picking one) while keeping
+        # their verified `subject`, `user_id`, and `org_ids`. Org-scoped write routes that need one org
+        # enforce it explicitly (e.g. `goals.py`, `org_admin.py`).
+        return await _human_context(request, actor, strict_tenant=False)
     except IdentityInactive as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except AmbiguousTenant as exc:
