@@ -585,7 +585,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     goal = await pool.fetchrow(
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     steps = await pool.fetch(
-        """SELECT step_order, kind, title, description, prompt, locator
+        """SELECT step_order, kind, title, description, prompt, locator, inputs
              FROM goal_submission_steps
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
@@ -607,19 +607,31 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         kind = str(step.get("kind") or "prompt").lower()
         loc = step.get("locator")
         loc_val = str(loc.get("value") if isinstance(loc, Mapping) else (loc or "")).strip()
+        raw_inputs = step.get("inputs")
+        if isinstance(raw_inputs, str):
+            try:
+                raw_inputs = json.loads(raw_inputs)
+            except ValueError:
+                raw_inputs = []
+        input_keys = [
+            str(it.get("key") or "").strip()
+            for it in (raw_inputs or [])
+            if isinstance(it, Mapping) and str(it.get("key") or "").strip()
+        ]
         if kind == "human":
             lines.append(f"{order}. [{title}][human][human:self]")
             lines.append("   - assignee: buyer")
-            if step.get("description"):
-                lines.append(f"   - prompt: {json.dumps(str(step['description']).strip())}")
-            lines.append(f"   - outputs: {{ step_{order}: $.text }}")
+            if input_keys:
+                kv = ", ".join(f"{k}: $.{k}" for k in input_keys)
+                lines.append(f"   - inputs: {{ {kv} }}")
+                lines.append(f"   - outputs: {{ {kv} }}")
+            else:
+                lines.append(f"   - outputs: {{ step_{order}: $.text }}")
         elif kind == "tool" and loc_val:
             tool_url = loc_val if loc_val.startswith("tool:") else f"tool:{loc_val}"
             lines.append(f"{order}. [{title}]({tool_url})")
             lines.append("   - trust: PinnedDomain")
             lines.append("   - max_cost_inr: 5")
-            if step.get("prompt") or step.get("description"):
-                lines.append(f"   - prompt: {json.dumps(str(step.get('prompt') or step.get('description')).strip())}")
             lines.append(f"   - outputs: {{ step_{order}: $.body }}")
         else:
             lines.append(f"{order}. [{title}][model][{model_url}]")
@@ -676,9 +688,16 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             data = base64.b64decode(str(value.get("b64") or ""))
             digest = hashlib.sha256(data).hexdigest()
             files[key] = {**dict(value), "_data": data}
-            initial[key] = f"bb:sha256/{digest}"
+            mapped: Any = f"bb:sha256/{digest}"
         else:
-            initial[key] = value
+            mapped = value
+        initial[key] = mapped
+        # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
+        # declare bare input names (`topic`). Seed the bare name too so `auto_complete_intake` matches.
+        if "." in key:
+            bare = key.split(".", 1)[1].strip()
+            if bare and bare not in initial:
+                initial[bare] = mapped
 
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
