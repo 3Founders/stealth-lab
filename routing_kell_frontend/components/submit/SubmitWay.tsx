@@ -309,7 +309,7 @@ function NewWay({
     if (!usable.length) { setError("Add at least one step."); return; }
     setSending(true);
     try {
-      const out = await api.submit({ goal, description, steps: usable });
+      const out = await api.submit({ goal, description, steps: usable, specializes: controlled ? draft.specializes : undefined });
       const failed = await saveDeclaredInputs(api, out.id, usable);
       try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
       if (failed.length) {
@@ -339,7 +339,7 @@ function NewWay({
     setError("");
     setSending(true);
     try {
-      const out = await api.submit({ goal: p.goal, description: p.description, steps: p.steps });
+      const out = await api.submit({ goal: p.goal, description: p.description, steps: p.steps, specializes: controlled ? draft.specializes : undefined });
       try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
       onDone(out.id);
     } catch (err) { setError((err as Error).message); }

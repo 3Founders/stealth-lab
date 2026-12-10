@@ -30,24 +30,38 @@ const EXAMPLES = [
 export default function TaskPage() {
   const [query, setQuery] = useState("");
   const [asked, setAsked] = useState("");
+  const [activeGoal, setActiveGoal] = useState<{ id: string; name: string } | null>(null);
   const publicWays = usePublicWays();
 
-  function load(term: string) {
+  /** Keep /task?goal=<id>&q=<name> in step with what is on screen (shareable, survives a reload). */
+  function syncUrl(term: string, goalId: string) {
+    const params = new URLSearchParams();
+    if (goalId) params.set("goal", goalId);
+    if (term) params.set("q", term);
+    const qs = params.toString();
+    window.history.replaceState(null, "", qs ? `/task?${qs}` : "/task");
+  }
+
+  function load(term: string, goal: { id: string; name: string } | null = null) {
     const normalized = term.trim();
     setAsked(normalized);
-    void publicWays.load(normalized);
+    setActiveGoal(goal);
+    syncUrl(normalized, goal?.id || "");
+    void publicWays.load(normalized, goal?.id || "");
   }
 
   function run(event: React.FormEvent) {
     event.preventDefault();
-    load(query);
+    load(query, activeGoal);
   }
 
   useEffect(() => {
-    // /task?q=... is where the homepage search lands.
-    const q = new URLSearchParams(window.location.search).get("q") || "";
+    // /task?q=... is where the homepage search lands; /task?goal=<id>&q=<name> is a Goal chip.
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q") || "";
+    const goalId = (params.get("goal") || "").trim();
     setQuery(q);
-    load(q);
+    load(q, goalId ? { id: goalId, name: q } : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -79,17 +93,30 @@ export default function TaskPage() {
 
         {/* The Goals a search lands on, before the Ways that achieve them (S05 §3.6). A Goal is what a person
             means; the Ways are one answer to it. Clicking one searches it, so the Ways below become its Ways. */}
-        {publicWays.goals.length > 0 && (
+        {(publicWays.goals.length > 0 || activeGoal) && (
           <div className="task-goals" aria-label="Goals">
-            {publicWays.goals.map((goal) => (
+            {activeGoal && (
+              <span className="task-goal task-goal-active" role="status">
+                <span>{activeGoal.name || "Goal"}</span>
+                <button
+                  type="button"
+                  className="task-goal-clear"
+                  aria-label="Clear goal filter"
+                  onClick={() => { setQuery(""); load(""); }}
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            {publicWays.goals.filter((goal) => goal.id !== activeGoal?.id).map((goal) => (
               <Link
                 key={goal.id}
                 className="task-goal"
-                href={`/task?q=${encodeURIComponent(goal.canonical_name)}`}
+                href={`/task?goal=${encodeURIComponent(goal.id)}&q=${encodeURIComponent(goal.canonical_name)}`}
                 onClick={(event) => {
                   event.preventDefault();
                   setQuery(goal.canonical_name);
-                  void load(goal.canonical_name);
+                  load(goal.canonical_name, { id: goal.id, name: goal.canonical_name });
                 }}
               >
                 <span>{goal.canonical_name}</span>

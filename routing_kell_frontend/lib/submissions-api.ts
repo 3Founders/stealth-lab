@@ -31,7 +31,7 @@ export interface StepIn {
   sub_goal?: string;
   budget_pct?: number;
 }
-export interface SubmissionIn { goal: string; description?: string; steps: StepIn[] }
+export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string }
 
 export interface Preview { goal: string; mode: string; mode_label: string; message: string; steps: StepIn[] }
 
@@ -172,7 +172,10 @@ export function submissionsApi(deps: SubmissionsDeps) {
     }
     return json as T;
   }
-  const body = (s: SubmissionIn) => ({ goal: s.goal.trim(), description: (s.description || "").trim(), steps: s.steps.map(cleanStep) });
+  const body = (s: SubmissionIn) => ({
+    goal: s.goal.trim(), description: (s.description || "").trim(), steps: s.steps.map(cleanStep),
+    ...(s.specializes?.trim() ? { specializes: s.specializes.trim() } : {}),
+  });
   return {
     preview: (s: SubmissionIn) => call<Preview>("POST", "/submissions/preview", body(s)),
     // Improve / specialize / abstract: one model call that stores nothing; the person submits the result themselves.

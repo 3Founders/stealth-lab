@@ -21,12 +21,13 @@ export function usePublicWays(pageSize = 12) {
   const [hasMore, setHasMore] = useState(false);
   const [fallback, setFallback] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const cursor = useRef({ query: "", offset: 0, hasMore: false, busy: false, generation: 0 });
+  const cursor = useRef({ query: "", goalId: "", offset: 0, hasMore: false, busy: false, generation: 0 });
 
-  const load = useCallback(async (term: string) => {
+  const load = useCallback(async (term: string, goalId = "") => {
     const c = cursor.current;
     const generation = ++c.generation;
     c.query = term;
+    c.goalId = goalId;
     c.offset = 0;
     c.hasMore = false;
     c.busy = true;
@@ -37,7 +38,7 @@ export function usePublicWays(pageSize = 12) {
     // Goals and Ways are one search: the same term, in parallel, and a Goal section that fails to load must not
     // take the Ways down with it. `goalSearch` is therefore not part of the page's state.
     const [page, goalSearch] = await Promise.all([
-      listPublicWaysPage(term, pageSize, 0),
+      listPublicWaysPage(term, pageSize, 0, goalId),
       searchGoals(term),
     ]);
     if (generation !== c.generation) return;          // a newer search already started
@@ -49,7 +50,7 @@ export function usePublicWays(pageSize = 12) {
     }
     c.offset = page.data.nextOffset;
     c.hasMore = page.data.hasMore;
-    if (term && page.data.ways.length === 0) {
+    if (term && !goalId && page.data.ways.length === 0) {
       // Never a bare empty grid: a miss shows the popular catalogue under a calm banner (S09 3.7).
       const popular = await listPublicWaysPage("", pageSize, 0);
       if (generation !== c.generation) return;
@@ -76,7 +77,7 @@ export function usePublicWays(pageSize = 12) {
     c.busy = true;
     const generation = c.generation;
     setLoadingMore(true);
-    const page = await listPublicWaysPage(c.query, pageSize, c.offset);
+    const page = await listPublicWaysPage(c.query, pageSize, c.offset, c.goalId);
     if (generation !== c.generation) {
       c.busy = false;
       setLoadingMore(false);

@@ -11,10 +11,13 @@ no model ever stands in for the person; app/submissions/runs.py is what pauses o
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any, Optional
 
 from app.submissions.intake import Step, Submission, SubmissionError
+
+log = logging.getLogger(__name__)
 
 PROVENANCE = "system_pending_review"
 CREATED_BY = "goal_submission"
@@ -117,11 +120,58 @@ async def write_step_way(pool: Any, submission_id: str, step: Step, *, owner_id:
     return {"goal_id": goal["id"], "created_goal": created, "procedure_row_id": str(out["id"]), "goal_match": match}
 
 
+async def link_specializes(pool: Any, child_goal_id: str, specializes: str, *, owner_id: str) -> Optional[str]:
+    """Persist `(child SPECIALIZES parent)` in goal_relations. `specializes` is a Goal id or a Goal name (an unknown
+    name becomes a new private Goal, like any submitted Goal). Self-loops and cycles are refused (returns None).
+    -> the parent Goal id when the edge now exists."""
+    import uuid as _uuid
+
+    ref = (specializes or "").strip()
+    if not ref:
+        return None
+    try:
+        parent_id = str(_uuid.UUID(ref))
+        if await pool.fetchval("SELECT id FROM goals WHERE id = $1::uuid", parent_id) is None:
+            return None
+    except ValueError:
+        parent, _, _ = await resolve_goal(pool, ref, owner_id=owner_id)
+        parent_id = parent["id"]
+    child_id = str(child_goal_id)
+    if parent_id == child_id:
+        return None
+    # A cycle if the parent is already below the child (the child is an ancestor of the parent).
+    cyc = await pool.fetchval(
+        """WITH RECURSIVE down(goal_id, depth) AS (
+               SELECT r.specific_goal_id, 1 FROM goal_relations r
+                WHERE r.abstract_goal_id = $1::uuid AND r.relation_type = 'SPECIALIZES' AND r.status <> 'rejected'
+               UNION
+               SELECT r.specific_goal_id, down.depth + 1 FROM down
+                 JOIN goal_relations r ON r.abstract_goal_id = down.goal_id
+                  AND r.relation_type = 'SPECIALIZES' AND r.status <> 'rejected'
+                WHERE down.depth < 20)
+           SELECT 1 FROM down WHERE goal_id = $2::uuid LIMIT 1""", child_id, parent_id)
+    if cyc:
+        return None
+    await pool.execute(
+        """INSERT INTO goal_relations (specific_goal_id, abstract_goal_id, relation_type, status, provenance)
+           VALUES ($1::uuid, $2::uuid, 'SPECIALIZES', 'accepted', 'submission_specializes')
+           ON CONFLICT (specific_goal_id, abstract_goal_id, relation_type)
+           DO UPDATE SET status = 'accepted', updated_at = now()""", child_id, parent_id)
+    return parent_id
+
+
 async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
     """Store a parsed submission. -> {submission_id, mode, steps: [...]}. Nothing is reviewed here (review.py)."""
     if not owner_id:
         raise SubmissionError("sign in to kell to submit a goal")
     goal, created, match = await resolve_goal(pool, sub.goal, owner_id=owner_id, description=sub.description)
+    if sub.specializes:
+        try:
+            await link_specializes(pool, goal["id"], sub.specializes, owner_id=owner_id)
+        except SubmissionError:
+            raise
+        except Exception:       # the edge is an enrichment; a failure must not lose the submission
+            log.warning("specializes edge for goal %s failed", goal["id"], exc_info=True)
     submission_id = str(await pool.fetchval(
         """INSERT INTO goal_submissions (owner_id, goal_id, goal_name, description, created_goal, mode, goal_match)
            VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb) RETURNING id""",

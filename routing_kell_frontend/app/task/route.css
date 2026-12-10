@@ -312,6 +312,10 @@
 .task-chips button:hover, .task-chips button:focus-visible { border: 0; color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
 .task-goal { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); }
 .task-goal:hover, .task-goal:focus-visible { border: 0; box-shadow: var(--shadow-btn-hover); }
+.task-goal-active { background: var(--soft); color: var(--ink); gap: 6px; align-items: center; padding-right: 6px; }
+.task-goal-clear { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); color: var(--text-2); width: 22px; height: 22px;
+  border-radius: 999px; padding: 0; line-height: 1; font-size: 15px; cursor: pointer; }
+.task-goal-clear:hover, .task-goal-clear:focus-visible { color: var(--ink); box-shadow: var(--shadow-btn-hover); }
 
 .route-way, .route-tool { border: 0; box-shadow: var(--shadow-card); background: var(--surface); }
 .route-cards code, .route-tier { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); }

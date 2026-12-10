@@ -119,6 +119,7 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         if pool is None:
             return _error(request, "the server is starting; retry shortly", 503)
         q = str(request.query_params.get("q") or "")[:200]
+        goal_id = (request.query_params.get("goal_id") or "").strip()[:64]     # an invalid id is ignored downstream
         try:
             limit = int(request.query_params.get("limit") or 12)
         except ValueError:
@@ -131,7 +132,7 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         offset = max(0, min(offset, 10_000))
         # Fetch one extra row to answer `has_more` without a second count query; the extra row is
         # never returned. A client can then stop cleanly instead of asking for one empty page.
-        rows = await api.list_public(pool, q=q, limit=limit + 1, offset=offset)
+        rows = await api.list_public(pool, q=q, goal_id=goal_id, limit=limit + 1, offset=offset)
         ways = rows[:limit]
         return _json(request, {"ways": ways, "has_more": len(rows) > limit,
                                "next_offset": offset + len(ways)})

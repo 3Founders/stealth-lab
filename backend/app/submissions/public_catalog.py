@@ -6,7 +6,29 @@ ids are never in the projection. The exact version's price comes from its parent
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any
+
+GOAL_TREE_DEPTH = 5
+
+# The Goal and every Goal that SPECIALIZES it (transitively, bounded). UNION (not UNION ALL) plus the depth
+# bound keeps a cyclic edge set from looping. `$4` is the target Goal id.
+_GOAL_TREE = f"""(WITH RECURSIVE down(goal_id, depth) AS (
+                 SELECT $4::uuid, 0
+                 UNION
+                 SELECT r.specific_goal_id, down.depth + 1 FROM down
+                   JOIN goal_relations r ON r.abstract_goal_id = down.goal_id
+                    AND r.relation_type = 'SPECIALIZES' AND r.status = 'accepted'
+                  WHERE down.depth < {GOAL_TREE_DEPTH}
+             ) SELECT goal_id FROM down)"""
+
+
+def clean_goal_id(goal_id: str) -> str:
+    """The canonical UUID text, or '' when it is not one (an invalid filter is ignored, not an error)."""
+    try:
+        return str(uuid.UUID(str(goal_id or "").strip()))
+    except (ValueError, AttributeError):
+        return ""
 
 
 def _plain(row: dict) -> dict:
@@ -16,10 +38,14 @@ def _plain(row: dict) -> dict:
     return row
 
 
-async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 0) -> list[dict]:
+async def list_public(pool: Any, *, q: str = "", goal_id: str = "", limit: int = 12, offset: int = 0) -> list[dict]:
     from app.services import way_thumbnails as thumbs
 
     term = (q or "").strip()
+    gid = clean_goal_id(goal_id)
+    extra_args: tuple = (gid,) if gid else ()
+    sub_goal = f"AND (g.goal_id IN {_GOAL_TREE} OR p.achieves_goal_id IN {_GOAL_TREE})" if gid else ""
+    proc_goal = f"AND p.achieves_goal_id IN {_GOAL_TREE}" if gid else ""
     rows = await pool.fetch(
         f"""SELECT g.id::text AS id, g.owner_id AS owner_sub, g.goal_name, g.description, g.mode, g.status, g.created_at,
                   g.parent_procedure_id::text AS parent_procedure_id,
@@ -53,16 +79,17 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
                    OR EXISTS (SELECT 1 FROM regexp_split_to_table(lower($1), '[^a-z0-9]+') AS tok
                                WHERE tok <> '' AND lower(g.goal_name) LIKE '%' || tok || '%')
                  ))
+             {sub_goal}
            GROUP BY g.id, g.owner_id, p.price_paise, p.price_currency, th.thumb_sha, th.thumb_stored_in,
                     cr.display_name, cr.username
            ORDER BY g.created_at DESC, g.id DESC LIMIT $2 OFFSET $3""",
-        term, int(limit), max(0, int(offset)))
+        term, int(limit), max(0, int(offset)), *extra_args)
     # S05 publishes a DOCUMENT: a `procedures` row with `body_md`, approved, public, and no
     # `goal_submissions` row at all. Without this the /task page never shows a Way published that way.
     # `NOT EXISTS` is the dedupe: a procedure that a submission already points at is that submission's
     # card, not a second one.
     extra = await pool.fetch(
-        """SELECT 'proc-' || p.id::text AS id, p.owner_id AS owner_sub,
+        f"""SELECT 'proc-' || p.id::text AS id, p.owner_id AS owner_sub,
                   COALESCE(NULLIF(p.display_name, ''), NULLIF(p.goal, ''), p.name) AS goal_name,
                   COALESCE(p.display_description, p.goal) AS description,
                   'publish_way' AS mode, 'approved' AS status, p.created_at,
@@ -97,8 +124,9 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
                   ))
               AND NOT EXISTS (SELECT 1 FROM goal_submissions g
                                WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL)
+              {proc_goal}
             ORDER BY p.created_at DESC, p.id DESC LIMIT $2 OFFSET $3""",
-        term, int(limit), max(0, int(offset)))
+        term, int(limit), max(0, int(offset)), *extra_args)
     if extra:
         rows = list(rows) + [dict(r) for r in extra]
         rows.sort(key=lambda r: (r.get("created_at") or 0, str(r.get("id"))), reverse=True)

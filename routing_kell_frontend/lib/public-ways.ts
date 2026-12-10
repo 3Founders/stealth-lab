@@ -40,9 +40,10 @@ export type PublicWayPage = {
  * One page of the catalogue. `offset` is the number of Ways already shown; the server returns
  * `has_more` and the next offset, so a scroll can stop cleanly instead of asking for an empty page.
  */
-export async function listPublicWaysPage(q = "", limit = 12, offset = 0): Promise<ApiState<PublicWayPage>> {
+export async function listPublicWaysPage(q = "", limit = 12, offset = 0, goalId = ""): Promise<ApiState<PublicWayPage>> {
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
+    if (goalId.trim()) params.set("goal_id", goalId.trim());
   params.set("limit", String(Math.max(1, Math.min(limit, 50))));
   params.set("offset", String(Math.max(0, offset)));
   try {

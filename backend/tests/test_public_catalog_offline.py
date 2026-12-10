@@ -24,7 +24,7 @@ async def test_offset_reaches_the_query():
     assert term == "refund"
     assert limit == 12
     assert offset == 24
-    assert rows == [{"id": "1", "thumb_url": None}]       # no ready thumbnail yet: the card draws its text tile
+    assert rows[0] == {"id": "1", "thumb_url": None, "creator": {"sub": None, "name": None, "username": None}}       # no ready thumbnail yet: the card draws its text tile
 
 
 @pytest.mark.asyncio
