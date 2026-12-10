@@ -86,15 +86,29 @@
   * Accept optional `auth_url` (same-registrable-domain validated) and `daily_spend_cap_paise` on `user_models` registration; default `zdr_safe = false` for unknown custom hosts; reuse buyer credentials by `destination_host` when resolving BYO model connections.
   * Update `routing_kell_frontend/app/account/tools/page.tsx` and `app/account/models/page.tsx` to include the optional **Auth / API-keys URL** input (styled per `docs/design.md §4`) and **Detect** button on `/account/models`.
 
+### 3.7 Zero-Friction Creator Upload & User Run Onboarding (Minimal-Step Flows)
+* **Creator / Developer Upload Flow (`/studio` — `CreatorStudio.tsx`, `SubmitWay.tsx`, `LocatorField.tsx`):**
+  1. **Inline Probe & Quick-Register (Zero Page Hops):** Pasting any unregistered `https://...` MCP/OpenAPI/HTTPS URL into `LocatorField.tsx` offers an inline **"Probe & Register"** action (`POST /v1/tools/probe` → `POST /v1/tools/registrations` with optional `auth_url`) and writes the resulting `tool://<reg>/<tool>` directly into the step without leaving `/studio`. Same inline **"Probe & Connect"** popover for custom model `base_url` via `POST /v1/models/probe`.
+  2. **Live Preflight Lint before Submit:** Before hitting Submit, validate the draft live in `/studio` (goal + description + ≥1 step, every `tool://` resolves to an approved/owned registration, every `{{var}}` maps to a declared input or prior output, step budgets within ceiling) and render inline 1-click fix pills instead of failing after submission.
+  3. **Progressive Disclosure + Draft Auto-Save:** Show only **Title, Kind (`Human / Model / Tool`), and Prompt / Needs** per step by default; fold `check:`, `outputs:`, `network:`, `sandbox:`, and pricing under a collapsible **Advanced** disclosure. Auto-save the in-progress draft to `localStorage` (`kell:studio-draft`) so page refreshes or auth redirects never lose work.
+  4. **1-Click "Test in a room →" from Studio:** Immediately after submitting (and on any owned Way row in `/studio`), show a direct **"Test in a room →"** CTA that opens a fresh private room for that Way.
+* **Buyer / End-User Run Flow (`/way/[id]` → `/chat` — `WayPage.tsx`, `WayRunPanel.tsx`, `room_runs.py`):**
+  1. **Just-In-Time (JIT) Inline Credential Connect & Auto-Resume (Never Leave the Room):** When a run pauses on `CREDENTIAL_REQUIRED` (or `MODEL_UNAVAILABLE`), render an inline connect card inside the paused step using §3.6's `auth_url` + `destination_host`:
+     * *API-key tools/models:* Deep link (`Opens <host> ↗`) + masked secret input + **"Save & Resume"** button that saves to `tool_credentials` / `user_provider_keys` (bound to `destination_host` for reuse across all Ways) and immediately resumes the paused step.
+     * *OAuth tools:* 1-click **"Connect `<Provider>`"** button passing `return_to=/chat?room=<id>&auto_resume=1` so the OAuth callback returns straight to the room and auto-resumes the step.
+  2. **Pre-Run Readiness Strip:** Above the room's **Start** button, show a 1-line readiness pill (`✓ Ready to run` or `Needs: Exa key · Est. ₹2`, with `✓ Exa connected` when a matching `destination_host` credential already exists) so users have zero mid-run surprises.
+  3. **Input Draft Persistence & 1-Click Sample Prefill:** Persist typed room inputs in `localStorage` (`kell:room-draft:<roomId>`) across sign-in/OAuth redirects, and allow Ways to expose optional 1-click example input chips so first-time users can try a Way in 1 click.
+
 ## 4. Allowed Files
-* `backend/db/265_paid_async_tools.sql` *(new)*
-* `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/procedure_billing.py`
+* `backend/db/265_paid_async_tools.sql` *(new)*, `backend/db/269_tool_and_model_auth_urls.sql` *(new)*
+* `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/tool_credentials.py`, `backend/app/services/user_models.py`, `backend/app/services/procedure_billing.py`, `backend/app/services/room_runs.py`
 * `htn-kernel/crates/htn-server/src/room_worker.rs` (async `202` tool park/wake)
-* `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/submit/submit.css`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `components/chat/WayRunPanel.tsx`
+* `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/studio/CreatorStudio.tsx`, `components/submit/submit.css`, `components/submit/SubmitWay.tsx`, `components/submit/LocatorField.tsx`, `components/way/WayPage.tsx`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `app/account/models/page.tsx`, `components/chat/WayRunPanel.tsx`
 
 ## 5. Exit Tests
 1. Paid `public` `per_call` tool records `charged_paise` in `tool_calls` and credits `creator_earnings(kind='tool_usage')` on verified run; failed/5xx tool call charges `0`.
 2. Free run calling a paid tool without wallet funds returns `402 TOOL_BUDGET_REQUIRED` before dialing the external host.
 3. `202 Accepted` async render parks the room cleanly without 15 s timeout, ingests output `.mp4` into `room_blobs`, and wakes the room.
 4. Publisher `daily_call_cap` / `daily_spend_cap_paise` stops runaway spend before dialing the host.
-5. `npx vitest run`, `npx tsc --noEmit`, `npm run build` green; zero button/card strokes left on `/studio` and primary site buttons.
+5. Creator pasting an unregistered tool URL in `/studio` can probe, register, and attach it inline without navigating away; buyer hitting a paused `CREDENTIAL_REQUIRED` step can paste an API key (or complete OAuth) and auto-resume the run in-place.
+6. `npx vitest run`, `npx tsc --noEmit`, `npm run build` green; zero button/card strokes left on `/studio` and primary site buttons.
