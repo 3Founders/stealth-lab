@@ -675,7 +675,9 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
           if (c.added.length) {
             setRoomList((l) => {
               let rooms = l.rooms;
-              for (const a of c.added) if (!rooms.includes(a.label)) rooms = [...rooms, a.label];
+              const fresh: string[] = [];
+              for (const a of c.added) if (!rooms.includes(a.label)) fresh.push(a.label);
+              if (fresh.length) rooms = [...fresh, ...rooms];
               return { rooms, current: rooms.includes(l.current) ? l.current : rooms[0] };
             });
           }
@@ -1203,7 +1205,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     if (!name) return;                       // sync has not listed it yet: try again when info changes
     switchToWantedRoom.current = true;       // locked before the state update, so no second pass can fight a click
     if (name !== roomRef.current) {
-      setRoomList((l) => (l.rooms.includes(name) ? { ...l, current: name } : { rooms: [...l.rooms, name], current: name }));
+      setRoomList((l) => (l.rooms.includes(name) ? { ...l, current: name } : { rooms: [name, ...l.rooms], current: name }));
     }
     setWantedRoomResolved(true);
   }, [wantedRoomId, info]);

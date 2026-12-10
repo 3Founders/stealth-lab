@@ -1145,7 +1145,7 @@ function OpenInRoom({ wayId, label = "Run it" }: { wayId: string; label?: string
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
-      router.push(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}&start=inputs`);
+      router.push(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}`);
     } catch (e) {
       setError(String((e as Error)?.message || e));
     } finally {

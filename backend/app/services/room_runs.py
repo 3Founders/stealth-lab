@@ -86,10 +86,10 @@ async def prepare(pool: Any, *, owner_sub: str, submission_id: str, new_room: bo
             str(owner_sub), str(submission_id))
         if existing is not None:
             run = await _live_run(pool, str(existing["id"]))
-            # If the latest room for this Way already finished, open a brand-new room so the
-            # finished run stays preserved in the leftmost sidebar as its own entry.
-            if run is not None and str(run.get("status") or "").lower() in (
-                    "done", "failed", "cancelled", "verified", "rolled_back"):
+            # Strict 1-run-per-room invariant: only reuse a completely empty room (no run started yet).
+            # Any room that already has a run stays independent in the leftmost sidebar, and a new run
+            # opens a brand-new room.
+            if run is not None:
                 existing = None
                 run = None
     if existing is None:
