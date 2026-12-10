@@ -561,9 +561,11 @@ async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
     """
     try:
         row = await pool.fetchrow(
-            """SELECT registration, tool_name, detail
+            """SELECT registration, tool_name, detail, code
                  FROM tool_calls
-                WHERE run_id = $1::uuid AND code = 'TOOL_CREDENTIAL_MISSING' AND outcome = 'refused'
+                WHERE run_id = $1::uuid AND outcome = 'refused'
+                  AND code IN ('TOOL_CREDENTIAL_MISSING', 'TOOL_CREDENTIAL_REJECTED',
+                               'TOOL_INSUFFICIENT_SCOPE')
                 ORDER BY at DESC LIMIT 1""", str(run_id))
     except Exception:  # noqa: BLE001 -- an older database without tool_calls: no tool pause exists
         return None
@@ -580,10 +582,15 @@ async def _needs_credential(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
         except ValueError:
             detail = None
     detail = detail if isinstance(detail, dict) else {}
+    code = str(row["code"]) if ("code" in keys and row["code"]) else "TOOL_CREDENTIAL_MISSING"
     return {"registration": str(row["registration"]) if ("registration" in keys and row["registration"]) else None,
             "tool": row["tool_name"],
             "resource": detail.get("resource"),
             "scopes": detail.get("scopes") or [],
+            # A tool that demanded a scope is OAuth by definition; otherwise the gateway's discovery decides,
+            # so the room offers the consent that can actually work.
+            "oauth": bool(detail.get("oauth_supported")) or code == "TOOL_INSUFFICIENT_SCOPE",
+            "code": code,
             "reason": detail.get("reason") or "a credential is needed before this step can run"}
 
 

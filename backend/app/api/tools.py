@@ -133,7 +133,12 @@ async def oauth_callback(request: Request, state: str = "", code: str = "",
         saved = await tool_oauth.finish(_pool(request), state, code)
     except tool_oauth.OAuthError as exc:
         raise _refuse(exc) from exc
-    return saved
+    # A consent is a credential too: the runs that parked on this tool resume the same way a pasted key resumes
+    # them, through the kernel's callback route (S04 §3.5, exit tests 8 and 11).
+    registration_id = str(saved.pop("registration_id", "") or "")
+    woken = (await _wake_paused_runs(_pool(request), principal.subject, registration_id)
+             if registration_id else 0)
+    return {**saved, "resumed_runs": woken}
 
 
 async def _wake_paused_runs(pool: Any, owner_id: str, registration_id: str) -> int:
@@ -152,7 +157,9 @@ async def _wake_paused_runs(pool: Any, owner_id: str, registration_id: str) -> i
             """SELECT DISTINCT c.run_id, c.coord, c.callback_id
                  FROM way_run_callbacks c
                  JOIN tool_calls t ON t.run_id = substring(c.run_id from 5)::uuid
-                WHERE t.registration = $1::uuid AND t.code = 'TOOL_CREDENTIAL_MISSING'
+                WHERE t.registration = $1::uuid
+                  AND t.code IN ('TOOL_CREDENTIAL_MISSING', 'TOOL_CREDENTIAL_REJECTED',
+                                 'TOOL_INSUFFICIENT_SCOPE')
                   AND c.consumed_at IS NULL AND c.answered_at IS NULL""",
             str(registration_id))
     except Exception:  # noqa: BLE001 -- an older database without the callback columns: nothing to wake

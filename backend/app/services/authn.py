@@ -561,6 +561,12 @@ EXEMPT_PATH_PREFIXES = (
     # PRIVATE_VISIBILITY_ENABLED=true, /internal/sandbox was already
     # unreachable for the same reason.
     "/internal/",
+    # The tool bridge (S04) is versioned beside the surface it serves, so it
+    # lives at /v1/internal/tools/... rather than /internal/tools/... It is
+    # the same caller and the same rule: `internal_tools.py::_require_token`
+    # checks the shared secret and refuses closed when it is unset. Without
+    # this the kernel's tool call would be 401'd for lacking a user session.
+    "/v1/internal/",
 )
 
 

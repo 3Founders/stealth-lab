@@ -46,13 +46,14 @@ from app.config import settings
 from app.mcp_server.delegate_routes import allowed_origins
 from app.services.authn import install_actor_middleware
 
-#: Paths whose identity is a website session. `github_import`, `trials` and `account_models` carry their own prefixes;
-#: the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
+#: Paths whose identity is a website session. `github_import`, `trials`, `account_models` and `tools` carry their own
+#: prefixes; the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
-USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models")
+USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools")
 
-#: Service-to-service paths: authenticated by the route itself, never by a user's bearer.
-INTERNAL_PREFIXES = ("/internal/",)
+#: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
+#: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
+INTERNAL_PREFIXES = ("/internal/", "/v1/internal/")
 
 
 def is_user_path(path: str) -> bool:
@@ -72,7 +73,7 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import account_models, github_import, room_canvas, trials
+    from app.api import account_models, github_import, room_canvas, tools, trials
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -89,14 +90,18 @@ def _build_user_app() -> FastAPI:
     app.include_router(trials.router)
     app.include_router(room_canvas.router)
     app.include_router(account_models.router)
+    app.include_router(tools.router)
     return app
 
 
 def _build_internal_app() -> FastAPI:
-    from app.api import internal_sandbox
+    from app.api import internal_sandbox, internal_tools
 
     app = _new_app("kell internal (mounted on the MCP server)")
     app.include_router(internal_sandbox.router)
+    # The kernel's tool bridge (S04 §3.6). It carries the credential, so it must not sit behind the actor
+    # middleware: the caller is the kernel with `X-HTN-Internal-Token`, not a person with a bearer.
+    app.include_router(internal_tools.router)
     return app
 
 

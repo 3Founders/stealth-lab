@@ -129,6 +129,27 @@ async def discover(resource_url: str, *, client: Optional[httpx.AsyncClient] = N
     }
 
 
+async def supports_oauth(resource_url: str, *, timeout: float = 5.0) -> bool:
+    """Whether this server publishes OAuth metadata, so the room knows which consent to offer.
+
+    Called only after a call has already failed for want of a credential: the room has to choose between
+    "paste a key" and "connect with OAuth", and guessing either way asks the person for the wrong thing. Best
+    effort and short-lived — a server that does not answer discovery is offered a key instead, and a discovery
+    failure is not a second failure worth surfacing. An SSRF refusal is not swallowed: the registration URL has
+    already passed `check_endpoint`, and a host that fails the shape check here is a bug worth seeing.
+    """
+    client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    try:
+        await discover(resource_url, client=client)
+        return True
+    except OAuthError as exc:
+        if exc.code == "TOOL_URL_BLOCKED":
+            raise
+        return False
+    finally:
+        await client.aclose()
+
+
 def _client_id(meta: Mapping[str, Any]) -> str:
     configured = (os.environ.get("TOOL_OAUTH_CLIENT_ID") or "").strip()
     if configured:
@@ -196,7 +217,10 @@ async def finish(pool: Any, state: str, code: str, *, client: Optional[httpx.Asy
         "client_id": _client_id(meta), "redirect_uri": pending.get("redirect_uri", ""),
         "code_verifier": pending["verifier"], "resource": pending["resource"],
     })
-    return await _store(pool, str(row["owner_id"]), str(row["id"]), token, resource=pending["resource"])
+    saved = await _store(pool, str(row["owner_id"]), str(row["id"]), token, resource=pending["resource"])
+    # The route wakes the runs parked on this registration; it needs the id, which `finish` is the only place
+    # that still knows (the pending state was popped above).
+    return {**saved, "registration_id": str(row["id"])}
 
 
 async def _exchange(client: Optional[httpx.AsyncClient], endpoint: str, form: dict[str, str]) -> dict[str, Any]:

@@ -90,10 +90,15 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     vault_owner = tool_credentials.credential_owner(registration, caller)
     credential = await tool_credentials.usable(pool, vault_owner, registration)
     if credential is None:
+        # Which consent to offer: an MCP server that publishes OAuth metadata should be connected, not asked for
+        # a key nobody has. Bounded discovery, and only on a path that is already a pause.
+        oauth = await tool_oauth.supports_oauth(str(registration["url"]))
         detail = {"resource": str(registration["url"]),
                   "scopes": (registration.get("scope") or "").split(),
                   "registration": registration_id,
-                  "reason": "no usable credential for this tool"}
+                  "oauth_supported": oauth,
+                  "reason": ("this tool signs in with OAuth; connect it to continue" if oauth
+                             else "no usable credential for this tool")}
         await ledger("refused", "TOOL_CREDENTIAL_MISSING", detail)
         raise _refusal("TOOL_CREDENTIAL_MISSING",
                        f"{registration['label']} needs a credential before it can run",
@@ -133,11 +138,14 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         missing = tool_oauth.insufficient_scope(response.headers.get("www-authenticate", ""))
         if missing:
             detail = {"resource": str(credential.get("resource") or url), "scopes": missing,
-                      "registration": registration_id, "reason": "the tool needs more scope"}
+                      "registration": registration_id, "oauth_supported": True,
+                      "reason": "the tool needs more scope"}
             await ledger("refused", "TOOL_INSUFFICIENT_SCOPE", detail)
             raise _refusal("TOOL_INSUFFICIENT_SCOPE", "the tool needs more scope than was granted",
                            status=403, extra=detail)
         detail = {"resource": str(credential.get("resource") or url), "registration": registration_id,
+                  # A rejected OAuth token is re-consented, not re-keyed; a rejected static key is neither.
+                  "oauth_supported": credential.get("kind") == "oauth",
                   "reason": f"the tool rejected the credential ({response.status_code})"}
         await ledger("refused", "TOOL_CREDENTIAL_REJECTED", detail)
         raise _refusal("TOOL_CREDENTIAL_REJECTED", "the tool rejected the credential",

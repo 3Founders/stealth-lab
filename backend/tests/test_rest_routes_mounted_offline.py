@@ -11,7 +11,7 @@ import pytest
 
 from app.mcp_server import rest_routes
 
-#: The thirteen paths the website and the kernel call, spelled as a client spells them.
+#: The paths the website and the kernel call, spelled as a client spells them.
 USER_PATHS = [
     "/v1/import/github",
     "/v1/github/claim",
@@ -24,6 +24,9 @@ USER_PATHS = [
     "/v1/rooms/room-1/canvas/steps/1/human-callback",
     "/v1/rooms/room-1/blobs",
     "/v1/rooms/room-1/blobs/" + "d" * 64,
+    "/v1/tools/registrations",
+    "/v1/tools/discover",
+    "/v1/tools/oauth/callback",
 ]
 
 #: Paths the MCP server already owns. Each has its own token check, and the mount must not put the
@@ -53,6 +56,9 @@ def test_the_runner_is_service_scoped_not_user_scoped():
     # The kernel presents X-HTN-Internal-Token, never a user's bearer.
     assert rest_routes.is_internal_path("/internal/sandbox/exec")
     assert not rest_routes.is_user_path("/internal/sandbox/exec")
+    # The tool bridge is the same kind of caller and the same kind of route (S04 §3.6).
+    assert rest_routes.is_internal_path("/v1/internal/tools/reg-1/call")
+    assert not rest_routes.is_user_path("/v1/internal/tools/reg-1/call")
 
 
 def test_the_mounted_apps_carry_the_routes():
@@ -67,11 +73,14 @@ def test_the_mounted_apps_carry_the_routes():
         "/v1/rooms/{room_id}/canvas",
         "/v1/rooms/{room_id}/canvas/steps/{coord}/human-callback",
         "/v1/rooms/{room_id}/blobs/{sha}",
+        "/v1/tools/registrations",
+        "/v1/tools/discover",
+        "/v1/tools/oauth/callback",
     ):
         assert path in user, f"{path} is not mounted"
 
     internal = set(rest_routes.internal_app.openapi()["paths"])
-    assert internal == {"/internal/sandbox/exec"}
+    assert internal == {"/internal/sandbox/exec", "/v1/internal/tools/{registration_id}/call"}
 
 
 @pytest.mark.asyncio
@@ -95,6 +104,8 @@ async def test_the_dispatcher_sends_each_path_to_the_right_app(monkeypatch):
     for path in (
         "/v1/import/github",
         "/v1/rooms/room-1/canvas",
+        "/v1/tools/discover",
+        "/v1/internal/tools/reg-1/call",
         "/internal/sandbox/exec",
         "/mcp",
         "/v1/contact",
@@ -107,6 +118,8 @@ async def test_the_dispatcher_sends_each_path_to_the_right_app(monkeypatch):
     assert calls == [
         ("user", "/v1/import/github"),
         ("user", "/v1/rooms/room-1/canvas"),
+        ("user", "/v1/tools/discover"),
+        ("internal", "/v1/internal/tools/reg-1/call"),
         ("internal", "/internal/sandbox/exec"),
         ("mcp", "/mcp"),
         ("mcp", "/v1/contact"),
@@ -139,6 +152,8 @@ def test_the_browser_preflight_allows_every_method_the_canvas_uses():
         ("/v1/rooms/x/canvas/fields", "PATCH"),
         ("/v1/rooms/x/canvas/steps/1/human-callback", "POST"),
         ("/v1/rooms/x/blobs", "POST"),
+        ("/v1/tools/registrations", "POST"),
+        ("/v1/tools/x/oauth/start", "POST"),
     ):
         response = client.options(
             path,

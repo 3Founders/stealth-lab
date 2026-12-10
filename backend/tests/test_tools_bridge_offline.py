@@ -84,8 +84,12 @@ def test_a_missing_credential_is_a_typed_refusal_and_one_ledger_row(token, monke
     async def no_credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
         return None
 
+    async def no_oauth(_url: str, **_kw: Any) -> bool:
+        return False
+
     monkeypatch.setattr(tr, "verify_call", verified)
     monkeypatch.setattr(internal_tools.tool_credentials, "usable", no_credential)
+    monkeypatch.setattr(internal_tools.tool_oauth, "supports_oauth", no_oauth)
     pool = _Pool()
     client = TestClient(_app(pool))
 
@@ -95,8 +99,82 @@ def test_a_missing_credential_is_a_typed_refusal_and_one_ledger_row(token, monke
     assert response.status_code == 403
     detail = response.json()["detail"]
     assert detail["code"] == "TOOL_CREDENTIAL_MISSING" and detail["registration"] == REG
+    assert detail["oauth_supported"] is False, "a server with no OAuth metadata is asked for a key"
     assert len(pool.rows) == 1, "a refused call writes one row, not zero"
     assert "'refused'" in pool.rows[0]["sql"] or "refused" in str(pool.rows[0]["args"])
+
+
+def test_a_missing_credential_on_an_oauth_server_asks_to_connect(token, monkeypatch):
+    # The room offers "Connect with OAuth" only when the server publishes the metadata for it (exit test 11).
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(), {"name": "send_email"}
+
+    async def no_credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return None
+
+    async def yes_oauth(_url: str, **_kw: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", no_credential)
+    monkeypatch.setattr(internal_tools.tool_oauth, "supports_oauth", yes_oauth)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    detail = response.json()["detail"]
+    assert response.status_code == 403 and detail["oauth_supported"] is True
+    assert "OAuth" in detail["reason"]
+    assert len(pool.rows) == 1
+
+
+def test_an_insufficient_scope_refusal_names_only_the_missing_scope(token, monkeypatch):
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(), {"name": "send_email"}
+
+    async def credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return {"header_name": "Authorization", "header_prefix": "Bearer ", "secret": "s", "kind": "oauth",
+                "resource": "https://mail.example.com/mcp"}
+
+    class _Resp:
+        status_code = 403
+        headers = {"www-authenticate": 'Bearer error="insufficient_scope", scope="write:mail"'}
+        text = ""
+
+    class _Client:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def post(self, *_a: Any, **_k: Any) -> _Resp:
+            return _Resp()
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", credential)
+    monkeypatch.setattr(internal_tools.httpx, "AsyncClient", _Client)
+    # The guard has its own corpus test; here the host is a fixture name that does not resolve.
+    async def _ok(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(internal_tools.url_guard, "check_endpoint", _ok)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    detail = response.json()["detail"]
+    assert response.status_code == 403 and detail["code"] == "TOOL_INSUFFICIENT_SCOPE"
+    assert detail["scopes"] == ["write:mail"], "only the scope the tool named is re-requested"
+    assert detail["oauth_supported"] is True
+    assert len(pool.rows) == 1
 
 
 def test_a_redirect_is_refused_and_never_followed(token, monkeypatch):

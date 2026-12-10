@@ -27,14 +27,36 @@ class _Pool:
 
 def test_a_refused_call_becomes_a_connect_row():
     pool = _Pool({"registration": "reg-1", "tool_name": "send_email",
+                  "code": "TOOL_CREDENTIAL_MISSING",
                   "detail": {"resource": "https://mail.example.com/mcp",
-                             "scopes": ["write:mail"], "reason": "no usable credential for this tool"}})
+                             "scopes": ["write:mail"], "oauth_supported": True,
+                             "reason": "no usable credential for this tool"}})
 
     found = asyncio.run(rr._needs_credential(pool, "00000000-0000-0000-0000-000000000001"))
 
     assert found == {"registration": "reg-1", "tool": "send_email",
                      "resource": "https://mail.example.com/mcp", "scopes": ["write:mail"],
+                     "oauth": True, "code": "TOOL_CREDENTIAL_MISSING",
                      "reason": "no usable credential for this tool"}
+
+
+def test_a_scope_escalation_is_a_pause_and_is_oauth_by_definition():
+    # Exit test 11: a 403 insufficient_scope parks the run and the room offers a re-consent for that scope.
+    pool = _Pool({"registration": "reg-1", "tool_name": "send_email", "code": "TOOL_INSUFFICIENT_SCOPE",
+                  "detail": {"resource": "https://mail.example.com/mcp", "scopes": ["write:mail"],
+                             "reason": "the tool needs more scope"}})
+
+    found = asyncio.run(rr._needs_credential(pool, "run-1"))
+
+    assert found["code"] == "TOOL_INSUFFICIENT_SCOPE" and found["oauth"] is True
+    assert found["scopes"] == ["write:mail"]
+
+
+def test_a_key_based_tool_is_not_offered_oauth():
+    pool = _Pool({"registration": "reg-1", "tool_name": "lookup", "code": "TOOL_CREDENTIAL_MISSING",
+                  "detail": {"scopes": [], "oauth_supported": False, "reason": "no usable credential"}})
+
+    assert asyncio.run(rr._needs_credential(pool, "run-1"))["oauth"] is False
 
 
 def test_no_refusal_means_no_pause():
