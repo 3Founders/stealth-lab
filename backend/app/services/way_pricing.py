@@ -135,6 +135,67 @@ def waterfall(price_rupees: float, costs: dict[str, float], terms: Terms = Terms
     return [(k, round(v, 2)) for k, v in rows]
 
 
+def settlement_split(
+    price_paise: int,
+    *,
+    model_paise: int = 0,
+    tool_paise: int = 0,
+    reviewer_paise: int = 0,
+    verifier_request_paise: int = 0,
+    upstream_bps: int = 0,
+    terms: Terms = Terms(),
+) -> dict[str, int]:
+    """The exact integer split `room_settlements` stores (docs/blinkit/slice05spec.md 3.1, 3.9).
+
+    Every paisa is accounted for, once, and the sum equals the price:
+
+        fee + creator + verifier + upstream + model + tool + reviewer + platform = gross
+
+    `fee` is everything the buyer's price loses before anyone is paid - GST and the payment
+    processor's cut - because the table has no separate GST column and the identity has to balance.
+
+    The supply pool is `terms.creator * net`, capped at 25% of net receipts, and it is the TOTAL of
+    creator + verifier + upstream. Within it, precedence is deterministic:
+
+      1. `upstream_bps` of net is deducted from the pool first (a parent repo's royalty comes out of
+         the creator's share, never on top of it);
+      2. an external verifier's 5% is added only while the pool has room, so the creator is never
+         diluted and the pool never overflows the CHECK (`<= 25% of net receipts`);
+      3. the creator takes whatever is left.
+
+    Costs that would push the platform's share negative are clamped: a settlement can never exceed
+    the price the buyer paid (the boundaries are `at_least_min` / `MAX_PRICE_PAISE`).
+    """
+    gross = max(0, int(price_paise))
+    if gross == 0:
+        return {"gross": 0, "fee": 0, "creator": 0, "verifier": 0, "upstream": 0, "model": 0,
+                "tool": 0, "reviewer": 0, "platform": 0}
+    gst = gross - int(round(gross / (1 + terms.gst)))
+    payment = int(round(terms.fee * gross))
+    fee = gst + payment
+    net = max(0, gross - fee)
+    pool_cap = (net * 25) // 100
+    pool = min(int(math.floor(terms.creator * net)), pool_cap)
+
+    upstream = min(max(0, int(upstream_bps)) * net // 10_000, pool)
+    verifier = min(max(0, int(verifier_request_paise)), max(0, pool - upstream))
+    creator = max(0, pool - upstream - verifier)
+
+    # The costs come out of what is left, and only out of what is left: a cost bigger than the price
+    # cannot make the platform's share negative, because the table would reject the row.
+    remaining = gross - fee - creator - verifier - upstream
+    model = min(max(0, int(model_paise)), remaining)
+    remaining -= model
+    tool = min(max(0, int(tool_paise)), remaining)
+    remaining -= tool
+    reviewer = min(max(0, int(reviewer_paise)), remaining)
+    remaining -= reviewer
+    platform = remaining
+    return {"gross": gross, "fee": fee, "creator": creator, "verifier": verifier,
+            "upstream": upstream, "model": model, "tool": tool, "reviewer": reviewer,
+            "platform": platform}
+
+
 def desktop_price_paise(cloud_paise: int, d_model_mean: float, sandbox_mean: float) -> int:
     """On the person's own computer kell saves the models and the sandbox: pass that through at cost, not grossed up
     (§10.7). Never below MIN_PRICE_PAISE."""

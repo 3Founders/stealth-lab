@@ -1213,6 +1213,10 @@ struct SettlementRequest {
     /// The payment-verified buyer account, not a run id.
     buyer_id: String,
     amount_inr: f64,
+    /// The room this settlement is derived from. Optional so an older caller still works, but when
+    /// present it is the key: a retried call records nothing (docs/blinkit/slice05spec.md 3.3).
+    #[serde(default)]
+    room_id: Option<String>,
 }
 
 async fn record_settlement(
@@ -1228,6 +1232,7 @@ async fn record_settlement(
     state
         .db
         .record_settlement(
+            body.room_id.as_deref(),
             &body.procedure_id,
             &body.buyer_id,
             body.amount_inr,

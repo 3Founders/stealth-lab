@@ -1643,6 +1643,13 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
         return
     if run.get("status") == "done":
         await procedure_billing.consume_run(pool, run["id"])
+        try:
+            # The money, once per room (docs/blinkit/slice05spec.md 3.3): `room_settlements` is the
+            # ledger of record, and a retried settlement inserts nothing. Never fails the run - the
+            # output is already the buyer's, and a settlement is a batch that can run again.
+            await procedure_billing.settle_run(pool, run["id"])
+        except Exception:  # noqa: BLE001
+            log.warning("run %s: settlement failed; it will be retried", run.get("id"), exc_info=True)
         from app.execution import step_checks
 
         await step_checks.record(pool, run)     # drafted rules learn from a good run (shadow -> active / retired)

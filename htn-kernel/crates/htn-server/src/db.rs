@@ -123,8 +123,15 @@ CREATE TABLE IF NOT EXISTS registry_settlements (
     procedure_id    TEXT NOT NULL,
     buyer_id        TEXT NOT NULL,
     amount_inr      REAL NOT NULL,
-    settled_at_ms   INTEGER NOT NULL
+    settled_at_ms   INTEGER NOT NULL,
+    -- The room this settlement is derived from. The product's `room_settlements` is the row of
+    -- record for money; this table stays derived, and (room_id) is what makes a retried call a
+    -- no-op instead of a second row (docs/blinkit/slice05spec.md 3.3).
+    room_id         TEXT
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS registry_settlements_room
+    ON registry_settlements (room_id) WHERE room_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS registry_settlements_procedure
     ON registry_settlements (procedure_id);
@@ -1221,19 +1228,24 @@ impl Db {
     /// cap counts distinct *buyers*, so a caller that passes a fresh id per run defeats it.
     pub async fn record_settlement(
         &self,
+        room_id: Option<&str>,
         procedure_id: &str,
         buyer_id: &str,
         amount_inr: f64,
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
+        // One row per room, ever. A retried settlement is a no-op rather than a second row: the
+        // product's `room_settlements` is the ledger of record, and this is derived from it.
         sqlx::query(
-            "INSERT INTO registry_settlements (procedure_id, buyer_id, amount_inr, settled_at_ms)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO registry_settlements (procedure_id, buyer_id, amount_inr, settled_at_ms, room_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (room_id) WHERE room_id IS NOT NULL DO NOTHING",
         )
         .bind(procedure_id)
         .bind(buyer_id)
         .bind(amount_inr)
         .bind(now_ms)
+        .bind(room_id)
         .execute(&self.pool)
         .await?;
         Ok(())

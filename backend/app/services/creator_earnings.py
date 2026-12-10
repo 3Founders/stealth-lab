@@ -102,11 +102,15 @@ async def release(conn: Any) -> int:
 
 
 async def reverse_refunded(conn: Any) -> int:
-    """Refunded purchases: an unpaid earning is reversed; a paid one gets a negative earning for the next payout."""
+    """Refunded purchases: an unpaid earning is reversed; a paid one gets a negative earning for the next payout.
+
+    Every accrual that came from the purchase is reversed - the sale, a verifier's 5%, and a tool's
+    wholesale cut - because a refund undoes what the purchase paid for (S05 3.9).
+    """
     n1 = await conn.execute(
         """UPDATE creator_earnings e SET status = 'reversed'
            FROM procedure_purchases pp
-           WHERE e.purchase_id = pp.id AND e.kind = 'sale' AND pp.status = 'refunded'
+           WHERE e.purchase_id = pp.id AND e.kind IN ('sale', 'verifier', 'tool_usage') AND pp.status = 'refunded'
              AND e.status IN ('held', 'payable') AND e.payout_id IS NULL""")
     n2 = await conn.execute(
         """INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
