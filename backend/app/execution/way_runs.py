@@ -755,6 +755,7 @@ def view(run: dict) -> dict:
            # S10: a room with a `room_key` is executed by the Rust kernel, not by the Python worker. The
            # panel uses this to decide whether `/canvas/document` (a kernel document) exists at all.
            "execution": "kernel" if run.get("room_key") else "python",
+           **({"status_note": run["kernel_status_note"]} if run.get("kernel_status_note") else {}),
            # Every answer the run was frozen with, `"{step}.{key}": value`, files by NAME only (a document's bytes
            # never leave the row for the page). The room's `resume` carries them only for a failed run; this is what
            # a finished run shows, so inputs the system stored are always inputs the person can see.
@@ -1995,7 +1996,95 @@ async def added_file(pool: Any, run_id: str, *, owner_id: str, name: str) -> Opt
 
 
 async def get(pool: Any, run_id: str, *, owner_id: Optional[str]) -> dict:
-    return view(await _load(pool, run_id, owner_id))
+    run = await _load(pool, run_id, owner_id)
+    snap = await kernel_snapshot(pool, run)
+    if snap is not None:
+        project_kernel(run, snap)
+    return view(run)
+
+
+async def kernel_snapshot(pool: Any, run: dict) -> Optional[dict]:
+    """The live kernel room for a kernel-backed run, or None for a Python run / an unreachable kernel."""
+    room_key = run.get("room_key")
+    if not room_key:
+        return None
+    from app.api import room_canvas
+
+    try:
+        response = await room_canvas._kernel_call(
+            "GET", f"/api/rooms/{room_key}", subject=run.get("owner_id"))
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 -- the product row is still readable without the live snapshot
+        return None
+
+
+def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
+    """Fold a kernel room snapshot into the fields `view()`/`readiness` already project (S10 cutover).
+
+    The kernel speaks `step.status` tags and a `pause`; the Guided Deck speaks `outputs`, `plan`,
+    `step_records` and `waiting`. This is the one place those vocabularies meet.
+    """
+    steps = [s for s in (snap.get("steps") or []) if isinstance(s, Mapping)]
+    if not run.get("plan") and steps:
+        run["plan"] = [{"order": i + 1, "title": s.get("label") or f"Step {i + 1}",
+                        "executor": "kernel", "kind": "automated"} for i, s in enumerate(steps)]
+    outputs: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    failed_error = ""
+    for i, step in enumerate(steps, 1):
+        tag = str(step.get("status") or "").upper()
+        detail = step.get("detail") if isinstance(step.get("detail"), Mapping) else {}
+        text = str(detail.get("output") or detail.get("text") or "")
+        if text:
+            outputs.append({"order": i, "title": step.get("label") or f"Step {i}", "output": text})
+        state = ("produced" if tag in ("DONE", "SKIPPED") else
+                 "failed" if tag in ("FAILED", "ROLLED_BACK") else
+                 "started" if tag == "RUNNING" else "queued")
+        record = {"order": i, "title": step.get("label") or "", "state": state, "attempt": 1,
+                  "source": "kernel"}
+        if tag in ("FAILED", "ROLLED_BACK"):
+            failed_error = str(detail.get("error") or detail.get("reason") or "")
+            record["error"] = failed_error[:600]
+        records.append(record)
+    fallback = snap.get("outputs_json")
+    if isinstance(fallback, list) and fallback:
+        by_order = {int(o.get("order") or 0): o for o in outputs if isinstance(o, Mapping)}
+        for item in fallback:
+            if not isinstance(item, Mapping):
+                continue
+            order = int(item.get("order") or len(by_order) + 1)
+            by_order[order] = {"order": order, **dict(item)}
+        outputs = [by_order[k] for k in sorted(by_order)]
+    if outputs:
+        run["outputs"] = outputs
+    if records:
+        run["step_records"] = records
+
+    pause = snap.get("pause") if isinstance(snap.get("pause"), Mapping) else {}
+    kind = str(pause.get("kind") or "")
+    coord = str(pause.get("coord") or "")
+    raw_status = str(snap.get("room_status") or snap.get("status") or "").upper()
+    if kind == "human":
+        run["status"] = "waiting_human"
+        order = int(coord.split(".")[0]) if coord.split(".")[0].isdigit() else 1
+        label = next((s.get("label") for s in steps if str(s.get("coord")) == coord), "")
+        run["waiting"] = {"kind": "review", "order": order, "title": str(label or f"Step {order}"),
+                          "callback_id": pause.get("callback_id")}
+    elif kind == "tool_job":
+        run["status"] = "running"
+        run["kernel_status_note"] = "waiting_tool_job"
+    elif raw_status in ("VERIFIED", "DONE", "COMPLETED"):
+        run["status"] = "done"
+    elif raw_status in ("ROLLED_BACK", "FAILED"):
+        run["status"] = "failed"
+        run["error"] = str(snap.get("last_error") or failed_error or "the run was rolled back")
+    else:
+        run["status"] = "running"
+        if raw_status == "WAITING_CHILD":
+            run["kernel_status_note"] = "waiting_child"
 
 
 async def mine(pool: Any, owner_id: str, *, open_only: bool = True, limit: int = 20) -> list[dict]:

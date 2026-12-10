@@ -119,7 +119,7 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     """
     row = await pool.fetchrow(
         """SELECT id::text AS id, status, next_step, owner_id, waiting, error, step_records, retries, continues,
-                  addition_seq, plan, outputs, step_inputs
+                  addition_seq, plan, outputs, step_inputs, room_key
            FROM way_runs WHERE room_id = $1::uuid ORDER BY started_at DESC LIMIT 1""", str(room_id))
     if row is None:
         return None
@@ -616,10 +616,31 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
         except Exception:  # noqa: BLE001 -- an older schema: the kernel can still start the room
             purchase_id = None
     document = await _kernel_document(pool, submission_id=submission_id, parent=parent)
-    initial = {k: v for k, v in dict(supplied).items()
-               if not (isinstance(v, Mapping) and v.get("b64"))}
-    files = {k: v for k, v in dict(supplied).items()
-             if isinstance(v, Mapping) and v.get("b64")}
+    # Plan and step rules, in the same shape `way_runs.start` writes, so the Guided Deck has steps immediately.
+    from app.execution import way_runs as _wr
+
+    try:
+        way = await _wr._way(pool, parent, owner_id)          # noqa: SLF001 -- the same row start uses
+        plan = await _wr.expand(pool, way, owner_id)
+        await _wr.step_checks.attach(pool, plan)
+    except Exception:  # noqa: BLE001 -- a plan failure must not lose the kernel room
+        log.warning("kernel room: could not build the plan for %s", parent, exc_info=True)
+        plan = []
+    # File inputs become kernel blob refs (`bb:sha256/<hex>`) in `initial_fields`; the bytes are uploaded to the
+    # kernel right after the room exists, and the digest is the address on both sides.
+    import base64
+    import hashlib
+
+    initial: dict[str, Any] = {}
+    files: dict[str, dict[str, Any]] = {}
+    for key, value in dict(supplied).items():
+        if isinstance(value, Mapping) and value.get("b64"):
+            data = base64.b64decode(str(value.get("b64") or ""))
+            digest = hashlib.sha256(data).hexdigest()
+            files[key] = {**dict(value), "_data": data}
+            initial[key] = f"bb:sha256/{digest}"
+        else:
+            initial[key] = value
 
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
@@ -645,27 +666,28 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     rid = re.sub(r"^run-", "", raw)
 
     updated = await pool.fetchval(
-        "UPDATE way_runs SET room_key = $2, room_id = $3, owner_id = $4 WHERE id = $1::uuid RETURNING 1",
-        rid, raw, room_id, owner_id)
+        "UPDATE way_runs SET room_key = $2, room_id = $3, owner_id = $4, plan = $5::jsonb, "
+        "  step_inputs = $6::jsonb WHERE id = $1::uuid RETURNING 1",
+        rid, raw, room_id, owner_id, json.dumps(plan), json.dumps(dict(supplied)))
     if not updated:
         await pool.execute(
             """INSERT INTO way_runs
                  (id, procedure_row_id, owner_id, room_id, room_key, status, mode, input, step_inputs,
                   plan, outputs, step_records, retries)
                VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, 'running', 'headless', $6, $7::jsonb,
-                       '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb)
+                       $8::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb)
                ON CONFLICT (id) DO UPDATE
-                 SET room_key = EXCLUDED.room_key, room_id = EXCLUDED.room_id""",
-            rid, parent, owner_id, room_id, raw, summary, json.dumps(dict(supplied)))
+                 SET room_key = EXCLUDED.room_key, room_id = EXCLUDED.room_id, plan = EXCLUDED.plan""",
+            rid, parent, owner_id, room_id, raw, summary, json.dumps(dict(supplied)), json.dumps(plan))
+    # The room page resolves its kernel document from `rooms.way_run_id`; without this it answered 409 Conflict.
+    await pool.execute("UPDATE rooms SET way_run_id = $2 WHERE id = $1::uuid", room_id, raw)
 
     # Files travel to the kernel's own blob space; a failed upload is recorded but does not lose the run.
-    import base64
-
     for value in files.values():
         try:
             await room_canvas._client().post(
                 f"{room_canvas._kernel()}/api/rooms/{raw}/blobs",
-                content=base64.b64decode(str(value.get("b64") or "")),
+                content=value.get("_data") or b"",
                 headers={**headers, "content-type": "application/octet-stream",
                          "x-blob-name": str(value.get("name") or "upload.bin")})
         except Exception:  # noqa: BLE001
@@ -700,6 +722,12 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         _tier_of(pool, submission_id=submission_id, owner_id=owner_id),
     )
     purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
+    if live is not None and live.get("room_key"):
+        from app.execution import way_runs as _wr
+
+        snap = await _wr.kernel_snapshot(pool, live)
+        if snap is not None:
+            _wr.project_kernel(live, snap)
     # A run parked on a tool credential says so in the ledger; the panel renders one Connect row from it.
     needs_credential = await _needs_credential(pool, live["id"]) if live else None
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
@@ -715,7 +743,8 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
                         "verified": "done", "rolled_back": "failed", "suspended": "running"}.get(raw_status)
         state = kernel_state or (
             raw_status if raw_status in ("waiting_human", "waiting_session", "done", "failed") else "running")
-        status_note = raw_status if kernel_state == "running" and raw_status not in ("running",) else None
+        status_note = live.get("kernel_status_note") or (
+            raw_status if kernel_state == "running" and raw_status not in ("running",) else None)
         # A finished run and an unbought output together mean the room is showing LAST run's files while a new run
         # is available -- the re-buyer's case. `state` stays "done" so the files stay where they are; this flag is
         # what tells the pane to offer Start above them. Without it the person pays again and sees "Finished".

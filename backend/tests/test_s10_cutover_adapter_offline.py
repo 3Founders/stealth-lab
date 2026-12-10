@@ -1,0 +1,173 @@
+"""S10 kernel cutover adapter: room/run wiring, file blob refs, and the Guided-Deck projection."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+
+import pytest
+
+from app.execution import way_runs
+from app.services import room_runs
+
+
+class _Resp:
+    def __init__(self, body, status=200):
+        self.status_code = status
+        self.content = json.dumps(body).encode()
+        self.text = json.dumps(body)
+
+    def json(self):
+        return json.loads(self.content)
+
+
+class _Client:
+    def __init__(self, created="run-abc"):
+        self.calls = []
+        self.created = created
+
+    async def post(self, url, json=None, headers=None, content=None):
+        self.calls.append({"url": url, "json": json, "content": content})
+        if url.endswith("/api/rooms"):
+            return _Resp({"run_id": self.created})
+        return _Resp({"sha256": "x"})
+
+
+class _Pool:
+    def __init__(self, *, updated: int = 0):
+        self.updated = updated
+        self.executed = []
+        self.queried = []
+
+    async def fetchval(self, sql, *args):
+        self.queried.append((sql, args))
+        return self.updated
+
+    async def fetchrow(self, sql, *args):
+        return None
+
+    async def execute(self, sql, *args):
+        self.executed.append((sql, args))
+        return "OK"
+
+
+def test_kernel_start_sets_room_pointer_seeds_plan_and_passes_blob_refs(monkeypatch):
+    from app.api import room_canvas
+    from app.services import procedure_billing
+
+    client = _Client()
+    monkeypatch.setattr(room_canvas, "_client", lambda: client)
+    monkeypatch.setattr(room_canvas, "subject_token", lambda *a, **k: "signed")
+    monkeypatch.setattr(room_canvas, "_internal_token", lambda: "internal")
+
+    async def doc(_pool, **kw):
+        return "# Way\n## Steps\n1. [Do it][model][auto]\n"
+
+    async def needed(_pool, **kw):
+        return []
+
+    async def purchase(_pool, **kw):
+        return "22222222-2222-2222-2222-222222222222"
+
+    async def way(_pool, _id, _owner):
+        return {"id": "33333333-3333-3333-3333-333333333333"}
+
+    async def expand(_pool, _way, _owner):
+        return [{"order": 1, "title": "Do it", "executor": "model"}]
+
+    async def attach(_pool, _plan):
+        return None
+
+    monkeypatch.setattr(room_runs, "_kernel_document", doc)
+    monkeypatch.setattr(room_runs, "inputs_needed", needed)
+    monkeypatch.setattr(procedure_billing, "paid_purchase_id", purchase)
+    monkeypatch.setattr(way_runs, "_way", way)
+    monkeypatch.setattr(way_runs, "expand", expand)
+    monkeypatch.setattr(way_runs.step_checks, "attach", attach)
+
+    payload = base64.b64encode(b"hello kernel").decode()
+    digest = hashlib.sha256(b"hello kernel").hexdigest()
+    pool = _Pool(updated=0)
+    out = asyncio.run(room_runs._start_on_kernel(
+        pool, room_id="room-1", submission_id="sub-1",
+        parent="33333333-3333-3333-3333-333333333333",
+        supplied={"brief": "make it", "doc": {"name": "brief.txt", "b64": payload}},
+        owner_id="owner-1", summary="make it", paid=True))
+
+    assert out["execution"] == "kernel" and out["run_id"] == "abc"
+    created = next(c for c in client.calls if c["url"].endswith("/api/rooms"))
+    assert created["json"]["initial_fields"]["brief"] == "make it"
+    assert created["json"]["initial_fields"]["doc"] == f"bb:sha256/{digest}"
+    blob = next(c for c in client.calls if c["url"].endswith("/blobs"))
+    assert blob["content"] == b"hello kernel"
+
+    inserts = [sql for sql, _ in pool.executed if "INSERT INTO way_runs" in sql]
+    assert inserts, "a product way_runs row is written when the kernel returned a new id"
+    insert_args = next(args for sql, args in pool.executed if "INSERT INTO way_runs" in sql)
+    plan = json.loads(insert_args[7])
+    assert plan == [{"order": 1, "title": "Do it", "executor": "model"}]
+    room_update = next((args for sql, args in pool.executed if "UPDATE rooms SET way_run_id" in sql), None)
+    assert room_update == ("room-1", "run-abc")
+
+
+def _run():
+    return {"id": "r1", "room_key": "run-abc", "status": "running", "plan": [], "outputs": [],
+            "step_records": [], "waiting": None, "error": "", "owner_id": "owner-1",
+            "way_id": "way-1", "mode": "headless", "input": "", "step_inputs": {}, "retries": {},
+            "next_step": 1, "started_at": None, "finished_at": None}
+
+
+def test_a_human_pause_projects_into_waiting_human_and_the_deck():
+    run = _run()
+    way_runs.project_kernel(run, {
+        "room_status": "RUNNING", "status": "RUNNING", "last_error": None,
+        "steps": [
+            {"coord": "1.1", "label": "Draft", "status": "DONE", "detail": {"output": "first draft"}},
+            {"coord": "2.1", "label": "Approve", "status": "SUSPENDED", "detail": {}},
+        ],
+        "pause": {"kind": "human", "coord": "2.1", "callback_id": "cb-1"},
+        "outputs_json": None,
+    })
+    assert run["status"] == "waiting_human"
+    assert run["outputs"][0]["output"] == "first draft"
+    assert run["waiting"]["order"] == 2 and run["waiting"]["title"] == "Approve"
+    assert run["plan"][0]["order"] == 1 and run["plan"][0]["title"] == "Draft"
+
+
+@pytest.mark.parametrize("room_status,expected", [("VERIFIED", "done"), ("ROLLED_BACK", "failed")])
+def test_terminal_kernel_status_maps_to_done_and_failed(room_status, expected):
+    run = _run()
+    way_runs.project_kernel(run, {"room_status": room_status, "status": room_status,
+                                  "last_error": "boom", "steps": [], "pause": None})
+    assert run["status"] == expected
+    if expected == "failed":
+        assert run["error"] == "boom"
+
+
+def test_a_tool_job_pause_is_a_running_run_with_a_status_note():
+    run = _run()
+    way_runs.project_kernel(run, {"room_status": "WAITING_TOOL_JOB", "status": "RUNNING",
+                                  "pause": {"kind": "tool_job", "coord": "2.1", "job_id": "job-1"},
+                                  "steps": [{"coord": "2.1", "label": "Render", "status": "SUSPENDED"}]})
+    assert run["status"] == "running"
+    assert run["kernel_status_note"] == "waiting_tool_job"
+
+
+def test_view_uses_the_projected_kernel_state(monkeypatch):
+    run = _run()
+    snap = {"room_status": "RUNNING", "status": "RUNNING", "pause": {"kind": "human", "coord": "1.1"},
+            "steps": [{"coord": "1.1", "label": "Draft", "status": "SUSPENDED", "detail": {}}]}
+
+    async def load(_pool, _rid, _owner):
+        return run
+
+    async def snapshot(_pool, _run):
+        return snap
+
+    monkeypatch.setattr(way_runs, "_load", load)
+    monkeypatch.setattr(way_runs, "kernel_snapshot", snapshot)
+    out = asyncio.run(way_runs.get("pool", "r1", owner_id="owner-1"))
+    assert out["execution"] == "kernel"
+    assert out["status"] == "waiting_human"
+    assert out["waiting_on"]["order"] == 1
