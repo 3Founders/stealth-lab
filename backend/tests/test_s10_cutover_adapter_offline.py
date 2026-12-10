@@ -171,3 +171,23 @@ def test_view_uses_the_projected_kernel_state(monkeypatch):
     assert out["execution"] == "kernel"
     assert out["status"] == "waiting_human"
     assert out["waiting_on"]["order"] == 1
+
+
+
+@pytest.mark.asyncio
+async def test_kernel_document_scales_ceiling_for_many_steps():
+    class _ManyStepPool:
+        async def fetchval(self, *_args):
+            return None
+
+        async def fetchrow(self, *_args):
+            return {"goal_name": "Create an audited academic research talk with slides and speaker script"}
+
+        async def fetch(self, *_args):
+            rows = [{"step_order": 1, "kind": "human", "title": "Upload paper", "description": "", "prompt": "", "locator": None, "inputs": [{"key": "paper", "kind": "file"}]}]
+            for i in range(2, 13):
+                rows.append({"step_order": i, "kind": "automated", "title": f"Step {i}", "description": "", "prompt": f"Do {i}", "locator": None, "inputs": []})
+            return rows
+
+    doc = await room_runs._kernel_document(_ManyStepPool(), submission_id="00000000-0000-0000-0000-000000000001", parent="00000000-0000-0000-0000-000000000002")
+    assert "max_cost_inr: 110" in doc

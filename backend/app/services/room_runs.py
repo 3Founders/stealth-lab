@@ -637,17 +637,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
-    lines = [
-        "---",
-        "htn_type: procedure",
-        "trust_ceiling: PINNED_DOMAIN",
-        "max_cost_inr: 50",
-        "---",
-        f"# {goal['goal_name'] if goal else 'Way'}",
-        "",
-        "## Steps",
-        "",
-    ]
+    step_lines: list[str] = []
+    total_step_budget = 0
     # Track declared buyer inputs (key, is_file) and prior step outputs so downstream model steps
     # receive the actual document text and user answers rather than running blind.
     buyer_inputs: list[tuple[str, bool]] = []
@@ -671,17 +662,17 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         ]
         input_keys = [k for k, _ in parsed_inputs]
         if kind == "human":
-            lines.append(f"{order}. [{title}][human][human:self]")
-            lines.append("   - assignee: buyer")
+            step_lines.append(f"{order}. [{title}][human][human:self]")
+            step_lines.append("   - assignee: buyer")
             if input_keys:
                 kv = ", ".join(f"{k}: $.{k}" for k in input_keys)
-                lines.append(f"   - inputs: {{ {kv} }}")
-                lines.append(f"   - outputs: {{ {kv} }}")
+                step_lines.append(f"   - inputs: {{ {kv} }}")
+                step_lines.append(f"   - outputs: {{ {kv} }}")
                 for k, is_file in parsed_inputs:
                     if not any(existing == k for existing, _ in buyer_inputs):
                         buyer_inputs.append((k, is_file))
             else:
-                lines.append(f"   - outputs: {{ step_{order}: $.text }}")
+                step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
                 prior_outputs.append(f"step_{order}")
         elif kind == "tool" and loc_val:
             if loc_val.startswith("tool://"):
@@ -692,16 +683,18 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 tool_url = f"tool://{loc_val.lstrip('/')}"
             if "/" not in tool_url[len("tool://"):]:
                 tool_url = f"{tool_url}/run"
-            lines.append(f"{order}. [{title}]({tool_url})")
-            lines.append("   - trust: PinnedDomain")
-            lines.append("   - max_cost_inr: 5")
-            lines.append(f"   - outputs: {{ step_{order}: $.body }}")
+            step_lines.append(f"{order}. [{title}]({tool_url})")
+            step_lines.append("   - trust: PinnedDomain")
+            step_lines.append("   - max_cost_inr: 5")
+            total_step_budget += 5
+            step_lines.append(f"   - outputs: {{ step_{order}: $.body }}")
             prior_outputs.append(f"step_{order}")
         else:
-            lines.append(f"{order}. [{title}][model][{model_url}]")
-            lines.append("   - trust: PinnedDomain")
-            lines.append("   - max_cost_inr: 10")
-            lines.append("   - model_name: glm-5.3-flash")
+            step_lines.append(f"{order}. [{title}][model][{model_url}]")
+            step_lines.append("   - trust: PinnedDomain")
+            step_lines.append("   - max_cost_inr: 10")
+            total_step_budget += 10
+            step_lines.append("   - model_name: glm-5.3-flash")
             model_inputs: dict[str, str] = {}
             ctx_lines: list[str] = []
             for k, is_file in buyer_inputs:
@@ -715,14 +708,27 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if ctx_lines:
                 instr = f"{instr}\n\nProvided context:\n" + "\n\n".join(ctx_lines)
             if instr:
-                lines.append(f"   - prompt: {json.dumps(instr)}")
+                step_lines.append(f"   - prompt: {json.dumps(instr)}")
             if model_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in model_inputs.items())
-                lines.append(f"   - inputs: {{ {kv} }}")
+                step_lines.append(f"   - inputs: {{ {kv} }}")
             if loc_val:
-                lines.append(f"   - locator: {json.dumps(loc_val)}")
-            lines.append(f"   - outputs: {{ step_{order}: $.text }}")
+                step_lines.append(f"   - locator: {json.dumps(loc_val)}")
+            step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
             prior_outputs.append(f"step_{order}")
+    doc_ceiling = max(50, total_step_budget)
+    lines = [
+        "---",
+        "htn_type: procedure",
+        "trust_ceiling: PINNED_DOMAIN",
+        f"max_cost_inr: {doc_ceiling}",
+        "---",
+        f"# {goal['goal_name'] if goal else 'Way'}",
+        "",
+        "## Steps",
+        "",
+        *step_lines,
+    ]
     return "\n".join(lines).rstrip() + "\n"
 
 
