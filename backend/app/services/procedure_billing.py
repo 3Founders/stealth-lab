@@ -350,6 +350,10 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
 
         tool_usd = await conn.fetchval(
             "SELECT COALESCE(SUM(cost_usd), 0) FROM tool_calls WHERE run_id = $1::uuid", str(run_id))
+        # S10: a paid tool records exact integer paise; prefer those over the float USD estimate.
+        tool_charged = int(await conn.fetchval(
+            "SELECT COALESCE(SUM(unit_price_paise), 0) FROM tool_calls "
+            " WHERE run_id = $1::uuid AND outcome = 'ok'", str(run_id)) or 0)
         verifier = await conn.fetchrow(
             """SELECT id::text AS id, verifier_user_id, (payout_cap_paise - earned_paise) AS room_left
                  FROM way_verifications
@@ -374,7 +378,7 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
         split = way_pricing.settlement_split(
             int(purchase["amount_paise"]),
             model_paise=_usd_to_paise(run["cost_usd"] if run else 0),
-            tool_paise=_usd_to_paise(tool_usd),
+            tool_paise=(tool_charged if tool_charged > 0 else _usd_to_paise(tool_usd)),
             verifier_request_paise=verifier_request,
             upstream_bps=upstream_bps,
         )
@@ -422,17 +426,24 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
             # cost. `tc.registration` is a registration id, not an owner, so the old query paid whoever
             # happened to be first in the list (S08 A3A.2).
             owners = await conn.fetch(
-                """SELECT tr.owner_id AS owner, SUM(tc.cost_usd)::float8 AS cost_usd
+                """SELECT tr.owner_id AS owner,
+                          SUM(COALESCE(tc.unit_price_paise, 0))::float8 AS amount,
+                          SUM(COALESCE(tc.cost_usd, 0))::float8 AS cost_usd
                      FROM tool_calls tc JOIN tool_registrations tr ON tr.id = tc.registration
-                    WHERE tc.run_id = $1::uuid AND tc.cost_usd > 0
-                    GROUP BY tr.owner_id ORDER BY 2 DESC""", str(run_id))
+                    WHERE tc.run_id = $1::uuid AND tc.outcome = 'ok'
+                      AND (tc.unit_price_paise > 0 OR tc.cost_usd > 0)
+                    GROUP BY tr.owner_id ORDER BY amount DESC, cost_usd DESC""", str(run_id))
+            total_amount = sum(float(o["amount"] or 0) for o in owners)
             total_cost = sum(float(o["cost_usd"] or 0) for o in owners)
+            use_amount = total_amount > 0
             remaining = int(split["tool"])
             for index, owner in enumerate(owners):
                 if index == len(owners) - 1:
                     share = remaining
                 else:
-                    share = int(round(split["tool"] * float(owner["cost_usd"] or 0) / total_cost))
+                    weight = float(owner["amount"] or 0) if use_amount else float(owner["cost_usd"] or 0)
+                    total = total_amount if use_amount else total_cost
+                    share = int(round(split["tool"] * weight / total)) if total > 0 else 0
                     share = max(0, min(share, remaining))
                 remaining -= share
                 if share <= 0:

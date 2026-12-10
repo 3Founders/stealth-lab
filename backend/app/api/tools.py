@@ -40,6 +40,9 @@ class RegisterBody(BaseModel):
     visibility: str = "private"
     pricing_model: str = "free"
     unit_price_paise: int = Field(default=0, ge=0)
+    execution_mode: str = Field(default="sync", pattern="^(sync|async_poll|async_webhook)$")
+    async_timeout_sec: int = Field(default=300, ge=5, le=3600)
+    webhook_secret: str = ""
 
 
 class ProbeBody(BaseModel):
@@ -168,7 +171,8 @@ async def create_registration(body: RegisterBody, request: Request,
         return await tool_registry.register(
             _pool(request), principal.subject, label=body.label, kind=body.kind, url=body.url,
             visibility=body.visibility, pricing_model=body.pricing_model,
-            unit_price_paise=body.unit_price_paise)
+            unit_price_paise=body.unit_price_paise, execution_mode=body.execution_mode,
+            async_timeout_sec=body.async_timeout_sec, webhook_secret=body.webhook_secret)
     except tool_registry.ToolError as exc:
         raise _refuse(exc) from exc
 
@@ -244,6 +248,50 @@ async def oauth_callback(request: Request, state: str = "", code: str = "",
     woken = (await _wake_paused_runs(_pool(request), principal.subject, registration_id)
              if registration_id else 0)
     return {**saved, "resumed_runs": woken}
+
+
+@router.post("/{registration_id}/callback")
+async def tool_callback(registration_id: str, request: Request):
+    """Upstream completion webhook (S10). HMAC-SHA256 over the exact body, idempotent per job."""
+    from app.services import tool_bridge
+
+    raw = await request.body()
+    row = await request.app.state.pool.fetchrow(
+        """SELECT id::text AS id, owner_id, webhook_secret_enc, execution_mode
+             FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+    if row is None:
+        raise HTTPException(404, "no such tool")
+    secret = tool_bridge.open_secret(row["webhook_secret_enc"], owner_id=str(row["owner_id"]),
+                                     registration_id=str(row["id"]))
+    if not secret:
+        raise HTTPException(503, "this tool has no webhook secret configured")
+    presented = (request.headers.get("x-kell-signature")
+                 or request.headers.get("x-hub-signature-256") or "")
+    if not tool_bridge.signature_ok(secret, raw, presented):
+        raise HTTPException(401, "the webhook signature does not match")
+    import json as _json
+
+    try:
+        body = _json.loads(raw.decode("utf-8") or "{}")
+    except ValueError as exc:
+        raise HTTPException(422, "the webhook body is not JSON") from exc
+    external = str(body.get("job_id") or body.get("external_job_id") or body.get("id") or "")
+    if not external:
+        raise HTTPException(422, "the webhook does not name a job")
+    job = await request.app.state.pool.fetchrow(
+        """SELECT id::text AS id FROM tool_async_jobs
+            WHERE external_job_id = $1 AND status IN ('pending', 'polling')
+            ORDER BY created_at DESC LIMIT 1""", external)
+    if job is None:
+        return {"received": True, "recorded": False}      # a duplicate or an already-finished job
+    state = str(body.get("status") or "done").lower()
+    failed = state in ("failed", "error", "cancelled")
+    await tool_bridge.callback(
+        request.app.state.pool, job_id=str(job["id"]),
+        result=None if failed else body.get("result", body),
+        error=str(body.get("error") or "") if failed else "",
+        outcome="failed" if failed else "done")
+    return {"received": True, "recorded": True}
 
 
 async def _wake_paused_runs(pool: Any, owner_id: str, registration_id: str) -> int:

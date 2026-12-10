@@ -174,12 +174,16 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
     # `reviewing` forever (S08 A3A.2).
     from app.submissions import review as _submission_review
     _submission_review_task = asyncio.create_task(_submission_review.review_loop(pool))
+    # S10: the async tool poller (202 Accepted renders), cancelled and awaited with the rest.
+    from app.services import tool_bridge as _tool_bridge
+
+    _tool_poll_task = asyncio.create_task(_tool_bridge.poller_loop(pool))
     try:
         yield {"pool": pool}
     finally:
         _health.mark_draining("lifespan shutdown")
         _pending = [t for t in (_warm_task, _ledger_task, _review_task, _drain_task,
-                                _submission_review_task) if t is not None]
+                                _submission_review_task, _tool_poll_task) if t is not None]
         for _task in _pending:
             _task.cancel()
         # Await every cancelled task before `pool.close()`: one still unwinding would hit a closed pool

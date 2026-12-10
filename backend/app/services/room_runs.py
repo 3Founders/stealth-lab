@@ -25,8 +25,11 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from typing import Any, Mapping, Optional
+
+import httpx
 
 log = logging.getLogger(__name__)
 
@@ -495,6 +498,14 @@ async def start(
     if row is None or not row["parent"]:
         raise RoomRunError("this Way has no procedure version to run", 409)
 
+    if _use_kernel():
+        summary = "\n".join(f"{v}" for k, v in sorted(dict(supplied).items())
+                            if isinstance(v, str) and v.strip())
+        return await _start_on_kernel(
+            pool, room_id=str(room_id), submission_id=str(submission_id), parent=str(row["parent"]),
+            supplied=supplied, owner_id=str(owner_id), summary=summary,
+            paid=bool(price and purchase == "paid"))
+
     # The hard input cap, before anything spends (docs/blinkit/slice05spec.md 3.8): a Rs 50 run must
     # never ingest a 500-page PDF, and silently truncating one would produce a plausible document from
     # a fraction of the input. `enforce` measures files, words, items and media and fails closed.
@@ -561,6 +572,111 @@ async def start(
             "inputs": needed}
 
 
+def _use_kernel() -> bool:
+    """S10 cutover flag: create rooms on `kell-kernel` instead of the Python run executor."""
+    return (os.environ.get("ROOM_RUNS_USE_KERNEL") or "").strip().lower() in ("1", "on", "true", "yes")
+
+
+async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str:
+    """The canonical `.procedure.md` a Way runs: its published body, else its approved steps."""
+    body = await pool.fetchval("SELECT body_md FROM procedures WHERE id = $1::uuid", str(parent))
+    if body and str(body).strip():
+        return str(body)
+    goal = await pool.fetchrow(
+        "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
+    steps = await pool.fetch(
+        """SELECT step_order, title, description, locator FROM goal_submission_steps
+            WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+    lines = [f"# {goal['goal_name'] if goal else 'Way'}", "## Steps", ""]
+    for step in steps or []:
+        lines.append(f"{int(step['step_order'])}. [{step['title'] or 'Step'}][model][auto]")
+        if step.get("description"):
+            lines.append(f"   - prompt: {str(step['description']).strip()}")
+        if step.get("locator"):
+            lines.append(f"   - locator: {str(step['locator']).strip()}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, parent: str,
+                           supplied: Mapping[str, Any], owner_id: str, summary: str,
+                           paid: bool) -> dict[str, Any]:
+    """S10 adapter: create/start the room on `kell-kernel` and record `way_runs.room_key`.
+
+    The kernel owns execution once the row carries a `room_key`; `kell-run-worker` filters those rows
+    out with `AND room_key IS NULL`, so the two engines never run the same room.
+    """
+    from app.api import room_canvas
+    from app.services import procedure_billing
+
+    purchase_id = None
+    if paid:
+        try:
+            purchase_id = await procedure_billing.paid_purchase_id(
+                pool, procedure_row_id=parent, buyer_user_id=owner_id)
+        except Exception:  # noqa: BLE001 -- an older schema: the kernel can still start the room
+            purchase_id = None
+    document = await _kernel_document(pool, submission_id=submission_id, parent=parent)
+    initial = {k: v for k, v in dict(supplied).items()
+               if not (isinstance(v, Mapping) and v.get("b64"))}
+    files = {k: v for k, v in dict(supplied).items()
+             if isinstance(v, Mapping) and v.get("b64")}
+
+    headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
+    internal = room_canvas._internal_token()
+    if internal:
+        headers["X-HTN-Internal-Token"] = internal
+    signed = room_canvas.subject_token(owner_id, None)
+    if signed:
+        headers["X-HTN-Subject-Token"] = signed
+    payload = {"procedure": document, "inputs": {}, "owner_id": owner_id, "room_id": room_id,
+               "purchase_id": purchase_id, "initial_fields": initial,
+               "auto_complete_intake": True}
+    try:
+        response = await room_canvas._client().post(
+            f"{room_canvas._kernel()}/api/rooms", json=payload, headers=headers)
+    except httpx.HTTPError as exc:
+        raise RoomRunError(f"the execution kernel is unreachable: {exc.__class__.__name__}", 502) from exc
+    if response.status_code >= 300:
+        raise RoomRunError(f"the execution kernel refused the run: {response.text[:300]}", 502)
+    data = response.json() if response.content else {}
+    raw = str(data.get("run_id") or data.get("room_id") or data.get("id") or "")
+    if not raw:
+        raise RoomRunError("the execution kernel returned no room", 502)
+    rid = re.sub(r"^run-", "", raw)
+
+    updated = await pool.fetchval(
+        "UPDATE way_runs SET room_key = $2, room_id = $3, owner_id = $4 WHERE id = $1::uuid RETURNING 1",
+        rid, raw, room_id, owner_id)
+    if not updated:
+        await pool.execute(
+            """INSERT INTO way_runs
+                 (id, procedure_row_id, owner_id, room_id, room_key, status, mode, input, step_inputs,
+                  plan, outputs, step_records, retries)
+               VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, 'running', 'headless', $6, $7::jsonb,
+                       '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb)
+               ON CONFLICT (id) DO UPDATE
+                 SET room_key = EXCLUDED.room_key, room_id = EXCLUDED.room_id""",
+            rid, parent, owner_id, room_id, raw, summary, json.dumps(dict(supplied)))
+
+    # Files travel to the kernel's own blob space; a failed upload is recorded but does not lose the run.
+    import base64
+
+    for value in files.values():
+        try:
+            await room_canvas._client().post(
+                f"{room_canvas._kernel()}/api/rooms/{raw}/blobs",
+                content=base64.b64decode(str(value.get("b64") or "")),
+                headers={**headers, "content-type": "application/octet-stream",
+                         "x-blob-name": str(value.get("name") or "upload.bin")})
+        except Exception:  # noqa: BLE001
+            log.warning("kernel room %s: could not upload an input file", raw, exc_info=True)
+
+    needed = await inputs_needed(pool, submission_id=str(submission_id))
+    return {"room_id": room_id, "run_id": rid, "state": "running",
+            "run": {"run_id": rid, "status": "running"}, "inputs": needed,
+            "execution": "kernel", "purchase_id": purchase_id}
+
+
 async def readiness(pool: Any, *, room_id: str, submission_id: str,
                     owner_id: Optional[str] = None) -> dict[str, Any]:
     """What the main pane should show: the inputs to ask for, or the running steps.
@@ -593,7 +709,13 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
     if live and live["status"] not in ("cancelled",):
         # Pass the run's own status through instead of collapsing the waiting states into "finished": the pane needs
         # to tell a run that is working from one paused on a person (2026-11-23 -- a paused run rendered as finished).
-        state = live["status"] if live["status"] in ("waiting_human", "waiting_session", "done", "failed") else "running"
+        # S10: a kernel-backed run uses the kernel's vocabulary; map it onto the product's four states.
+        raw_status = str(live["status"] or "").lower()
+        kernel_state = {"waiting_tool_job": "running", "waiting_child": "running",
+                        "verified": "done", "rolled_back": "failed", "suspended": "running"}.get(raw_status)
+        state = kernel_state or (
+            raw_status if raw_status in ("waiting_human", "waiting_session", "done", "failed") else "running")
+        status_note = raw_status if kernel_state == "running" and raw_status not in ("running",) else None
         # A finished run and an unbought output together mean the room is showing LAST run's files while a new run
         # is available -- the re-buyer's case. `state` stays "done" so the files stay where they are; this flag is
         # what tells the pane to offer Start above them. Without it the person pays again and sees "Finished".
@@ -603,6 +725,7 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         return {"state": state, "run": live, "inputs": needed, "waiting": live.get("waiting"),
                 "submission_id": str(submission_id), "purchase": purchase, "can_run": can_run,
                 "can_start_again": bool(finished and can_run),
+                **({"status_note": status_note} if status_note else {}),
                 **({"resume": _resume_plan(live, needed)} if state == "failed" else {}),
                 **({"needs_credential": needs_credential} if needs_credential else {}),
                 "price_paise": price, "tier": tier}

@@ -118,10 +118,14 @@ async def lifespan(app: FastAPI):
     from app.services import human_jobs as _human_jobs
 
     _review_task = asyncio.create_task(_human_jobs.maintenance_loop(app.state.pool))
+    # S10: poll long-running (202) tool jobs until they finish, fail or expire.
+    from app.services import tool_bridge as _tool_bridge
+
+    _tool_poll_task = asyncio.create_task(_tool_bridge.poller_loop(app.state.pool))
     try:
         yield
     finally:
-        _pending = [t for t in (_drain_task, _review_task,
+        _pending = [t for t in (_drain_task, _review_task, _tool_poll_task,
                                 getattr(app.state, "goal_rankings_task", None)) if t is not None]
         for _task in _pending:
             _task.cancel()

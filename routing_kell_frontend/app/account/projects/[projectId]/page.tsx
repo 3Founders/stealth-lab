@@ -173,7 +173,7 @@ function ProjectDetail() {
             {Object.keys(decrypted.data.files).length > 0 ? (
               <div style={{ gridColumn: "1 / span 12", display: "flex", flexDirection: "column", gap: 12 }}>
                 {Object.entries(decrypted.data.files).map(([name, content]) => (
-                  <details key={name} style={{ border: "1px solid var(--rule-strong)", padding: "12px 16px" }}>
+                  <details key={name} style={{ border: 0, boxShadow: "var(--shadow-card)", borderRadius: 12, padding: "12px 16px" }}>
                     <summary style={{ fontFamily: "monospace", fontSize: 16, cursor: "pointer" }}>{name}</summary>
                     <pre className="mono small" style={{ marginTop: 12, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                       {content}

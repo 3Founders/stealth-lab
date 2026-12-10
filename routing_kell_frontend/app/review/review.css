@@ -124,3 +124,13 @@
   .rv-grid { grid-template-columns: minmax(0, 1fr); }
   .rv-row { flex-direction: column; align-items: stretch; }
 }
+
+/* S10: no-stroke elevation for review (docs/design.md). */
+.rv-tabs button, .rv-tier, .rv-primary, .rv-actions button, .rv-chip {
+  border: 0; box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d,.2s) var(--dg-micro,ease), box-shadow var(--dg-micro-d,.2s) var(--dg-micro,ease);
+}
+.rv-tabs button:hover, .rv-primary:hover, .rv-actions button:hover { transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
+.rv-col, .rv-card, .rv-evidence-row, .rv-evidence-row pre, .rv-form-card { border: 0; box-shadow: var(--shadow-card); }
+.rv-form-card input, .rv-form-card select, .rv-form-card textarea { border: 0; background: var(--paper); box-shadow: inset 0 0 0 1px var(--rule); }
+@media (prefers-reduced-motion: reduce) { .rv-tabs button, .rv-primary, .rv-actions button { transition: none; } .rv-primary:hover { transform: none; } }

@@ -15,10 +15,12 @@ from __future__ import annotations
 import hmac
 import os
 import time
+import uuid
 from typing import Any, Optional
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.providers import url_guard
@@ -76,18 +78,29 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     pool = _pool(request)
     started = time.perf_counter()
 
-    def ledger(outcome: str, code: str = "", detail: Optional[dict[str, Any]] = None) -> None:
+    def ledger(outcome: str, code: str = "", detail: Optional[dict[str, Any]] = None,
+               *, price: int = 0, async_job_id: Optional[str] = None):
         # Fire-and-forget would race the response; the row is the record, so await it. `record_call` never raises.
         return tool_registry.record_call(
             pool, run_id=body.run_id, step_coord=body.step_coord, registration=registration_id,
             tool_name=body.tool, outcome=outcome, code=code,
-            latency_ms=int((time.perf_counter() - started) * 1000), detail=detail)
+            latency_ms=int((time.perf_counter() - started) * 1000), detail=detail,
+            unit_price_paise=price, async_job_id=async_job_id)
 
     try:
         registration, _definition = await tool_registry.verify_call(pool, registration_id, body.tool)
     except tool_registry.ToolError as exc:
         await ledger("refused", exc.code, {"message": str(exc)})
         raise _refusal(exc.code, str(exc), status=exc.status) from exc
+
+    # Paid tools: refuse before the host is dialled when the run's budget cannot cover this call.
+    from app.services import tool_bridge
+
+    price = tool_bridge.price_paise(registration)
+    over = await tool_bridge.budget_refusal(pool, run_id=body.run_id, registration=registration)
+    if over is not None:
+        await ledger("refused", "BUDGET_EXCEEDED", over, price=price)
+        raise _refusal("budget_exceeded", str(over["message"]), status=402, extra=over)
 
     caller = str(body.owner_id or registration["owner_id"])
     vault_owner = tool_credentials.credential_owner(registration, caller)
@@ -159,6 +172,40 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         raise _refusal("TOOL_UNREACHABLE", f"{registration['label']} answered {response.status_code}",
                        status=502)
 
+    # 202 Accepted: the upstream started a long render. Park it as a job instead of holding the socket.
+    if response.status_code == 202 or str(registration.get("execution_mode") or "sync") != "sync":
+        try:
+            accepted = response.json() if response.content else {}
+        except ValueError:
+            accepted = {}
+        accepted = accepted if isinstance(accepted, dict) else {}
+        external = str(accepted.get("job_id") or accepted.get("id")
+                       or response.headers.get("x-job-id") or uuid.uuid4())
+        poll_url = (accepted.get("poll_url") or response.headers.get("location")
+                    or accepted.get("status_url") or "")
+        poll_token = str(accepted.get("poll_token") or accepted.get("token") or "")
+        if poll_url:
+            try:
+                await url_guard.check_endpoint(str(poll_url))
+            except ProviderCallDenied as exc:
+                await ledger("failed", "TOOL_URL_BLOCKED", {"poll_url": str(poll_url)[:300]}, price=price)
+                raise _refusal("TOOL_URL_BLOCKED", str(exc), status=422) from exc
+        call_id = await ledger("ok", "", {"async": True, "external_job_id": external}, price=price)
+        job = await tool_bridge.create_job(
+            pool, tool_call_id=call_id, room_id=str(body.run_id or ""), coord=body.step_coord,
+            external_job_id=external, poll_url=(str(poll_url) if poll_url else None),
+            poll_token=(poll_token or None),
+            timeout_sec=int(registration.get("async_timeout_sec") or 300))
+        if call_id:
+            await pool.execute("UPDATE tool_calls SET async_job_id = $2::uuid WHERE id = $1::uuid",
+                               call_id, job["id"])
+        from app.services.tool_bridge import POLL_SECONDS
+
+        return JSONResponse(status_code=202, content={
+            "job_id": job["id"], "external_job_id": external,
+            "poll_after_sec": int(POLL_SECONDS),
+            "timeout_sec": int(registration.get("async_timeout_sec") or 300)})
+
     try:
         body_json = response.json()
     except ValueError:
@@ -171,5 +218,6 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
             await ledger("failed", "TOOL_PROTOCOL", {"error": str(body_json["error"])[:300]})
             raise _refusal("TOOL_PROTOCOL", "the tool returned a JSON-RPC error", status=502)
         result = body_json.get("result", body_json)
-    await ledger("ok", "")
-    return {"result": result, "registration": registration_id, "tool": body.tool}
+    await ledger("ok", "", price=price)
+    return {"result": result, "registration": registration_id, "tool": body.tool,
+            "unit_price_paise": price}

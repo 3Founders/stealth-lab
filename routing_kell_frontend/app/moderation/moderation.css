@@ -59,3 +59,13 @@
   }
 }
 @media (max-width: 720px) { .mod-item { grid-template-columns: minmax(0, 1fr); } }
+
+/* S10: no-stroke elevation for moderation (docs/design.md). */
+.mod-tabs button, .mod-chip, .mod-actions button, .mod-filter button {
+  border: 0; box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d,.2s) var(--dg-micro,ease), box-shadow var(--dg-micro-d,.2s) var(--dg-micro,ease);
+}
+.mod-tabs button:hover, .mod-actions button:hover, .mod-filter button:hover { transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
+.mod-item, .mod-img, .mod-card { border: 0; box-shadow: var(--shadow-card); }
+.mod-note, .mod-item textarea, .mod-item input { border: 0; background: var(--paper); box-shadow: inset 0 0 0 1px var(--rule); }
+@media (prefers-reduced-motion: reduce) { .mod-tabs button, .mod-chip, .mod-actions button { transition: none; } }

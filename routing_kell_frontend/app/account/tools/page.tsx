@@ -106,6 +106,8 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
   const [headerName, setHeaderName] = useState("Authorization");
   const [openapiUrl, setOpenapiUrl] = useState("");
   const [dailyCap, setDailyCap] = useState("0");
+  const [executionMode, setExecutionMode] = useState<"sync" | "async_poll" | "async_webhook">("sync");
+  const [asyncTimeout, setAsyncTimeout] = useState("300");
   const [busy, setBusy] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState("");
@@ -142,6 +144,8 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
       await toolsApi.register({
         label: label.trim(), url: url.trim(), kind, visibility, pricing_model: pricing,
         unit_price_paise: Math.max(0, Math.round(Number(price) * 100)) || 0,
+        execution_mode: executionMode,
+        async_timeout_sec: Math.max(5, Math.min(3600, Number(asyncTimeout) || 300)),
       });
       setLabel(""); setUrl("");
       await onDone();
@@ -239,6 +243,22 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
               OpenAPI spec URL (optional)
               <input className={input} value={openapiUrl} onChange={(e) => setOpenapiUrl(e.target.value)}
                 placeholder="https://api.example.com/openapi.json" />
+            </label>
+          )}
+          <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
+            Execution
+            <select className={input} value={executionMode}
+                    onChange={(e) => setExecutionMode(e.target.value as typeof executionMode)}>
+              <option value="sync">Sync</option>
+              <option value="async_webhook">Async Webhook</option>
+              <option value="async_poll">Async Poll</option>
+            </select>
+          </label>
+          {executionMode !== "sync" && (
+            <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
+              Async timeout (seconds)
+              <input className={input} value={asyncTimeout} onChange={(e) => setAsyncTimeout(e.target.value)}
+                     inputMode="numeric" placeholder="300" />
             </label>
           )}
           <label style={{ display: "grid", gap: 4, fontSize: 13 }}>

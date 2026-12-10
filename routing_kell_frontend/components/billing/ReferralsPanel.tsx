@@ -85,7 +85,7 @@ export default function ReferralsPanel({ api, session, returnTo = "/referrals" }
             in your own wallet, straight away. It is usage credit for kell, not cash.
           </p>
           <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <code style={{ fontSize: 20, letterSpacing: ".06em", padding: "8px 12px", border: "1px solid var(--rule-strong)", borderRadius: 6 }}>{data.code}</code>
+            <code style={{ fontSize: 20, letterSpacing: ".06em", padding: "8px 12px", border: 0, boxShadow: "var(--shadow-btn)", borderRadius: 8 }}>{data.code}</code>
             <button type="button" className="btn-line" onClick={() => void copy("code", data.code!)}><span>{copied === "code" ? "Copied" : "Copy code"}</span></button>
             <button type="button" className="btn-line" onClick={() => void copy("message", shareText)}><span>{copied === "message" ? "Copied" : "Copy a message to send"}</span></button>
           </div>

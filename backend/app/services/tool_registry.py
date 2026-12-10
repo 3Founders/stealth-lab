@@ -130,7 +130,8 @@ async def fetch_manifest(url: str, kind: str, *, client: Optional[httpx.AsyncCli
 
 async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
                    visibility: str = "private", pricing_model: str = "free",
-                   unit_price_paise: int = 0) -> dict[str, Any]:
+                   unit_price_paise: int = 0, execution_mode: str = "sync",
+                   async_timeout_sec: int = 300, webhook_secret: str = "") -> dict[str, Any]:
     """Fetch the manifest and store the registration **unapproved**. Nothing can run from it yet."""
     kind = str(kind or "").strip().lower()
     if kind not in KINDS:
@@ -156,22 +157,41 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
     url = str(url or "").strip()
     if not url:
         raise ToolError("give the tool a URL")
+    execution_mode = str(execution_mode or "sync").strip().lower()
+    if execution_mode not in ("sync", "async_poll", "async_webhook"):
+        raise ToolError("execution_mode must be sync, async_poll or async_webhook")
+    try:
+        timeout = max(5, min(3600, int(async_timeout_sec or 300)))
+    except (TypeError, ValueError) as exc:
+        raise ToolError("async_timeout_sec must be a whole number of seconds") from exc
 
     tools = await fetch_manifest(url, kind)          # refuses before anything is stored
     digest = manifest_sha256(tools)
+    rid = str(uuid7())
+    sealed_secret = None
+    if webhook_secret:
+        from app.services import tool_bridge
+
+        sealed_secret = tool_bridge.sealed_secret(webhook_secret, owner_id=str(owner_id), registration_id=rid)
     row = await pool.fetchrow(
         """INSERT INTO tool_registrations
-               (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise, manifest_sha256)
-           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9)
+               (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise,
+                manifest_sha256, execution_mode, async_timeout_sec, webhook_secret_enc)
+           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (owner_id, url) DO UPDATE
                SET label = EXCLUDED.label, kind = EXCLUDED.kind, visibility = EXCLUDED.visibility,
                    pricing_model = EXCLUDED.pricing_model, unit_price_paise = EXCLUDED.unit_price_paise,
-                   manifest_sha256 = EXCLUDED.manifest_sha256, approved_at = NULL
+                   manifest_sha256 = EXCLUDED.manifest_sha256, approved_at = NULL,
+                   execution_mode = EXCLUDED.execution_mode, async_timeout_sec = EXCLUDED.async_timeout_sec,
+                   webhook_secret_enc = COALESCE(EXCLUDED.webhook_secret_enc,
+                                                tool_registrations.webhook_secret_enc)
            RETURNING id::text AS id, url, manifest_sha256, approved_at""",
-        str(uuid7()), owner_id, label, kind, url, visibility, pricing_model, price, digest)
+        rid, owner_id, label, kind, url, visibility, pricing_model, price, digest,
+        execution_mode, timeout, sealed_secret)
     return {"id": row["id"], "url": row["url"], "manifest_sha256": row["manifest_sha256"],
-            "approved_at": None, "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)}
-                                           for t in tools]}
+            "approved_at": None, "execution_mode": execution_mode, "async_timeout_sec": timeout,
+            "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)}
+                      for t in tools]}
 
 
 async def _owned(pool: Any, owner_id: str, registration_id: str) -> dict[str, Any]:
@@ -266,7 +286,8 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
     """
     row = await pool.fetchrow(
         """SELECT id::text AS id, owner_id, label, kind, url, visibility, pricing_model,
-                  unit_price_paise, manifest_sha256, approved_at, disabled_at
+                  unit_price_paise, manifest_sha256, approved_at, disabled_at,
+                  execution_mode, async_timeout_sec, webhook_secret_enc
              FROM tool_registrations WHERE id::text = $1""", str(registration_id))
     if row is None:
         raise ToolError("no such tool", status=404, code="TOOL_NOT_FOUND")
@@ -300,19 +321,30 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
 async def record_call(pool: Any, *, run_id: Optional[str], step_coord: Optional[str],
                       registration: Optional[str], tool_name: str, outcome: str, code: str = "",
                       latency_ms: Optional[int] = None, cost_usd: Optional[float] = None,
-                      detail: Optional[dict[str, Any]] = None) -> None:
-    """One row per attempt, refused or not. Never raises: a ledger failure must not turn a refusal into a 500."""
+                      unit_price_paise: int = 0, async_job_id: Optional[str] = None,
+                      detail: Optional[dict[str, Any]] = None) -> Optional[str]:
+    """One row per attempt, refused or not; returns the row id so an async job can point at it."""
     try:
+        values = (_uuid_or_none(run_id), step_coord, _uuid_or_none(registration), str(tool_name),
+                  outcome, code, latency_ms, cost_usd, _canonical(detail) if detail else None,
+                  max(0, int(unit_price_paise or 0)), _uuid_or_none(async_job_id))
+        if hasattr(pool, "fetchrow"):
+            row = await pool.fetchrow(
+                """INSERT INTO tool_calls (run_id, step_coord, registration, tool_name, outcome, code,
+                                           latency_ms, cost_usd, detail, unit_price_paise, async_job_id)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::uuid)
+                   RETURNING id::text AS id""", *values)
+            return row["id"] if row is not None else None
         await pool.execute(
             """INSERT INTO tool_calls (run_id, step_coord, registration, tool_name, outcome, code,
-                                       latency_ms, cost_usd, detail)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)""",
-            _uuid_or_none(run_id), step_coord, _uuid_or_none(registration), str(tool_name),
-            outcome, code, latency_ms, cost_usd, _canonical(detail) if detail else None)
+                                       latency_ms, cost_usd, detail, unit_price_paise, async_job_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11::uuid)""", *values)
+        return None
     except Exception:  # noqa: BLE001 -- the call's outcome is the answer; the ledger is the record
         import logging
 
         logging.getLogger(__name__).warning("tool_calls: could not record %s/%s", tool_name, code, exc_info=True)
+        return None
 
 
 def _uuid_or_none(value: Any) -> Optional[str]:
