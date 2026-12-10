@@ -283,3 +283,56 @@ def test_a_successful_call_returns_the_result_and_one_ok_row(token, monkeypatch)
     assert response.status_code == 200
     assert response.json()["result"]["content"][0]["text"] == "sent"
     assert len(pool.rows) == 1 and "ok" in str(pool.rows[0]["args"])
+
+
+def test_a_public_tool_runs_on_the_publishers_credential_with_zero_buyer_keys(token, monkeypatch):
+    # The wholesale case the product depends on: a buyer with no credential of their own calls a public tool, and
+    # the publisher's sealed key pays for it. The bridge must look in the publisher's vault, not the buyer's.
+    publisher = "publisher-1"
+    seen: list[tuple[str, str]] = []
+
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(owner_id=publisher, visibility="public", pricing_model="per_call"), {"name": "send_email"}
+
+    async def credential(_pool: Any, owner: str, _reg: dict[str, Any]):
+        seen.append((owner, "credential"))
+        return {"header_name": "Authorization", "header_prefix": "Bearer ", "secret": "publisher-key",
+                "resource": "https://mail.example.com/mcp"}
+
+    class _Resp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self) -> Any:
+            return {"result": {"sent": True}}
+
+    class _Client:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def post(self, *_a: Any, **_k: Any) -> _Resp:
+            return _Resp()
+
+    async def _ok(_url: str) -> None:
+        return None
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", credential)
+    monkeypatch.setattr(internal_tools.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(internal_tools.url_guard, "check_endpoint", _ok)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    # `owner_id` is the buyer. Nothing of theirs is in the vault, and nothing needs to be.
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(owner_id="buyer-1"),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["result"] == {"sent": True}
+    assert seen == [(publisher, "credential")], "a public tool reads the publisher's vault, not the buyer's"
