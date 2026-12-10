@@ -164,4 +164,43 @@ describe("pin / unpin", () => {
 
     expect(workspaceFetches()).toBe(1);
   });
+
+  it("collapses duplicate prefixed inputs and file plumbing helpers by default, showing filename for blob refs", async () => {
+    const noisyBoard = {
+      ...BOARD,
+      fields: {
+        "1.focus": { value: "his CV", label: "1.focus", section: "inputs", sensitivity: "INTERNAL", author: "input", pinned: false },
+        focus: { value: "his CV", label: "Focus", section: "outputs", sensitivity: "INTERNAL", author: "step:1", pinned: false },
+        "1.document": { value: "bb:sha256/abc", label: "1.document", section: "inputs", sensitivity: "INTERNAL", author: "input", pinned: false },
+        document: { value: "bb:sha256/abc", label: "Document", section: "outputs", sensitivity: "INTERNAL", author: "step:1", pinned: false },
+        document_name: { value: "CV_Aarya.pdf", label: "Document name", section: "inputs", sensitivity: "INTERNAL", author: "input", pinned: false },
+        document_text: { value: "Full extracted text", label: "Document text", section: "inputs", sensitivity: "INTERNAL", author: "input", pinned: false },
+        step_2: { value: "Five-line brief", label: "Step 2", section: "outputs", sensitivity: "INTERNAL", author: "step:2", pinned: false },
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const u = String(url);
+      let body: unknown = FULL;
+      if (u.includes("/canvas/document")) body = noisyBoard;
+      else if (u.includes("/canvas")) body = "<html><body>ws</body></html>";
+      else if (u.includes("/steps/cost")) body = { steps: STEPS };
+      else if (u.endsWith("/run")) body = RUN;
+      return { ok: true, json: async () => body, text: async () => String(body) } as unknown as Response;
+    }));
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="Brief" />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+
+    const rows = () => Array.from(host!.querySelectorAll(".dg-way-fields tbody tr")).map((r) => r.getAttribute("data-field-key"));
+    expect(rows()).toEqual(["focus", "document", "step_2"]);
+    const docRow = host!.querySelector('tr[data-field-key="document"]');
+    expect(docRow!.textContent).toContain("CV_Aarya.pdf");
+
+    const toggle = Array.from(host!.querySelectorAll(".dg-way-workspace button"))
+      .find((b) => b.textContent?.includes("Show 4 internal fields"));
+    expect(toggle).toBeTruthy();
+    await click(toggle!);
+    expect(rows().length).toBe(7);
+  });
 });

@@ -289,6 +289,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
 }) {
   const [source, setSource] = useState<string | null>(null)
   const [sourceError, setSourceError] = useState<string | null>(null)
+  const [showInternal, setShowInternal] = useState(false)
   useEffect(() => {
     if (!roomId || !board) return
     let gone = false
@@ -357,7 +358,26 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
       </section>
     )
   }
-  const fields = Object.entries(board.fields || {})
+  const rawFields = board.fields || {}
+  const allFields = Object.entries(rawFields)
+  const isBlobRef = (val: unknown) => typeof val === "string" && val.startsWith("bb:sha256/")
+  const isInternalField = (key: string): boolean => {
+    const stepPrefixed = /^\d+\.(.+)$/.exec(key)
+    if (stepPrefixed && stepPrefixed[1] in rawFields) return true
+    const helper = /^(.+)_(name|text)$/.exec(key)
+    if (helper && helper[1] in rawFields && isBlobRef(rawFields[helper[1]]?.value)) return true
+    return false
+  }
+  const primaryFields = allFields.filter(([key]) => !isInternalField(key))
+  const hiddenCount = allFields.length - primaryFields.length
+  const fields = showInternal ? allFields : primaryFields
+  const displayFieldValue = (key: string, val: unknown): string => {
+    if (isBlobRef(val)) {
+      const fname = rawFields[`${key}_name`]?.value
+      if (typeof fname === "string" && fname.trim()) return fname.trim()
+    }
+    return renderValue(val)
+  }
   const steps = board.steps || []
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
@@ -369,7 +389,14 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
       </header>
 
       <section className="dg-way-ws-block" aria-label="Fields">
-        <h3>Fields</h3>
+        <div className="dg-way-ws-head">
+          <h3>Fields</h3>
+          {hiddenCount > 0 && (
+            <button type="button" className="dg-way-swap" onClick={() => setShowInternal((v) => !v)}>
+              {showInternal ? "Hide internal fields" : `Show ${hiddenCount} internal field${hiddenCount === 1 ? "" : "s"}`}
+            </button>
+          )}
+        </div>
         <p className="wr-meta">
           A pinned field is never overwritten by a step. Unpin one to hand it back to the run.
         </p>
@@ -378,7 +405,9 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
             <tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Written by</th><th scope="col">Pin</th></tr>
           </thead>
           <tbody>
-            {fields.map(([key, f]) => (
+            {fields.map(([key, f]) => {
+              const shown = displayFieldValue(key, f.value)
+              return (
               <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                 <th scope="row">
                   <code>{key}</code>
@@ -403,7 +432,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                   ) : (
                     <span className="dg-way-ws-value" title={renderValue(f.value)}
                       onDoubleClick={() => onEditing({ key, text: renderValue(f.value) })}>
-                      {renderValue(f.value)}
+                      {shown}
                     </span>
                   )}
                 </td>
@@ -417,7 +446,8 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                   </button>
                 </td>
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
         {fields.length === 0 && <p className="dg-way-note">This run has no fields yet.</p>}

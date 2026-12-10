@@ -92,13 +92,15 @@ def test_kernel_start_sets_room_pointer_seeds_plan_and_passes_blob_refs(monkeypa
     out = asyncio.run(room_runs._start_on_kernel(
         pool, room_id="room-1", submission_id="sub-1",
         parent="33333333-3333-3333-3333-333333333333",
-        supplied={"brief": "make it", "doc": {"name": "brief.txt", "b64": payload}},
+        supplied={"1.brief": "make it", "1.doc": {"name": "brief.txt", "b64": payload}},
         owner_id="owner-1", summary="make it", paid=True))
 
     assert out["execution"] == "kernel" and out["run_id"] == "abc"
     created = next(c for c in client.calls if c["url"].endswith("/api/rooms"))
     assert created["json"]["initial_fields"]["brief"] == "make it"
     assert created["json"]["initial_fields"]["doc"] == f"bb:sha256/{digest}"
+    assert "1.brief" not in created["json"]["initial_fields"]
+    assert "1.doc" not in created["json"]["initial_fields"]
     blob = next(c for c in client.calls if c["url"].endswith("/blobs"))
     assert blob["content"] == b"hello kernel"
 

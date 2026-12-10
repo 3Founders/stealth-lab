@@ -823,7 +823,9 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     initial: dict[str, Any] = {}
     files: dict[str, dict[str, Any]] = {}
     for key, value in dict(supplied).items():
-        bare = key.split(".", 1)[1].strip() if "." in key else key
+        step_prefixed = re.match(r"^\d+\.(.+)$", str(key))
+        bare = step_prefixed.group(1).strip() if step_prefixed else str(key).strip()
+        target_key = bare or str(key)
         if isinstance(value, Mapping) and value.get("b64"):
             data = base64.b64decode(str(value.get("b64") or ""))
             digest = hashlib.sha256(data).hexdigest()
@@ -836,11 +838,10 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
                 initial[f"{bare}_name"] = fname
         else:
             mapped = value
-        initial[key] = mapped
         # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
-        # declare bare input names (`topic`). Seed the bare name too so `auto_complete_intake` matches.
-        if bare and bare not in initial:
-            initial[bare] = mapped
+        # declare bare input names (`topic`). Seed only the bare name so the blackboard has no dead `1.*` duplicates.
+        if target_key not in initial:
+            initial[target_key] = mapped
 
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
