@@ -1,13 +1,14 @@
 # Slice S06 - The human queue: jobs, reviewers, SLA, and an append-only decision log
 
+**Last edited:** 2026-12-10
+**Status:** 🟡 **Kernel + UI complete (`b00af080` `db/257`, `e54a625e`, `32179bb5`, `ce1dc16b`, `f8cafc60` SSE/lease/`human:`, `4a90a697` stream backoff/room reset). Remaining:** Agent 1 commit (`human_jobs.get` `decisions` join, `publication.py` `human:` parity, `db/261` reviewer idempotency, `tool_credentials` AAD fix) + clean-worktree deploy; `human:`/`cred:` TTL reroute through `fail_step`/`rollback_and_refund` moves cleanly into `S07` escrow.**
+
 > Source: `docs/agents.md` §3 (Wave D). Deepened with Exa + Parallel research on SLA-tiered review
 > queues, immutable decision logs, and what a reviewer must be shown.
 
 ## 1. Goal
 
-A `htn://human` step becomes a **job for a person**: it appears in a queue, someone claims it, answers
-it inside an SLA, and the run continues. The answer is a decision that can never be edited, only
-appended.
+A `human:...` (legacy `htn://human` still accepted) step becomes a **job for a person**: it appears in a queue, someone claims it, answers it inside an SLA, and the run continues. The answer is a decision that can never be edited, only appended.
 
 1. **A job is a row, not a suspended HTTP request.** It survives a restart, a redeploy, and a week
    of nobody looking at it.
@@ -31,78 +32,41 @@ appended.
 
 ## 3. Locked Boundary Contracts
 
-### 3.1 Migration `backend/db/254_human_jobs.sql` (idempotent)
+### 3.1 Migration `backend/db/257_human_jobs.sql` (applied; matches actual table columns)
+
+*(Note: shipped in `b00af080`. Uses `run_id uuid NOT NULL`, `evidence jsonb NOT NULL DEFAULT '{}'::jsonb`, `human_job_decisions (job_id, kind, decided_by, payload, note, at)` with trigger `human_job_decisions_no_mutate`, `reviewer_profiles (subject, display_name, max_tier, approved_at, revoked_at)`, and `way_run_acl (run_id, subject, role, expires_at)`.)*
 
 ```sql
 CREATE TABLE IF NOT EXISTS human_jobs (
-    id                uuid PRIMARY KEY,
+    id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     room_id           uuid NOT NULL,
-    run_id            text NOT NULL,
+    run_id            uuid NOT NULL,
     coord             text NOT NULL,
-    callback_id       text NOT NULL,
-    procedure_row_id  uuid REFERENCES procedures (id) ON DELETE SET NULL,
+    callback_id       text NOT NULL DEFAULT '',
+    procedure_row_id  uuid,
     owner_id          text NOT NULL,                 -- who pays
-    title             text NOT NULL,
+    title             text NOT NULL DEFAULT '',
     brief             text NOT NULL DEFAULT '',
-    form_schema       jsonb NOT NULL DEFAULT '{"type":"object","properties":{}}',
-    evidence          jsonb NOT NULL DEFAULT '[]',   -- what the reviewer is shown
-    tier              text NOT NULL CHECK (tier IN ('low', 'normal', 'high')),
+    form_schema       jsonb NOT NULL DEFAULT '{}'::jsonb,
+    evidence          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    tier              text NOT NULL DEFAULT 'normal' CHECK (tier IN ('low', 'normal', 'high')),
     reward_paise      bigint NOT NULL DEFAULT 0 CHECK (reward_paise >= 0),
     status            text NOT NULL DEFAULT 'open'
                       CHECK (status IN ('open', 'claimed', 'answered', 'expired', 'cancelled')),
     claimed_by        text,
     claimed_at        timestamptz,
     claim_expires_at  timestamptz,
-    due_at            timestamptz NOT NULL,
-    expires_at        timestamptz NOT NULL,          -- the kernel's htn://human TTL
+    due_at            timestamptz,
+    expires_at        timestamptz,                   -- mirrors kernel human TTL
     answered_at       timestamptz,
     escalated_at      timestamptz,
     created_at        timestamptz NOT NULL DEFAULT now(),
+    updated_at        timestamptz NOT NULL DEFAULT now(),
     UNIQUE (run_id, coord),
-    CHECK (status <> 'claimed' OR (claimed_by IS NOT NULL AND claim_expires_at IS NOT NULL)),
-    CHECK (status <> 'answered' OR answered_at IS NOT NULL)
+    CHECK ((status = 'claimed' AND claimed_by IS NOT NULL AND claim_expires_at IS NOT NULL) OR status <> 'claimed')
 );
 
-CREATE INDEX IF NOT EXISTS idx_human_jobs_queue
-    ON human_jobs (tier DESC, due_at ASC)
-    WHERE status = 'open';
-CREATE INDEX IF NOT EXISTS idx_human_jobs_claimed
-    ON human_jobs (claim_expires_at)
-    WHERE status = 'claimed';
-CREATE INDEX IF NOT EXISTS idx_human_jobs_owner
-    ON human_jobs (owner_id, created_at DESC);
-
--- Append-only. The trigger is the enforcement, not a convention.
-CREATE TABLE IF NOT EXISTS human_job_decisions (
-    id             bigserial PRIMARY KEY,
-    job_id         uuid NOT NULL REFERENCES human_jobs (id) ON DELETE CASCADE,
-    actor_subject  text NOT NULL,
-    action         text NOT NULL CHECK (action IN
-                     ('open', 'claim', 'release', 'answer', 'escalate', 'expire', 'cancel')),
-    reason         text NOT NULL DEFAULT '',
-    payload        jsonb NOT NULL DEFAULT '{}',
-    at             timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE OR REPLACE FUNCTION human_job_decisions_immutable() RETURNS trigger AS $$
-BEGIN
-    RAISE EXCEPTION 'human_job_decisions is append-only (attempted %)', TG_OP;
-END $$ LANGUAGE plpgsql;
-
-DROP TRIGGER IF EXISTS human_job_decisions_no_mutate ON human_job_decisions;
-CREATE TRIGGER human_job_decisions_no_mutate
-    BEFORE UPDATE OR DELETE ON human_job_decisions
-    FOR EACH ROW EXECUTE FUNCTION human_job_decisions_immutable();
-
-CREATE TABLE IF NOT EXISTS reviewer_profiles (
-    subject        text PRIMARY KEY,
-    display_name   text NOT NULL DEFAULT '',
-    skills         jsonb NOT NULL DEFAULT '[]',
-    status         text NOT NULL DEFAULT 'pending'
-                   CHECK (status IN ('pending', 'approved', 'suspended')),
-    approved_at    timestamptz,
-    created_at     timestamptz NOT NULL DEFAULT now()
-);
+-- Append-only trigger-enforced audit log + reviewer_profiles + way_run_acl (`b00af080`).
 ```
 
 `human_jobs.expires_at` mirrors the kernel's `human_ttl_ms`; the product's job cannot outlive the
@@ -199,7 +163,7 @@ Migration 254 also relaxes the creator ledger rather than adding a second one:
 ALTER TABLE creator_earnings ALTER COLUMN purchase_id DROP NOT NULL;
 ALTER TABLE creator_earnings DROP CONSTRAINT IF EXISTS creator_earnings_kind_check;
 ALTER TABLE creator_earnings ADD CONSTRAINT creator_earnings_kind_check
-    CHECK (kind IN ('sale', 'refund_debit', 'reviewer'));
+    CHECK (kind IN ('sale', 'refund_debit', 'reviewer', 'verifier'));
 ALTER TABLE creator_earnings ADD COLUMN IF NOT EXISTS job_id uuid REFERENCES human_jobs (id);
 ```
 
@@ -217,23 +181,47 @@ POST /v1/review/jobs/{id}/release              gives it back
 POST /v1/review/jobs/{id}/answer               validated, one transaction
 GET  /v1/review/jobs/{id}                      brief, evidence, form, decision log
 GET  /v1/review/mine                           claimed and answered, with earnings
+GET  /v1/review/verifications                  unverified Ways queue (`/review?tab=verify`)
+POST /v1/review/verifications/{id}/claim       starts verifier run (`way_verifications`, `S05 §3.9`)
+POST /v1/admin/reviewers                       grants/revokes `reviewer_profiles` approval
 ```
 
-`routing_kell_frontend/app/review/page.tsx` (queue) and `app/review/[id]/page.tsx` (the console).
+`routing_kell_frontend/app/review/page.tsx` (new expert/verifier queue, keeping existing `app/moderation/page.tsx` + `ModerationQueue.tsx` strictly for internal moderation) and `app/review/[id]/page.tsx` (the console).
 The console is three columns: evidence on the left, the form on the right, the decision log below.
 That layout is the research's consistent answer and it is also the cheapest to build.
 
+**Design & Motion:** Follow `app/globals.css` tokens (`--paper`, `--ink`, `--surface`, `--rule`, `--soft`, dark-mode parity) and [`docs/ios_animation.md`](../ios_animation.md): use `useSlideHighlight` on `/review` queue rows and filters, `useSmoothScroll` (`SPRINGS.scroll`) on evidence/form panes, `dg-glass-in` / `dg-rise` on `HumanForm`, `--dg-micro` on claim/release/submit actions, and full `prefers-reduced-motion` support.
+
+### 3.8 Verification Queue Tab + Rollout, Failure Matrix & UI Wirestates
+
+- **Verification Market Queue (`/review?tab=verify`) & Kernel Producer (`revision.md`):**
+  - Surface `unverified` Ways (`GET /v1/review/verifications` + `POST /v1/review/verifications/{id}/claim`, already shipped in `review.py`) alongside open `human_jobs` (`GET /v1/review/jobs`) so verifiers claim/test untested Ways or submit `problem_bank` catches.
+  - **Kernel-side producer & claim-coord lock (Agent 2 remaining):** `PgRooms::park` (`pg_rooms.rs`) upserts `human_jobs` cleanly when a step parks on `human:`/`htn://human` (so jobs appear in `/v1/review/jobs` even before anyone opens `/canvas` to trigger `sync_run`), and `routes.rs::room_callback` verifies a `reviewer` caller owns the active `human_jobs` claim (`claimed_by = subject AND status = 'claimed'`) for `(run_id, coord)`. Also fix `htn-core/src/urn.rs` so bare `"htn://human"` normalizes symmetrically to `"human:"` and `a2a://` stays clean.
+  - Colocate brief, inputs, and signed read-only attachment URLs inside `GET /v1/review/jobs/{id}` (`evidence`) so `/review/[id]` opens in one request without UI waterfalls; keep internal `/moderation` ([`ModerationQueue.tsx`](../../routing_kell_frontend/components/moderation/ModerationQueue.tsx)) cleanly separated from `/review`.
+  - **Lifecycle & Validation Completeness (`human_jobs.py:247-289`, `revision.md §3.9`):** `release()` must revoke `way_run_acl` rows for abandoned claims (`role='reviewer'`) and write `'release'` into `human_job_decisions`; `escalate()` must write `'escalate'` into `human_job_decisions` and expire jobs past `expires_at` (`status='expired'`, decision `'expire'`); `validate_answer()` must enforce **both** JSON Schema `{type: "object", required: [...], properties: {...}}` AND `{fields: [...]}` so required fields cannot bypass `422`.
+  - **Deep Audit Remediations (`revision.md §3A` — Kernel SSE/Lease/TTL, Payout & OAuth Refresh):**
+    - **Rust Kernel SSE & Canvas (`htn-server`):** Include `"room_verified" | "room_failed"` in `EventRing::record` (`lib.rs:107-117`) terminal queue cleanup; in `room_events` (`routes.rs:1749-1804`), subscribe to `state.events` *before* reading `state.ring`, terminate immediately when `terminal == true`, and emit a fresh snapshot on `BroadcastStream::Lagged(_)` instead of dropping frames silently; update `room_canvas` (`routes.rs:1726, 417-520`) for worker rooms (`/v1/rooms/{id}/fields`) and stream intermediate step / human-pause events.
+    - **Rust Lease-Steal & `human:`/`cred:` Expiry (`pg_rooms.rs`, `db.rs`, `room_worker.rs`):** Add `AND lease_owner IS NULL` to `PgRooms::wake` (`pg_rooms.rs:612-625`) and `Db::wake` (`db.rs:864-877`), abort/await the `heartbeat` task on `worker_loop` teardown (`room_worker.rs:239-245, 260-261`), add a background TTL sweeper for expired `htn://human` suspended steps (`wake_at_ms` / `expires_at`), reset `consumed_at_ms`/`payload` in SQLite `Db::open_callback` (`db.rs:929-936`), and route expired `cred:%` timeouts through `engine.fail_step` + `escrow::rollback_and_refund` + `room_failed` SSE instead of bare SQL updates (`pg_rooms.rs:514-528`).
+    - **Reviewer Double-Payout & OAuth Token Refresh (`human_jobs.py:345`, `tool_credentials.py:101-120`):** Give `human_jobs._pay_reviewer` a deterministic idempotency key (e.g., partial unique index on `job_id` or `COALESCE(purchase_id, job_id)` for `kind='reviewer'`) so retries cannot double-credit NULL-`purchase_id` rows; fix `put_credential` (`tool_credentials.py:101-120`) so `ON CONFLICT DO UPDATE` seals ciphertext using the persisted row's existing `id` AAD and permits `byo_only` users to store/refresh their own credentials (`L86`, `tool_oauth.start:185`); ensure `WayRunPanel` resets/keys `HumanForm` per `(roomId, coord)` and preserves a safe return link from OAuth callbacks.
+  - **Backend Decision Log & Canonical `human:` Identifier (Remaining S06 Polish):**
+    - **`human_jobs.get` (`human_jobs.py:188`):** Join/attach ordered `decisions` from `human_job_decisions` (`ORDER BY created_at ASC`) so `/review/[id]` displays the real immutable decision timeline instead of falling back to timestamps.
+    - **Make `human:` the sole canonical identifier (never emit `htn:human`):** Keep `htn://human` / `htn://human/...` accepted on read for backwards compatibility, extend `htn-core/src/urn.rs` (`modern()` + `legacy()`) so any accidental `htn:human` / `htn:human/...` normalizes cleanly to `human:` / `human:...`, update `backend/app/services/publication.py:396` (`_LEGACY_URN` + `normalize_simple_markdown`) to convert `htn://human/`, bare `htn://human`, and `htn:human` (plus `procedure://`, `webmcp://`, `db://`, `mcp+`, `a2a+`, `a2a://`) to single-colon `human:` etc., and update code generators/templates (`repo.rs`, `problem_bank.rs`, `github_importer.py`) to emit `human:` instead of `htn://human`.
+- **Expand-Contract Rollout & Rollback:** Apply `257_human_jobs.sql` (preserving existing `creator_earnings_kind_check` values `('sale', 'refund_debit', 'reviewer', 'verifier', 'tool_usage', 'ad_share')`) $\rightarrow$ deploy FastAPI (`human_jobs.py`, `review.py`, `room_canvas.py`) + Rust (`routes.rs` reviewer ACL callback) $\rightarrow$ deploy `/review` & `components/chat/WayRunPanel.tsx` `HumanForm`. Rollback disables `/review` routes cleanly while allowing already-claimed jobs to expire back to `open`.
+- **Failure Modes & Timeouts:** Reviewer disappears after claim $\rightarrow$ 20-minute reaper clears `claimed_by`, revokes `way_run_acl`, logs `release`. Open job past `due_at` escalates to `high`; past `expires_at` parks parent room `FAILED` cleanly. Double claim -> `409`; schema validation failure on submit -> `422` without waking room or touching payout.
+- **Observability & Retention:** Monitor claim time (`open -> claimed`), SLA escalation rate, abandonment rate (`claimed -> release`), and reviewer reversal rate (`metrics.md`). Retain immutable `human_job_decisions` audit log permanently.
+- **UI Wirestates (`/review` & `/review/[id]`):** Explicitly handle `loading`, `signed-out`, `403` (non-reviewer), `empty` queue ("No pending reviews or unverified Ways"), `409` lost claim race, `422` schema form error, and post-answer confirmation.
+
 ## 4. Allowed Files
 
-- `backend/db/254_human_jobs.sql` *(new)*
+- `backend/db/257_human_jobs.sql` *(new)*
 - `backend/app/services/human_jobs.py` *(new)*
 - `backend/app/api/review.py` *(new)*
 - `backend/app/api/room_canvas.py` (the callback ACL check only)
 - `backend/app/main.py` (router registration only)
-- `backend/app/services/creator_earnings.py` (`kind='reviewer'` accrual only)
+- `backend/app/services/creator_earnings.py` (`kind='reviewer'` accrual — keep `'verifier'`/`'tool_usage'`/`'ad_share'` intact)
 - `htn-kernel/crates/htn-server/src/routes.rs` (callback authorisation for a `reviewer` subject)
 - `backend/tests/test_human_jobs*.py` *(new)*
-- `routing_kell_frontend/app/review/page.tsx` *(new)*,
+- `routing_kell_frontend/app/review/page.tsx` *(new — shares `moderation.css` / `globals.css` tokens without altering internal `app/moderation/page.tsx`)*,
   `routing_kell_frontend/app/review/[id]/page.tsx` *(new)*
 - `routing_kell_frontend/components/chat/WayRunPanel.tsx` (schema-driven `HumanForm`)
 - `routing_kell_frontend/lib/review-api.ts` *(new)*
@@ -247,7 +235,7 @@ That layout is the research's consistent answer and it is also the cheapest to b
 3. **Risk ordering.** A `high` job created after a `low` one is claimed first.
 4. **SLA escalation.** An `open` job past `due_at` becomes `high` with `escalated_at` set and an
    `escalate` decision row; the owner is notified once, not once per minute.
-5. **Append-only.** `UPDATE human_job_decisions SET reason='x'` raises; `DELETE` raises.
+5. **Append-only.** `UPDATE human_job_decisions SET note='x'` raises; `DELETE` raises.
 6. **Form validation.** An answer missing a `required` field -> 422, no callback row, no decision
    row, job still `claimed`.
 7. **Restart during a claim.** Claim, restart the API, answer -> the run completes (the callback row
@@ -270,8 +258,8 @@ cd ..\routing_kell_frontend; npx vitest run; npx tsc --noEmit; npm run build
 - `SELECT id, status, claimed_by, claim_expires_at FROM human_jobs ORDER BY created_at;` after
   tests 1 and 2.
 - The trigger firing: the exact `ERROR: human_job_decisions is append-only (attempted UPDATE)`.
-- `SELECT actor_subject, action, at FROM human_job_decisions WHERE job_id = ... ORDER BY id;` for one
-  job's full life: `open, claim, escalate, answer`.
+- `SELECT decided_by, kind, at FROM human_job_decisions WHERE job_id = ... ORDER BY id;` for one
+  job's full life: `claim, release, escalate, answer`.
 - `SELECT kind, amount_paise, status FROM creator_earnings WHERE job_id = ...;`
 
 ## 7. What this slice must not make worse

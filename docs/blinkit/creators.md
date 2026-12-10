@@ -38,11 +38,16 @@
   - Endpoints in [`backend/app/mcp_server/procedure_billing_routes.py`](../../backend/app/mcp_server/procedure_billing_routes.py): `GET /v1/creator/earnings`, `POST /v1/creator/payout-account`.
   - Frontend page at [`routing_kell_frontend/app/account/earnings/page.tsx`](../../routing_kell_frontend/app/account/earnings/page.tsx) showing balance cards (*Held*, *Ready to pay*, *Being paid*, *Paid to you*), payout history, and bank/UPI account onboarding.
 
-### 4. Rust Kernel Settlement Primitives (Not Yet Wired to Product Ledger)
+### 4. Rust Kernel Settlement, Canary & Regression Primitives (Not Yet Wired to UI)
 - [`htn-kernel/crates/htn-server/src/settlement.rs`](../../htn-kernel/crates/htn-server/src/settlement.rs) computes:
   - **Dispute windows (`dispute_window`):** `24h` for deterministic `.wasm` / `assert:` runs; `72h` for `htn://human` / model / agent judgements or runs `> ₹25,000`.
   - **Causal tree & royalties (`tree()`, `own_margin_inr()`, `royalties()`):** Reconstructs parent/child `BlackboardDoc` margins (`locked - settled - refunded - sliced_out`) across sub-workflows.
   - **Gap:** Today `settlement.rs` is pure computation and `POST /api/registry/settlements` writes only to local SQLite `registry_settlements` with no `room_id` idempotency key and no bridge into Postgres `creator_earnings`.
+- [`htn-kernel/crates/htn-server/src/clearinghouse.rs`](../../htn-kernel/crates/htn-server/src/clearinghouse.rs) & [`problem_bank.rs`](../../htn-kernel/crates/htn-server/src/problem_bank.rs):
+  - **Stage 0 `shadow_replay()`:** Replays historical verified runs offline while skipping `commit: true` side-effect steps (`replay_step`), reporting pass rate vs incumbent and mean settled cost.
+  - **Stage 1 `MicroCanary`:** Rolls a challenger out at 5% traffic with an automatic circuit breaker on failure/override spikes.
+  - **`problem_bank::mine_regression`:** Auto-mines 1 redacted regression fixture (`pinned_json`) per verified room where a user pinned a correction, alongside [`backend/app/services/way_objections.py`](../../backend/app/services/way_objections.py) for dispute tracking.
+  - **Gap:** None of `shadow_replay`, `MicroCanary`, `step_refutations`, or `way_objections` are surfaced in a Creator Studio UI yet.
 
 ---
 
@@ -55,28 +60,76 @@ Every paid, verified procedure run produces **one** `room_settlements` record (`
 
 | Creator Role | What They Contribute | How They Earn (`creator_earnings.kind`) | Status / Next Slice |
 |---|---|---|---|
-| **Procedure Author** | Authored/tested `.procedure.md` + `.wasm` checks + `human_forms` | `'sale'` (25% of net receipts, or causal tree share across parent/child Hypertasks) | Exists for inline `way_runs`; wire to Rust kernel + `room_settlements` in `S05` / `S07` |
-| **Upstream Repo Owner** | Claimed open-source repo imported into a procedure (`htn.yaml` / verified maintainer) | `'upstream_royalty'` (`upstream_licences.royalty_bps` deducted cleanly from author/causal slice) | Table & `/claim` built; add settlement deduction/accrual in `S05` |
+| **Procedure Author** | Authored/tested `.procedure.md` + `.wasm` checks + `human_forms` | `'sale'` (`25%` of net receipts if self-verified, or `20%` creator + `5%` verifier pool; split by causal tree across parent/child Hypertasks) | Exists for inline `way_runs`; wire to Rust kernel + `room_settlements` in `S05` / `S07` |
+| **QA Verifier** | Ran untested Way (`unverified -> verified`) on real fixtures, measured `auto_price` or caught `REGRESSION` bugs | `'verifier'` (`5%` pooled from the `25%` supply share until capped at `10x` test spend, then reverts to author; reverses on refund; self-verify earns same total `25%` cap -> `₹0` Sybil profit) | Add in `S05` (`verifier_paise`) + `S06` (`/review?tab=verify`) |
+| **Upstream Repo Owner** | Claimed open-source repo imported into a procedure (`htn.yaml` / verified maintainer) | `'upstream_royalty'` (`upstream_licences.royalty_bps` pooled strictly inside the `25%` author/supply share) | Table & `/claim` built; add bounded pool split in `S05` |
 | **Model Maker / Host** | Listed specialist endpoint (`custom_model_listings` — e.g., Hinoki, fine-tuned HF/small models) | `'model_usage'` (metered tokens $\times$ listed rate from `model_attempts`) | Build in `S03` (`visibility='public'`) + settle in `S05` |
 | **Tool Builder** | Verified paid tool / MCP server (`tool_listings` / `tool_registrations`) | `'tool_usage'` (metered successful calls from `tool_calls`) | Build in `S04` + settle in `S05` |
 | **Human Consultant** | Claimed & submitted `human_jobs` deliverable/review | `'reviewer'` (`reward_paise` held/reversed under same 7-day / refund rules) | Build in `S06` |
 
 ### 2. Specific Creator Capabilities to Build
 
-#### A. Creator Authoring & Pre-Publish Workbench (Inside Unified Way Room `Workspace View`, `S02`/`S05`)
-1. **Live Preflight & Typed Dry-Run:** Validate `.procedure.md` + `.goal.md`, inspect `IFC` data flows (`Public`/`Internal`/`Private`), and see exact parser line errors before launching.
-2. **Sample & Price Simulator:** Run bounded test runs directly from the Way Room, see `model_attempts` + `tool_calls` + `agent37` cost distribution (`p50`, `p95`, `p99`), attach/resolve to a **canonical Goal** (`achieves_goal_id`), configure JSON-Schema `human_forms` (for `S06`), preview the derived floor price & creator take-home, and click **Publish** (`POST /v1/rooms/{id}/publish`, immutable `content_sha256` + `version + 1`).
-3. **Retire `goal_submissions` split (`244` follow-up):** Complete the migration to `way_publishers` / `procedures.body_md` so draft rooms live in `trial_documents` and published immutable versions live in `procedures`.
+#### A. Building New Procedures (`0 -> 1`: Easy to Author, Safe to Price & Publish)
+1. **Three Fast Starting Doors:**
+   - **1-Line Goal Scaffold:** Type `"Series A Readiness for Biotech"` $\rightarrow$ calls `choose_goal`, checks parent/sibling Goals, and creates a Simple Markdown checklist draft.
+   - **GitHub Repo Import:** Visual flow over `/v1/import/github` + `htn.yaml` (`royalty_bps`, SPDX detection) so maintainers claim upstream royalties cleanly.
+   - **Chat / Run-to-Way Recorder:** Pick an existing room/agent trace and save its steps as a clean `.procedure.md` draft.
+2. **Live Guided Card Builder & `IFC` Privacy Map:**
+   - Validate `.procedure.md` + `.goal.md` in live preflight, toggle **Isolated step (default)** vs **Continue same chat (`context_group`)**, and visually trace which steps/models (`ZDR`-checked) or external domains touch `PRIVATE` / `INTERNAL` fields before publishing.
+3. **Input-Tier & Price Simulator:**
+   - Run bounded sample fixtures across small / medium / max `way_tiers` (`S05 §3.8`), see `model_attempts` + `tool_calls` + `agent37` cost (`p50`/`p95`/`p99`), attach/resolve to a **canonical Goal** (`achieves_goal_id`), configure JSON-Schema `human_forms` (`S06`), preview the derived floor price & creator take-home, and **Publish** (`POST /v1/submissions/{id}/publish`, immutable `content_sha256` + `version + 1`).
+4. **Retire `goal_submissions` split (`244` follow-up):** Complete the migration to `way_publishers` / `procedures.body_md` so draft rooms live in `trial_documents` and published immutable versions live in `procedures`.
 
-#### B. Creator Operations & Quality Dashboard (Expand `/account/earnings` into `/account/creator`)
-1. **Itemized Earnings Statement:** Break down `/account/earnings` beyond aggregate totals—filterable ledger rows showing timestamp, `room_id`, procedure/model/tool/review kind (`sale`, `reviewer`, `model_usage`, `tool_usage`, `upstream_royalty`, `refund_debit`), hold release date (`available_at`), and refund linkage.
-2. **Quality & Failure Telemetry (`step_refutations` & `way_objections`):**
-   - Pass rate (`verified` vs `failed`), refund rate, average & p95 latency/cost vs pricing ceiling.
-   - Live list of top `step_refutations` counterexamples (`violated`, `read_set`, `values`) and buyer objections so creators know *exactly* which edge case broke their procedure.
-3. **Version Control & Kill Switch:**
-   - Version list (`v1`, `v2`, ...) with `content_sha256`, side-by-side active buyer counts, **Publish new version**, and **Pause / Delist** (stops new purchases immediately while letting in-flight purchased runs finish cleanly on their frozen `way_runs.procedure_text` snapshot).
-4. **Specialist Model & Tool Spend Guardrails (`S03`/`S04`):**
-   - For creators attaching their own specialist model key (`scope='way'`) or paid tool: live daily/per-run spend readout from `model_attempts` / `tool_calls`, hard cap alerts, and instant key rotation/revocation without breaking published definitions.
-5. **Payout & Tax Compliance Readiness:**
-   - Sync `procedure_billing.py` `MAX_PRICE_PAISE` (`1,000,000`+ paise) with `249_raise_way_price_cap.sql`.
-   - Enforce KYC/PAN + TDS deduction metadata before enabling `CREATOR_PAYOUTS=on` (as noted in `creator_earnings.py:19`), and match dispute-hold alignment between `HOLD_DAYS` (7 days) and kernel dispute windows (`24h`/`72h` in `settlement.rs`).
+#### B. Improving Old / Existing Procedures (`1 -> N`: Studio Operations & Safe Upgrades)
+1. **Failure, Pin-Override & Objection Inbox:**
+   - Live dashboard combining `step_refutations` counterexamples (`violated`, `read_set`, `values`), manual buyer `data-pinned` field overrides, pass/refund rates, latency/cost drift vs priced tier, and `way_objections` disputes — sorted by impact and refunded rupees.
+2. **1-Click "Load Failed Case into Draft `v+1`" & Surgical Test:**
+   - Load any redacted failure (`problem_bank.pinned_json` / `mine_regression`) directly into a `v+1` draft, adjust the prompt/check or swap a step model (`auto` $\rightarrow$ `hinoki`), and re-run *only from the broken step forward*.
+3. **Stage 0 `shadow_replay` Side-by-Side Diff (`clearinghouse.rs`):**
+   - Replay `v+1` offline against the last ~20 historical verified runs without firing `commit: true` side effects; inspect **Pass Rate (`v+1` vs `v1`), Cost Delta (`₹`), Latency Delta, and Output Diffs** before shipping.
+4. **Cost-Drift Guard, Stage 1 `MicroCanary` & Instant Rollback:**
+   - Warn at publish if `v+1` exceeds `v1`’s tier margin (trigger `auto_price` re-measure instead of silent budget failures), ship `v+1` to **5% of new buyers** via `MicroCanary` with automatic circuit-breaker rollback (while active paid rooms finish safely on frozen `v1` snapshots), and keep a **Pause / Delist** kill switch.
+5. **"Fork to Specialize" & Sub-Goal Upgrade Nudges (`S05`/`S07`):**
+   - Notify creators when a `goal://` child dependency gains a better/cheaper verified procedure or when buyers keep customizing a broad Way for one niche (`"Series A Readiness"` $\rightarrow$ 1-click fork into `"Series A Readiness for Biotech"` while preserving upstream royalty lineage).
+6. **Itemized Earnings, Model/Tool Spend & Tax Compliance (`/account/creator`):**
+   - Filterable ledger rows (`sale`, `reviewer`, `model_usage`, `tool_usage`, `upstream_royalty`, `refund_debit`, `available_at`), live `model_attempts`/`tool_calls` spend caps for creator keys, synced `MAX_PRICE_PAISE` (`1,000,000`+ paise vs `249`), KYC/PAN + TDS readiness, and aligned `HOLD_DAYS` vs `settlement.rs` dispute windows (`24h`/`72h`).
+
+---
+
+### 3. Zero-Boilerplate Authoring ("1-Line Goal, 5-Line Way & Prompt Improver UI")
+
+To let someone less technical than ChatPRD build complex multi-step workflows, **never maintain two separate runtimes**. Keep `htn-core`'s `.goal.md` / `.procedure.md` AST as the single verified execution format underneath, and put **two simple doors** in front of it:
+
+#### A. Simple Markdown Shorthand (Progressive Formalization, `S05 §3.4–3.5`)
+A deterministic pre-parse compiler normalizes plain Markdown into full canonical `.goal.md` / `.procedure.md` before running or publishing:
+
+1. **1-Line Goal (`goal.md` Level 0 $\rightarrow$ Level 2):**
+   - **Level 0 (anyone):** `# Make me a presentation` — valid immediately with zero YAML frontmatter or `.wasm` required (`goals` dedups semantically and places subtypes like `Series A Readiness for Biotech` under `Series A Readiness` via `SPECIALIZES`).
+   - **Level 1–2 (progressive):** Authors, reviewers, or `problem_bank.mine_regression` add `Needs:`, `- check: ...`, or `.wasm` `## Verify` gates later without breaking Level 0/1 goals.
+2. **5-Line Procedure (`procedure.md` Shorthand):**
+   ```markdown
+   # Series A Pitch Deck
+   Goal: Series A Readiness for Biotech
+
+   Needs: financial CSV file, stage (Seed or Series A)
+
+   1. Extract metrics and runway from the financial CSV file
+      - group: draft
+   2. Tighten narrative for clinical milestones (pinned: hinoki)
+      - group: draft
+      - check: every runway number matches step 1
+   3. [Build slide deck][goal://make-presentation]
+   ```
+   - No YAML frontmatter required (safe defaults for `trust_ceiling` and measured cost).
+   - Plain numbered steps (`1. ...`) default to isolated `auto` model calls; `[Title][goal://...]` compiles to `[Title][procedure][goal://...]` (`S07` child rooms).
+   - Optional `- group: <name>` links sequential steps on the same model into one conversation (`S03 §3.7`); omitted = isolated 1-prompt-per-step with static-prefix KV caching.
+
+#### B. Guided Simple Studio & In-Room Prompt Improver (`routing_kell_frontend/`, post-S02/S05)
+A point-and-click interface for non-technical builders and everyday prompt iteration:
+1. **Simple Way Builder:**
+   - **Goal line:** Type 1 sentence (auto-matches or creates a canonical Goal + suggests narrower sibling Goals).
+   - **Input pills:** Add `File`, `URL / Repo`, or `Choice chips` (`Needs:`).
+   - **Step cards:** Stack plain prompts, `goal://` Lego blocks, specialist models (`auto` vs pinned like Hinoki), tools (`S04`), or human reviews (`S06`) — with a single per-step toggle: **Isolated step (default)** vs **Continue same model chat (`context_group`)**.
+   - **Plain check templates:** Toggle checks like *"totals match file"*, *"cited URLs return 200"*, or *"renders cleanly in canvas"* instead of writing raw `.wasm` syntax.
+2. **1-Click "Improve Step / Prompt" Loop Inside `WayRunPanel`:**
+   - When a buyer or author fixes/pins a step output (`data-pinned="true"`) or hits `Redo with note`, clicking **Improve prompt** proposes an updated instruction or regression check on `trial_documents`, replays it against the room's saved inputs, shows the side-by-side diff, and saves/publishes `version + 1` in one click.

@@ -9,8 +9,8 @@
 
 One room, live, that shows what a Way produced.
 
-1. **One UI.** `TrialRoomView.tsx` is deleted. `/trial/[id]` permanently redirects to `/room/[id]`.
-   `RoomView` + `WayRunPanel` are the only execution screen.
+1. **One UI.** `TrialRoomView.tsx` is deleted. `/trial/[id]` permanently redirects to `/chat?room=[id]`.
+   `RoomView` + `components/chat/WayRunPanel.tsx` are the primary execution screen (retiring legacy `components/way/WayRunPanel.tsx` is tracked in `slice09spec.md`).
 2. **Live and resumable.** `GET /v1/rooms/{id}/events` streams room state, resumable by
    `Last-Event-ID`, replacing the 1500 ms poll (`TrialRoomView.tsx:34`).
 3. **Pinned values re-run downstream.** A person edits a field, it becomes pinned, the steps that
@@ -341,7 +341,7 @@ A rerun is exactly the case where "at-least-once" bites, so the write paths carr
 - `routing_kell_frontend/components/chat/WayRunPanel.tsx`
 - `routing_kell_frontend/components/chat/ArtifactView.tsx`
 - `routing_kell_frontend/components/chat/RunFilePanel.tsx`
-- `routing_kell_frontend/app/room/[id]/page.tsx` *(new)*
+- `routing_kell_frontend/app/chat/page.tsx` (`/chat?room=<id>` — canonical Way & Chat room UI)
 - `routing_kell_frontend/app/trial/[id]/page.tsx` (redirect only)
 - `routing_kell_frontend/components/trial/TrialRoomView.tsx` *(deleted)*
 - `routing_kell_frontend/lib/__tests__/sse.test.ts` *(new)*
@@ -387,12 +387,7 @@ cd ..\routing_kell_frontend; npx vitest run; npx tsc --noEmit; npm run build
 
 ## 6. Status
 
-**Where the slice is.** Last updated 2026-12-10, at `main` after `13dfb70d`. The room has one UI with a
-`Guided | Workspace` toggle, a live stream that resumes, a person can **pin and unpin** a field, a field edit is
-**replayable**, a video the Way made plays in place, the intake is **typed** with a size meter and a paused draft,
-a paused review step offers **Accept / Edit inline / Redo with note**, a run can be **named**, and the Way's
-creator is credited in the rail. Chat rooms are pushed from Postgres (`LISTEN / NOTIFY`) instead of polled every
-2 s. Every contract in §3 is closed; what is left is listed in §6.3.
+**Where the slice is.** Last updated 2026-12-10, at `0b5e5316`. **Closed end-to-end:** `TrialRoomView.tsx` deleted, `/trial/[id]` -> `308 /chat?room=[id]`, resumable SSE + 10-client storm (`8ff5694d`), chat `LISTEN/NOTIFY` push (`a5d15844`, `2389ddeb` shutdown, `e54a625e` `DIRECT_DATABASE_URL` + bounded 100-frame subscriber queue), split `(accept, run_id, revision)` `_CANVAS_CACHE` + pooled kernel client + `GET /v1/rooms/{id}/open` bundle (`e54a625e`), pin/unpin, `Range: 206` canvas, typed intake, run naming, and `"Built by"` creator card. *(Follow-on frontend `GET /v1/rooms/{id}/open` hydration & retiring legacy `components/way/WayRunPanel.tsx` live in `slice09spec.md §3.5`.)*
 
 ### 6.1 Exit tests
 
@@ -440,8 +435,8 @@ Counts at this change: backend **109 passed** across the room/step/range suites 
 2. **`edit_key` durability across a restart.** The map is per process (`room_canvas._EDITS_SEEN`, 256 entries): a
    restart degrades to a `409` on a stale base, never to a double-apply, because the kernel's revision check is the
    backstop. A table would make the replay survive a deploy, at the cost of a row per keystroke.
-3. **The chat stream's listener has no shutdown hook.** `room_routes._hub()` opens one connection per worker on
-   first use; the process closing is what closes it. A lifespan hook would make a reload tidy rather than correct.
+3. *(Closed by `2389ddeb` + `ee02fa88`: `room_routes.shutdown_hub()` closes `LISTEN` on pool shutdown; `WorkspaceInspector` stays mounted across switches.)*
+
 
 ### 6.4 Known risks and failures outside this slice
 

@@ -1,6 +1,7 @@
 # Slice S01 — Kernel execution safety and identity foundations
 
-**Last edited:** 2026-12-09 20:26:44
+**Last edited:** 2026-12-10
+**Status:** ✅ **Shipped & verified (`7feab210`, `5b88978f`, `453b9428`, `85a51f50` signed `X-HTN-Subject-Token`, plus `e54a625e` mounting `internal_blobs` on `mcp_server/rest_routes.py` so deployed `/internal/blobs/*` never 404s).** Note: clean colon URNs (`bb:sha256/<hex>`, `human:...`) are introduced progressively via `htn-core/src/urn.rs` (`modern`/`legacy`, keeping bare `"htn://human"` / `"a2a://"` symmetric alongside `bb://sha256/...`).
 
 > Source: `docs/agents.md` §4. Deepened with Exa + Parallel research on lease fencing,
 > durable callbacks, and MCP-era identity forwarding.

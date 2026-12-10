@@ -1,12 +1,9 @@
 # Slice S04 - Self-serve tools, the credential vault, and inline consent
 
+**Last edited:** 2026-12-09 20:26:44
+
 > Source: `docs/agents.md` §3 (Wave B). Deepened with Exa + Parallel research on third-party MCP
 > registration, SSRF corpora, tool pinning, destination-bound secrets, and MCP OAuth 2.1.
->
-> **Path note.** `docs/agents.md` names `gateway.py` and `store.py`; neither exists. The gateway is
-> three new modules - `tool_registry.py`, `tool_credentials.py`, `tool_oauth.py` - plus
-> `api/tools.py` and `api/internal_tools.py`. `tool_credentials` is the one table name the guide and
-> this spec agree on.
 
 ## 1. Goal
 
@@ -26,16 +23,15 @@ given yet, **the run pauses and asks in the room**, and resumes when they answer
 
 ## 2. Non-Goals
 
-- Do **not** build a tool marketplace or a public directory of community tools. Per-owner
-  registration only.
+- Do **not** let unapproved community URLs run arbitrary code without manifest hash pinning (`§3.3`) and SSRF validation (`§3.2`). Public/shared tools are strictly curated or creator-pinned with explicit per-call metering.
 - Do **not** add stdio servers reachable over the network. `register_stdio` stays local-only.
-- Do **not** change `way_pricing`. Tool spend is metered, not priced, in this slice.
+- Do **not** change `way_pricing` formula. Tool spend is metered & exposed (`S04`) and settled per purchase (`S05`).
 - Do **not** touch model routing (S03) or the SSE transport (S02). The inline row reuses S02's
   stream and S01's durable callback; it does not build either.
 
 ## 3. Locked Boundary Contracts
 
-### 3.1 Migration `backend/db/252_tool_registrations_and_credentials.sql` (idempotent)
+### 3.1 Migration `backend/db/254_tool_registrations_and_credentials.sql` (applied on prod; consolidated from original `252`/`253` draft)
 
 ```sql
 CREATE TABLE IF NOT EXISTS tool_registrations (
@@ -44,6 +40,9 @@ CREATE TABLE IF NOT EXISTS tool_registrations (
     label             text NOT NULL,
     kind              text NOT NULL CHECK (kind IN ('remote_mcp', 'https')),
     url               text NOT NULL,
+    visibility        text NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'public')),
+    pricing_model     text NOT NULL DEFAULT 'free' CHECK (pricing_model IN ('free', 'per_call', 'byo_only')),
+    unit_price_paise  bigint NOT NULL DEFAULT 0 CHECK (unit_price_paise >= 0),
     manifest_sha256   text NOT NULL,           -- the manifest the owner approved
     approved_at       timestamptz,
     disabled_at       timestamptz,
@@ -231,9 +230,28 @@ The Way Room's inline row reuses S02's `snapshot`/`event` stream: a `needs_crede
 server's own name. No key is ever typed into the room; a pasted key goes to
 `POST /v1/tools/{id}/credentials` over the same authenticated API.
 
+**Design & Motion:** Match `app/globals.css` + `chat.css` (`--paper`, `--surface`, `--rule`, `--yellow`/`--cobalt`, dark-mode parity) and follow [`docs/ios_animation.md`](../ios_animation.md): animate `/account/tools` rows and Way Room inline consent rows with `transform`/`opacity` only (`dg-glass-in` / `dg-rise` on `--dg-smooth`, `--dg-micro` on approve/connect buttons, static-blur dialogs with `photo-in`/`photo-out` and mobile bottom-sheet support, honoring `prefers-reduced-motion`).
+
+#### 3.8.1 Wholesale / Monid-Beating Tool Catalog (Zero Buyer Keys)
+
+To match and beat developer-focused aggregators like Monid (`Discover -> Inspect -> Run` across external APIs) without forcing buyers to fund developer API wallets:
+
+- **Shared wholesale credentials (`visibility = 'public'`):** Tool authors or the platform (including wholesale MCP aggregators like Monid/Apify/Apollo) register an approved `remote_mcp` or `https` endpoint once with `visibility = 'public'` and `unit_price_paise` so normal buyers need **zero API keys** (for `public` + `'free'`/`'per_call'` registrations, `tool_credentials` resolves owner fallback `(reg.owner_id, registration_id, destination_host)` when the buyer has no personal credential; `byo_only` still requires the caller's own key).
+- **Discover & Inspect (`GET /v1/tools/discover?q=...`):** Searches approved `public` tools + the caller's own `private` registrations, returning pinned schemas (`tool_manifest_pins`), health/latency, and `unit_price_paise` so procedures/builders inspect cost before calling.
+- **Why this beats Monid for end users:** Every call runs under manifest hash pinning, SSRF guards, `IFC` taint boundaries, deterministic `## Verify` gates, and one single upfront buyer price (`room_settlements.tool_paise` in S05) instead of raw dev-only API metering.
+
+### 3.9 Rollout, Failure Matrix, Observability & UI Wirestates
+
+- **Expand-Contract Rollout & Rollback:** **✅ Closed & deployed (`5abf63d9`, `5d01d9ac`, `3afd19c4`, `aecc899e`, `16ab7cd3`, `6c57f9ff`, `a353e4a6` live tool bridge).** `254_tool_registrations_and_credentials.sql`, FastAPI (`/v1/tools`, `/v1/internal/tools/*`), SSRF parity corpus (`ssrf_vectors.json`), Rust `native_hal.rs` + `room_worker.rs`, and `/account/tools` + OAuth re-consent are live.
+- **Follow-on Security Hardening (`revision.md`):** Upgrade egress checks in `htn-runtime-native` / `internal_tools.py` to socket-level **DNS-rebind pinning** (`resolve once -> validate global IP -> connect directly to pinned IP` with OS/container CIDR blocks) and enforce per-`(registration_id, owner_id)` token-bucket rate limits in `internal_tools.py`.
+- **HTTP Contracts & Errors:** `POST /v1/tools/registrations` -> `201 { id, url, manifest_sha256, approved_at: null, tools: [...] }`; `400/422` SSRF block; `409 TOOL_DEFINITION_CHANGED` if live manifest hash drifts from `tool_manifest_pins`; `403` missing credential (`TOOL_CREDENTIAL_MISSING`) or redirect refusal.
+- **Failure Modes & Timeouts:** Tool DNS/TCP/HTTPS call uses strict 15s timeout + `follow_redirects = false` + zero retries on `4xx` or `3xx`. Missing OAuth/key parks the room cleanly with TTL (`next_wake_at_ms`), expiring safely into `failed` rather than leaking worker leases. Token refresh failure re-parks once for user re-consent.
+- **Observability & Retention:** Log every attempt (including refused SSRF/redirect/manifest-drift blocks) into `tool_calls` + OTel (`registration`, `outcome`, `code`, `latency_ms`, `cost_usd`). Alert on manifest drift spikes or >5% `TOOL_UNREACHABLE`; retain detailed `tool_calls` 90 days.
+- **UI Wirestates (`/account/tools` & inline room pause):** Render `loading`, `signed-out`, `empty` ("No custom tools registered"), `unapproved` yellow review card showing tool list & hashes, `changed` locked warning requiring re-approval, inline `needs_credential` connect row inside `WayRunPanel`, and `400`/`422` inline error states.
+
 ## 4. Allowed Files
 
-- `backend/db/252_tool_registrations_and_credentials.sql` *(new)*
+- `backend/db/254_tool_registrations_and_credentials.sql` *(applied)*
 - `backend/app/services/tool_registry.py` *(new)*
 - `backend/app/services/tool_credentials.py` *(new)*
 - `backend/app/services/tool_oauth.py` *(new)*

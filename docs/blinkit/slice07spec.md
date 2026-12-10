@@ -1,18 +1,16 @@
 # Slice S07 - Nested child rooms, causal royalties, and structured refutations
 
+**Last edited:** 2026-12-10
+**Status:** 🟡 **Backend & `db/258` landed (`9597ef6a` — `258`, `static_graph_problems` cycle/depth guard, `GET /v1/rooms/{id}/children`, `/v1/studio/rollouts/{procedure_row_id}`). Remaining:** Rust child-room execution (`WAITING_CHILD`), `Refutation` persistence, `settlement.rs` royalties, `clearinghouse` Postgres persistence + `§3A.1` Wasmtime/Escrow/2PC/SSRF/blob fixes, and `WayRunPanel` UI.**
+
 > Source: `docs/agents.md` §3 (Wave D). Deepened with Exa + Parallel research on child workflows,
 > budget reservations, affine capabilities, attribution without Shapley, and `unknown` as a solver
 > result.
->
-> **Path note.** `docs/agents.md` lists `parser.rs`; this slice does not change it.
-> `Executor::Procedure` and `KernelAction::SpawnSubWorkflow` already exist
-> (`htn-core/src/engine.rs:94`); what is missing is the host's handling, which lives in
-> `room_worker.rs`.
 
 ## 1. Goal
 
 A `[procedure]` Hypertask stops running inline and becomes a **child room** with its own blackboard
-and its own budget, and a failed verification stops being a string and becomes a **counterexample**.
+and its own budget — resolving either a pinned `.procedure.md` URL or an abstract canonical `goal:<goal_id>` (legacy `goal://` accepted) URI — and a failed verification stops being a string and becomes a **counterexample**.
 
 1. **A child room is a room.** It has its own `way_runs` row, its own document, its own lease, its
    own checkpoints. Restarting the parent does not restart the child, and vice versa.
@@ -29,11 +27,11 @@ and its own budget, and a failed verification stops being a string and becomes a
 
 ## 2. Non-Goals
 
-- Do **not** add recursion limits beyond the existing `depth` and a hard cap. This slice is one
-  level of real nesting done correctly, not an arbitrary tree.
-- Do **not** change the parser's grammar for `[procedure]`. `Executor::Procedure` and
-  `SpawnSubWorkflow` already exist (`htn-core/src/engine.rs:94`); this slice changes what the host
-  does with them.
+- Do **not** add recursion limits beyond the existing `recursion_guard.py` bounds (`depth <= 5`, max children `20`). Nesting works cleanly up to `depth = 5` with deterministic cycle refusal and budget slicing.
+- Do **not** invent a new `[procedure]` parser syntax. `Executor::Procedure` and `SpawnSubWorkflow`
+  already exist (`htn-core/src/engine.rs:94`); this slice keeps that syntax and allows the link URL
+  to be either a concrete `.procedure.md` URL (pinned implementation) or a canonical `goal:<id>`
+  URN (legacy `goal://` accepted — resolved at spawn to the best verified Way implementing that Goal inside the sliced budget).
 - Do **not** change pricing. A child's spend is inside the parent's reservation, which the parent's
   price already covers.
 - Do **not** touch the human queue (S06) or the checkout (S05).
@@ -54,7 +52,7 @@ rule.
 
 ## 3. Locked Boundary Contracts
 
-### 3.1 Migration `backend/db/255_child_rooms_and_refutations.sql` (idempotent)
+### 3.1 Migration `backend/db/258_child_rooms_and_refutations.sql` (idempotent)
 
 ```sql
 -- A child room already has a parent pointer (db/240 `parent_room_key`); it needs the step that
@@ -94,6 +92,39 @@ CREATE TABLE IF NOT EXISTS step_refutations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_step_refutations_run ON step_refutations (run_id, at DESC);
+
+-- Postgres mirror of `problem_bank` (SQLite db.rs already has this shape) so Creator Studio,
+-- cross-Way Goal scoreboards, and mined regressions query Postgres alongside `procedures` & `goals`.
+CREATE TABLE IF NOT EXISTS problem_bank (
+    problem_id               text PRIMARY KEY,
+    tenant_id                text NOT NULL,
+    goal_id                  uuid REFERENCES goals (id) ON DELETE SET NULL,
+    goal_sha256              text,
+    title                    text NOT NULL,
+    summary                  text NOT NULL,
+    difficulty_tier          text NOT NULL DEFAULT 'REGRESSION',
+    source_bb_uri            text,
+    fixture_workspace_bb_uri text,
+    created_from_run_id      text,
+    reference_proce_id       text,
+    pinned_json              jsonb,
+    attempt_count            integer NOT NULL DEFAULT 0,
+    pass_count               integer NOT NULL DEFAULT 0,
+    created_at               timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_problem_bank_goal ON problem_bank (goal_id, difficulty_tier);
+
+-- Durable persistence for `clearinghouse.rs` (`shadow_replay` & 5% `MicroCanary` weights)
+-- so rollouts survive kernel restarts.
+CREATE TABLE IF NOT EXISTS procedure_rollouts (
+    procedure_row_id uuid PRIMARY KEY REFERENCES procedures (id) ON DELETE CASCADE,
+    goal_id          uuid REFERENCES goals (id) ON DELETE SET NULL,
+    stage            text NOT NULL DEFAULT 'stable'
+                     CHECK (stage IN ('shadow_replay', 'micro_canary', 'stable', 'rolled_back')),
+    canary_pct       integer NOT NULL DEFAULT 100 CHECK (canary_pct BETWEEN 0 AND 100),
+    shadow_report    jsonb,
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
 ```
 
 `read_set` is not new work: `projection::eval` already returns `EvalOut { value, reads }`
@@ -107,10 +138,11 @@ an ordinary step (`room_worker.rs:433-462`). It becomes:
 
 ```
 KernelAction::SpawnSubWorkflow { coord, url, depth, inputs, budget_frame } =>
+    resolved_doc = if url.starts_with("goal://") { top_verified_procedure_for_goal(url, max_cost = step.max_cost_inr) } else { url }
     amount = step.max_cost_inr                       (the sub-budget is the step's own cap)
     escrow::slice_sub_budget(doc, &engine.frame_id, &budget_frame, amount)?   // parent pays now
     child = rooms.create_child(parent = run_id, parent_coord = coord.raw_id,
-                               document = url, inputs = inputs, depth = depth + 1)
+                               document = resolved_doc, inputs = inputs, depth = depth + 1)
     child_doc = BlackboardDoc::init_at(depth + 1, ...)
     escrow::lock_run(&mut child_doc, amount, now)     // the child's root frame IS the slice
     persist(parent, doc, WAITING_CHILD)
@@ -210,7 +242,7 @@ for each child node C of parent node P:
 ### 3.6 The room UI
 
 `WayRunPanel` shows a child as a collapsible node with its own status, its own budget bar
-(`locked`, `spent`, `remaining` from the child's escrow events), and a link to `/room/{child_id}`.
+(`locked`, `spent`, `remaining` from the child's escrow events), and a link to `/chat?room={child_id}`.
 Clicking it opens the child room - the same `RoomView`, because a child room is a room.
 
 The proof viewer is one panel with three parts:
@@ -223,16 +255,41 @@ An `unknown` renders in the same panel with a different label and a different co
 `detail` - never the word "failed". The distinction is the whole point: one says the output is
 wrong, the other says kell could not tell.
 
+**Design & Motion:** Follow `app/globals.css` / `chat.css` tokens and [`docs/ios_animation.md`](../ios_animation.md): animate collapsible Hypertask child nodes and Proof Inspector disclosures smoothly (`transform`/`opacity` only, no height/blur animations that repaint or shift `useSlideHighlight` rows), use `PanelShell` / `dg-canvas-in` (`--dg-smooth`) when inspecting `.wasm` modules, `--dg-micro` on child links, and honor `prefers-reduced-motion`.
+
+### 3.7 Creator improvement loop (`step_refutations`, `shadow_replay` & `MicroCanary`)
+
+`step_refutations`, `problem_bank::mine_regression`, and `clearinghouse.rs` (`shadow_replay`, `MicroCanary`) close the loop for improving existing Ways (`docs/blinkit/creators.md`):
+
+- **Load failed cases into draft `v+1`:** Creators inspect grouped `step_refutations` + buyer `data-pinned` overrides and replay the redacted `pinned_json` fixture on their draft from the failing step onward.
+- **Stage 0 Shadow Replay:** Run `clearinghouse::shadow_replay` offline against historical verified runs (skipping `commit: true` steps) to verify pass-rate, cost (`₹`), and latency diffs before shipping.
+- **Stage 1 Micro-Canary:** Roll `v+1` out to 5% of new runs with automatic circuit-breaker fallback on failure spikes, plus sub-Goal (`goal:<id>`) upgrade nudges when a child dependency improves.
+- **Kernel & Gateway Endpoints:** `GET /api/rooms/{id}/children` (forwarded via `room_canvas.py`), `POST /api/registry/{id}/replay` (`shadow_replay`), and `POST /api/registry/{id}/canary` (`MicroCanary` weight update stored in `procedure_rollouts`).
+
+### 3.8 Rollout, Failure Matrix, Observability & UI Wirestates
+
+- **Expand-Contract Rollout & Rollback:** Apply `258_child_rooms_and_refutations.sql` (`parent_coord`, `step_refutations`, `problem_bank`, `procedure_rollouts`, widened `way_runs` status check preserving all existing statuses) $\rightarrow$ deploy Rust (`htn-core` refutations + depth/cycle guard + `room_worker` `WAITING_CHILD` + `settlement.rs`) + Python (`procedures.py` publish depth check, `room_canvas.py` child tree) $\rightarrow$ deploy `components/chat/WayRunPanel.tsx` child + proof views. Rollback toggles inline child execution off only if needed before traffic shifts.
+- **Failure Modes & Timeouts:** Child lease expires $\rightarrow$ parent stays cleanly parked `WAITING_CHILD` while worker re-claims child. Child exceeds slice budget (`BudgetExhausted`) or asserts false (`ASSERT_FAILED`) $\rightarrow$ refunds unused child slice once and surfaces child's typed `Refutation` on parent step (`CHILD_FAILED`). Missing field on assert (`ASSERT_UNKNOWN`) -> `outcome = 'unknown'` (never marks output wrong). Recursive self-reference -> rejected statically at publish (`400`) and dynamically at spawn (`RECURSION_CYCLE` / `RECURSION_DEPTH_EXCEEDED`).
+- **Observability & Retention:** Emit `child_room.spawn` OTel spans (`parent_room_id`, `depth`), track `failed` vs `unknown` `step_refutations` ratio, `MicroCanary` circuit-breaker trips, and retain 100% of `step_refutations` + `problem_bank` regression fixtures indefinitely.
+- **Kernel Robustness & Container SQLite Retirement (`revision.md §3.1` & `§3A.1`):**
+  - **Migrate prod state out of ephemeral container SQLite:** Move `problem_bank` + `procedure_rollouts` + `clearinghouse` cluster/version stats (`clearinghouse.rs`) in hosted `htn-server` onto Postgres tables (`258`) so container redeploys never drop regression fixtures or canary weights; fix `clearinghouse.rs` `ClusterRing` 1-run premature promotion and `share = 1.0` starvation bugs and wire persistence into `room_worker`.
+  - **Wasmtime multi-tenant hardening (`wasm_sandbox.rs:94,208,215-219`, `native_hal.rs:1178-1208`):** Keep deterministic **Fuel** (`consume_fuel = true`) + `Config::max_wasm_stack`, isolate `wasmtime::Engine`/epoch timers per call (so Call A's `increment_epoch()` cannot trap healthy Call B under shared `set_epoch_deadline(1)`), offload watchdog + `std::fs`/AEAD/`flate2`/HTTP onto `spawn_blocking` instead of raw OS threads on Tokio workers, pre-compile/cache remote `.wasm` artifacts once by digest (`.cwasm`) instead of re-fetching/re-hashing 4x per step, and clear `NativeHal::calls`/`workspace`/`hybrid` on reuse.
+  - **Engine State Machine, Escrow, 2PC & Sub-Workflow Invariants (`engine.rs`, `escrow.rs`, `room_worker.rs`):** Enforce `StepStatus` transitions in `Engine::complete_step` (`engine.rs:784-920`) and release reservations on `Err`; reject `NaN`/negative costs in `escrow::reserve_step`/`settle_step` (`escrow.rs:283,310`) and make `escrow::rollback_and_refund` (`escrow.rs:394-402`) idempotent; sync `doc.status` cleanly across `SUSPENDED`/`FAILED`/`ROLLED_BACK` to stop double rollbacks (`routes.rs:1879-1891`); persist partial outputs in `InvokeParallelBatch` (`room_worker.rs:461-498`); preserve `Private` IFC taint + budget slicing in `SpawnSubWorkflow` (`native_hal.rs:978-995`); execute or synchronously retire `PendingCommit` 2PC records (`engine.rs:748,766`, `room_worker.rs:680-730`) instead of silently clearing them.
+  - **Multi-Tenant Blobs & Network SSRF (`pg_rooms.rs`, `native_hal.rs`):** Key `way_run_blobs` by `(room_key, digest)` (avoiding `PRIMARY KEY(digest)` cross-tenant collision at `pg_rooms.rs:793`) and scope shared `'knowledge'` blob lookups (`pg_rooms.rs:831`) strictly; enforce `check_endpoint` + redirect refusal uniformly across `http.rs`, `fetch_wasm`, and `run_a2a` (`native_hal.rs:792-802`), never forwarding `PinnedDomain` auth headers to untrusted agent-card URLs.
+  - **Short claim transactions & strict timeout nesting (`pg_rooms.rs:43`, `http.rs:28-29`, `revision.md §3B` & `§3C`):** Claim the row + bump `lease_epoch` and commit immediately before running external I/O, guarding writes solely by `(lease_owner, lease_epoch)` plus a stalled-lease reaper (`locked_until < clock_timestamp()`); configure bounded `.acquire_timeout` and Postgres `statement_timeout` on `PgRooms::connect` (`max_connections(8)`), and strictly nest downstream timeouts (`adapters/http.rs` `120 s` / gateway model calls / `tool_oauth.py` `15 s`) under upstream HTTP/gateway caller budgets (`room_canvas._kernel_call` `30 s`, `WayPage.tsx:446` `25 s`, `db/session.py:50` `command_timeout=300 s`).
+  - **Graceful `SIGTERM`, Poison-Pill Quarantine, Bulkheads & Kill-Switch (`main.rs:169`, `room_worker.rs`, `revision.md §3C`):** Listen for Unix `SIGTERM` alongside `ctrl_c()` in `htn-server/src/main.rs` so Railway redeploys stop claiming new rooms and drain/release in-flight leases cleanly; track `claim_attempts` (or bounded poison-pill cap) so a room that crashes workers repeatedly transitions to `FAILED` instead of crash-looping forever; cap per-host outbound concurrency (`Semaphore` bulkhead + per-host cooldown breaker) in `htn-runtime-native`; and gate `SpawnSubWorkflow` behind a runtime `HTN_ENABLE_CHILD_ROOMS` kill-switch.
+
 ## 4. Allowed Files
 
-- `backend/db/255_child_rooms_and_refutations.sql` *(new)*
+- `backend/db/258_child_rooms_and_refutations.sql` *(new)*
 - `htn-kernel/crates/htn-core/src/engine.rs` (the assert path, `Refutation`, depth/cycle checks)
 - `htn-kernel/crates/htn-core/src/escrow.rs` (only if a test shows a gap; no formula change)
 - `htn-kernel/crates/htn-server/src/room_worker.rs` (`SpawnSubWorkflow`, `WAITING_CHILD`)
 - `htn-kernel/crates/htn-server/src/settlement.rs` (read-path weights for `royalties`)
+- `htn-kernel/crates/htn-server/src/clearinghouse.rs` & `problem_bank.rs` (shadow replay / regression bridge into Studio endpoints)
 - `htn-kernel/crates/htn-server/src/pg_rooms.rs` (`create_child`, `children`)
 - `htn-kernel/crates/htn-server/src/db.rs` (the SQLite mirror of the same two calls)
-- `htn-kernel/crates/htn-server/src/routes.rs` (child listing on `GET /api/rooms/{id}`)
+- `htn-kernel/crates/htn-server/src/routes.rs` (child listing + shadow-replay/canary endpoints on `/api/rooms/{id}` / `/api/registry/...`)
 - `backend/app/api/room_canvas.py` (child listing passthrough)
 - `backend/app/api/procedures.py` (publish-time depth check only)
 - `htn-kernel/crates/htn-core/tests/refutation.rs` *(new)*

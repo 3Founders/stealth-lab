@@ -1,6 +1,7 @@
 # Slice S03 - Multi-model gateway: DeepInfra default, three credential tiers, `auto` vs `pinned`
 
-**Last edited:** 2026-12-09 20:26:44
+**Last edited:** 2026-12-10
+**Status:** ✅ **Shipped & proven live (`ddb5b970`, `3b351472`, `685d1b78` `252_custom_model_listing_visibility.sql`, `12b045c9`, `14752c8c`, `89ea4556`, `f5767590` shared `_failure_response` + `params.model` fix + live creator/BYO probe).**
 
 > Source: `docs/agents.md` §3 (Wave B). Deepened with Exa + Parallel research on gateway routing,
 > BYOK key storage, per-key budgets, and recording why a fallback happened.
