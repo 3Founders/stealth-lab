@@ -395,9 +395,9 @@
 .dg-way-files, .dg-way-refused { list-style: none; margin: 0; padding: 0; display: grid; }
 .dg-way-files > li { border-top: 1px solid var(--rule); padding: 10px 0; }
 .dg-way-files > li:first-child, .dg-way-refused > li:first-child { border-top: 0; }
-.dg-way-filerow { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.dg-way-filerow { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .dg-way-fname { color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px;
-  overflow-wrap: anywhere; }
+  flex: 1 1 140px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-way-fsize { color: var(--grey); font-size: 13px; flex-shrink: 0; }
 .dg-way-facts { margin-left: auto; display: inline-flex; gap: 8px; flex-shrink: 0; }
 /* A fixed width per control: the label changes ("View" -> "Hide") and a min-content button would resize, shifting

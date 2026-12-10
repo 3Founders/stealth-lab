@@ -292,10 +292,24 @@ async def _creator_info(pool: Any, owner_id: Optional[str]) -> Optional[dict]:
 
 
 async def _get_public_procedure(pool: Any, viewer_id: Optional[str], raw_id: str) -> Optional[dict]:
-    """Fallback for S05 Ways published directly to `procedures` (id or `proc-<uuid>` from list_public)."""
+    """Fallback for S05 Ways published directly to `procedures` (id or `proc-<uuid>` from list_public),
+    and for links carrying `procedures.id` (e.g. from recommendations) whose Way lives in `goal_submissions`."""
     if pool is None or not hasattr(pool, "fetchrow"):
         return None
     proc_id = raw_id[5:] if raw_id.startswith("proc-") else raw_id
+    # If this procedure has an active goal_submission, resolve through get_public so the buyer gets its
+    # full Way page (thumbnail, inputs, reviews, and Run button) instead of a 404 when body_md is NULL.
+    try:
+        sub = await pool.fetchrow(
+            """SELECT id::text AS id FROM goal_submissions
+                WHERE parent_procedure_id::text = $1 AND hidden_at IS NULL
+                ORDER BY created_at DESC LIMIT 1""",
+            str(proc_id),
+        )
+        if sub and sub.get("id") and str(sub["id"]) != str(raw_id):
+            return await get_public(pool, viewer_id, str(sub["id"]))
+    except Exception:  # noqa: BLE001
+        pass
     try:
         proc = await pool.fetchrow(
             """SELECT id::text AS id, owner_id,

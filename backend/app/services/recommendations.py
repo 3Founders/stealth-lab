@@ -107,13 +107,13 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
     # Public signals only. `way_recommendation_events` is the public impression/start record.
     try:
         rows = await pool.fetch(
-            """SELECT p.id::text AS id, p.name, p.display_name, gs.goal_name, p.goal, p.price_paise,
+            """SELECT p.id::text AS id, gs.id::text AS submission_id, p.name, p.display_name, gs.goal_name, p.goal, p.price_paise,
                       p.owner_id AS creator_user_id, p.verification_state,
                       (p.verification_state = 'verified') AS verified,
                       COALESCE(e.shown, 0) AS shown, COALESCE(e.started, 0) AS started
                  FROM procedures p
                  LEFT JOIN LATERAL (
-                      SELECT g.goal_name
+                      SELECT g.id, g.goal_name
                         FROM goal_submissions g
                        WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL
                        ORDER BY g.created_at DESC LIMIT 1
@@ -157,6 +157,8 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
             or (item.pop("goal_name", None) or "").strip()
             or (item.get("goal") or "").strip()
         )
+        sub_id = item.pop("submission_id", None)
+        item["way_id"] = str(sub_id) if sub_id else str(item.get("id") or "")
         item["title"] = human_title or item.get("name")
         item["reason_tag"] = "goal_sibling" if goal_id else "popular"
         item.pop("shown", None), item.pop("started", None), item.pop("verified", None)

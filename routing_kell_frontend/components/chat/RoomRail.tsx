@@ -31,6 +31,7 @@ export interface Creator {
 /** One "Up Next" card, as the recommendations service returns it. */
 export interface Recommendation {
   id: string
+  way_id?: string
   title: string
   reason_tag?: string
   price_paise?: number | null
@@ -187,7 +188,7 @@ export default function RoomRail({ wayId, roomId, creator }: { wayId?: string; r
               <div><dt>Price</dt><dd>{rupees(open.price_paise)}</dd></div>
               {open.verification_state === "verified" && <div><dt>Check</dt><dd>Verified</dd></div>}
             </dl>
-            <Link className="dg-rail-cta" href={`/way/${encodeURIComponent(open.id)}`}
+            <Link className="dg-rail-cta" href={`/way/${encodeURIComponent(open.way_id || open.id)}`}
                   onClick={() => void logEvent({ event_kind: "started", recommended_id: open.id,
                                                  source_room_id: roomId, reason_tag: open.reason_tag || "" })}>
               Open the Way page
