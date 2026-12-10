@@ -364,10 +364,18 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             try:
                 if (event == "payment_link.paid" and link.get("id") and pay.get("id")
                         and pay.get("amount") is not None):
-                    await procedure_billing.activate_by_link(
-                        pool, payment_link_id=str(link["id"]), payment_id=str(pay["id"]),
-                        amount_paise=int(pay["amount"]),
-                        purchase_id=(str(link["reference_id"]) if link.get("reference_id") else None))
+                    notes = link.get("notes") if isinstance(link.get("notes"), dict) else {}
+                    if notes.get("kind") == "advertiser_wallet" and notes.get("advertiser"):
+                        from app.services import ads as ads_service
+
+                        await ads_service.topup_wallet(
+                            pool, advertiser_sub=str(notes["advertiser"]),
+                            amount_paise=int(pay["amount"]), payment_id=str(pay["id"]))
+                    else:
+                        await procedure_billing.activate_by_link(
+                            pool, payment_link_id=str(link["id"]), payment_id=str(pay["id"]),
+                            amount_paise=int(pay["amount"]),
+                            purchase_id=(str(link["reference_id"]) if link.get("reference_id") else None))
                 elif event in ("payment_link.cancelled", "payment_link.expired") and link.get("id"):
                     await procedure_billing.close_link(
                         pool, payment_link_id=str(link["id"]),

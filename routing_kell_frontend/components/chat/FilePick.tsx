@@ -12,6 +12,7 @@
 
 import { useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import "@/components/chat/file-pick.css";
 
 export type ReadAs = "url" | "text" | "buffer" | "binary";
 
