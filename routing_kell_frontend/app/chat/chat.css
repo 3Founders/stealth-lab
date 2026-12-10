@@ -2527,9 +2527,10 @@ span.dg-replyq { cursor: default; }
 @container (max-width: 660px) {
   .wr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .wr-rail { border-right: 0; border-bottom: 1px solid var(--rule); }
-  .wr-rail ol { flex-direction: row; overflow-x: auto; overflow-y: hidden; padding: 6px; }
-  .wr-item { width: auto; max-width: 220px; white-space: nowrap; }
-  .wr-label { display: block; white-space: nowrap; text-overflow: ellipsis; }
+  .wr-rail ol { flex-direction: row; align-items: center; overflow-x: auto; overflow-y: hidden; padding: 6px; gap: 6px; }
+  .wr-rail li { display: flex; align-items: center; }
+  .wr-item { width: auto; max-width: 220px; height: 36px; padding: 0 10px; white-space: nowrap; align-items: center; }
+  .wr-label { display: block; -webkit-line-clamp: unset; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
   .wr-scroll { padding: 16px 16px 14px; }
   .wr-compose { padding: 8px 16px 10px; }
 }

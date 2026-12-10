@@ -64,7 +64,8 @@ def is_user_path(path: str) -> bool:
     if path.startswith(USER_PREFIXES):
         return True
     return path.startswith("/v1/rooms/") and (
-        "/canvas" in path or "/blobs" in path or "/recommendations" in path)
+        "/canvas" in path or "/blobs" in path or "/recommendations" in path
+        or path.endswith("/open") or path.endswith("/children"))
 
 
 def is_internal_path(path: str) -> bool:

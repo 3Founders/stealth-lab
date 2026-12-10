@@ -856,8 +856,11 @@ async def download_artifact(pool: Any, owner_id: str, run_id: str, name: str, re
             "Content-Disposition": "inline",   # read in place, not saved
             "X-Content-Type-Options": "nosniff",
         })
-    # Licence checked above; the file itself is fetched from storage by the browser, not by this process.
-    signed = await _signed_or_bytes(match, filename=wanted)
+    # Licence checked above. For non-browser clients (no Origin header), redirect to presigned storage.
+    # For browser `fetch()` downloads (Origin header present), stream the bytes directly with CORS headers:
+    # a 302 to S3/R2 fails with `TypeError: Failed to fetch` because the storage host sends no CORS headers.
+    has_origin = bool(getattr(request, "headers", None) and request.headers.get("origin"))
+    signed = None if has_origin else await _signed_or_bytes(match, filename=wanted)
     if signed:
         return _redirect(signed, request)
     data = await _artifact_bytes(match)
