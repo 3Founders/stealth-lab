@@ -42,6 +42,111 @@ class RegisterBody(BaseModel):
     unit_price_paise: int = Field(default=0, ge=0)
 
 
+class ProbeBody(BaseModel):
+    url: str
+
+
+@router.post("/probe")
+async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_authenticated_user)):
+    """One pasted URL -> what it is, so /account/tools can pre-fill the form (S09 3.8C).
+
+    Tries RFC 9728 protected-resource metadata, a Remote MCP `tools/list`, and an OpenAPI/Swagger
+    document, in that order, with a strict 5 s deadline. Every fetch goes through `url_guard`.
+    """
+    import asyncio
+    import json as _json
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    from app.providers import url_guard
+    from app.services import tool_registry
+
+    url = str(body.url or "").strip()
+    if not url.startswith("https://"):
+        raise HTTPException(422, "a tool URL must be https://")
+    try:
+        await url_guard.check_endpoint(url)
+    except Exception as exc:  # noqa: BLE001 -- every guard refusal is the caller's 422
+        raise HTTPException(422, f"that URL is not allowed: {exc}")
+
+    out: dict[str, Any] = {"kind": "remote_mcp", "name": "", "description": "", "auth_mode": "auto_oauth",
+                           "oauth_issuer": "", "scopes": [], "tools_count": 0, "openapi_url": ""}
+    parts = urlsplit(url)
+    origin = f"{parts.scheme}://{parts.netloc}"
+
+    async def _json_get(client: httpx.AsyncClient, target: str) -> Any:
+        r = await client.get(target, headers={"accept": "application/json, text/yaml, */*"})
+        if r.status_code != 200:
+            return None
+        try:
+            return r.json()
+        except ValueError:
+            try:
+                import yaml
+
+                return yaml.safe_load(r.text)
+            except Exception:  # noqa: BLE001 -- not JSON or YAML
+                return None
+
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+        # 1) RFC 9728: the resource names its authorization server.
+        for target in (f"{origin}/.well-known/oauth-protected-resource",
+                       f"{url.rstrip('/')}/.well-known/oauth-protected-resource"):
+            try:
+                prm = await _json_get(client, target)
+            except httpx.HTTPError:
+                prm = None
+            if isinstance(prm, dict):
+                servers = prm.get("authorization_servers") or []
+                if servers:
+                    out["oauth_issuer"] = str(servers[0])
+                    out["auth_mode"] = "auto_oauth"
+                if isinstance(prm.get("scopes_supported"), list):
+                    out["scopes"] = [str(s) for s in prm["scopes_supported"]][:20]
+                if prm.get("resource_name"):
+                    out["name"] = str(prm["resource_name"])
+                break
+
+        # 2) Remote MCP.
+        try:
+            tools = await asyncio.wait_for(tool_registry.fetch_manifest(url, "remote_mcp"), timeout=5.0)
+            out["kind"] = "remote_mcp"
+            out["tools_count"] = len(tools)
+            out["name"] = out["name"] or (tools[0].get("name", "") if tools else "")
+            return out
+        except Exception:  # noqa: BLE001 -- not an MCP endpoint (or it needs a sign-in): try OpenAPI
+            pass
+
+        # 3) OpenAPI / Swagger, direct or well-known.
+        candidates = [url]
+        if not url.endswith(("/openapi.json", "/swagger.json")):
+            candidates += [f"{origin}/openapi.json", f"{url.rstrip('/')}/openapi.json"]
+        for target in candidates:
+            try:
+                spec = await _json_get(client, target)
+            except httpx.HTTPError:
+                spec = None
+            if isinstance(spec, dict) and ("openapi" in spec or "swagger" in spec):
+                info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+                out.update({"kind": "https", "name": str(info.get("title") or out["name"] or ""),
+                            "description": str(info.get("description") or "")[:300],
+                            "openapi_url": target, "auth_mode": "api_key_header"})
+                paths = spec.get("paths")
+                out["tools_count"] = len(paths) if isinstance(paths, dict) else 0
+                if isinstance(spec.get("components"), dict):
+                    schemes = (spec["components"].get("securitySchemes") or {})
+                    if isinstance(schemes, dict) and schemes:
+                        first = next(iter(schemes.values()))
+                        if isinstance(first, dict) and first.get("type") == "http" and first.get("scheme") == "bearer":
+                            out["auth_mode"] = "bearer"
+                return out
+
+    if out["oauth_issuer"]:
+        out["auth_mode"] = "auto_oauth"
+    return out
+
+
 class CredentialBody(BaseModel):
     secret: str = Field(min_length=1, max_length=tool_credentials.MAX_SECRET)
     kind: str = "header"

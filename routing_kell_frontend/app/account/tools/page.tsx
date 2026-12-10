@@ -107,6 +107,27 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
   const [openapiUrl, setOpenapiUrl] = useState("");
   const [dailyCap, setDailyCap] = useState("0");
   const [busy, setBusy] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [detected, setDetected] = useState("");
+
+  async function detect(target = url.trim()) {
+    if (!target.startsWith("https://") || detecting) return;
+    setDetecting(true); setDetected("");
+    try {
+      const p = await toolsApi.probe(target);
+      setKind(p.kind);
+      if (p.name && !label.trim()) setLabel(p.name.slice(0, 120));
+      setAuthMode(p.auth_mode);
+      if (p.openapi_url) setOpenapiUrl(p.openapi_url);
+      setDetected(`${p.kind === "remote_mcp" ? "Remote MCP" : "HTTPS API"}`
+        + (p.tools_count ? ` · ${p.tools_count} tools` : "")
+        + (p.oauth_issuer ? " · sign-in supported" : ""));
+    } catch (e) {
+      setDetected(String((e as Error)?.message || e));
+    } finally {
+      setDetecting(false);
+    }
+  }
 
   function applyPreset(p: { label: string; url: string; kind: "remote_mcp" | "https" }) {
     setLabel(p.label); setUrl(p.url); setKind(p.kind);
@@ -155,8 +176,14 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
         <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
           URL
           <input className={input} value={url} onChange={(e) => setUrl(e.target.value)} required type="url"
-            placeholder="https://mcp.example.com/mcp" />
+            placeholder="https://mcp.example.com/mcp"
+            onPaste={(e) => { const text = e.clipboardData.getData("text").trim(); setTimeout(() => void detect(text), 0); }} />
         </label>
+        <div className="tools-detect">
+          <button type="button" className={button} disabled={detecting || !url.trim()}
+                  onClick={() => void detect()}>{detecting ? "Detecting…" : "Detect"}</button>
+          {detected && <span className={muted}>{detected}</span>}
+        </div>
         <label style={{ display: "grid", gap: 4, fontSize: 13 }}>
           Kind
           <select className={input} value={kind} onChange={(e) => setKind(e.target.value as "remote_mcp" | "https")}>

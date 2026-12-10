@@ -129,6 +129,36 @@ async def topup_wallet(body: TopupBody, pool=Depends(get_pool),
         raise HTTPException(exc.status_code, str(exc))
 
 
+class WalletCheckoutBody(BaseModel):
+    amount_paise: int = Field(gt=0)
+
+
+@router.post("/wallet/checkout")
+async def wallet_checkout(body: WalletCheckoutBody, pool=Depends(get_pool),
+                          principal: AuthenticatedPrincipal = Depends(require_authenticated_user)):
+    """Open a hosted checkout that funds the prepaid balance (S09 3.8C).
+
+    The response carries the URL only; no payment-processor name appears in the copy the person sees.
+    """
+    _guard_feature()
+    if int(body.amount_paise) < 100:
+        raise HTTPException(422, "the smallest top-up is 100 paise")
+    import uuid as _uuid
+
+    from app.services import procedure_billing
+
+    reference = f"adwallet:{str(principal.subject)[:20]}:{_uuid.uuid4().hex[:8]}"[:40]
+    try:
+        link = await procedure_billing.create_payment_link(
+            amount_paise=int(body.amount_paise), description="Advertising balance",
+            reference_id=reference, callback_url="https://www.kell.org.in/account/billing",
+            notes={"kind": "advertiser_wallet", "advertiser": str(principal.subject)})
+    except Exception as exc:  # noqa: BLE001 -- a refused checkout is a 502, never a 500
+        raise HTTPException(502, str(exc)) from exc
+    return {"checkout_url": link["short_url"], "reference_id": reference,
+            "amount_paise": int(body.amount_paise)}
+
+
 @router.post("/campaigns/{campaign_id}/fund")
 async def fund_campaign(
     campaign_id: str,

@@ -187,6 +187,129 @@ async def fund_campaign(pool: Any, *, campaign_id: str, advertiser_sub: str,
     return dict(row)
 
 
+async def reconcile_settlement_period(pool: Any, period_month: str) -> dict[str, Any]:
+    """Close one month of sponsorship: strip IVT, pay verified creators, lock the period (S09 3.8B).
+
+    `period_month` is `YYYY-MM` (or an ISO date). The period row is the idempotency key: a locked or
+    paid month is returned unchanged, and a re-run before locking updates the same per-creator rows
+    (migration 266's partial unique index). A creator is only paid for a campaign that targets a
+    VERIFIED Way they own; the split is proportional to that Way's valid charges.
+    """
+    import datetime as _dt
+
+    month = str(period_month or "").strip()
+    try:
+        first = _dt.date.fromisoformat(month + "-01" if len(month) == 7 else month)
+    except ValueError as exc:
+        raise AdError("period_month must be YYYY-MM", 422) from exc
+    first = first.replace(day=1)
+    pct = max(0, min(100, int(os.environ.get("ADS_CREATOR_SHARE_PCT", "55"))))
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            period = await conn.fetchrow(
+                """INSERT INTO ad_settlement_periods (period_month, status)
+                   VALUES ($1::date, 'accruing')
+                   ON CONFLICT (period_month) DO NOTHING
+                   RETURNING period_month::text AS period_month, status,
+                             gross_paise, ivt_filtered_events, creator_pool_paise""", first)
+            if period is None:
+                period = await conn.fetchrow(
+                    """SELECT period_month::text AS period_month, status, gross_paise,
+                              ivt_filtered_events, creator_pool_paise
+                         FROM ad_settlement_periods WHERE period_month = $1::date FOR UPDATE""", first)
+            if period is None:
+                raise AdError("the settlement period could not be opened", 500)
+            if period["status"] in ("locked", "paid"):
+                return {**dict(period), "creators": 0, "already_closed": True}
+
+            await conn.execute(
+                "UPDATE ad_settlement_periods SET status = 'reconciling', updated_at = now() "
+                "WHERE period_month = $1::date", first)
+
+            rows = await conn.fetch(
+                """WITH ev AS (
+                       SELECT e.id, e.campaign_id, e.viewer_sub, e.charge_paise, e.at,
+                              c.target_kind, c.target_id, c.frequency_cap_per_24h,
+                              row_number() OVER (
+                                  PARTITION BY e.campaign_id, e.viewer_sub, date_trunc('day', e.at)
+                                  ORDER BY e.at) AS day_rank
+                         FROM ad_events e
+                         JOIN ad_campaigns c ON c.id = e.campaign_id
+                        WHERE e.at >= $1::date
+                          AND e.at < ($1::date + interval '1 month')
+                   ), marked AS (
+                       SELECT *, (viewer_sub <> ''
+                                  AND viewer_sub !~* '(bot|crawler|spider|headless|selenium)'
+                                  AND day_rank <= GREATEST(1, COALESCE(frequency_cap_per_24h, 3))) AS valid
+                         FROM ev
+                   )
+                   SELECT
+                     count(*) FILTER (WHERE NOT valid) AS ivt,
+                     COALESCE(sum(charge_paise) FILTER (WHERE valid), 0) AS gross,
+                     COALESCE(sum(charge_paise) FILTER (WHERE valid AND target_kind = 'procedure'), 0) AS targeted
+                     FROM marked""", first)
+            totals = dict(rows[0]) if rows else {"ivt": 0, "gross": 0, "targeted": 0}
+            gross = int(totals["gross"] or 0)
+            targeted = int(totals["targeted"] or 0)
+            pool_paise = (targeted * pct) // 100
+
+            # One ad_share row per (creator, verified Way), proportional to that Way's valid charges.
+            shares = await conn.fetch(
+                """WITH ev AS (
+                       SELECT e.campaign_id, e.viewer_sub, e.charge_paise, e.at,
+                              c.target_id, c.frequency_cap_per_24h,
+                              row_number() OVER (
+                                  PARTITION BY e.campaign_id, e.viewer_sub, date_trunc('day', e.at)
+                                  ORDER BY e.at) AS day_rank
+                         FROM ad_events e
+                         JOIN ad_campaigns c ON c.id = e.campaign_id
+                        WHERE e.at >= $1::date AND e.at < ($1::date + interval '1 month')
+                          AND c.target_kind = 'procedure'
+                   ), valid AS (
+                       SELECT * FROM ev
+                        WHERE viewer_sub <> ''
+                          AND viewer_sub !~* '(bot|crawler|spider|headless|selenium)'
+                          AND day_rank <= GREATEST(1, COALESCE(frequency_cap_per_24h, 3))
+                   )
+                   SELECT p.owner_id AS creator_user_id, p.id AS procedure_row_id,
+                          sum(v.charge_paise)::bigint AS gross_paise
+                     FROM valid v
+                     JOIN procedures p ON p.id = v.target_id
+                    WHERE p.verification_state = 'verified'
+                      AND COALESCE(p.owner_id, '') <> ''
+                    GROUP BY p.owner_id, p.id
+                   HAVING sum(v.charge_paise) > 0""", first)
+
+            creators = 0
+            for share in shares:
+                amount = (int(share["gross_paise"] or 0) * pct) // 100
+                if amount <= 0:
+                    continue
+                await conn.execute(
+                    """INSERT INTO creator_earnings
+                         (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
+                          status, available_at, ad_settlement_period)
+                       VALUES (NULL, 'ad_share', $1, $2::uuid, $3, $4, 'payable', now(), $5::date)
+                       ON CONFLICT (ad_settlement_period, creator_user_id, procedure_row_id)
+                         WHERE kind = 'ad_share' AND ad_settlement_period IS NOT NULL
+                       DO UPDATE SET gross_paise = EXCLUDED.gross_paise,
+                                     amount_paise = EXCLUDED.amount_paise,
+                                     status = 'payable', available_at = now()
+                         WHERE creator_earnings.status IN ('held', 'payable')""",
+                    str(share["creator_user_id"]), share["procedure_row_id"],
+                    int(share["gross_paise"]), amount, first)
+                creators += 1
+
+            await conn.execute(
+                """UPDATE ad_settlement_periods
+                      SET status = 'locked', gross_paise = $2, ivt_filtered_events = $3,
+                          creator_pool_paise = $4, locked_at = now(), updated_at = now()
+                    WHERE period_month = $1::date""",
+                first, gross, int(totals["ivt"] or 0), pool_paise)
+    return {"period_month": str(first), "status": "locked", "gross_paise": gross,
+            "ivt_filtered_events": int(totals["ivt"] or 0), "creator_pool_paise": pool_paise,
+            "creators": creators, "already_closed": False}
 async def _payment_is_settled(payment_id: str, amount_paise: int, *, client: Any = None) -> bool:
     """Ask the gateway. Never trusts the body; a missing key or network error is a refusal."""
     try:

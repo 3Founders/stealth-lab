@@ -17,7 +17,27 @@ async def get_pool(request: Request):
     return request.app.state.pool
 
 
-@router.get("/metrics")
+@router.post("/ads/reconcile")
+async def reconcile_ads(
+    period_month: str = Query(default="", description="YYYY-MM; defaults to last month"),
+    ctx=Depends(billing_admin),
+    pool=Depends(get_pool),
+) -> dict:
+    """Monthly sponsorship close: strip IVT, pay verified creators, lock the period (S09 3.8B)."""
+    import datetime as _dt
+
+    from app.services import ads as ads_service
+
+    month = (period_month or "").strip()
+    if not month:
+        first = _dt.date.today().replace(day=1)
+        month = (first - _dt.timedelta(days=1)).strftime("%Y-%m")
+    try:
+        return await ads_service.reconcile_settlement_period(pool, month)
+    except ads_service.AdError as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(exc.status_code, str(exc))
 async def metrics(
     days: int = Query(default=30, ge=1, le=90),
     ctx=Depends(billing_admin),

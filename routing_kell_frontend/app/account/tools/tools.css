@@ -37,3 +37,6 @@
   .tools-btn { transition: none; }
   .tools-btn:hover { transform: none; }
 }
+
+.tools-detect { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: -4px; }
+

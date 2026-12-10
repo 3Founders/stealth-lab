@@ -31,6 +31,17 @@ export interface ToolCheck {
   tools: ToolPin[];
 }
 
+export interface ToolProbe {
+  kind: "remote_mcp" | "https";
+  name: string;
+  description: string;
+  auth_mode: "auto_oauth" | "bearer" | "api_key_header" | "none";
+  oauth_issuer: string;
+  scopes: string[];
+  tools_count: number;
+  openapi_url: string;
+}
+
 export class ToolsApiError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string) {
     super(message);
@@ -75,6 +86,8 @@ export const toolsApi = {
   list: () => call<{ registrations: ToolRegistration[] }>("/v1/tools/registrations"),
   discover: (q = "") =>
     call<{ tools: ToolRegistration[] }>(`/v1/tools/discover?q=${encodeURIComponent(q)}`),
+  probe: (url: string) =>
+    call<ToolProbe>("/v1/tools/probe", { method: "POST", body: JSON.stringify({ url }) }),
   register: (body: {
     label: string; kind: "remote_mcp" | "https"; url: string;
     visibility?: "private" | "public"; pricing_model?: "free" | "per_call" | "byo_only";

@@ -55,6 +55,8 @@ export default function SponsoredPlacements() {
   const [creative, setCreative] = useState<{ url: string; name: string } | null>(null);
   const [fundFor, setFundFor] = useState<string | null>(null);
   const [fundAmount, setFundAmount] = useState(0);
+  const [topup, setTopup] = useState(0);
+  const [checkingOut, setCheckingOut] = useState(false);
 
   const load = useCallback(async () => {
     const [c, w] = await Promise.all([
@@ -106,6 +108,19 @@ export default function SponsoredPlacements() {
     await load();
   };
 
+  const addBalance = async () => {
+    setCheckingOut(true); setError(null);
+    const res = await call<{ checkout_url: string }>("/v1/ads/wallet/checkout", {
+      method: "POST", body: { amount_paise: Number(topup) || 0 },
+    });
+    setCheckingOut(false);
+    if (!res.ok || !res.body?.checkout_url) {
+      setError((res.body as { detail?: string } | null)?.detail || `Checkout could not be opened (${res.status}).`);
+      return;
+    }
+    window.location.assign(res.body.checkout_url);
+  };
+
   const preview = {
     title: form.title || "Your headline", body: form.body || "One line about what you offer.",
     cta: form.cta || "Learn more", badge: "Sponsored",
@@ -123,7 +138,12 @@ export default function SponsoredPlacements() {
         <div className="sponsored-balance" aria-label="Advertiser balance">
           <span className="caption">Balance</span>
           <b>{wallet ? inr(wallet.balance_paise) : "—"}</b>
-          <a className="sponsored-link" href="/account/billing">Top up</a>
+          <div className="sponsored-fund">
+            <input type="number" min={100} placeholder="Add (paise)" value={topup || ""}
+                   onChange={(e) => setTopup(Number(e.target.value))} />
+            <button type="button" className="sponsored-btn" disabled={checkingOut || !topup}
+                    onClick={() => void addBalance()}>{checkingOut ? "Opening…" : "Add balance"}</button>
+          </div>
         </div>
       </div>
 

@@ -31,6 +31,8 @@ const DRAFT_KEY = "kell:submit-draft";
 interface RolloutState {
   stage?: string;
   canary_pct?: number;
+  shadow_report?: { passed?: number; failed?: number; total?: number; summary?: string;
+                    [key: string]: unknown } | null;
   updated_at?: string | null;
 }
 
@@ -66,6 +68,32 @@ function formatPrice(row: SubmissionRow): string {
   }
   if (p.state === "pricing") return "Measuring…";
   return "Unpriced";
+}
+
+/** S07 3.5: view and adjust the rollout stage/canary, and read the shadow-replay verdict. */
+export function RolloutControls({ rollout, disabled = false, onSave }: {
+  rollout: RolloutState | null;
+  disabled?: boolean;
+  onSave: (stage: string, canaryPct: number) => void;
+}) {
+  const pct = typeof rollout?.canary_pct === "number" ? rollout.canary_pct : 0;
+  const [draftPct, setDraftPct] = useState(pct);
+  useEffect(() => { setDraftPct(pct) }, [pct]);
+  return (
+    <div className="st-rollout" style={{ display: "grid", gap: 6, marginTop: 6 }}>
+      <label htmlFor="st-canary" className="dim">Canary traffic</label>
+      <input id="st-canary" type="range" min={0} max={100} step={5} value={draftPct} disabled={disabled}
+             onChange={(e) => setDraftPct(Number(e.target.value))}
+             onPointerUp={(e) => onSave(rollout?.stage ?? "stable", Number((e.currentTarget as HTMLInputElement).value))}
+             onKeyUp={(e) => onSave(rollout?.stage ?? "stable", Number((e.currentTarget as HTMLInputElement).value))} />
+      <p className="small dim">
+        {rollout?.shadow_report
+          ? `Shadow replay: ${rollout.shadow_report.passed ?? 0} passed / ${rollout.shadow_report.failed ?? 0} failed`
+            + (typeof rollout.shadow_report.total === "number" ? ` of ${rollout.shadow_report.total}` : "")
+          : "No shadow replay yet."}
+      </p>
+    </div>
+  );
 }
 
 export default function CreatorStudio() {
@@ -204,6 +232,25 @@ export default function CreatorStudio() {
     })();
     return () => ac.abort();
   }, [session, editingId]);
+
+  const [rolloutBusy, setRolloutBusy] = useState(false);
+  async function saveRollout(stage: string, canaryPct: number) {
+    if (!editingId) return;
+    setRolloutBusy(true);
+    try {
+      const token = await getAccessToken();
+      if (!token) return;
+      const r = await fetch(`${MCP_ORIGIN}/v1/studio/rollouts/${encodeURIComponent(editingId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ stage, canary_pct: Math.max(0, Math.min(100, canaryPct)),
+                               shadow_report: rollout?.shadow_report ?? null }),
+      });
+      if (r.ok) setRollout((await r.json()) as RolloutState);
+    } finally {
+      setRolloutBusy(false);
+    }
+  }
 
   const switchTab = (next: StudioTab) => {
     if (next === tab) return;
@@ -624,12 +671,25 @@ Needs: financial CSV, stage
               <h3>Rollout & Preflight</h3>
               <div className="st-kv">
                 <span className="dim">Stage</span>
-                <span className="mono">{rollout?.stage ?? (editingId ? "draft" : "new draft")}</span>
+                <select className="st-rollout-select" value={rollout?.stage ?? "stable"}
+                        style={{ border: 0, borderRadius: 8, padding: "4px 8px", background: "var(--paper)", color: "var(--ink)" }}
+                        disabled={!editingId || rolloutBusy}
+                        onChange={(e) => void saveRollout(e.target.value, rollout?.canary_pct ?? 100)}
+                        aria-label="Rollout stage">
+                  <option value="shadow_replay">Shadow replay</option>
+                  <option value="micro_canary">Micro-canary</option>
+                  <option value="stable">Stable</option>
+                  <option value="rolled_back">Rolled back</option>
+                </select>
               </div>
               <div className="st-kv">
                 <span className="dim">Canary traffic</span>
                 <span className="mono">{typeof rollout?.canary_pct === "number" ? `${rollout.canary_pct}%` : "0%"}</span>
               </div>
+              {editingId && (
+                <RolloutControls rollout={rollout} disabled={rolloutBusy}
+                                 onSave={(stage, pct) => void saveRollout(stage, pct)} />
+              )}
               <div className="st-kv">
                 <span className="dim">Max nesting depth</span>
                 <span className="mono">5 (cycle-checked)</span>

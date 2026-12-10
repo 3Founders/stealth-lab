@@ -56,6 +56,7 @@ async def read_rollout(
 
 
 @router.post("/rollouts/{procedure_row_id}")
+@router.patch("/rollouts/{procedure_row_id}")
 async def write_rollout(
     procedure_row_id: str,
     body: RolloutBody,
