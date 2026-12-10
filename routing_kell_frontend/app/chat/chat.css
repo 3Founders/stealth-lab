@@ -3063,3 +3063,17 @@ span.dg-replyq { cursor: default; }
   .dg-bell-list li button { transition: none; }
   .dg-bell-list li button:hover { transform: none; }
 }
+.dg-way-step-first {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 14px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+}

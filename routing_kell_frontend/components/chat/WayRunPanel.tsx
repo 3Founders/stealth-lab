@@ -1794,6 +1794,14 @@ export default function WayRunPanel({
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
+              {formOpen && i > 0 && (
+                <div className="dg-way-step-first" role="note">
+                  <span>Complete the inputs in Step 1 first to start this Way.</span>
+                  <button type="button" className="dg-way-swap" onClick={() => go(0)}>
+                    ← Go to Step 1
+                  </button>
+                </div>
+              )}
               {/* The page reads in the order a person thinks (owner, 2026-12-09): what the procedure asks of you
                   first, then the chance to add anything else, then what the step actually runs, then how the run
                   fits together. "What do you want it to do?" came first and read as "describe a task" — but the
