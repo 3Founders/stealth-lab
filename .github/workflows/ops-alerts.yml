@@ -45,11 +45,13 @@ jobs:
       - name: Evaluate alerts
         working-directory: backend
         run: python -m app.ingestion.admin alerts
-      - name: Integrity checks (records results so a failed verify keeps alerting until it passes)
+      - name: Integrity checks (a failure fails the job and keeps alerting until it passes)
         working-directory: backend
         run: |
           # heavy scans: once an hour (first run of each hour) or on manual dispatch
           if [ "${{ github.event_name }}" != "workflow_dispatch" ] && [ "$(date -u +%M)" -ge 10 ]; then exit 0; fi
-          python -m app.ingestion.admin verify-projections || true
-          python -m app.ingestion.admin verify-dedup || true
-          python -m app.ingestion.admin verify-refs || true
+          rc=0
+          python -m app.ingestion.admin verify-projections || rc=1
+          python -m app.ingestion.admin verify-dedup || rc=1
+          python -m app.ingestion.admin verify-refs || rc=1
+          exit $rc

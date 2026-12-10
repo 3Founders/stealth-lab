@@ -2553,6 +2553,14 @@ from app.mcp_server import rest_routes as _rest_routes  # noqa: E402
 
 app = _rest_routes.mount(app)
 
+# Shared rate guard for /v1/import, /v1/tools/* and /v1/rooms/*/run/start. `mount` returns a bare ASGI
+# callable, so the middleware wraps it rather than being added to a Starlette app. The pool is created
+# in `lifespan`, hence the getter.
+from app.middleware.rate_guard import SharedRateLimitMiddleware  # noqa: E402
+
+app = SharedRateLimitMiddleware(
+    app, pool_getter=lambda _request: _LIFESPAN_STATE.get("pool"))
+
 
 def _resolve_caller_identity(fallback: str) -> str:
     """Real caller-identity resolution for write-path attribution

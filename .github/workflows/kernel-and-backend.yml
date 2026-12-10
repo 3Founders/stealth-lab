@@ -1,0 +1,133 @@
+name: kernel and backend
+
+# The launch gate the old site.yml did not have: the Rust kernel must compile, clippy must be clean,
+# migrations must be numbered without collisions and apply on an empty Postgres, and the offline
+# S03-S09 suites must pass. site.yml still owns the frontend + room tests.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "htn-kernel/**"
+      - "backend/**"
+      - ".github/workflows/kernel-and-backend.yml"
+  pull_request:
+    paths:
+      - "htn-kernel/**"
+      - "backend/**"
+      - ".github/workflows/kernel-and-backend.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: cargo test + clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: htn-kernel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: htn-kernel
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        # Two jobs: the workspace builds several large crates and a default-parallel link can exhaust a
+        # GitHub runner's memory.
+        run: cargo test --workspace --locked --jobs 2
+
+  migrations:
+    name: migration numbering + dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: No two migrations share a number
+        run: |
+          python - <<'PY'
+          from collections import defaultdict
+          from pathlib import Path
+          import re, sys
+          seen = defaultdict(list)
+          for path in Path("db").glob("*.sql"):
+              m = re.match(r"^(\d+)_", path.name)
+              if m:
+                  seen[int(m.group(1))].append(path.name)
+          clashes = {n: names for n, names in seen.items() if len(names) > 1}
+          for n, names in sorted(clashes.items()):
+              print(f"::error::migration number {n} is used by {', '.join(names)}")
+          sys.exit(1 if clashes else 0)
+          PY
+      - name: Migrations apply (dry run)
+        run: python scripts/migrate.py --dry-run
+
+  backend-offline:
+    name: offline S03-S09 suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt pytest pytest-asyncio
+      # DATABASE_URL is deliberately unset: these suites must run against fakes, with no database.
+      - name: Offline suites
+        run: |
+          python -m pytest -q \
+            tests/test_procedure_billing_offline.py \
+            tests/test_publish_document_offline.py \
+            tests/test_phase4_publication_offline.py \
+            tests/test_github_import_s05_offline.py \
+            tests/test_way_pricing_offline.py \
+            tests/test_way_inputs_offline.py \
+            tests/test_way_run_inputs_offline.py \
+            tests/test_search_spine_offline.py \
+            tests/test_tools_credentials_offline.py \
+            tests/test_tool_oauth_offline.py \
+            tests/test_human_jobs_offline.py \
+            tests/test_s06_closure_offline.py \
+            tests/test_s06_p0_fixes_offline.py \
+            tests/test_s07_publish_depth_and_children_offline.py \
+            tests/test_s08_hardening_offline.py \
+            tests/test_s09_shared_state_offline.py \
+            tests/test_admin_metrics_offline.py \
+            tests/test_ads_offline.py \
+            tests/test_recommendations_offline.py \
+            tests/test_model_attempts_offline.py \
+            tests/test_refusal_mapping_offline.py \
+            tests/test_room_canvas_pool_offline.py

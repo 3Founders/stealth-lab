@@ -88,3 +88,51 @@ def test_recommendations_carry_the_price_the_card_shows():
     pool = _P()
     asyncio.run(recommendations.for_room(pool, room={}, viewer_sub="u", limit=3))
     assert "p.price_paise" in pool.sql[0]
+
+
+def test_the_rate_guard_matches_the_three_expensive_prefixes():
+    from app.middleware.rate_guard import SharedRateLimitMiddleware
+
+    rules = list(SharedRateLimitMiddleware(None)._rules)
+    match = {name: fn for name, fn, _ in rules}
+    assert match["import"]("/v1/import/github")
+    assert match["tools"]("/v1/tools/prefs")
+    assert match["run_start"]("/v1/rooms/abc/run/start")
+    assert not match["run_start"]("/v1/rooms/abc/run")
+    assert not match["tools"]("/v1/roomtools")
+
+
+def test_the_rate_guard_answers_429_before_the_route():
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from app.middleware.rate_guard import SharedRateLimitMiddleware
+
+    class _Over:
+        async def fetchval(self, sql, *args):
+            return 999
+
+    async def hit(_request):
+        return JSONResponse({"ok": True})
+
+    app = Starlette(routes=[Route("/v1/tools/prefs", hit, methods=["POST"])])
+    app.add_middleware(SharedRateLimitMiddleware, pool_getter=lambda _r: _Over())
+    with TestClient(app) as client:
+        assert client.post("/v1/tools/prefs").status_code == 429
+
+
+def test_migration_264_rekeys_blobs_by_tenant():
+    sql = pathlib.Path("db/264_way_run_blobs_tenant_pk.sql").read_text(encoding="utf-8")
+    assert "PRIMARY KEY (room_key, digest)" in sql
+    assert "DROP CONSTRAINT way_run_blobs_pkey" in sql
+
+
+def test_dev_probes_refuse_production_without_an_explicit_flag(monkeypatch):
+    from app.db.safety import production_writes_refused
+
+    assert production_writes_refused("probe", env="production")
+    monkeypatch.setenv("ALLOW_PRODUCTION_WRITES", "1")
+    assert not production_writes_refused("probe", env="production")
+    assert not production_writes_refused("probe", env="local")

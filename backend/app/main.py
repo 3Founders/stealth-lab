@@ -146,6 +146,12 @@ observability.init("api")
 
 app = FastAPI(title="Workflow Debate Platform", version="0.1.0", lifespan=lifespan)
 
+# Shared per-replica rate guard for the expensive user routes (import, tools, run start). Counters live
+# in Postgres (`rate_windows`, migration 263), so a second worker does not double the real budget.
+from app.middleware.rate_guard import SharedRateLimitMiddleware
+
+app.add_middleware(SharedRateLimitMiddleware)
+
 # Band 2.9 identity gate: bearer-token validation + actor propagation on
 # every request. Pass-through no-op while OIDC is unconfigured; the boot
 # posture guard above is what keeps that honest.

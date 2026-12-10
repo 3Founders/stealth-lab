@@ -1,6 +1,9 @@
 import asyncio
 from app.db.session import create_pool
 
+from app.db.safety import refuse_production_writes  # noqa: E402
+refuse_production_writes(__file__)
+
 
 async def main():
     pool = await create_pool()

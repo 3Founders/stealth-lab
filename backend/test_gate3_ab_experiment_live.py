@@ -1,4 +1,7 @@
 """
+
+from app.db.safety import refuse_production_writes  # noqa: E402
+refuse_production_writes(__file__)
 Gate 3 A/B EXPERIMENT DRIVER -- hand-run live script, NOT part of pytest
 (named test_*_live.py so backend/conftest.py's collect_ignore_glob keeps
 it out of collection, same convention as test_gate2b_rehearsal_live.py).

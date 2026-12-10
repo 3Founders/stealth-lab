@@ -30,6 +30,9 @@ load_dotenv()
 
 from app.local_agent.runner import LocalAgentRunner
 
+from app.db.safety import refuse_production_writes  # noqa: E402
+refuse_production_writes(__file__)
+
 SERVER_URL = os.environ.get("STEALTHLAB_GLOBAL_SERVER_URL", "http://127.0.0.1:8765/mcp")
 TOKEN = os.environ["STEALTHLAB_MCP_TOKEN"]
 

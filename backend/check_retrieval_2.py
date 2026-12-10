@@ -3,6 +3,9 @@ from app.db.session import create_pool
 from app.services.access import AccessScope
 from app.services.retrieval import HybridRetriever
 
+from app.db.safety import refuse_production_writes  # noqa: E402
+refuse_production_writes(__file__)
+
 
 class NoEmbedder:
     async def embed_one(self, text, input_type="query"):

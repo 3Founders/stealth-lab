@@ -38,6 +38,9 @@ from app.db.session import create_pool  # only this TEST talks to the DB directl
                                           # real global-server-side operation,
                                           # unlike the local agent run below it).
 from app.services.embeddings import Embedder
+
+from app.db.safety import refuse_production_writes  # noqa: E402
+refuse_production_writes(__file__)
 from app.services.skill_ingestion import ingest_skill_md
 from app.local_agent.runner import LocalAgentRunner
 

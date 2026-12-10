@@ -8,6 +8,10 @@ import asyncio
 import sys
 from dataclasses import dataclass
 
+from app.db.safety import refuse_production_writes  # noqa: E402
+
+refuse_production_writes(__file__)
+
 sys.path.insert(0, ".")
 
 from mcp_types import CallToolRequestParams, CLIENT_CAPABILITIES_META_KEY
@@ -38,6 +42,7 @@ async def slow_tool_handler(ctx, params):
     """Stands in for find_best_way's real, slow work."""
     await asyncio.sleep(0.3)
     from mcp_types import CallToolResult
+
     from mcp_types._types import TextContent
     return CallToolResult(content=[TextContent(type="text", text="real slow result")])
 
