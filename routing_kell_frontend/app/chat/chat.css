@@ -431,7 +431,7 @@
 
 /* The run's name in the header, editable in place (slice02spec §3.8 #4). The pencil fades in on hover or focus so
    the heading stays a heading, and the press is the same `--dg-micro` as every other control. */
-.dg-runname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.dg-runname { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .dg-runname h1 { margin: 0; }
 .dg-runname-edit { font: inherit; font-size: 13px; line-height: 1; border: 1px solid transparent; border-radius: 6px;
   background: transparent; color: var(--grey); cursor: pointer; padding: 4px 6px; opacity: 0;
@@ -498,20 +498,26 @@
 @media (prefers-reduced-motion: reduce) { .dg-side > .dg-backrow, .dg-side > .dg-me-wrap { transition: none; } }
 .dg-side > * { flex-shrink: 0; }
 .dg-side h2 { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--grey); font-weight: 400; margin: 10px 6px 4px; line-height: 1.2; }
-.dg-room { transition: background-color var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro), transform var(--dg-micro-d) var(--dg-micro); font: inherit; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; color: var(--ink); display: flex; align-items: center; gap: 6px; min-width: 0; }
-.dg-room-label { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit !important; }
+.dg-room { transition: background-color var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro), transform var(--dg-micro-d) var(--dg-micro); font: inherit; width: 100%; max-width: 100%; text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; color: var(--ink); display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.dg-room-label { flex: 1 1 0%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit !important; }
 .dg-room-text { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: inherit !important; }
+.dg-room:hover .dg-room-label:has(.dg-room-text[data-overflow="on"]),
+.dg-room[aria-current="page"] .dg-room-label:has(.dg-room-text[data-overflow="on"]) {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
 .dg-room:hover .dg-room-text[data-overflow="on"],
 .dg-room[aria-current="page"] .dg-room-text[data-overflow="on"] {
   max-width: none;
   overflow: visible;
   text-overflow: clip;
-  animation: dg-room-marquee var(--marquee-d, 5s) linear 0.4s infinite alternate;
+  /* Apple ease (docs/ios_animation.md §3), GPU-only translate3d, pauses cleanly at both ends. */
+  animation: dg-room-marquee var(--marquee-d, 5s) var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) 0.35s infinite alternate;
   will-change: transform;
 }
 @keyframes dg-room-marquee {
-  0%, 15% { transform: translate3d(0, 0, 0); }
-  85%, 100% { transform: translate3d(var(--marquee-x, 0px), 0, 0); }
+  0%, 14% { transform: translate3d(0, 0, 0); }
+  86%, 100% { transform: translate3d(var(--marquee-x, 0px), 0, 0); }
 }
 @media (prefers-reduced-motion: reduce) {
   .dg-room:hover .dg-room-text[data-overflow="on"],
@@ -693,8 +699,8 @@ body:has(.dg-shell) { overflow: hidden; }
 .dg-add:disabled { opacity: .45; cursor: not-allowed; }
 body:has(.dg-shell) { overscroll-behavior: none; }
 /* Rooms, the add forms, and relay tasks. */
-.dg-rooms { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.dg-rooms li { display: flex; align-items: center; gap: 2px; }
+.dg-rooms { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
+.dg-rooms li { display: flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; overflow: hidden; }
 .dg-x { flex: none; background: none; border: 0; color: inherit; opacity: .5; cursor: pointer; font-size: 16px; min-width: 28px; min-height: 28px; border-radius: 6px; }
 .dg-x:hover, .dg-x:focus-visible { opacity: 1; background: rgba(127,127,127,.18); }
 .dg-form { display: grid; gap: 6px; margin: 8px 6px 0; padding: 10px; border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface); font-size: 13.5px; }
