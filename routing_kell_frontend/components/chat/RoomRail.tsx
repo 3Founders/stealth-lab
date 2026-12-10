@@ -181,7 +181,7 @@ export default function RoomRail({ wayId, roomId, creator, hidden = false }: { w
               <div className="dg-creator-row" style={{ margin: "6px 0" }}>
                 <PersonAvatar sub={open.creator.sub || "creator"} selfSub={open.creator.sub || "creator"}
                               initials={initialsOf(open.creator)} className="dg-avatar dg-avatar-sm" />
-                <span className="dg-creator-handle">@{open.creator.username || open.creator.name || "creator"}</span>
+                <span className="dg-creator-name">{open.creator.name || open.creator.username || "Creator"}</span>
               </div>
             )}
             <dl className="dg-rail-meta">
@@ -207,7 +207,7 @@ export default function RoomRail({ wayId, roomId, creator, hidden = false }: { w
                         aria-label={`Show ${w.title} here`}>
                   <WayThumb url={w.thumb_url ?? null} title={w.title} className="dg-rail-thumb" />
                   <span className="dg-rail-name">{w.title}</span>
-                  {w.creator?.username && <span className="dg-rail-muted">@{w.creator.username}</span>}
+                  {(w.creator?.name || w.creator?.username) && <span className="dg-rail-muted">{w.creator.name || w.creator.username}</span>}
                   <span className="dg-rail-price">{rupees(w.price_paise)}</span>
                   {(w.verification_state === "verified" || w.exploration_slot) && (
                     <span className="dg-rail-pill" data-kind={w.exploration_slot ? "explore" : "verified"}>

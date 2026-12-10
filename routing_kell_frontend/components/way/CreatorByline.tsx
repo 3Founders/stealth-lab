@@ -24,12 +24,11 @@ export default function CreatorByline({ creator, className = "way-byline" }: {
   const name = (creator?.display_name || "").trim();
   const handle = (creator?.username || "").trim();
   if (!name && !handle) return null;
-  const label = name || `@${handle}`;
+  const label = name || handle;
   return (
     <p className={className}>
       <PersonAvatar sub={creator?.sub ?? undefined} selfSub="" initials={initialsOf(name || handle)} />
       <span className="way-byline-name">{label}</span>
-      {name && handle && <span className="way-byline-handle">@{handle}</span>}
     </p>
   );
 }

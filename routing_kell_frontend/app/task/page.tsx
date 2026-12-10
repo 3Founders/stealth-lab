@@ -136,10 +136,7 @@ export default function TaskPage() {
                       <div className="way-card-copy">
                         <h2>{way.goal_name}</h2>
                         <p className="way-card-byline">
-                          {way.creator?.display_name || (way.creator?.username ? `@${way.creator.username}` : "kell creator")}
-                          {way.creator?.display_name && way.creator?.username && (
-                            <span className="way-card-handle">@{way.creator.username}</span>
-                          )}
+                          {way.creator?.display_name || way.creator?.username || "kell creator"}
                         </p>
                         <span className="caption">{way.mode_label || way.mode}</span>
                       </div>

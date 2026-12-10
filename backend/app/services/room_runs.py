@@ -615,7 +615,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             lines.append(f"   - outputs: {{ step_{order}: $.text }}")
         elif kind == "tool" and loc_val:
             tool_url = loc_val if loc_val.startswith("tool:") else f"tool:{loc_val}"
-            lines.append(f"{order}. [{title}][tool][{tool_url}]")
+            lines.append(f"{order}. [{title}]({tool_url})")
             lines.append("   - trust: PinnedDomain")
             lines.append("   - max_cost_inr: 5")
             if step.get("prompt") or step.get("description"):
