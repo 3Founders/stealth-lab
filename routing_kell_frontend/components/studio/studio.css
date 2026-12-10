@@ -31,10 +31,11 @@
   flex-direction: column;
   width: 100%;
   max-width: none;
-  height: calc(100dvh - 64px);
+  height: 100dvh;
+  padding: 86px 0 0;
+  box-sizing: border-box;
   overflow: hidden;
-  padding: 0;
-  background: var(--surface);
+  background: var(--paper);
   color: var(--ink);
 }
 
@@ -42,7 +43,7 @@
   .st-page {
     height: auto;
     overflow: visible;
-    padding-bottom: 96px;
+    padding: 82px 0 96px;
   }
 }
 
@@ -101,6 +102,7 @@
   align-items: stretch;
   overflow: hidden;
   background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--rule);
 }
 
 .st-shell[data-layout="split"] {
