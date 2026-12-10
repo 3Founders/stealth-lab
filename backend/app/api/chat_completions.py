@@ -101,41 +101,20 @@ def _message(exc: BaseException) -> str:
 
 
 def _failure_response(exc: Exception, fail: Fail) -> JSONResponse:
+    """The envelope, around the one shared refusal decision (`app/providers/attempts.answer_for`).
+
+    The same decision answers on the MCP server's own route, so a client sees the same 404/503/402/422
+    whether it reached the API app or the MCP service.
+    """
     if isinstance(exc, _chat.ChatRequestInvalid):
         return fail(400, str(exc), "invalid_request_error", "invalid_request")
-    if isinstance(exc, ProviderCallDenied) and _message(exc).startswith("unknown data_class"):
-        return fail(403, _message(exc), "permission_error", "policy_denied")
-    # A strict data class on an endpoint that has not declared zero retention (docs/blinkit/slice03spec.md §3.3).
-    # 422: the request is well-formed and the caller is allowed; this endpoint is not approved for this data.
-    if isinstance(exc, ProviderCallDenied) and "has not declared zero data retention" in _message(exc):
-        return fail(422, _message(exc), "invalid_request_error", "data_class_not_allowed")
-    # A pinned model that could not answer (docs/blinkit/slice03spec.md §3.3). It is not a permission problem and not
-    # an invalid request: the request was fine, the model was not there, and it was not substituted. 503 with its own
-    # code, so a client can wait and retry the SAME model rather than "fix" a request that was never wrong.
-    if isinstance(exc, ProviderCallFailed) and exc.status is not None and 400 <= exc.status < 500 \
-            and exc.status not in (401, 402, 403, 429) and not str(exc).startswith("MODEL_UNAVAILABLE"):
-        return fail(400, _message(exc), "invalid_request_error", "upstream_rejected_request")
-    if _message(exc).startswith("MODEL_UNAVAILABLE") and "no connection available to you offers" not in _message(exc):
-        return fail(503, _message(exc), "api_error", "model_unavailable")
-    if str(exc).startswith("BUDGET_EXCEEDED"):
-        return fail(402, _message(exc), "permission_error", "budget_exceeded")
-    if isinstance(exc, ProviderCallDenied):
-        text = _message(exc)
-        # "nope" — nobody offers this model: it does not exist for this caller, whether or not naming it pinned it
-        # (the pinned wrapper spells that same reason with MODEL_UNAVAILABLE in front, so match inside it too).
-        if "no connection available to you offers" in text:
-            return fail(404, text, "invalid_request_error", "model_not_found")
-        if text.startswith("MODEL_UNAVAILABLE"):
-            # The model exists but could not answer, and a pin refused to substitute it (§3.3).
-            return fail(503, text, "api_error", "model_unavailable")
-        return fail(403, text, "permission_error", "policy_denied")
-    if isinstance(exc, ProviderCallFailed):
-        if exc.status == 429:
-            return fail(429, str(exc), "rate_limit_error", "upstream_rate_limited")
-        if exc.status is not None and 400 <= exc.status < 500 and exc.status not in (401, 402, 403):
-            return fail(400, str(exc), "invalid_request_error", "upstream_rejected_request")
-        return fail(502, str(exc), "api_error", "upstream_unavailable")
-    raise exc
+    from app.providers import attempts as _attempts
+
+    answer = _attempts.answer_for(exc)
+    if answer is None:
+        raise exc
+    status, kind, code = answer
+    return fail(status, _message(exc), kind, code)
 
 
 async def _json_body(request: Request, fail: Fail):
@@ -166,7 +145,7 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
         try:
             platform_provider = await _platform_provider(scope, params.unit)
             resolved = await user_models.resolve_for_run(
-                pool, run_id=run_id, model=params.unit, platform_provider=platform_provider)
+                pool, run_id=run_id, model=params.model, platform_provider=platform_provider)
         except user_models.UserModelError as exc:
             await _record_attempts(pool, ctx, scope, params, None, exc, ctl, run_id=run_id, step_coord=step_coord,
                                    tier="platform")
@@ -175,7 +154,7 @@ async def _run(request: Request, scope: AccessScope, limit_key: str, ctl: Contro
             # The plaintext exists for this request only: it is decrypted when the adapter asks for it and the
             # closure that holds it dies when the call returns (§3.4). It never reaches the kernel or a sandbox.
             _secrets.register_secret_resolver("userkey", user_models.UserKeyResolver(pool))
-            conn, spec = user_models.connection_for_key(resolved.key, model=params.unit, listing=resolved.listing)
+            conn, spec = user_models.connection_for_key(resolved.key, model=params.model, listing=resolved.listing)
             connections = [(conn, spec)]
 
     recorder = make_cost_recorder(pool, limit_key, TOOL_NAME)

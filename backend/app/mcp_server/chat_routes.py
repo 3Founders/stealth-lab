@@ -103,23 +103,17 @@ def _kind(status: int) -> str:
 
 
 def _failure(request: Request, exc: Exception) -> JSONResponse:
+    """The MCP route's envelope, around the same shared decision as the API app's surface."""
+    from app.providers import attempts
     from app.providers import chat as _chat
-    from app.providers.types import ProviderCallDenied, ProviderCallFailed
 
     if isinstance(exc, _chat.ChatRequestInvalid):
         return _error(request, 400, str(exc), "invalid_request_error", "invalid_request")
-    if isinstance(exc, ProviderCallDenied):
-        text = str(exc)
-        if text.startswith("no connection available"):
-            return _error(request, 404, text, "invalid_request_error", "model_not_found")
-        return _error(request, 403, text, "permission_error", "policy_denied")
-    if isinstance(exc, ProviderCallFailed):
-        if exc.status == 429:
-            return _error(request, 429, str(exc), "rate_limit_error", "upstream_rate_limited")
-        if exc.status is not None and 400 <= exc.status < 500 and exc.status not in (401, 402, 403):
-            return _error(request, 400, str(exc), "invalid_request_error", "upstream_rejected_request")
-        return _error(request, 502, str(exc), "api_error", "upstream_unavailable")
-    raise exc
+    answer = attempts.answer_for(exc)
+    if answer is None:
+        raise exc
+    status, kind, code = answer
+    return _error(request, status, attempts.message_of(exc), kind, code)
 
 
 class Identity:
@@ -374,12 +368,16 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             if service is not None and run_id:
                 from app.services import user_models
 
-                resolved = await user_models.resolve_for_run(pool, run_id=run_id, model=params.unit)
+                # params.model is the bare model id; params.unit carries the |direct scaffold, and a
+                # listing (and the provider body) are keyed on the name. Passing the unit here made every
+                # creator/BYO lookup miss and fall back to the platform (found live, 2026-12-10).
+
+                resolved = await user_models.resolve_for_run(pool, run_id=run_id, model=params.model)
                 if resolved.key is not None:
                     from app.providers import secrets as _secrets
 
                     _secrets.register_secret_resolver("userkey", user_models.UserKeyResolver(pool))
-                    conn, spec = user_models.connection_for_key(resolved.key, model=params.unit,
+                    conn, spec = user_models.connection_for_key(resolved.key, model=params.model,
                                                                 listing=resolved.listing)
                     connections = [(conn, spec)]
             outcome = await _chat.chat(

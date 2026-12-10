@@ -70,6 +70,62 @@ class Attempt:
             raise ValueError(f"outcome must be one of {OUTCOMES}, got {self.outcome!r}")
 
 
+def message_of(exc: BaseException) -> str:
+    """The exception's message, whole.
+
+    Python truncates `str(e)` to 511 characters with no ellipsis once `args` holds a single string
+    longer than that, and our refusals are long (they say which model, why it failed, and that it
+    was not substituted). Read `args[0]` so the detail survives into the client's error envelope.
+    """
+    first = exc.args[0] if exc.args else None
+    return first if isinstance(first, str) and first else str(exc)
+
+
+def answer_for(exc: BaseException) -> Optional[tuple[int, str, str]]:
+    """How a provider refusal is answered over HTTP: (status, kind, code), or None.
+
+    One place, because there are two surfaces (the API app's `/v1/chat/completions` and the MCP
+    server's own route) and a client must not have to know which one it reached. The rules are the
+    slice's own (§3.3):
+
+      * a model nobody offers is 404 `model_not_found`, even when a pin wrapped that reason in
+        MODEL_UNAVAILABLE (the model does not exist for this caller);
+      * a pin that could not reach the model it named is 503 `model_unavailable` — the request was
+        fine, the model was not there, and it was not substituted;
+      * a run at its cap is 402 `budget_exceeded`, never a downgrade;
+      * a strict data class on an endpoint that has not declared zero retention is 422.
+
+    None means "this is the caller's own 400" (a malformed body), which the caller maps itself.
+    """
+    from app.providers.types import ProviderCallDenied, ProviderCallFailed
+
+    text = message_of(exc)
+    if isinstance(exc, ProviderCallDenied) and text.startswith("unknown data_class"):
+        return 403, "permission_error", "policy_denied"
+    if isinstance(exc, ProviderCallDenied) and "has not declared zero data retention" in text:
+        return 422, "invalid_request_error", "data_class_not_allowed"
+    if (isinstance(exc, ProviderCallFailed) and exc.status is not None and 400 <= exc.status < 500
+            and exc.status not in (401, 402, 403, 429) and not text.startswith(MODEL_UNAVAILABLE)):
+        return 400, "invalid_request_error", "upstream_rejected_request"
+    if text.startswith(MODEL_UNAVAILABLE) and "no connection available" not in text:
+        return 503, "api_error", "model_unavailable"
+    if text.startswith(BUDGET_EXCEEDED):
+        return 402, "permission_error", "budget_exceeded"
+    if isinstance(exc, ProviderCallDenied):
+        if "no connection available" in text:
+            return 404, "invalid_request_error", "model_not_found"
+        if text.startswith(MODEL_UNAVAILABLE):
+            return 503, "api_error", "model_unavailable"
+        return 403, "permission_error", "policy_denied"
+    if isinstance(exc, ProviderCallFailed):
+        if exc.status == 429:
+            return 429, "rate_limit_error", "upstream_rate_limited"
+        if exc.status is not None and 400 <= exc.status < 500 and exc.status not in (401, 402, 403):
+            return 400, "invalid_request_error", "upstream_rejected_request"
+        return 502, "api_error", "upstream_unavailable"
+    return None
+
+
 def mode_of(requested: str, *, pinned: Optional[bool] = None) -> str:
     """`auto` or `pinned`, from the request.
 
