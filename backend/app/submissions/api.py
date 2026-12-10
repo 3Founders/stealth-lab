@@ -267,6 +267,78 @@ def _estimate_for(row: dict) -> dict:
         return {}
 
 
+async def _creator_info(pool: Any, owner_id: Optional[str]) -> Optional[dict]:
+    """Public creator projection ({sub, display_name, username}); never exposes email or internal ids."""
+    if not owner_id or pool is None or not hasattr(pool, "fetchrow"):
+        return None
+    try:
+        row = await pool.fetchrow(
+            """SELECT u.display_name, cp.username
+                 FROM users u
+                 LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                WHERE u.id::text = $1 OR u.external_subject = $1
+                LIMIT 1""",
+            str(owner_id),
+        )
+    except Exception:  # noqa: BLE001
+        return {"sub": str(owner_id), "display_name": None, "username": None}
+    if not row:
+        return {"sub": str(owner_id), "display_name": None, "username": None}
+    return {
+        "sub": str(owner_id),
+        "display_name": row.get("display_name"),
+        "username": row.get("username"),
+    }
+
+
+async def _get_public_procedure(pool: Any, viewer_id: Optional[str], raw_id: str) -> Optional[dict]:
+    """Fallback for S05 Ways published directly to `procedures` (id or `proc-<uuid>` from list_public)."""
+    if pool is None or not hasattr(pool, "fetchrow"):
+        return None
+    proc_id = raw_id[5:] if raw_id.startswith("proc-") else raw_id
+    try:
+        proc = await pool.fetchrow(
+            """SELECT id::text AS id, owner_id,
+                      COALESCE(NULLIF(display_name, ''), name) AS goal_name,
+                      COALESCE(display_description, goal, '') AS description,
+                      approval_status, visibility, created_at, updated_at,
+                      price_paise, price_currency
+                 FROM procedures
+                WHERE id::text = $1 AND t_invalid IS NULL AND body_md IS NOT NULL""",
+            str(proc_id),
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if proc is None:
+        return None
+    proc = dict(proc)
+    is_owner = bool(viewer_id and proc.get("owner_id") and str(proc["owner_id"]) == str(viewer_id))
+    is_public = proc.get("approval_status") in ("approved", "ai_approved") and proc.get("visibility") == "public"
+    if not (is_owner or is_public):
+        return None
+    billing = await _price_and_licence(pool, {"parent_procedure_id": proc["id"]}, viewer_id)
+    created_at = proc.get("created_at")
+    updated_at = proc.get("updated_at")
+    return {
+        "id": raw_id,
+        "goal_name": proc.get("goal_name") or "Untitled Way",
+        "description": proc.get("description") or "",
+        "mode": "publish_way",
+        "mode_label": "Published Way",
+        "status": proc.get("approval_status") or "approved",
+        "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
+        "parent_procedure_id": proc["id"],
+        "steps": [],
+        "step_count": 0,
+        **billing,
+        "inputs": billing.get("inputs", []),
+        "creator": await _creator_info(pool, proc.get("owner_id")),
+        "can_edit_thumbnail": is_owner,
+        "thumb_url": None,
+    }
+
+
 async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) -> Optional[dict]:
     """The Way as a buyer sees it (docs/procedure_outputs.md, docs/procedure_billing.md).
 
@@ -278,6 +350,9 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
     The owner still gets the full record: pass their subject as `viewer_id` and an owned submission is returned
     unprojected, so the author's own view is unchanged.
     """
+    if str(submission_id).startswith("proc-"):
+        return await _get_public_procedure(pool, viewer_id, str(submission_id))
+
     if viewer_id:
         owned = await store.get(pool, submission_id, owner_id=viewer_id)
         if owned is not None:
@@ -285,12 +360,13 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
             owned.update(await _price_and_licence(pool, owned, viewer_id))
             owned.update(await _thumb_view(pool, owned, owner=True))
             owned.update(await _hidden(pool, submission_id))
+            owned["creator"] = await _creator_info(pool, owned.get("owner_id"))
             owned["can_edit_thumbnail"] = True
             return owned
 
     row = await store.get(pool, submission_id, owner_id=None)
     if row is None:
-        return None
+        return await _get_public_procedure(pool, viewer_id, str(submission_id))
     # Only a published Way is public. A draft, a withdrawn one, or one still in review is the author's business.
     if row.get("status") not in ("approved", "ai_approved"):
         return None
@@ -321,6 +397,7 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         # What this Way will probably cost to run, before anyone has run it: a RANGE, with its assumptions
         # (docs/pricingestimation.md §4). Absent once a run has measured the real figure.
         "cost_estimate": _estimate_for(row),
+        "creator": await _creator_info(pool, row.get("owner_id")),
         "can_edit_thumbnail": False,
         **(await _thumb_view(pool, row, owner=False)),
     }

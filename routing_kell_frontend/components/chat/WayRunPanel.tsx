@@ -1015,9 +1015,11 @@ export default function WayRunPanel({
   // The step that carries the form: the first one that declares an input, or the first step when the
   // Way declares none (the task box still has to live somewhere, and it belongs on step 1). The form
   // used to be a page of its own before the steps, which made a 2-step Way look like 3 steps.
+  const stepOrders = new Set(steps.map((s) => s.order))
   const declaredInputSteps = (view?.inputs ?? []).map((i) => i.step)
-  const formStep = declaredInputSteps.length ? Math.min(...declaredInputSteps) : steps[0]?.order
-  const inputsForStep = (order: number) => (view?.inputs ?? []).filter((i) => i.step === order)
+  const formStep = declaredInputSteps.find((o) => stepOrders.has(o)) ?? steps[0]?.order
+  const inputsForStep = (order: number) =>
+    (view?.inputs ?? []).filter((i) => i.step === order || (order === formStep && !stepOrders.has(i.step)))
   /** The declared inputs for one step, drawn on that step's own page. */
   /** The size of what has been typed, in the Way's own unit, against the tier that was bought. */
   const sizeMeter = (defs: InputDef[]) => {
@@ -1486,8 +1488,10 @@ export default function WayRunPanel({
           // carries the person's name for what the run is doing, read through `runInput`. It is not a declared input,
           // so it is kept out of the write rows and asked once, under its own heading.
           const mine = inputsForStep(s.order)
-          const readRows = mine.filter((i) => asks || i.required)
-          const writeRows = mine.filter((i) => !readRows.includes(i))
+          // Human steps render their inputs inside "What this step asks you"; automated steps render ALL of their
+          // declared inputs (both required and optional) inside "What this step needs" so required fields never vanish.
+          const readRows = asks ? mine : []
+          const writeRows = asks ? [] : mine
           return (
             <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
@@ -1501,7 +1505,7 @@ export default function WayRunPanel({
                   first, then the chance to add anything else, then what the step actually runs, then how the run
                   fits together. "What do you want it to do?" came first and read as "describe a task" — but the
                   procedure already knows the task; the box is only for what it does not ask. */}
-              {asks && (question || gave.length > 0) && (
+              {asks && (question || gave.length > 0 || readRows.length > 0) && (
                 <section className="dg-way-used dg-way-asked" aria-label="What this step asks you">
                   {question && (
                     <>

@@ -37,6 +37,7 @@ export type ModelListing = {
   /** No price given: usable, and a Way may not be priced from it. */
   unpriced: boolean;
   provider_key: string | null;
+  visibility?: "private" | "public";
   created_at: string | null;
 };
 
@@ -65,6 +66,7 @@ export type ListingInput = {
   input_per_mtok?: number | null;
   output_per_mtok?: number | null;
   provider_key?: string | null;
+  visibility?: "private" | "public";
 };
 
 export class ModelsApiError extends Error {

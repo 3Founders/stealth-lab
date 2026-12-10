@@ -29,13 +29,19 @@ import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
 import { type CostEstimate, type WayInputDef } from "@/components/way/WayChat";
 import WayThumb from "@/components/way/WayThumb";
-import CreatorByline from "@/components/way/CreatorByline";
+import PersonAvatar from "@/components/chat/PersonAvatar";
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner";
 import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
 import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
 import "@/app/way/way.css";
 import "@/app/way/chat.css";
 import "@/app/way/run-panel.css";
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : parts[0].slice(0, 2)).toUpperCase();
+}
 
 type Step = {
   order: number;
@@ -242,7 +248,7 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, 
           <ul className="wp-promises">
             <li>Charged only if the result passes kell&apos;s quality check</li>
             <li>Free retry, and a refund if it fails twice</li>
-            <li>Secure payment by Razorpay</li>
+            <li>Secure checkout</li>
           </ul>
         </>
       )}
@@ -269,9 +275,16 @@ export default function WayPage({ id }: { id: string }) {
       // upgrades the answer (adding `purchase_status` for this person) rather than being the price of admission.
       const token = await getAccessToken();
       try {
-        const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(id)}`, {
+        let res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(id)}`, {
           headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         });
+        // If a signed-in visitor's token is stale/expired, retry anonymously so a public Way still loads instead of
+        // wrongly telling them the Way is private.
+        if (res.status === 401 && token) {
+          res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(id)}`, {
+            headers: { Accept: "application/json" },
+          });
+        }
         if (!live) return;
         if (res.status === 404) return setLoad({ kind: "missing" });
         // 401 is not a wall any more. It means the server has no public view of this Way, which is the one case
@@ -559,8 +572,24 @@ export function WayCard({ way }: { way: Submission }) {
         </div>
 
         <header className="wp-head">
-          <h1 className="wp-title">{way.goal_name}</h1>
-          <CreatorByline creator={way.creator} />
+          <div className="wp-titlelock">
+            <PersonAvatar
+              sub={way.creator?.sub ?? undefined}
+              selfSub=""
+              initials={initialsOf(way.creator?.display_name || way.creator?.username || "kell")}
+              className="wp-avatar"
+            />
+            <div className="wp-titlecopy">
+              <h1 className="wp-title">{way.goal_name}</h1>
+              <p className="wp-byline">
+                {way.creator?.display_name || (way.creator?.username ? `@${way.creator.username}` : "kell creator")}
+                {way.creator?.display_name && way.creator?.username && (
+                  <span className="wp-handle">@{way.creator.username}</span>
+                )}
+              </p>
+              <span className="caption">{way.mode_label || way.mode}</span>
+            </div>
+          </div>
           <p className="wp-sub">
             {rating && rating.count > 0 ? (
               <a href="#kwm-reviews-h" className="wp-rating">
