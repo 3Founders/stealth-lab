@@ -13,12 +13,12 @@ import type { SectionId } from "@/components/chat/SettingsDialog";
  * sessions and Manage rooms live in the header/sidebar where they are always visible, so they are not repeated here.
  * Opens on click or Enter, closes on Escape or a click outside, and arrow keys move through the items.
  */
-export default function HamburgerMenu({ paused, onSettings, onPause, onSignOut, onTogglePanel, panelOpen, alerts, onTemporary, onSubmitWay }: {
+export default function HamburgerMenu({ onSettings, onSignOut, onTogglePanel, panelOpen, alerts, onTemporary, onSubmitWay }: {
   /** Starts a temporary room: not saved, not synced. */
   onTemporary?: () => void;
   /** Opens "Submit a Way" (components/submit/SubmitWay.tsx) beside the chat. */
   onSubmitWay?: () => void;
-  paused: boolean; onSettings: (s: SectionId) => void; onPause: () => void; onSignOut: () => void;
+  paused?: boolean; onSettings: (s: SectionId) => void; onPause?: () => void; onSignOut: () => void;
   onTogglePanel: () => void; panelOpen: boolean;
   /** The alerts list and its settings. Given, the menu has an Alerts item (with the unread count) and the button carries a dot. */
   alerts?: AlertsProps;
@@ -69,8 +69,6 @@ export default function HamburgerMenu({ paused, onSettings, onPause, onSignOut, 
           <hr />
           {alerts && <button type="button" role="menuitem" onClick={() => setView("alerts")}>Alerts{unread > 0 && <span className="dg-unread" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</span>}</button>}
           <button type="button" role="menuitem" onClick={run(() => onSettings("preferences"))}>Settings</button>
-          <hr />
-          <button type="button" role="menuitem" onClick={run(onPause)}>{paused ? "Resume agents" : "Pause agents"}</button>
           <hr />
           <Link role="menuitem" href="/docs" onClick={() => close(false)}>Help and docs</Link>
           <button type="button" role="menuitem" onClick={run(onSignOut)}>Sign out</button>

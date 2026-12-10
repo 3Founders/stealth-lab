@@ -123,9 +123,22 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
 
 ---
 
-## 5. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+## 5. Official Popover Menu & Alerts Panel Format
 
-Every surface implementing Sections 2–4 must also satisfy:
+Floating menus and notification panels use **no-stroke soft elevation** (`border: 0; border-radius: 14px; background: var(--dg-glass-strong, var(--surface)); box-shadow: var(--shadow-card-hover)`) with `useSlideHighlight` (`.dg-slide::before`) on menu items and `dg-pop` / `--dg-micro` transitions (`prefers-reduced-motion` guarded). Trigger buttons (`.dg-burger`) use `border: 0; box-shadow: var(--shadow-btn)` with a `--yellow` unread count pill (`.dg-burger-dot`).
+
+### 5.1 Complete Inventory of Menu & Alerts Surfaces in `routing_kell_frontend/`
+
+* **Chat Room Header Menu & Notifications (`components/chat/`):**
+  [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop` in [`app/chat/chat.css`](../routing_kell_frontend/app/chat/chat.css)), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`).
+* **Global Header Menu (`components/`):**
+  [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx), [`Header.tsx`](../routing_kell_frontend/components/Header.tsx).
+
+---
+
+## 6. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+
+Every surface implementing Sections 2–5 must also satisfy:
 1. Inject `springVars()` (`lib/chat/spring.ts`) with `@supports not (transition-timing-function: linear(0, 1))` fallbacks.
 2. Use `useSmoothScroll` for scrollable panes and `useSlideHighlight` (`.dg-slide::before`) for tabs/lists (keeping row entrances opacity-only so transformed rows never misplace the highlight).
 3. Animate **only `transform` and `opacity`** (never `filter: blur(...)` or layout geometry).

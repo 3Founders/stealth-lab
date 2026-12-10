@@ -546,6 +546,7 @@ export default function WayRunPanel({
   onNothing,
   onShowChat,
   onOpenFile,
+  onNotify,
   startOnInputs,
 }: {
   roomId?: string
@@ -556,10 +557,27 @@ export default function WayRunPanel({
   onShowChat?: () => void
   /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
   onOpenFile?: (file: FileOut) => void
+  /** Emit a room notification when a running Way pauses for input, finishes, or stops. */
+  onNotify?: (kind: "task" | "approval", title: string, body: string) => void
   /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
   startOnInputs?: boolean
 }) {
   const [view, setView] = useState<RunState | null>(null)
+  const prevStateRef = useRef<string | null>(null)
+  useEffect(() => {
+    const next = view?.state ?? null
+    const prev = prevStateRef.current
+    prevStateRef.current = next
+    if (!onNotify || !prev || !next || prev === next) return
+    const label = title || "Way run"
+    if (next === "waiting_human") {
+      onNotify("approval", `${label} needs you`, view?.waiting?.title || "A step is waiting on your input.")
+    } else if (next === "done" && (prev === "running" || prev === "waiting_human" || prev === "waiting_session")) {
+      onNotify("task", `${label} finished`, "Your outputs are ready to view.")
+    } else if (next === "failed" && (prev === "running" || prev === "waiting_human" || prev === "waiting_session")) {
+      onNotify("task", `${label} stopped`, view?.run?.error || "The run could not finish.")
+    }
+  }, [view?.state, view?.waiting?.title, view?.run?.error, title, onNotify])
   const [steps, setSteps] = useState<StepDef[]>([])
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])

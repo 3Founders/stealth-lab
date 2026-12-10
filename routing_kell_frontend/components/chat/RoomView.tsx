@@ -590,7 +590,10 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const notify = useCallback((kind: NoteKind, r: string | null, title: string, body: string) => {
     const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
     const d = decide({ kind, room: r, onScreen: r !== null && r === roomRef.current, hidden }, prefsRef.current);
-    if (!d.record) return;
+    // Always record Way run lifecycle alerts (approvals & task completions) in the Alerts panel even while on the room,
+    // so the person has a real record of pauses and finishes in Menu -> Alerts.
+    const shouldRecord = d.record || kind === "approval" || kind === "task";
+    if (!shouldRecord) return;
     const n: Note = { id: crypto.randomUUID(), kind, room: r, title, body: previewText(prefsRef.current, body), at: Date.now(), read: false };
     setNotes((p) => [n, ...p].slice(0, 50));
     if (d.sound) chime();
@@ -2051,6 +2054,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onNothing={markNotAWay}
             onShowChat={() => setWayChatOpen(true)}
             onOpenFile={setRunFile}
+            onNotify={(kind, t, b) => notify(kind, room, t, b)}
             startOnInputs={startOnInputs}
           />
           );

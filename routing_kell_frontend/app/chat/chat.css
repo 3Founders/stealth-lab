@@ -2671,3 +2671,17 @@ span.dg-replyq { cursor: default; }
   .dg-rail-cta, .dg-way-facts button, .dg-way-all { transition: none; animation: none; }
   .dg-rail-cta:hover, .dg-way-facts button:hover, .dg-way-all:hover { transform: none; }
 }
+
+/* S09 / docs/design.md §5: Popover menu & alerts panel no-stroke soft elevation. */
+.dg-burger { border: 0; box-shadow: var(--shadow-btn); }
+.dg-burger:hover { box-shadow: var(--shadow-btn-hover); }
+.dg-burger:active { box-shadow: var(--shadow-btn-active); }
+.dg-menu-pop, .dg-bell-pop { border: 0; border-radius: 14px; box-shadow: var(--shadow-card-hover); }
+.dg-menu-pop > button, .dg-menu-pop > a { font-size: 14px; font-weight: 500; padding: 9px 12px; border-radius: 10px; }
+.dg-bell-list li button { border: 0; border-radius: 10px; background: var(--paper); box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease), box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease); }
+.dg-bell-list li button:hover { transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
+@media (prefers-reduced-motion: reduce) {
+  .dg-bell-list li button { transition: none; }
+  .dg-bell-list li button:hover { transform: none; }
+}

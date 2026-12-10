@@ -224,7 +224,7 @@ To support interactive learning, coaching, and self-assessment Ways (e.g., study
 - `backend/app/main.py` (router registration only)
 - `backend/tests/test_recommendations_offline.py` & `test_ads_offline.py` *(new)*
 - `routing_kell_frontend/components/chat/RoomRail.tsx` (upgrade `"Up Next"` + `Sponsored` slot — do NOT create `RightSidebarRecommendations.tsx`)
-- `routing_kell_frontend/components/chat/RoomView.tsx`, `components/chat/WayRunPanel.tsx`, & `RunFilePanel.tsx` (per-file creator chip + recommendation wiring)
+- `routing_kell_frontend/components/chat/RoomView.tsx`, `components/chat/WayRunPanel.tsx`, `components/chat/HamburgerMenu.tsx`, `components/chat/NotificationBell.tsx`, & `RunFilePanel.tsx` (per-file creator chip, recommendation wiring, Pause button removed from menu, Way run lifecycle notifications wired into Alerts, no-stroke menu & alerts popover styling per `docs/design.md §5`)
 - `routing_kell_frontend/app/task/page.tsx`, `components/way/WayPage.tsx`, `components/trial/GithubImportDialog.tsx`, `app/account/billing/page.tsx` *(Goal/creator tiles, `/chat?room=` nav sync if still pending from S05, and campaign drawer)*
 - `routing_kell_frontend/app/chat/chat.css`
 

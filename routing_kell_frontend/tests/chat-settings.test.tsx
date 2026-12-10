@@ -55,11 +55,11 @@ describe("saved preferences", () => {
 describe("hamburger menu", () => {
   it("opens, lists the options, opens a Settings section, and closes on Escape", async () => {
     const picked: string[] = [];
-    await mount(<HamburgerMenu panelOpen onTogglePanel={() => picked.push("panel")} paused={false} onSettings={(s) => picked.push(s)} onPause={() => picked.push("pause")} onSignOut={() => picked.push("out")} />);
+    await mount(<HamburgerMenu panelOpen onTogglePanel={() => picked.push("panel")} onSettings={(s) => picked.push(s)} onSignOut={() => picked.push("out")} />);
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
     await act(async () => { (host!.querySelector(".dg-burger") as HTMLButtonElement).click(); });
     const items = [...document.body.querySelectorAll('[role="menuitem"]')].map((i) => i.textContent);
-    expect(items).toEqual(["Close room list", "Settings", "Pause agents", "Help and docs", "Sign out"]);
+    expect(items).toEqual(["Close room list", "Settings", "Help and docs", "Sign out"]);
     await act(async () => { ([...document.body.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent === "Settings") as HTMLElement).click(); });
     expect(picked).toEqual(["preferences"]);
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
@@ -69,12 +69,6 @@ describe("hamburger menu", () => {
     await act(async () => { (host!.querySelector(".dg-burger") as HTMLButtonElement).click(); });
     await act(async () => { document.body.querySelector('[role="menu"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(document.body.querySelector('[role="menu"]')).toBeNull();
-  });
-
-  it("offers Resume when agents are paused", async () => {
-    await mount(<HamburgerMenu panelOpen onTogglePanel={() => {}} paused onSettings={() => {}} onPause={() => {}} onSignOut={() => {}} />);
-    await act(async () => { (host!.querySelector(".dg-burger") as HTMLButtonElement).click(); });
-    expect(document.body.textContent).toContain("Resume agents");
   });
 });
 
