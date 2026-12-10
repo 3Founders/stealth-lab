@@ -2410,9 +2410,10 @@ span.dg-replyq { cursor: default; }
 /* --- the two views of one snapshot (S02 §3.5) and the workspace inspector ------------------------------- */
 .dg-way-pane-switch { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 999px;
   background: var(--paper); align-self: flex-start; flex: none; }
-.dg-way-pane-tab { font: inherit; font-size: 12.5px; padding: 3px 12px; border: 0; border-radius: 999px; background: none;
-  color: var(--grey); cursor: pointer; }
-.dg-way-pane-tab[data-on] { background: var(--ink); color: var(--paper); }
+.dg-way-pane-tab { font: inherit; font-size: 12.5px; padding: 5px 14px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--text-2); cursor: pointer; }
+.dg-way-pane-tab[data-on],
+.dg-way-pane-tab[aria-selected="true"] { background: transparent; color: var(--ink); font-weight: 500; }
 .dg-way-pane-tab:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .dg-way-pane[hidden] { display: none !important; }
 .dg-way-workspace { display: flex; flex-direction: column; gap: 18px; overflow-y: auto; min-height: 0; flex: 1 1 auto;
@@ -2791,6 +2792,8 @@ span.dg-replyq { cursor: default; }
 .wr-model-pick:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--ink); }
 /* Guided <-> Workspace iOS cross-fade & glide + sliding pill (docs/ios_animation.md §3, §4.2). */
 .dg-way-pane-switch {
+  position: relative;
+  isolation: isolate;
   border: 0;
   background: var(--paper);
   box-shadow: var(--shadow-btn);
@@ -2798,17 +2801,25 @@ span.dg-replyq { cursor: default; }
   border-radius: 999px;
 }
 .dg-way-pane-switch.dg-slide::before {
+  z-index: 0;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--soft);
   box-shadow: var(--shadow-btn);
 }
 .dg-way-pane-switch .dg-way-pane-tab {
   position: relative;
   z-index: 1;
   background: transparent;
+  color: var(--text-2);
   border: 0;
   transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease),
     color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.dg-way-pane-switch .dg-way-pane-tab[data-on],
+.dg-way-pane-switch .dg-way-pane-tab[aria-selected="true"] {
+  background: transparent;
+  color: var(--ink);
+  font-weight: 500;
 }
 .dg-way-pane-switch .dg-way-pane-tab:hover { color: var(--ink); transform: translateY(-1px); }
 .dg-way-pane-switch .dg-way-pane-tab:active { transform: scale(.97); }
