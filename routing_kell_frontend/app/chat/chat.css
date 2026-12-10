@@ -250,6 +250,10 @@
 .dg-way-consent-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dg-way-consent-form input { flex: 1 1 220px; min-width: 0; font: inherit; font-size: 14px; padding: 9px 12px;
   border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
+/* Signing in is the primary act when the tool publishes OAuth metadata (S04 exit test 11); the key form below it is
+   the alternative, not a second question. The button is the same control as Start, so the press is `--dg-micro`. */
+.dg-way-consent-oauth { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.dg-way-consent-oauth .dg-way-note { margin: 0; }
 
 /* Accept / Edit inline / Redo with note (slice02spec §3.8 #2). A bare checkbox is how rubber-stamping happens, so
    the choice itself is three named actions in one sliding row (useSlideHighlight, ios_animation.md §4.2). Colour

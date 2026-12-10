@@ -29,7 +29,21 @@ const PARKED = {
 let host: HTMLDivElement | null = null;
 let root: { render(n: React.ReactNode): void; unmount(): void } | null = null;
 let calls: Array<{ url: string; method?: string; body?: unknown }> = [];
-afterEach(() => { act(() => root?.unmount()); host?.remove(); host = null; root = null; vi.unstubAllGlobals(); calls = []; });
+const realLocation = window.location;
+let assign = vi.fn();
+/** The browser leaves for the tool's authorization server; jsdom has no navigation, so `assign` is a spy. */
+function stubLocation() {
+  assign = vi.fn();
+  Object.defineProperty(window, "location", {
+    value: { origin: "https://kell.test", assign, search: "", href: "https://kell.test/chat?room=room-1" },
+    writable: true, configurable: true,
+  });
+}
+afterEach(() => {
+  act(() => root?.unmount()); host?.remove(); host = null; root = null;
+  vi.unstubAllGlobals(); calls = [];
+  Object.defineProperty(window, "location", { value: realLocation, writable: true, configurable: true });
+});
 
 async function mount(state: unknown) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -38,6 +52,7 @@ async function mount(state: unknown) {
     let body: unknown = state;
     if (u.includes("/goals/runs/run-1")) body = { outputs: [], steps: [], artifacts: [] };
     else if (u.includes("/canvas/document")) body = { kind: "error", message: "no board", status: 0 };
+    else if (u.includes("/oauth/start")) body = { authorization_url: "https://auth.example/authorize?x=1", state: "s", resource: "r" };
     else if (u.includes("/steps/cost")) body = { steps: [{ order: 1, title: "A", price_low_paise: 0, price_high_paise: 0 },
       { order: 2, title: "B", price_low_paise: 0, price_high_paise: 0 }] };
     else if (u.includes("/credentials")) body = { id: "cred-1", resumed_runs: 1 };
@@ -78,5 +93,43 @@ describe("a run parked on a tool credential", () => {
   it("draws nothing when the run is not parked on a tool", async () => {
     await mount({ ...PARKED, needs_credential: null });
     expect(host!.querySelector(".dg-way-consent")).toBeNull();
+  });
+
+  it("offers OAuth only when the tool signs in with it", async () => {
+    await mount(PARKED);
+    const buttons = [...host!.querySelectorAll(".dg-way-consent button")];
+    expect(buttons.some((b) => /OAuth/.test(b.textContent || ""))).toBe(false);
+  });
+
+  it("re-consents for exactly the missing scope and leaves for the tool's sign-in", async () => {
+    stubLocation();
+    await mount({
+      ...PARKED,
+      needs_credential: { ...PARKED.needs_credential, oauth: true, code: "TOOL_INSUFFICIENT_SCOPE" },
+    });
+    const button = [...host!.querySelectorAll(".dg-way-consent button")]
+      .find((b) => (b.textContent || "").includes("Grant missing scopes")) as HTMLButtonElement | undefined;
+    expect(button).toBeTruthy();
+
+    await act(async () => button!.click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+
+    const started = calls.find((c) => c.url.endsWith("/v1/tools/reg-1/oauth/start"))!;
+    expect(started.method).toBe("POST");
+    // Only the scope the tool named is re-requested (exit test 11), and the return leg is this site.
+    expect(started.body).toEqual({
+      redirect_uri: "https://kell.test/account/tools/oauth/callback", scopes: ["write:mail"],
+    });
+    expect(assign).toHaveBeenCalledWith("https://auth.example/authorize?x=1");
+  });
+
+  it("keeps the key form as the alternative when OAuth is offered", async () => {
+    stubLocation();
+    await mount({ ...PARKED, needs_credential: { ...PARKED.needs_credential, oauth: true } });
+    const button = [...host!.querySelectorAll(".dg-way-consent button")]
+      .find((b) => (b.textContent || "").includes("Connect with OAuth")) as HTMLButtonElement | undefined;
+    expect(button).toBeTruthy();
+    // The key form is still there as the alternative, not a second question.
+    expect((host!.querySelector(".dg-way-consent input") as HTMLInputElement).placeholder).toBe("Or paste a key");
   });
 });

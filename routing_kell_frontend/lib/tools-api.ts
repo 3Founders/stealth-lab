@@ -90,10 +90,17 @@ export const toolsApi = {
     scope?: string; resource?: string;
   }) => call<{ id: string; destination_host: string; key_hint: string; resumed_runs: number }>(
     `/v1/tools/${encodeURIComponent(id)}/credentials`, { method: "POST", body: JSON.stringify(body) }),
-  oauthStart: (id: string, redirectUri: string) =>
+  oauthStart: (id: string, redirectUri: string, scopes?: string[]) =>
     call<{ authorization_url: string; state: string; resource: string }>(
       `/v1/tools/${encodeURIComponent(id)}/oauth/start`,
-      { method: "POST", body: JSON.stringify({ redirect_uri: redirectUri }) }),
+      {
+        method: "POST",
+        // Only the scopes the tool named are re-requested; an empty list lets the server ask for its own set.
+        body: JSON.stringify(scopes && scopes.length ? { redirect_uri: redirectUri, scopes } : { redirect_uri: redirectUri }),
+      }),
+  oauthFinish: (state: string, code: string) =>
+    call<{ id: string; destination_host: string; key_hint: string; scope: string; resumed_runs: number }>(
+      `/v1/tools/oauth/callback?state=${encodeURIComponent(state)}&code=${encodeURIComponent(code)}`),
 };
 
 /** `₹0.00` / `₹1.20`, the same shape the rest of the site uses for paise. */

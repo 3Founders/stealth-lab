@@ -47,6 +47,23 @@ describe("the tools client", () => {
 
     await expect(toolsApi.discover("mail")).rejects.toBeInstanceOf(ToolsApiError);
   });
+
+  it("re-consents for only the scopes the tool named", async () => {
+    const seen = spy({ authorization_url: "https://auth.example/a", state: "s", resource: "r" });
+    await toolsApi.oauthStart("reg-1", "https://kell.test/account/tools/oauth/callback", ["write:mail"]);
+
+    expect(seen[0].url).toContain("/v1/tools/reg-1/oauth/start");
+    expect(JSON.parse(String(seen[0].body))).toEqual({
+      redirect_uri: "https://kell.test/account/tools/oauth/callback", scopes: ["write:mail"] });
+  });
+
+  it("exchanges the returned code on the callback route", async () => {
+    const seen = spy({ id: "cred-1", resumed_runs: 2 });
+    const saved = await toolsApi.oauthFinish("state/1", "code 2");
+
+    expect(seen[0].url).toContain("/v1/tools/oauth/callback?state=state%2F1&code=code%202");
+    expect(saved.resumed_runs).toBe(2);
+  });
 });
 
 describe("display helpers", () => {

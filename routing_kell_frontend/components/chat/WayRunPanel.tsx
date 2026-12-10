@@ -87,6 +87,10 @@ type RunState = {
     tool: string
     resource?: string | null
     scopes?: string[]
+    /** True when the server signs in with OAuth, so the room offers a consent instead of a key box. */
+    oauth?: boolean
+    /** `TOOL_INSUFFICIENT_SCOPE` is a re-consent for exactly the named scopes; the others are a first connect. */
+    code?: string
     reason?: string
   } | null
 }
@@ -760,6 +764,27 @@ export default function WayRunPanel({
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
+  /**
+   * Sign in to the tool instead of pasting a key (S04 §3.4, exit test 11). The authorization server is derived
+   * from the tool's own metadata, never chosen here; the browser leaves for it and comes back to the callback page,
+   * which exchanges the code. A scope escalation re-requests only the scopes the tool named.
+   */
+  async function startOauth() {
+    const registration = view?.needs_credential?.registration
+    if (!registration) return
+    setBusy(true); setError(null)
+    try {
+      const started = await call<{ authorization_url: string }>(
+        `/v1/tools/${encodeURIComponent(registration)}/oauth/start`,
+        {
+          method: "POST",
+          body: { redirect_uri: `${window.location.origin}/account/tools/oauth/callback`,
+                  scopes: view?.needs_credential?.scopes ?? [] },
+        })
+      window.location.assign(started.authorization_url)
+    } catch (e) { setError(String((e as Error)?.message || e)); setBusy(false) }
+  }
+
   async function downloadZip() {
     if (!downloadAllUrl) return
     setBusy(true); setError(null)
@@ -1091,10 +1116,20 @@ export default function WayRunPanel({
           {(view.needs_credential.scopes ?? []).length > 0 && (
             <p className="dg-way-note">Needs: {(view.needs_credential.scopes ?? []).join(", ")}</p>
           )}
+          {view.needs_credential.oauth && (
+            <div className="dg-way-consent-oauth">
+              <button type="button" className="dg-way-start" onClick={() => void startOauth()} disabled={busy}>
+                {busy ? "Opening…" : view.needs_credential.code === "TOOL_INSUFFICIENT_SCOPE"
+                  ? "Grant missing scopes" : "Connect with OAuth"}
+              </button>
+              <span className="dg-way-note">Sign in on the tool&rsquo;s own page; kell comes back here.</span>
+            </div>
+          )}
           <form className="dg-way-consent-form" onSubmit={(e) => { e.preventDefault(); void connectTool() }}>
             <input type="password" value={credentialDraft} autoComplete="off"
               onChange={(e) => setCredentialDraft(e.target.value)}
-              placeholder="Paste the key for this tool" aria-label="Tool credential" />
+              placeholder={view.needs_credential.oauth ? "Or paste a key" : "Paste the key for this tool"}
+              aria-label="Tool credential" />
             <button type="submit" className="dg-way-start" disabled={busy || !credentialDraft.trim()}>
               {busy ? "Connecting…" : "Connect"}
             </button>
