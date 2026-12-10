@@ -603,6 +603,17 @@ async def publish_document(
                 row["id"], goal_id, coord)
         except Exception:  # noqa: BLE001 -- a `goal:` URN that names no row is a later note, not a failed publish
             log.warning("publish %s: could not index a goal dependency", row["id"], exc_info=True)
+    # A published document must be findable NOW, not after the next scheduled drain: enqueue its
+    # projection (and its Goal's) so the semantic + FTS indexes catch up out of band.
+    try:
+        from app.services import search_projection
+
+        await search_projection.enqueue(pool, "procedure", row["id"])
+        if (goal_row or {}).get("id"):
+            await search_projection.enqueue(pool, "goal", str(goal_row["id"]))
+    except Exception:  # noqa: BLE001 -- a projection queue that is unavailable must not fail a publish
+        log.warning("publish %s: could not enqueue its projection", row["id"], exc_info=True)
+
     return {
         "row_id": row["id"], "procedure_id": row["procedure_id"], "version": int(row["version"]),
         "content_sha256": digest, "body_md": normalized,

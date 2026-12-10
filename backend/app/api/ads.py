@@ -1,0 +1,133 @@
+"""Self-serve ads API (docs/blinkit/slice09spec.md).
+
+Campaign CRUD + prepaid funding, and the billable-event endpoint. The SSRF check on an external
+`target_url`, the hourly dedupe and the budget are all in `app/services/ads.py`.
+"""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.api.deps import AuthenticatedPrincipal, require_authenticated_user
+from app.services import ads as ads_service
+
+router = APIRouter(prefix="/v1/ads", tags=["ads"])
+
+
+async def get_pool(request: Request):
+    return request.app.state.pool
+
+
+class CampaignBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    body: str = ""
+    target_kind: str = "procedure"
+    target_id: Optional[str] = None
+    target_url: Optional[str] = None
+    cta_label: str = "Open"
+    target_goal_ids: list[str] = Field(default_factory=list)
+    bid_cpm_paise: int = Field(default=0, ge=0)
+    bid_cpc_paise: int = Field(default=0, ge=0)
+    daily_cap_paise: Optional[int] = Field(default=None, ge=0)
+
+
+class PatchBody(BaseModel):
+    title: Optional[str] = None
+    body: Optional[str] = None
+    cta_label: Optional[str] = None
+    status: Optional[str] = None
+    target_url: Optional[str] = None
+    bid_cpm_paise: Optional[int] = Field(default=None, ge=0)
+    bid_cpc_paise: Optional[int] = Field(default=None, ge=0)
+    daily_cap_paise: Optional[int] = Field(default=None, ge=0)
+
+
+class FundBody(BaseModel):
+    amount_paise: int = Field(gt=0)
+
+
+class AdEventBody(BaseModel):
+    campaign_id: str
+    kind: str = Field(pattern="^(impression|click)$")
+    room_id: Optional[str] = None
+
+
+def _guard_feature() -> None:
+    if (os.environ.get("ADS_ENABLED") or "off").strip().lower() not in ("1", "on", "true", "yes"):
+        raise HTTPException(404, "ads are not enabled on this deployment")
+
+
+@router.post("/campaigns", status_code=201)
+async def create_campaign(
+    body: CampaignBody,
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    _guard_feature()
+    try:
+        return await ads_service.create_campaign(
+            pool, advertiser_sub=principal.subject, title=body.title, body=body.body,
+            target_kind=body.target_kind, target_id=body.target_id, target_url=body.target_url,
+            cta_label=body.cta_label, target_goal_ids=body.target_goal_ids,
+            bid_cpm_paise=body.bid_cpm_paise, bid_cpc_paise=body.bid_cpc_paise,
+            daily_cap_paise=body.daily_cap_paise)
+    except ads_service.AdError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+
+
+@router.get("/campaigns")
+async def my_campaigns(pool=Depends(get_pool),
+                       principal: AuthenticatedPrincipal = Depends(require_authenticated_user)):
+    _guard_feature()
+    return {"campaigns": await ads_service.list_campaigns(pool, advertiser_sub=principal.subject)}
+
+
+@router.post("/campaigns/{campaign_id}/fund")
+async def fund_campaign(
+    campaign_id: str,
+    body: FundBody,
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    """Book a captured prepaid payment against the campaign's budget."""
+    _guard_feature()
+    try:
+        return await ads_service.fund_campaign(
+            pool, campaign_id=campaign_id, advertiser_sub=principal.subject,
+            amount_paise=body.amount_paise)
+    except ads_service.AdError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+
+
+@router.patch("/campaigns/{campaign_id}")
+async def patch_campaign(
+    campaign_id: str,
+    body: PatchBody,
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    _guard_feature()
+    try:
+        return await ads_service.update_campaign(
+            pool, campaign_id=campaign_id, advertiser_sub=principal.subject, **body.model_dump())
+    except ads_service.AdError as exc:
+        raise HTTPException(exc.status_code, str(exc))
+
+
+@router.post("/events", status_code=202)
+async def record_ad_event(
+    body: AdEventBody,
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    """One billable event. Hourly dedupe and the budget are enforced in the database."""
+    _guard_feature()
+    try:
+        return await ads_service.record_event(
+            pool, campaign_id=body.campaign_id, viewer_sub=principal.subject,
+            kind=body.kind, room_id=body.room_id)
+    except ads_service.AdError as exc:
+        raise HTTPException(exc.status_code, str(exc))

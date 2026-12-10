@@ -51,7 +51,7 @@ from app.services.authn import install_actor_middleware
 #: module must not touch.
 USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
-                 "/v1/contributors")
+                 "/v1/contributors", "/v1/recommendations", "/v1/ads")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -62,7 +62,8 @@ def is_user_path(path: str) -> bool:
     """True only for the paths `app.main` serves from these routers."""
     if path.startswith(USER_PREFIXES):
         return True
-    return path.startswith("/v1/rooms/") and ("/canvas" in path or "/blobs" in path)
+    return path.startswith("/v1/rooms/") and (
+        "/canvas" in path or "/blobs" in path or "/recommendations" in path)
 
 
 def is_internal_path(path: str) -> bool:
@@ -75,8 +76,8 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import (account_models, contributors as contributors_api, github_import, procedures,
-                         review, room_canvas, search, tools, trials)
+    from app.api import (account_models, ads, contributors as contributors_api, github_import,
+                         procedures, recommendations, review, room_canvas, search, tools, trials)
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -107,6 +108,9 @@ def _build_user_app() -> FastAPI:
     app.include_router(review.admin)
     # The creator avatar the Way card and /task draw (S05 byline).
     app.include_router(contributors_api.router)
+    # S09: the room's discovery cards and the ad endpoints. Same routers as `app.main`.
+    app.include_router(recommendations.router)
+    app.include_router(ads.router)
     return app
 
 

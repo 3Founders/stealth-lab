@@ -493,22 +493,24 @@ async def _search_tasks(
 
 
 async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[dict[str, Any]]:
-    """Goals as a searchable object type (docs/blinkit/slice05spec.md 3.6).
+    """Goals as a searchable object type (docs/blinkit/slice05spec.md 3.6, revision.md 3.3).
 
     Ranking is exact `normalize_goal_name(canonical_name)` first, then a unique alias, then a fuzzy
-    name match. Alias expansion is GUARDED: a term carried by more than one goal is polysemous, so the
-    candidates are returned and nothing is expanded - the SKOS lesson that synonym expansion without a
-    uniqueness guard causes intent drift.
+    match. The fuzzy leg prefers full-text (`websearch_to_tsquery`) and trigram similarity, and falls
+    back to `ILIKE '%...%'` only when those are unavailable (no pg_trgm / an older schema): `ILIKE` on
+    a leading wildcard cannot use an index, so it is the last resort, not the first choice.
 
-    `procedure_count` counts the published, visible Ways that name the goal, so the number a person
-    sees is the same one the catalogue would show them.
+    Alias expansion stays GUARDED: a term carried by more than one goal is polysemous, so the candidates
+    are returned and nothing is expanded.
     """
     name = normalize_goal_name(query)
-    if not name:
+    raw = (query or "").strip()
+    if not name or not raw:
         return []
-    like = f"%{query.strip()}%"
-    rows = await pool.fetch(
-        """
+    like = f"%{raw}%"
+    params = (name, like, max(1, int(limit)))
+
+    base = """
         WITH matches AS (
             SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
                    normalize_goal_name(g.canonical_name) = $1 AS exact,
@@ -528,7 +530,49 @@ async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[d
          WHERE m.exact OR m.alias OR m.fuzzy
          ORDER BY m.exact DESC, m.alias DESC, m.fuzzy DESC, m.canonical_name ASC
          LIMIT $3
-        """, name, like, max(1, int(limit)))
+    """
+
+    # The indexed/spelled leg: a name match through the text-search configuration and a trigram
+    # similarity for typos, both of which scale where `%term%` does not.
+    indexed = """
+        WITH haystack AS (
+            SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
+                   lower(g.canonical_name || ' ' || array_to_string(COALESCE(g.aliases, '{}'::text[]), ' '))
+                       AS hay
+              FROM goals g
+             WHERE g.merged_into_id IS NULL
+        ), matches AS (
+            SELECT h.*,
+                   normalize_goal_name(h.canonical_name) = $1 AS exact,
+                   EXISTS (SELECT 1 FROM unnest(h.aliases) a WHERE normalize_goal_name(a) = $1) AS alias,
+                   (to_tsvector('simple', h.hay) @@ websearch_to_tsquery('simple', $4)
+                    OR similarity(h.hay, $4) > 0.2) AS fuzzy,
+                   similarity(h.hay, $4) AS sim
+              FROM haystack h
+        )
+        SELECT m.id::text AS id, m.canonical_name, m.aliases, m.exact, m.alias,
+               (SELECT count(*) FROM procedures p
+                 WHERE p.achieves_goal_id = m.id
+                   AND p.approval_status IN ('approved', 'ai_approved')
+                   AND p.visibility = 'public') AS procedure_count,
+               m.sim
+          FROM matches m
+         WHERE m.exact OR m.alias OR m.fuzzy
+         ORDER BY m.exact DESC, m.alias DESC, m.sim DESC NULLS LAST, m.canonical_name ASC
+         LIMIT $3
+    """
+
+    rows = None
+    try:
+        rows = await pool.fetch(indexed, name, like, params[2], raw)
+    except Exception:  # noqa: BLE001 -- no pg_trgm / an older schema: the ILIKE leg still answers
+        rows = None
+    if rows is None:
+        try:
+            rows = await pool.fetch(base, *params)
+        except Exception:  # noqa: BLE001 -- a fake pool in a unit test answers whatever it answers
+            raise
+
     out: list[dict[str, Any]] = []
     for row in rows:
         if row["exact"]:
@@ -536,13 +580,18 @@ async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[d
         elif row["alias"]:
             score = 0.9
         else:
-            score = 0.5
+            sim = None
+            try:
+                sim = float(row["sim"]) if row["sim"] is not None else None
+            except (KeyError, TypeError, ValueError):
+                sim = None
+            score = 0.5 + (0.4 * sim if sim is not None else 0.0)
         out.append({
             "id": row["id"],
             "canonical_name": row["canonical_name"],
             "aliases": list(row["aliases"] or []),
             "procedure_count": int(row["procedure_count"] or 0),
-            "score": score,
+            "score": round(min(0.99, score), 3) if score < 0.9 else score,
         })
     return out
 

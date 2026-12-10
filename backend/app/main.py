@@ -17,7 +17,8 @@ from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
-from app.api import github_import, internal_blobs, internal_sandbox, review, room_canvas, trials
+from app.api import (ads, github_import, internal_blobs, internal_sandbox, recommendations, review,
+                     room_canvas, trials)
 from app.api import internal_tools, tools
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
@@ -238,6 +239,10 @@ app.include_router(internal_tools.router)
 # The Human Review Queue (S06): the queue, the claim/answer routes and the verification slots.
 app.include_router(review.router)
 app.include_router(review.admin)
+# S09: discovery cards and self-serve ads. Mounted here AND on the MCP server (rest_routes), because
+# the deployed service is the MCP one.
+app.include_router(recommendations.router)
+app.include_router(ads.router)
 
 
 @app.get("/health")

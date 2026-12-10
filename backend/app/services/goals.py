@@ -763,6 +763,13 @@ async def resolve_or_create_goal(
     if goal_id:
         # Best-effort taxonomy growth: the goal is usable whether or not placement finds a parent.
         await matching.place_goal(pool, str(goal_id))
+        try:
+            # A new canonical Goal must be searchable immediately (S05/S09 discovery).
+            from app.services import search_projection
+
+            await search_projection.enqueue(pool, "goal", str(goal_id))
+        except Exception:  # noqa: BLE001 -- the queue must not fail the resolve
+            log.warning("goal %s: could not enqueue its projection", goal_id, exc_info=True)
     return {"decision": "created", "goal": goal, "candidates": []}
 
 

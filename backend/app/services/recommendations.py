@@ -1,0 +1,223 @@
+"""Discovery cards for a room (docs/blinkit/slice09spec.md).
+
+The ranking reads ONLY public signals: a Way's declared Goal edges, the Goal hierarchy, whether a
+Way is verified, and public popularity as a fallback. It never looks at an uploaded blob, a field,
+a chat message or a private display name - the card is a suggestion, not a report on the buyer.
+
+Two anti-popularity-bias rules shape the list:
+
+  * quality per IMPRESSION, not lifetime run count. A Way shown a thousand times with two starts is
+    not better than one shown twenty times with five starts.
+  * at least one EXPLORATION slot for a cold-start verified Way, so a new good Way can be found at
+    all. UCB1 is the bonus: mean + sqrt(2 ln N / n), which shrinks as the new Way is shown.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable, Optional
+
+#: How many cards a room shows, and how many of them are reserved for exploration.
+DEFAULT_LIMIT = 6
+EXPLORATION_SLOTS = 1
+
+#: A Way below this many impressions is "cold start": it gets the exploration bonus, not a ranking it
+#: has not earned.
+COLD_START_IMPRESSIONS = 20
+
+
+def quality(shown: int, started: int, *, total_shown: int = 0) -> float:
+    """Starts per impression, smoothed, with a UCB1 exploration bonus for thin evidence."""
+    shown = max(0, int(shown or 0))
+    started = max(0, int(started or 0))
+    mean = (started + 1) / (shown + 2)             # Laplace-smoothed: no 0/0, no 1/0
+    if shown >= COLD_START_IMPRESSIONS or total_shown <= 0:
+        return mean
+    return mean + math.sqrt(2 * math.log(max(2, total_shown)) / (shown + 1))
+
+
+def rank(candidates: Iterable[dict[str, Any]], *, limit: int = DEFAULT_LIMIT,
+         exploration: int = EXPLORATION_SLOTS) -> list[dict[str, Any]]:
+    """Order the cards: quality first, ONE per creator, then the reserved exploration slot(s).
+
+    The exploration slots are RESERVED, not merely "any leftovers": a cold-start verified Way is picked
+    into a marked slot even when an established Way would have out-scored it, which is the only way a
+    new Way is ever shown at all. `exploration_slot` says which cards were picked that way, so the
+    event log can measure whether the bet paid off.
+
+    Pure, so the rules are testable without a database.
+    """
+    rows = [dict(c) for c in candidates]
+    total_shown = sum(int(r.get("shown", 0) or 0) for r in rows)
+
+    def score(row: dict[str, Any]) -> float:
+        return quality(row.get("shown", 0), row.get("started", 0), total_shown=total_shown)
+
+    rows.sort(key=lambda r: (score(r), bool(r.get("verified"))), reverse=True)
+    cold = [r for r in rows if int(r.get("shown", 0) or 0) < COLD_START_IMPRESSIONS and r.get("verified")]
+    established = [r for r in rows if r not in cold]
+
+    picked: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def take(row: dict[str, Any], *, slot: bool) -> bool:
+        creator = str(row.get("creator_user_id") or "")
+        if creator and creator in seen:
+            return False                                   # at most one card per creator
+        picked.append({**row, "exploration_slot": slot})
+        if creator:
+            seen.add(creator)
+        return True
+
+    slots = max(0, min(int(exploration), int(limit)))
+    for row in established:
+        if len(picked) >= max(0, int(limit) - slots):
+            break
+        take(row, slot=False)
+    for row in cold:
+        if len(picked) >= int(limit):
+            break
+        take(row, slot=True)
+    # Not enough of one kind: fill the remainder in rank order, unmarked unless it was already cold.
+    for row in rows:
+        if len(picked) >= int(limit):
+            break
+        if any(p["id"] == row["id"] for p in picked):
+            continue
+        take(row, slot=False)
+
+    for position, item in enumerate(picked):
+        item["position"] = position
+    return picked[: int(limit)]
+
+
+def _uuid(value: Any) -> Optional[str]:
+    text = str(value or "").strip()
+    if text.startswith("run-"):
+        text = text[4:]
+    return text or None
+
+
+async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
+                   limit: int = DEFAULT_LIMIT, ads_enabled: bool = False,
+                   ad_free: bool = False) -> dict[str, Any]:
+    """The cards for one room. Never inspects private data; the caller caps this in time."""
+    goal_id = room.get("goal_id") or room.get("achieves_goal_id")
+    run_id = _uuid(room.get("way_run_id"))
+
+    # Public signals only. `way_recommendation_events` is the public impression/start record.
+    try:
+        rows = await pool.fetch(
+            """SELECT p.id::text AS id, p.name, p.display_name, p.goal,
+                      p.owner_id AS creator_user_id, p.verification_state,
+                      (p.verification_state = 'verified') AS verified,
+                      COALESCE(e.shown, 0) AS shown, COALESCE(e.started, 0) AS started
+                 FROM procedures p
+                 LEFT JOIN (
+                      SELECT recommended_id,
+                             count(*) FILTER (WHERE event_kind = 'shown') AS shown,
+                             count(*) FILTER (WHERE event_kind = 'started') AS started
+                        FROM way_recommendation_events
+                       GROUP BY recommended_id
+                 ) e ON e.recommended_id = p.id
+                WHERE p.approval_status IN ('approved', 'ai_approved')
+                  AND p.visibility = 'public'
+                  AND p.owner_id <> $1
+                  AND ($2::uuid IS NULL OR p.achieves_goal_id = $2::uuid
+                       OR p.achieves_goal_id IN (SELECT child_goal_id FROM goal_hierarchy
+                                                  WHERE parent_goal_id = $2::uuid))
+                ORDER BY COALESCE(e.started, 0)::float / (COALESCE(e.shown, 0) + 1) DESC,
+                         p.created_at DESC
+                LIMIT 40""", str(viewer_sub or ""), goal_id)
+    except Exception:  # noqa: BLE001 -- a schema without goal_hierarchy falls back to public popularity
+        rows = await pool.fetch(
+            """SELECT p.id::text AS id, p.name, p.display_name, p.goal,
+                      p.owner_id AS creator_user_id, p.verification_state,
+                      (p.verification_state = 'verified') AS verified, 0 AS shown, 0 AS started
+                 FROM procedures p
+                WHERE p.approval_status IN ('approved', 'ai_approved') AND p.visibility = 'public'
+                ORDER BY p.measured_runs DESC NULLS LAST, p.created_at DESC LIMIT 40""")
+
+    items = rank([dict(r) for r in rows or []], limit=limit)
+    creators = await creator_chips(pool, [str(i.get("creator_user_id") or "") for i in items])
+    for item in items:
+        creator = creators.get(str(item.get("creator_user_id") or ""), {})
+        item["creator"] = {"sub": item.get("creator_user_id"),
+                           "name": creator.get("name"), "username": creator.get("username"),
+                           "avatar_url": creator.get("avatar_url")}
+        item["title"] = item.pop("display_name", None) or item.get("name")
+        item["reason_tag"] = "goal_sibling" if goal_id else "popular"
+        item.pop("shown", None), item.pop("started", None), item.pop("verified", None)
+
+    sponsored = None
+    # Two gates, in two layers: this one keeps a PAID room free of ads even if the ad service is
+    # replaced by a fake; served_card repeats it so a caller that skips this function is safe.
+    if ads_enabled and not ad_free and not room.get("purchase_id") and not room.get("paid") \
+            and room.get("room_type") in (None, "chat"):
+        from app.services import ads as ads_service
+
+        sponsored = await ads_service.served_card(pool, room=room, viewer_sub=viewer_sub)
+    return {"items": items, "sponsored": sponsored}
+
+
+async def creator_chips(pool: Any, subs: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Creator metadata for a batch of owner subs -> {sub: {name, username, avatar_url}}."""
+    wanted = sorted({s for s in subs if s})
+    if not wanted:
+        return {}
+    try:
+        rows = await pool.fetch(
+            """SELECT u.external_subject AS sub, u.id::text AS id, u.display_name, cp.username
+                 FROM users u LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                WHERE u.external_subject = ANY($1::text[]) OR u.id::text = ANY($1::text[])""", wanted)
+    except Exception:  # noqa: BLE001 -- no profiles table: chips are simply absent
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows or []:
+        username = row.get("username") if hasattr(row, "get") else None
+        if not username:
+            continue
+        for key in (row.get("sub"), row.get("id")):
+            if key:
+                out[str(key)] = {"name": row.get("display_name"),
+                                 "username": username,
+                                 "avatar_url": f"/v1/contributors/by-username/{username}/avatar"}
+    return out
+
+
+async def file_attribution(pool: Any, *, room_id: str, digests: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """Who made each uploaded blob, for `/open` and RunFilePanel -> {digest: {...}}.
+
+    `room_blobs.created_by` is the uploader; a child Way's creator is the blob's originating
+    `procedures.owner_id`. Public fields only: no field values, no chat.
+    """
+    wanted = [d for d in digests if d]
+    if not wanted:
+        return {}
+    try:
+        rows = await pool.fetch(
+            """SELECT b.sha256 AS digest, b.created_by, b.display_name,
+                      (SELECT u.display_name FROM users u
+                        WHERE u.external_subject = b.created_by OR u.id::text = b.created_by LIMIT 1) AS name
+                 FROM room_blobs b
+                WHERE b.room_key = $1::uuid AND b.sha256 = ANY($2::text[])""", str(room_id), wanted)
+    except Exception:  # noqa: BLE001
+        return {}
+    return {row["digest"]: {"sub": row["created_by"], "name": row["name"],
+                            "display_name": row["display_name"]} for row in rows or []}
+
+
+async def record_event(pool: Any, *, event_kind: str, viewer_sub: str,
+                       recommended_id: Optional[str] = None, source_room_id: Optional[str] = None,
+                       source_goal_id: Optional[str] = None, creator_user_id: Optional[str] = None,
+                       reason_tag: str = "", position: int = 0,
+                       exploration_slot: bool = False) -> None:
+    """Record shown / clicked / started, with the slot, so the ranking can learn from evidence."""
+    if event_kind not in ("shown", "clicked", "started"):
+        raise ValueError("event_kind must be shown, clicked or started")
+    await pool.execute(
+        """INSERT INTO way_recommendation_events
+             (source_room_id, source_goal_id, recommended_id, creator_user_id, reason_tag, position,
+              exploration_slot, viewer_sub, event_kind)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)""",
+        _uuid(source_room_id), source_goal_id, recommended_id, creator_user_id, (reason_tag or "")[:60],
+        max(0, int(position)), bool(exploration_slot), str(viewer_sub or ""), event_kind)

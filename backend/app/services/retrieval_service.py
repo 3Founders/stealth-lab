@@ -326,7 +326,7 @@ async def _legs(
             fts_ids.append(r["id"])
     if embedding is not None and embedding_model:
         n = len(params) + 1
-        rows = await _leg_rows(
+        rows = await _vector_rows(
             targets,
             lambda t: f"SELECT {cols}, embedding <=> ${n}::vector AS dist FROM {t} "
                       f"WHERE {where} AND embedding IS NOT NULL AND embedding_model = ${n + 1} "
@@ -357,6 +357,43 @@ async def _leg_targets(pool: Any, table: str) -> list[tuple[Any, str]]:
     if table in ("procedure_search_index", "claim_search_index"):
         return [(await search_pool(pool), table)]      # the single project B (or the control database)
     return [(pool, table)]
+
+
+async def _vector_rows(targets: list[tuple[Any, str]], sql_for: Any, args: tuple, *, key: Any,
+                       limit: int) -> list:
+    """The vector leg, with pgvector's iterative scan on when the server supports it.
+
+    A filtered HNSW query (`WHERE visibility ... / tenant / goal`) can return fewer than k rows because
+    the index walk stops at ef_search before it has seen k rows that SURVIVE the filter — the filter
+    starves recall. pgvector >= 0.8's `hnsw.iterative_scan` keeps walking until k filtered rows exist
+    (docs/blinkit/revision.md 3.3). It is `SET LOCAL`, so it lives inside a read transaction and cannot
+    leak to the next borrower of a pooled connection.
+
+    Best-effort by design: an older pgvector, a fake pool in a test, or a non-transactional connection
+    raises on the SET, and the query then runs exactly as before. A missed recall improvement must never
+    turn a search into an error.
+    """
+
+    async def fetch(target: tuple[Any, str]) -> list:
+        pool, table = target
+        sql = sql_for(table)
+        acquire = getattr(pool, "acquire", None)
+        if acquire is None:
+            return list(await pool.fetch(sql, *args))
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    await conn.execute("SET LOCAL hnsw.iterative_scan = 'strict_order'")
+                    return list(await conn.fetch(sql, *args))
+        except Exception:  # noqa: BLE001 -- unsupported pgvector / not a real pool: the plain read
+            return list(await pool.fetch(sql, *args))
+
+    if len(targets) == 1:
+        return await fetch(targets[0])
+    import asyncio as _asyncio
+
+    parts = await _asyncio.gather(*[fetch(t) for t in targets])
+    return sorted((r for part in parts for r in part), key=key)[:limit]
 
 
 async def _leg_rows(targets: list[tuple[Any, str]], sql_for: Any, args: tuple, *, key: Any, limit: int) -> list:
