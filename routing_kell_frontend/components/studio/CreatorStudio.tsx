@@ -14,12 +14,10 @@ import { submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
 import {
   draftToGoalMd,
   draftToProcedureMd,
-  draftToSkillMd,
   INITIAL_STUDIO_DRAFT,
   KELL_WAY_AUTHOR_PROMPT,
   parseGoalMd,
   parseProcedureMd,
-  parseSkillMd,
   parseUploadedMarkdown,
   STUDIO_TEMPLATES,
   type WayDraft,
@@ -28,7 +26,7 @@ import "./studio.css";
 
 type StudioTab = "create" | "ways" | "supply";
 type AuthorMode = "split" | "guided" | "markdown";
-type DocKind = "procedure" | "goal" | "skill";
+type DocKind = "procedure" | "goal";
 
 const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
 const DRAFT_KEY = "kell:submit-draft";
@@ -194,7 +192,6 @@ export default function CreatorStudio() {
   const [draft, setDraft] = useState<WayDraft>(INITIAL_STUDIO_DRAFT);
   const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
-  const [skillMd, setSkillMd] = useState<string>(() => draftToSkillMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
   const [forkSource, setForkSource] = useState<{ id: string; goal: string } | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
@@ -257,7 +254,6 @@ export default function CreatorStudio() {
         setDraft(next);
         setProcedureMd(draftToProcedureMd(next));
         setGoalMd(draftToGoalMd(next));
-        setSkillMd(draftToSkillMd(next));
       }
     } catch { /* storage blocked */ }
   }, []);
@@ -272,7 +268,6 @@ export default function CreatorStudio() {
     setDraft(next);
     setProcedureMd(draftToProcedureMd(next));
     setGoalMd(draftToGoalMd(next));
-    setSkillMd(draftToSkillMd(next));
     setMdStatus(null);
   }, []);
 
@@ -283,23 +278,13 @@ export default function CreatorStudio() {
       setDraft((prev) => {
         const parsed = parseProcedureMd(raw, prev);
         setGoalMd(draftToGoalMd(parsed));
-        setSkillMd(draftToSkillMd(parsed));
         return parsed;
       });
-    } else if (docKind === "goal") {
+    } else {
       setGoalMd(raw);
       setDraft((prev) => {
         const parsed = parseGoalMd(raw, prev);
         setProcedureMd(draftToProcedureMd(parsed));
-        setSkillMd(draftToSkillMd(parsed));
-        return parsed;
-      });
-    } else {
-      setSkillMd(raw);
-      setDraft((prev) => {
-        const parsed = parseSkillMd(raw, prev);
-        setProcedureMd(draftToProcedureMd(parsed));
-        setGoalMd(draftToGoalMd(parsed));
         return parsed;
       });
     }
@@ -311,8 +296,7 @@ export default function CreatorStudio() {
     setDraft(parsed);
     setProcedureMd(kind === "procedure" ? text : draftToProcedureMd(parsed));
     setGoalMd(kind === "goal" ? text : draftToGoalMd(parsed));
-    setSkillMd(kind === "skill" ? text : draftToSkillMd(parsed));
-    setDocKind(kind);
+    setDocKind(kind === "goal" ? "goal" : "procedure");
     setMdStatus(`Loaded ${filename} (${parsed.steps.length} ${parsed.steps.length === 1 ? "step" : "steps"}).`);
   }, [draft]);
 
@@ -325,7 +309,6 @@ export default function CreatorStudio() {
     setDraft(cloned);
     setProcedureMd(draftToProcedureMd(cloned));
     setGoalMd(draftToGoalMd(cloned));
-    setSkillMd(draftToSkillMd(cloned));
     setMdStatus(`Loaded "${label}" starter template.`);
   }, []);
 
@@ -389,7 +372,6 @@ export default function CreatorStudio() {
           setDraft(nextDraft);
           setProcedureMd(draftToProcedureMd(nextDraft));
           setGoalMd(draftToGoalMd(nextDraft));
-          setSkillMd(draftToSkillMd(nextDraft));
           setMdStatus(`Forked "${origGoal}" — Specializes set so it appears beside the original.`);
         } catch { /* ignore fork fetch errors */ }
       })();
@@ -475,8 +457,8 @@ export default function CreatorStudio() {
     switchTab("ways");
   };
 
-  const activeMd = docKind === "procedure" ? procedureMd : docKind === "goal" ? goalMd : skillMd;
-  const activeFilename = docKind === "procedure" ? "procedure.md" : docKind === "goal" ? "goal.md" : "SKILL.md";
+  const activeMd = docKind === "procedure" ? procedureMd : goalMd;
+  const activeFilename = docKind === "procedure" ? "procedure.md" : "goal.md";
   const isSplit = tab === "create" && authorMode === "split";
 
   const copyAuthorPrompt = async () => {
@@ -722,15 +704,6 @@ export default function CreatorStudio() {
                           >
                             goal.md
                           </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            className="st-seg-btn st-doc-btn mono"
-                            aria-selected={docKind === "skill"}
-                            onClick={() => { setDocKind("skill"); setMdStatus(null); }}
-                          >
-                            SKILL.md
-                          </button>
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           <span className="st-sync-pill mono" role="status">
@@ -828,15 +801,6 @@ export default function CreatorStudio() {
                           onClick={() => { setDocKind("goal"); setMdStatus(null); }}
                         >
                           goal.md
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          className="st-seg-btn st-doc-btn mono"
-                          aria-selected={docKind === "skill"}
-                          onClick={() => { setDocKind("skill"); setMdStatus(null); }}
-                        >
-                          SKILL.md
                         </button>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
