@@ -8,6 +8,7 @@ export interface WayDraft {
   goal: string;
   description: string;
   specializes?: string;
+  forked_from_id?: string;
   visibility?: WayVisibility;
   pricing?: WayPricingMode;
   data_class?: WayDataClass;
@@ -454,6 +455,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
     goal,
     description: descLines.join("\n"),
     specializes,
+    forked_from_id: prev?.forked_from_id,
     visibility,
     pricing,
     data_class,

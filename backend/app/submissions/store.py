@@ -177,6 +177,22 @@ async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
            VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb) RETURNING id""",
         # ::jsonb wants JSON text, not a Python dict (see the note in goals.py: the same bug broke every Way submission).
         owner_id, goal["id"], sub.goal, sub.description, created, sub.mode, json.dumps(match)))
+    if sub.forked_from_id and sub.forked_from_id != submission_id:
+        try:
+            exists = await pool.fetchval(
+                "SELECT id::text FROM goal_submissions WHERE id = $1::uuid", sub.forked_from_id)
+            if exists:
+                await pool.execute(
+                    "UPDATE goal_submissions SET forked_from_id = $2::uuid WHERE id = $1::uuid",
+                    submission_id, exists)
+                await pool.execute(
+                    """INSERT INTO procedure_relations
+                         (source_submission_id, relation_type, target_submission_id, created_by)
+                       VALUES ($1::uuid, 'FORKED_FROM', $2::uuid, $3)
+                       ON CONFLICT DO NOTHING""",
+                    submission_id, exists, owner_id)
+        except Exception:
+            log.warning("FORKED_FROM edge for submission %s -> %s failed", submission_id, sub.forked_from_id, exc_info=True)
     steps = []
     for step in sub.steps:
         way = await write_step_way(pool, submission_id, step, owner_id=owner_id)

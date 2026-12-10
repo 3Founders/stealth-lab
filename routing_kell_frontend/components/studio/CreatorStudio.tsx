@@ -363,16 +363,17 @@ export default function CreatorStudio() {
             : INITIAL_STUDIO_DRAFT.steps;
           const nextDraft: WayDraft = {
             ...INITIAL_STUDIO_DRAFT,
-            goal: `${origGoal} (Fork)`,
+            goal: origGoal,
             description: orig.description || "",
-            specializes: origGoal,
+            specializes: "",
+            forked_from_id: forkId,
             steps: mappedSteps,
           };
           setForkSource({ id: forkId, goal: origGoal });
           setDraft(nextDraft);
           setProcedureMd(draftToProcedureMd(nextDraft));
           setGoalMd(draftToGoalMd(nextDraft));
-          setMdStatus(`Forked "${origGoal}" — Specializes set so it appears beside the original.`);
+          setMdStatus(`Forked "${origGoal}" — linked via a FORKED_FROM procedure edge (same Goal).`);
         } catch { /* ignore fork fetch errors */ }
       })();
     }
@@ -625,9 +626,9 @@ export default function CreatorStudio() {
                       {forkSource && (
                         <div className="st-fork-banner" role="status">
                           <span>
-                            Forking from <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · linked via <code>Specializes:</code> so it appears beside the original.
+                            Forking from <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · recorded as a <code>FORKED_FROM</code> procedure edge (same Goal; only set <code>Specializes:</code> if you are narrowing the Goal).
                           </span>
-                          <button type="button" className="st-btn" onClick={() => setForkSource(null)}>Dismiss</button>
+                          <button type="button" className="st-btn" onClick={() => { setForkSource(null); setDraft((d) => ({ ...d, forked_from_id: undefined })); }}>Dismiss</button>
                         </div>
                       )}
                       <div className="st-import-row">

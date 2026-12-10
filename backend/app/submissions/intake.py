@@ -60,6 +60,7 @@ class Submission:
     description: str
     steps: list[Step] = field(default_factory=list)
     specializes: str = ""          # optional parent Goal name or id this Way's Goal specializes (goal_relations edge)
+    forked_from_id: str = ""       # optional source submission UUID for a procedure-level FORKED_FROM edge
 
     @property
     def mode(self) -> str:
@@ -198,7 +199,14 @@ def parse(payload: Any) -> Submission:
         title = title or _title(description_i or prompt)
         steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
                                                                                            f"{where} produces")))
-    return Submission(goal, description, steps, _text(payload.get("specializes"), "specializes", MAX_NAME))
+    forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
+    return Submission(
+        goal,
+        description,
+        steps,
+        _text(payload.get("specializes"), "specializes", MAX_NAME),
+        forked_from_id,
+    )
 
 
 def preview(sub: Submission) -> dict:

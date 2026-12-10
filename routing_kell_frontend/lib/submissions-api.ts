@@ -35,7 +35,7 @@ export interface StepIn {
   /** Which sandbox runs a script step (procedure.md `- sandbox:`); omitted means the deployment's default. */
   sandbox?: "agent37" | "modal" | "e2b" | "daytona";
 }
-export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string }
+export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string; forked_from_id?: string }
 
 export interface Preview { goal: string; mode: string; mode_label: string; message: string; steps: StepIn[] }
 
@@ -179,6 +179,7 @@ export function submissionsApi(deps: SubmissionsDeps) {
   const body = (s: SubmissionIn) => ({
     goal: s.goal.trim(), description: (s.description || "").trim(), steps: s.steps.map(cleanStep),
     ...(s.specializes?.trim() ? { specializes: s.specializes.trim() } : {}),
+    ...(s.forked_from_id?.trim() ? { forked_from_id: s.forked_from_id.trim() } : {}),
   });
   return {
     preview: (s: SubmissionIn) => call<Preview>("POST", "/submissions/preview", body(s)),
