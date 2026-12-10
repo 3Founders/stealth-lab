@@ -1494,10 +1494,12 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   useEffect(() => {
     if (!folder) return;
     const t = window.setInterval(async () => {
-      if (document.visibilityState === "hidden" || Date.now() - lastBackup.current < 25_000) return;
+      // A full export decrypts and re-encrypts the whole history. Every 30 s was a constant CPU and disk tax
+      // (S09 3A.3); five minutes, and never while the tab is hidden, keeps the copy current without the churn.
+      if (document.visibilityState === "hidden" || Date.now() - lastBackup.current < 240_000) return;
       lastBackup.current = Date.now();
       try { await writeBackup(folderStore, subject, await history.exportAll()); } catch { /* the next round tries again */ }
-    }, 30_000);
+    }, 300_000);
     return () => window.clearInterval(t);
   }, [folder, folderStore, subject, history]);
   const chooseBackupFolder = async () => {
