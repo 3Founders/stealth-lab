@@ -1,7 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import AnimatedHeading from "@/components/AnimatedHeading";
 import SubmitWay from "@/components/submit/SubmitWay";
 import ThumbnailSuggestion from "@/components/submit/ThumbnailSuggestion";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
@@ -292,29 +291,13 @@ export default function CreatorStudio() {
   };
 
   return (
-    <section className="frame st-page" style={vars}>
-      <header className="st-head">
-        <div>
-          <div className="marker caption"><b>CREATOR STUDIO</b></div>
-          <h1 className="display" style={{ marginTop: 8 }}>
-            <AnimatedHeading>Build, test, and ship Ways.</AnimatedHeading>
-          </h1>
-        </div>
-        <div className="st-head-meta">
-          <span className="st-pill">
-            <span className="st-pill-dot" aria-hidden="true" />
-            Canonical <code className="mono">human:</code> · <code className="mono">goal:</code> · <code className="mono">tool:</code>
-          </span>
-          <Link href="/task" className="st-btn">Browse Goals →</Link>
-        </div>
-      </header>
-
+    <section className="st-page" style={vars}>
       {session === undefined && (
-        <p className="small dim" role="status">Checking your session…</p>
+        <p className="small dim" role="status" style={{ padding: 24 }}>Checking your session…</p>
       )}
 
       {session === null && (
-        <div className="st-canvas" style={{ maxWidth: 640, height: "auto" }}>
+        <div className="st-canvas" style={{ maxWidth: 640, height: "auto", margin: "40px auto", borderRadius: 16 }}>
           <h2 style={{ fontSize: 22, marginBottom: 10 }}>Sign in to open Creator Studio</h2>
           <p className="st-card-desc" style={{ marginBottom: 16 }}>
             Author multi-step Ways visually or in procedure.md / goal.md, import GitHub repositories with upstream royalties, and manage your models, tools, and settlements.
@@ -326,6 +309,10 @@ export default function CreatorStudio() {
       {session && (
         <div className="st-shell" data-layout={isSplit ? "split" : "default"}>
           <aside className="st-rail" ref={railScroll.attach} data-lenis-prevent aria-label="Studio navigation">
+            <div className="st-rail-brand">
+              <div className="marker caption"><b>CREATOR STUDIO</b></div>
+              <Link href="/task" className="st-btn st-rail-browse">Browse Goals →</Link>
+            </div>
             <nav
               className="st-nav"
               role="tablist"

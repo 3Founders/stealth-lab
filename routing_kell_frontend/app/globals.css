@@ -1044,3 +1044,58 @@ main section > .install + p { margin-top: 14px; }
   transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
 .wp-tier-limit-upgrade:hover, .wp-tier-limit-upgrade:focus-visible { transform: translateY(-1px); }
 @keyframes tier-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* Site-wide docs/design.md §1, §2, §4 alignment for account, billing, org, and join sub-routes:
+   zero outer strokes, soft elevation (--shadow-card / --shadow-btn), high-contrast dark-mode-safe inputs. */
+.profile-card {
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.btn-line {
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+}
+.btn-line:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.btn-line:active {
+  transform: scale(.97);
+  box-shadow: var(--shadow-btn-active);
+}
+.btn-ink {
+  border-radius: 999px;
+  box-shadow: var(--shadow-btn);
+}
+.btn-ink:hover {
+  box-shadow: var(--shadow-btn-hover);
+}
+.profile-card input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.profile-card textarea,
+.profile-card select,
+.cform input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.cform textarea,
+.cform select {
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+}
+.profile-card input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
+.profile-card textarea:focus,
+.profile-card select:focus,
+.cform input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
+.cform textarea:focus,
+.cform select:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn-line:hover, .btn-line:active { transform: none; }
+}
