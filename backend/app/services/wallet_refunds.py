@@ -95,23 +95,22 @@ async def apply_refund(pool: Any, *, refund_id: str, payment_id: str, amount_pai
         account_id = order["account_id"]
         order_id = order["order_id"]
 
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            # Serialize per wallet: two refunds of the same account at once must not both see the same balance.
-            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"wallet:{account_id}")
-            again = await conn.fetchrow("SELECT * FROM wallet_refunds WHERE refund_id = $1", str(refund_id))
-            if again is not None:
-                return dict(again)
-            remaining = await _balance_paise(conn, account_id)
-            applied = max(0, min(amount_paise, remaining))
-            status = "applied" if applied > 0 else "skipped"
-            reason = None if applied > 0 else "the wallet balance has already been spent; nothing was left to refund"
-            if applied > 0 and applied < amount_paise:
-                reason = (f"{applied // 100} of {amount_paise // 100} rupees were left in the wallet; "
-                          f"the rest had already been spent")
-    # The debit is written on the account's own tenant binding, exactly as every wallet write is.
-    if applied > 0:
-        async with tenant_transaction(pool, TenantScope.for_tenant(account_id)) as conn:
+    async with tenant_transaction(pool, TenantScope.for_tenant(account_id)) as conn:
+        # Serialize per wallet AND keep the balance read and the debit insert inside the same lock and
+        # transaction. Before this, the lock transaction committed before the debit was written, so two
+        # concurrent refunds could both read the same balance and drive it negative (S08 A3A.2).
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"wallet:{account_id}")
+        again = await conn.fetchrow("SELECT * FROM wallet_refunds WHERE refund_id = $1", str(refund_id))
+        if again is not None:
+            return dict(again)
+        remaining = await _balance_paise(conn, account_id)
+        applied = max(0, min(amount_paise, remaining))
+        status = "applied" if applied > 0 else "skipped"
+        reason = None if applied > 0 else "the wallet balance has already been spent; nothing was left to refund"
+        if applied > 0 and applied < amount_paise:
+            reason = (f"{applied // 100} of {amount_paise // 100} rupees were left in the wallet; "
+                      f"the rest had already been spent")
+        if applied > 0:
             await conn.execute(
                 "INSERT INTO org_wallet_credits (organization_id, payment_ref, source, amount_paise, amount_usd, created_by) "
                 "VALUES ($1::uuid, $2, 'refund', $3, $4, 'razorpay_refund') ON CONFLICT (payment_ref) DO NOTHING",

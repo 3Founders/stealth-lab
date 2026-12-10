@@ -37,3 +37,44 @@ def sync_http_client(**kwargs):
 
     kwargs.setdefault("verify", shared_ssl_context())
     return httpx.Client(**kwargs)
+
+
+#: One keep-alive client per running event loop. A process-wide client cannot be shared across loops
+#: (httpx binds its transport to the loop that created it), and a fresh client per call pays a new TLS
+#: handshake and socket every time. Keyed weakly, so a finished loop's client is dropped with it.
+_POOLED: "weakref.WeakKeyDictionary" = __import__("weakref").WeakKeyDictionary()
+
+
+def pooled_async_client(**kwargs):
+    """A reused httpx.AsyncClient for the current event loop.
+
+    Callers must NOT close it: it outlives the request that borrowed it. Tests that need a transport
+    keep replacing the module-level factory (`adapters.http_client`) as before.
+    """
+    import asyncio
+
+    import httpx
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:                      # no loop: the caller owns a one-off client
+        return async_http_client(**kwargs)
+    client = _POOLED.get(loop)
+    if client is None or getattr(client, "is_closed", True):
+        kwargs.setdefault("verify", shared_ssl_context())
+        kwargs.setdefault("follow_redirects", False)
+        kwargs.setdefault("limits", httpx.Limits(max_connections=100, max_keepalive_connections=20))
+        client = httpx.AsyncClient(**kwargs)
+        _POOLED[loop] = client
+    return client
+
+
+async def aclose_pooled_clients() -> None:
+    """Close every pooled client at shutdown. A client from an already-closed loop is skipped."""
+    for client in list(_POOLED.values()):
+        try:
+            if not getattr(client, "is_closed", True):
+                await client.aclose()
+        except Exception:  # noqa: BLE001 -- a loop already gone cannot be closed again
+            pass
+    _POOLED.clear()

@@ -15,6 +15,7 @@ A person on our side can still overrule (`decide()`): approved, or rejected with
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -559,6 +560,26 @@ async def review_pending(pool: Any, limit: int = 20) -> list[dict]:
     ids = [r["id"] for r in await pool.fetch(
         "SELECT id::text AS id FROM goal_submissions WHERE status = 'reviewing' ORDER BY updated_at LIMIT $1", limit)]
     return [(await review_submission(pool, i))["review"] for i in ids]
+
+
+log = logging.getLogger(__name__)
+
+
+async def review_loop(pool: Any, *, every_seconds: float = 60.0, limit: int = 20) -> None:
+    """Keep `review_pending()` running without a person: the deployed entrypoint schedules this.
+
+    Nothing used to call `review_pending()`, so a submission whose review failed (the reviewer was down)
+    stayed `reviewing` forever (S08 A3A.2). A failure is logged and retried on the next tick; only
+    cancellation stops the loop.
+    """
+    while True:
+        try:
+            await review_pending(pool, limit=limit)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- one bad submission must not stop the sweep
+            log.warning("review sweep failed; retrying next tick", exc_info=True)
+        await asyncio.sleep(every_seconds)
 
 
 async def decide(pool: Any, submission_id: str, order: int, *, approve: bool, by: str, reason: str = "",

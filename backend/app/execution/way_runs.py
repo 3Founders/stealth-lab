@@ -49,6 +49,11 @@ MAX_DEPTH = 3
 MAX_OUTPUT_IN_CONTEXT = 4000      # each earlier output, as the next step sees it (the full text stays in the run)
 DEFAULT_MODELS = {"deepseek-v4.1-flash"}   # a submitted step's model is kell's default run model, not a choice
 
+#: Statuses a worker may no longer advance. The Rust kernel finishes a room as `verified` or
+#: `rolled_back`; Python's older terminal sets did not know those, so a finished kernel room read as
+#: live and a restart/continue was refused with a false 409 (S08 A3A.2).
+TERMINAL_STATUSES = ("done", "failed", "cancelled", "verified", "rolled_back")
+
 AUTONOMOUS = "kell will autonomously handle it, you can leave this running"
 NEEDS_YOU = "This will require your inputs at some steps along the way, stay tuned"
 
@@ -312,7 +317,7 @@ def fold_step_states(records: Any, *, run_live: bool) -> dict[int, dict[str, Any
 def run_is_live(run: Mapping[str, Any]) -> bool:
     """Whether a worker may still reach the run: anything but a terminal status. A run with no status at all is
     read as live, so an older caller's row is not turned into a pile of `interrupted` steps."""
-    return str(run.get("status") or "running") not in ("done", "failed", "cancelled")
+    return str(run.get("status") or "running") not in TERMINAL_STATUSES
 
 
 def _step_state(run: dict, order: int) -> Optional[str]:
@@ -438,7 +443,7 @@ async def _load(pool: Any, run_id: str, owner_id: Optional[str]) -> dict:
     row = None if not _is_uuid(run_id) else await pool.fetchrow(
         """SELECT id::text AS id, procedure_row_id::text AS way_id, owner_id, input, mode, plan, status, next_step,
                   outputs, error, waiting, step_inputs, sandbox, additions, started_at, finished_at, step_records,
-                  retries, room_id::text AS room_id FROM way_runs
+                  retries, room_id::text AS room_id, lease_owner, lease_epoch FROM way_runs
            WHERE id = $1::uuid AND ($2::text IS NULL OR owner_id = $2)""", run_id, owner_id)
     if row is None:
         raise LookupError("no run of yours with that id")
@@ -509,20 +514,30 @@ async def _append_addition(pool: Any, run: dict, item: dict) -> None:
 
 
 async def _save(pool: Any, run: dict) -> None:
+    # Fenced on the lease: a worker whose lease was stolen (another worker claimed the expired row) must
+    # not overwrite the new owner's status. `lease_epoch` is the fence that survives a same-worker-id
+    # reclaim; `lease_owner` covers the ordinary case. A save from outside a worker (a person recording
+    # inputs) carries neither and is unfenced, as before (S08 A3A.2).
     await pool.execute(
         """UPDATE way_runs SET status = $2, next_step = $3, outputs = $4::jsonb, error = $5, waiting = $6::jsonb,
                   plan = $7::jsonb, updated_at = now(),
-                  finished_at = CASE WHEN $2 IN ('done', 'failed', 'cancelled') THEN now() ELSE NULL END
-           WHERE id = $1::uuid""",
+                  finished_at = CASE WHEN $2 IN ('done', 'failed', 'cancelled', 'verified', 'rolled_back') THEN now() ELSE NULL END
+           WHERE id = $1::uuid
+             AND ($8::text IS NULL OR lease_owner = $8)
+             AND ($9::bigint IS NULL OR lease_epoch = $9)""",
         run["id"], run["status"], run["next_step"], _jsonable(run["outputs"]), run["error"],
         _jsonable(run["waiting"]),
-        _jsonable(run["plan"]))          # a lookup can replace a step with another Way's steps
+        _jsonable(run["plan"]),                                   # a lookup can replace a step with another Way's steps
+        run.get("lease_owner"), run.get("lease_epoch"))
     # The step history is saved with the status in the same write path: a step recorded "started" whose status was
     # saved without it would leave the page unable to tell what ran (db/245).
     try:
         await pool.execute(
-            """UPDATE way_runs SET step_records = $2::jsonb, retries = $3::jsonb WHERE id = $1::uuid""",
-            run["id"], _jsonable(run.get("step_records") or []), _jsonable(run.get("retries") or {}))
+            """UPDATE way_runs SET step_records = $2::jsonb, retries = $3::jsonb WHERE id = $1::uuid
+                 AND ($4::text IS NULL OR lease_owner = $4)
+                 AND ($5::bigint IS NULL OR lease_epoch = $5)""",
+            run["id"], _jsonable(run.get("step_records") or []), _jsonable(run.get("retries") or {}),
+            run.get("lease_owner"), run.get("lease_epoch"))
     except Exception:  # noqa: BLE001 -- before db/245 is applied: the status is still saved
         log.warning("run %s: could not record its step history", run.get("id"), exc_info=True)
 
@@ -1368,7 +1383,7 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
         else:
             run["status"], run["waiting"] = "done", None
     await _save(pool, run)
-    if run["status"] in ("done", "failed", "cancelled"):
+    if run["status"] in TERMINAL_STATUSES:
         from app.execution import run_sandbox
 
         await run_sandbox.close(pool, run)
@@ -1752,7 +1767,7 @@ async def report(pool: Any, run_id: str, *, owner_id: str, output: Any = None, f
         output = json.dumps(output, ensure_ascii=False, default=str)
     given_files = run_additions.files_from(given) if given else []
     run = await _load(pool, run_id, owner_id)
-    if run["status"] in ("done", "failed", "cancelled"):
+    if run["status"] in TERMINAL_STATUSES:
         raise RunError(f"this run is already {run['status']}")
     step = run["plan"][run["next_step"] - 1]
     if lookup.strip() and not cancel:
@@ -1916,7 +1931,7 @@ async def add(pool: Any, run_id: str, *, owner_id: str, text: str = "", files: O
     from app.execution import run_additions
 
     run = await _load(pool, run_id, owner_id)
-    if run["status"] in ("done", "failed", "cancelled"):
+    if run["status"] in TERMINAL_STATUSES:
         raise RunError(f"this run is {run['status']}; start it again to give it more")
     await _append_addition(pool, run, run_additions.entry("note", text=text, files=run_additions.files_from(files)))
     return view(run)
@@ -1945,7 +1960,7 @@ async def mine(pool: Any, owner_id: str, *, open_only: bool = True, limit: int =
         """SELECT r.id::text AS run_id, r.status, r.mode, r.next_step, r.plan, r.input, r.started_at, r.updated_at,
                   COALESCE(p.display_name, p.name) AS way_name, p.procedure_id::text AS way_id
            FROM way_runs r JOIN procedures p ON p.id = r.procedure_row_id
-           WHERE r.owner_id = $1 AND (NOT $2::bool OR r.status NOT IN ('done', 'failed', 'cancelled'))
+           WHERE r.owner_id = $1 AND (NOT $2::bool OR r.status NOT IN ('done', 'failed', 'cancelled', 'verified', 'rolled_back'))
            ORDER BY r.updated_at DESC LIMIT $3""", owner_id, open_only, max(1, min(int(limit), 100)))
     out = []
     for r in rows:

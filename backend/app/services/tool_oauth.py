@@ -181,8 +181,14 @@ async def start(pool: Any, owner_id: str, registration_id: str, *,
                 redirect_uri: str, scopes: Optional[list[str]] = None) -> dict[str, Any]:
     """Begin a consent: discover, mint PKCE + state, and return the URL to send the person to."""
     row = await pool.fetchrow(
-        "SELECT id::text AS id, owner_id, url FROM tool_registrations WHERE id::text = $1", str(registration_id))
-    if row is None or str(row["owner_id"]) != str(owner_id):
+        "SELECT id::text AS id, owner_id, url, pricing_model FROM tool_registrations WHERE id::text = $1",
+        str(registration_id))
+    if row is None:
+        raise OAuthError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
+    # `byo_only` is the buyer bringing their own key to a publisher's public tool, so the registration
+    # owner is deliberately not the caller here (S08 A3A.2).
+    byo = str(row.get("pricing_model") or "free") == "byo_only"
+    if str(row["owner_id"]) != str(owner_id) and not byo:
         raise OAuthError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
     meta = await discover(str(row["url"]))
     verifier, challenge = pkce_pair()

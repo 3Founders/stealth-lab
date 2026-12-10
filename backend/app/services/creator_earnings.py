@@ -89,7 +89,7 @@ async def accrue(conn: Any, *, hold_days: int = HOLD_DAYS) -> int:
         n = await conn.execute(
             "INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, "
             "amount_paise, status, available_at) VALUES ($1::uuid, 'sale', $2, $3::uuid, $4, $5, $6, "
-            "$7::timestamptz + make_interval(days => $8)) ON CONFLICT (purchase_id, kind) DO NOTHING",
+            "$7::timestamptz + make_interval(days => $8)) ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING",
             r["id"], creator or "-", r["way"], int(r["amount_paise"]), share, status, r["consumed_at"], hold_days)
         added += n.endswith(" 1")
     return added
@@ -113,13 +113,17 @@ async def reverse_refunded(conn: Any) -> int:
            WHERE e.purchase_id = pp.id AND e.kind IN ('sale', 'verifier', 'tool_usage') AND pp.status = 'refunded'
              AND e.status IN ('held', 'payable') AND e.payout_id IS NULL""")
     n2 = await conn.execute(
-        """INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
-                                         status, available_at)
-           SELECT e.purchase_id, 'refund_debit', e.creator_user_id, e.procedure_row_id, e.gross_paise, -e.amount_paise,
+        """INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise,
+                                         amount_paise, status, available_at)
+           SELECT e.purchase_id, 'refund_debit', e.creator_user_id,
+                  (array_agg(e.procedure_row_id) FILTER (WHERE e.procedure_row_id IS NOT NULL))[1],
+                  sum(e.gross_paise), -sum(e.amount_paise),
                   'payable', now()
            FROM creator_earnings e JOIN procedure_purchases pp ON pp.id = e.purchase_id
-           WHERE e.kind = 'sale' AND e.status = 'paid' AND pp.status = 'refunded'
-           ON CONFLICT (purchase_id, kind) DO NOTHING""")
+           WHERE e.kind IN ('sale', 'verifier', 'tool_usage') AND e.status = 'paid'
+             AND pp.status = 'refunded'
+           GROUP BY e.purchase_id, e.creator_user_id
+           ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""")
     return int(n1.split()[-1]) + int(n2.split()[-1])
 
 
@@ -285,7 +289,8 @@ async def settle(conn: Any, *, client: Any = None) -> int:
     """Read open payouts back from RazorpayX and finish them."""
     n = 0
     for p in await conn.fetch("SELECT id::text AS id, razorpay_payout_id AS rid FROM creator_payouts "
-                              "WHERE status IN ('queued', 'pending', 'processing') AND razorpay_payout_id <> ''"):
+                              "WHERE status IN ('created', 'queued', 'pending', 'processing') "
+                              "AND razorpay_payout_id <> ''"):
         try:
             out = await _rzp("GET", f"/payouts/{p['rid']}", client=client)
         except Exception:  # noqa: BLE001 -- read it again next sweep

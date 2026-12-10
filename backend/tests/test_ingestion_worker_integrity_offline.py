@@ -314,6 +314,7 @@ async def test_legacy_process_refuses_invalid_document_scope_before_handler(monk
         "worker_id": "legacy",
     }
     assert called == []
-    failure_sql, failure_params = pool.executions[1]
+    failure_sql, failure_params = next(
+        (sql, params) for sql, params in pool.executions if "status = 'failed'" in sql)
     assert "status = 'failed'" in failure_sql
     assert "scope refused" in failure_params[1]

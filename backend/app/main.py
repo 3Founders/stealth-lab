@@ -121,17 +121,22 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        if _drain_task is not None:
-            _drain_task.cancel()
-        _review_task.cancel()
-        _rank_task = getattr(app.state, "goal_rankings_task", None)
-        if _rank_task is not None:
-            _rank_task.cancel()
+        _pending = [t for t in (_drain_task, _review_task,
+                                getattr(app.state, "goal_rankings_task", None)) if t is not None]
+        for _task in _pending:
+            _task.cancel()
+        # Await the cancellations before closing the pool: a task still unwinding can touch it during
+        # close and raise "pool is closed" on shutdown (S08 A3A.2).
+        if _pending:
+            await asyncio.gather(*_pending, return_exceptions=True)
         await ingestion_scheduler.stop(app)
         # The room canvas keeps one pooled kernel client (S06 latency); close it before the loop ends.
         from app.api import room_canvas as _room_canvas
 
         await _room_canvas.aclose_kernel_client()
+        from app.utils.tls import aclose_pooled_clients
+
+        await aclose_pooled_clients()
         await close_pool()
 
 

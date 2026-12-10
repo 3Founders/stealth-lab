@@ -170,16 +170,22 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
     # S06's queue clock: release stale claims, escalate SLA overruns, every minute.
     from app.services import human_jobs as _human_jobs
     _review_task = asyncio.create_task(_human_jobs.maintenance_loop(pool))
+    # Submissions whose AI review never finished: nothing scheduled `review_pending()`, so they sat in
+    # `reviewing` forever (S08 A3A.2).
+    from app.submissions import review as _submission_review
+    _submission_review_task = asyncio.create_task(_submission_review.review_loop(pool))
     try:
         yield {"pool": pool}
     finally:
         _health.mark_draining("lifespan shutdown")
-        _warm_task.cancel()
-        if _ledger_task is not None:
-            _ledger_task.cancel()
-        _review_task.cancel()
-        if _drain_task is not None:
-            _drain_task.cancel()
+        _pending = [t for t in (_warm_task, _ledger_task, _review_task, _drain_task,
+                                _submission_review_task) if t is not None]
+        for _task in _pending:
+            _task.cancel()
+        # Await every cancelled task before `pool.close()`: one still unwinding would hit a closed pool
+        # on the way out (S08 A3A.2).
+        if _pending:
+            await asyncio.gather(*_pending, return_exceptions=True)
         # The chat rooms' LISTEN connection (room_routes.RoomHub) is opened lazily on the first stream; close it
         # before the pool so a reload does not leave a listener holding a connection to a pool that is gone.
         from app.mcp_server import room_routes as _room_routes
@@ -189,6 +195,9 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         from app.api import room_canvas as _room_canvas
 
         await _room_canvas.aclose_kernel_client()
+        from app.utils.tls import aclose_pooled_clients
+
+        await aclose_pooled_clients()
         _LIFESPAN_STATE.pop("pool", None)
         _rest_routes.set_pool(None)
         await pool.close()

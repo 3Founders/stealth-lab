@@ -52,11 +52,40 @@ class FakePool:
     async def fetchval(self, sql, *args):
         if "SELECT outputs::text" in sql:
             return json.dumps(self.run.get("outputs") or [])
+        if sql.lstrip().upper().startswith("UPDATE"):
+            self.writes.append((sql, args))       # a fenced UPDATE ... RETURNING 1
         return 1
 
     async def execute(self, sql, *args):
         self.writes.append((sql, args))
         return None
+
+    # `restart()` is now one transaction (S08 3A.2), so a fake pool must hand out a connection and a
+    # transaction the way asyncpg does. Statements still land in `writes`, so the assertions hold.
+    def acquire(self):
+        return _Acquire(self)
+
+    def transaction(self):
+        return _Txn()
+
+
+class _Txn:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class _Acquire:
+    def __init__(self, pool):
+        self._pool = pool
+
+    async def __aenter__(self):
+        return self._pool
+
+    async def __aexit__(self, *exc):
+        return False
 
 
 # --- preparing never starts ------------------------------------------------------------------------------

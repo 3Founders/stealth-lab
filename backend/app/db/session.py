@@ -86,14 +86,30 @@ async def create_pool(dsn: Optional[str] = None, **kwargs) -> asyncpg.Pool:
 
 
 def _is_transaction_pooler(dsn: str) -> bool:
-    """Neon's pooled endpoint carries `-pooler` in its host (PgBouncer, transaction mode). Scaling past a
-    few instances needs it, and asyncpg's prepared-statement cache must be off behind it."""
-    from urllib.parse import urlparse
+    """Whether the DSN points at a PgBouncer-style transaction pooler.
+
+    Neon's pooled endpoint carries `-pooler` in its host, but a self-hosted PgBouncer does not: it may
+    be named `pgbouncer`, sit behind a `pooler.` prefix, listen on 6432, or be declared in the query
+    string. asyncpg's prepared-statement cache must be off behind any of them (S08 A3A.2).
+    """
+    from urllib.parse import parse_qs, urlparse
 
     try:
-        return "-pooler" in (urlparse(dsn).hostname or "")
+        parts = urlparse(dsn)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+        query = {k.lower(): v for k, v in parse_qs(parts.query).items()}
     except ValueError:
         return False
+    if "pgbouncer" in host or "pooler" in host:
+        return True
+    if port == 6432:
+        return True
+    if any(v and v[0].strip().lower() in ("true", "1", "on")
+           for k, v in query.items() if k in ("pgbouncer", "pgbouncer_transaction")):
+        return True
+    mode = (query.get("pool_mode") or [""])[0].strip().lower()
+    return mode == "transaction"
 
 
 async def get_pool() -> asyncpg.Pool:

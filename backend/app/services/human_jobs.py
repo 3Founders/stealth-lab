@@ -195,6 +195,13 @@ async def get(pool: Any, job_id: str) -> Optional[dict[str, Any]]:
     job["id"] = str(job["id"])
     job["room_id"] = job.pop("room_id_text", job.get("room_id"))
     job["run_id"] = job.pop("run_id_text", job.get("run_id"))
+    # The console's third column is the immutable decision log (`/review/[id]` draws it as a timeline).
+    # `human_job_decisions` is append-only, so this read is the whole history; `at` is the table's own
+    # timestamp column (`id` breaks a same-instant tie deterministically).
+    job["decisions"] = [dict(r) for r in await pool.fetch(
+        """SELECT id, kind, decided_by, payload, note, at
+             FROM human_job_decisions WHERE job_id = $1::uuid
+            ORDER BY at ASC, id ASC""", str(job_id))]
     return job
 
 
@@ -340,15 +347,19 @@ async def _decide(pool: Any, job_id: str, kind: str, subject: str, payload: Mapp
 
 async def _pay_reviewer(pool: Any, *, subject: str, amount_paise: int, procedure_row_id: Optional[str],
                         job_id: str, hold_days: int) -> None:
-    # One reward per job: `gross_paise` carries the job id hashed into a stable uuid below, but the
-    # simple guard is the decision log — a job can be answered once, so this runs once.
+    # One reward per job. `purchase_id` is NULL here, and a UNIQUE (purchase_id, kind) treats NULLs as
+    # distinct, so it never protected this row: a retry after a crash between the answer UPDATE and this
+    # INSERT would credit the reviewer twice. The job id is the natural key (db/261
+    # `uq_creator_earnings_reviewer_job` is a partial unique index on `job_id WHERE kind='reviewer'`), and
+    # `ON CONFLICT DO NOTHING` turns a retry into a no-op.
     await pool.execute(
         """INSERT INTO creator_earnings
-             (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise, status,
-              available_at)
-           VALUES (NULL, 'reviewer', $1, $2::uuid, $3, $3, 'held',
-                   now() + make_interval(days => $4))""",
-        str(subject), procedure_row_id, int(amount_paise), int(hold_days))
+             (purchase_id, job_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
+              status, available_at)
+           VALUES (NULL, $1::uuid, 'reviewer', $2, $3::uuid, $4, $4, 'held',
+                   now() + make_interval(days => $5))
+           ON CONFLICT (job_id) WHERE kind = 'reviewer' DO NOTHING""",
+        str(job_id), str(subject), procedure_row_id, int(amount_paise), int(hold_days))
 
 
 # ------------------------------------------------------------------ verification queue

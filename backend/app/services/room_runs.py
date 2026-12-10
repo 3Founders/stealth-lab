@@ -451,9 +451,11 @@ async def start(
     # Only work in flight blocks a start. `_live_run` also returns a FINISHED run (readiness needs that), so testing
     # it for None refused every second purchase: the person bought another output, came back to the one room this
     # (owner, Way) is allowed, and was told "already running" by a run that ended hours ago (proven 2026-11-24 --
-    # the licence gate allowed the run while this check refused it).
+    # the licence gate allowed the run while this check refused it). `verified`/`rolled_back` are the Rust
+    # kernel's terminal statuses, not live work (S08 A3A.2).
     in_flight = await _live_run(pool, str(room_id))
-    if in_flight is not None and in_flight["status"] not in ("done", "failed", "cancelled"):
+    if in_flight is not None and in_flight["status"] not in (
+            "done", "failed", "cancelled", "verified", "rolled_back"):
         raise RoomRunError("this Way is already running in this room", 409)
 
     needed = await inputs_needed(pool, submission_id=str(submission_id))
@@ -915,7 +917,7 @@ async def _same_inputs_run(pool: Any, *, room_id: str, digest: str) -> Optional[
                ORDER BY started_at DESC LIMIT 1""", str(room_id), digest)
     except Exception:  # noqa: BLE001 -- before db/246 is applied: every Start is a new run, as before
         return None
-    if row is None or str(row["status"]) in ("done", "failed", "cancelled"):
+    if row is None or str(row["status"]) in ("done", "failed", "cancelled", "verified", "rolled_back"):
         return None
     return {"room_id": str(room_id), "run_id": str(row["id"]), "state": "running",
             "run": {"run_id": str(row["id"]), "status": str(row["status"])},
@@ -1203,39 +1205,60 @@ async def restart(
     if purchase is None:
         raise RoomRunError("no paid purchase is tied to this run, so a restart cannot be charged", 409)
 
-    # Re-open the purchase so the redo can proceed. Status stays 'paid' — the buyer did pay — and the charge for the
-    # redo is recorded separately, with its line item.
-    await pool.execute(
-        """UPDATE procedure_purchases SET consumed_at = NULL, used_by_run_id = $1::uuid
-           WHERE id = $2::uuid AND status = 'paid'""", str(run["id"]), str(purchase["id"]))
-    await pool.execute(
-        """INSERT INTO restart_charges
-               (run_id, purchase_id, buyer_user_id, from_step, steps_charged, amount_paise,
-                estimate_low_paise, estimate_high_paise, edit_summary)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)""",
-        str(run["id"]), str(purchase["id"]), purchase["buyer"], int(from_step),
-        int(estimate["steps_paid_for"]), amount_paise,
-        int(estimate["price_low_paise"]), int(estimate["price_high_paise"]),
-        # Never the full text the person typed: a summary is enough to audit the charge without storing their input.
-        " | ".join(f"{k}: {len(str(v))} chars" for k, v in dict(edits).items())[:500])
+    # Re-open the purchase and write the charge in ONE transaction, fenced on the run still being
+    # finished: two concurrent restarts must not both charge, and a restart must not strand a row in
+    # 'running' with nothing picking it up. The dispatch below is the same one continue/retry use
+    # (S08 A3A.2).
+    from app.services.access import TenantScope, tenant_transaction
+    from app.execution import way_runs
 
-    supplied = run["step_inputs"] if isinstance(run["step_inputs"], dict) else json.loads(run["step_inputs"] or "{}")
-    merged = {**(supplied or {})}
-    for k, v in dict(edits).items():
-        merged[str(k)] = v
+    async with tenant_transaction(pool, TenantScope.unrestricted()) as conn:
+        kept = [o for o in json.loads(await conn.fetchval(
+            "SELECT outputs::text FROM way_runs WHERE id = $1::uuid", str(run["id"])) or "[]")
+            if int(o.get("order") or 0) < int(from_step)]
+        supplied = run["step_inputs"] if isinstance(run["step_inputs"], dict) else json.loads(run["step_inputs"] or "{}")
+        merged = {**(supplied or {})}
+        for k, v in dict(edits).items():
+            merged[str(k)] = v
 
-    # Keep the earlier outputs (they are still good) and drop everything from `from_step` on, so the executor
-    # re-runs exactly the tail. The prompts themselves are NOT editable: `plan` is untouched.
-    kept = [o for o in json.loads(await pool.fetchval(
-        "SELECT outputs::text FROM way_runs WHERE id = $1::uuid", str(run["id"])) or "[]")
-        if int(o.get("order") or 0) < int(from_step)]
-    await pool.execute(
-        """UPDATE way_runs
-              SET next_step = $2, status = 'running', outputs = $3::jsonb, step_inputs = $4::jsonb,
-                  restarts = restarts + 1, charged_paise = charged_paise + $5,
-                  error = '', finished_at = NULL, updated_at = now()
-            WHERE id = $1::uuid""",
-        str(run["id"]), int(from_step), json.dumps(kept), json.dumps(merged), amount_paise)
+        won = await conn.fetchval(
+            """UPDATE way_runs
+                  SET next_step = $2, status = 'running', outputs = $3::jsonb, step_inputs = $4::jsonb,
+                      restarts = restarts + 1, charged_paise = charged_paise + $5,
+                      error = '', finished_at = NULL, updated_at = now()
+                WHERE id = $1::uuid AND status IN ('done', 'failed', 'verified', 'rolled_back')
+                RETURNING 1""",
+            str(run["id"]), int(from_step), json.dumps(kept), json.dumps(merged), amount_paise)
+        if not won:
+            raise RoomRunError("this run is no longer finished: it may have been restarted or continued elsewhere", 409)
+
+        # Status stays 'paid' — the buyer did pay — and the charge for the redo is recorded separately.
+        await conn.execute(
+            """UPDATE procedure_purchases SET consumed_at = NULL, used_by_run_id = $1::uuid
+               WHERE id = $2::uuid AND status = 'paid'""", str(run["id"]), str(purchase["id"]))
+        await conn.execute(
+            """INSERT INTO restart_charges
+                   (run_id, purchase_id, buyer_user_id, from_step, steps_charged, amount_paise,
+                    estimate_low_paise, estimate_high_paise, edit_summary)
+               VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)""",
+            str(run["id"]), str(purchase["id"]), purchase["buyer"], int(from_step),
+            int(estimate["steps_paid_for"]), amount_paise,
+            int(estimate["price_low_paise"]), int(estimate["price_high_paise"]),
+            # Never the full text the person typed: a summary is enough to audit the charge without storing their input.
+            " | ".join(f"{k}: {len(str(v))} chars" for k, v in dict(edits).items())[:500])
+
+    # Picking it up now is what keeps a restarted run from sitting in 'running' forever. A sandbox run
+    # goes back on the durable queue; anything else is advanced in this process (the same split continue
+    # and retry use). A pool without the full row (a narrow caller) simply records the restart.
+    try:
+        restarted = await way_runs._load(pool, str(run["id"]), None)      # noqa: SLF001
+    except Exception:  # noqa: BLE001 -- the restart is committed; dispatch is best effort
+        log.warning("run %s: restarted but could not be reloaded for dispatch", run.get("id"), exc_info=True)
+    else:
+        if way_runs._in_background(restarted, None):                      # noqa: SLF001
+            await way_runs._enqueue(pool, restarted)                      # noqa: SLF001
+        else:
+            way_runs._go_on(pool, restarted, None)                        # noqa: SLF001
 
     return {"run_id": str(run["id"]), "from_step": int(from_step), "restarts": int(run["restarts"] or 0) + 1,
             "charge_paise": amount_paise,

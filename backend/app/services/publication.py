@@ -392,9 +392,16 @@ async def publish_procedure(
 DOC_EXECUTORS = ("http", "wasm", "model", "python", "mcp", "stdio", "a2a", "langserve", "webmcp",
                  "human", "db", "procedure", "goal")
 
-#: A URN written with `scheme://` is the older spelling; the canonical form has one colon.
-_LEGACY_URN = re.compile(r"\b(human|goal|tool|bb)://")
-_URN = re.compile(r"\b(human|goal|tool|bb):")
+#: A URN written as `scheme://`, `scheme+`, or behind the old `htn:` prefix is the older spelling; the
+#: canonical form has one colon and no `htn:`. `human` is the important one: the kernel parks a room on
+#: `human:<name>`, and `htn:human` / `htn://human` / `human://` must all normalize to it before the
+#: document is parsed or stored. `mcp+`/`a2a+`/`langserve+` are the transport spellings of the same idea.
+_LEGACY_URN = re.compile(
+    r"\b(?:"
+    r"htn:(?://)?(?P<bare>human|goal|tool|bb|procedure|webmcp|db|mcp|a2a|langserve)\b"
+    r"|(?P<legacy>human|goal|tool|bb|procedure|webmcp|db|mcp|a2a|langserve)(?::?//|\+|:)"
+    r")(?P<sep>:?/{0,2})"
+)
 
 
 class DocumentRefused(PublicationDenied):
@@ -432,6 +439,10 @@ def normalize_simple_markdown(text: str) -> str:
       * `- check: ...`           -> a `- assert: ...` attribute on the step above it
       * `- group: ...`           -> `- context_group: ...`
       * `human://x`, `goal://x`  -> `human:x`, `goal:x` (one colon; `scheme://` is the old spelling)
+      * `htn://human/x`, `htn:human` -> `human:x` (never the `htn:` prefix; the kernel's scheme is the
+        bare word)
+      * `procedure://`, `webmcp://`, `db://`, `a2a://`, `mcp+`, `a2a+`, `langserve+` -> the same scheme
+        with one colon (`procedure:`, `webmcp:`, `db:`, `a2a:`, `mcp:`, `langserve:`)
 
     Never emits the banned word. A document that is already canonical comes back byte-for-byte, so a
     publish round trip is a no-op on its body.
@@ -446,7 +457,7 @@ def normalize_simple_markdown(text: str) -> str:
         if stripped.lower().startswith("needs:"):
             needs.extend(p.strip() for p in stripped[6:].split(",") if p.strip())
             continue
-        line = _LEGACY_URN.sub(lambda m: f"{m.group(1)}:", raw)
+        line = _LEGACY_URN.sub(lambda m: f"{m.group('bare') or m.group('legacy')}:", raw)
         low = stripped.lower()
         if low.startswith("- check:"):
             out.append(f"   - assert: {stripped[8:].strip()}")

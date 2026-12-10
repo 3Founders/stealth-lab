@@ -407,7 +407,9 @@ def main() -> None:
     args = ap.parse_args()
 
     async def go() -> None:
-        pool = await asyncpg.create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=2)
+        from app.db.session import create_pool
+
+        pool = await create_pool(os.environ["DATABASE_URL"], min_size=1, max_size=2)
         try:
             if args.backfill:
                 print("drafted rules for", await backfill(pool, limit=args.limit), "steps")

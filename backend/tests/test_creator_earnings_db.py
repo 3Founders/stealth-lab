@@ -20,7 +20,8 @@ DSN = os.environ.get("PURCHASE_GAPS_DSN", "")
 DB = Path(__file__).resolve().parents[1] / "db"
 MIGRATIONS = ["216_procedure_licences.sql", "217_one_run_purchases.sql", "220_purchase_checkout_url.sql",
               "221_purchase_submission.sql", "223_multiple_paid_purchases.sql",
-              "232_purchase_failures_and_refunds.sql", "234_way_price_tiers.sql", "235_creator_earnings.sql"]
+              "232_purchase_failures_and_refunds.sql", "234_way_price_tiers.sql", "235_creator_earnings.sql",
+              "261_reviewer_payout_and_refund_debit_keys.sql"]
 
 pytestmark = pytest.mark.skipif(not DSN.startswith("postgresql://") or "127.0.0.1" not in DSN,
                                 reason="needs a loopback scratch database in PURCHASE_GAPS_DSN")

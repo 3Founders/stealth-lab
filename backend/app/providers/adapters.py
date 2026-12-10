@@ -27,10 +27,10 @@ _SNIPPET = 300
 
 
 def http_client(**kwargs):
-    """The shared-TLS httpx client (app/utils/tls.py). Tests replace this to inject a MockTransport."""
-    from app.utils.tls import async_http_client
+    """The shared-TLS, per-loop httpx client (app/utils/tls.py). Tests replace this to inject a MockTransport."""
+    from app.utils.tls import pooled_async_client
 
-    return async_http_client(**kwargs)
+    return pooled_async_client(**kwargs)
 
 
 class Adapter(Protocol):
@@ -53,8 +53,11 @@ def _ms(t0: float) -> int:
 
 async def _post(conn: Connection, url: str, *, json: dict, headers: dict, secret: Optional[str]):
     try:
-        async with http_client(timeout=conn.timeout_s or TIMEOUT_S, follow_redirects=False) as client:
-            return await client.post(url, json=json, headers=headers)
+        # Borrowed, not owned: the pooled client stays open across calls (a per-call client paid a new
+        # TLS handshake and socket every request). Timeouts and redirect policy are per request.
+        client = http_client()
+        return await client.post(url, json=json, headers=headers,
+                                 timeout=conn.timeout_s or TIMEOUT_S, follow_redirects=False)
     except Exception as exc:  # noqa: BLE001 -- any transport failure is one error to the caller
         raise ProviderCallFailed(f"{conn.connection_id}: request failed ({exc.__class__.__name__})",
                                  transport=True) from exc

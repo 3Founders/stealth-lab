@@ -110,8 +110,12 @@ class Agent37:
         self._http = http
 
     async def _client(self) -> httpx.AsyncClient:
-        if self._http is None:
-            self._http = httpx.AsyncClient(timeout=httpx.Timeout(960, connect=30))
+        if getattr(self, "_http", None) is None:
+            # Reuse the loop's keep-alive client instead of a new TLS handshake per run. The long
+            # sandbox timeout is set once; callers must not close it (S08 A3A.2).
+            from app.utils.tls import pooled_async_client
+
+            self._http = pooled_async_client(timeout=httpx.Timeout(960, connect=30))
         return self._http
 
     async def create(self, *, run_id: str) -> str:

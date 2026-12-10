@@ -329,101 +329,122 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
     (no purchase, no money to move).
     """
     from app.services import creator_earnings, way_pricing
+    from app.services.access import TenantScope, tenant_transaction
 
-    purchase = await pool.fetchrow(
-        """SELECT id::text AS id, procedure_row_id::text AS way, amount_paise, fee_paise
-             FROM procedure_purchases
-            WHERE used_by_run_id = $1::uuid AND status = 'paid' AND consumed_at IS NOT NULL
-              AND refund_state IS NULL AND amount_paise > 0""", str(run_id))
-    if purchase is None:
-        return None
+    # One transaction for the whole settlement: the row of record, the purchase's room pointer, the
+    # creator/verifier/tool accruals and the verifier's running total. Before this, a failure halfway
+    # through left a settled room with no earnings (or a paid verifier share with no way_verifications
+    # increment). `ON CONFLICT (room_id) DO NOTHING` still makes a retry a no-op (S08 A3A.2).
+    async with tenant_transaction(pool, TenantScope.unrestricted()) as conn:
+        purchase = await conn.fetchrow(
+            """SELECT id::text AS id, procedure_row_id::text AS way, amount_paise, fee_paise
+                 FROM procedure_purchases
+                WHERE used_by_run_id = $1::uuid AND status = 'paid' AND consumed_at IS NOT NULL
+                  AND refund_state IS NULL AND amount_paise > 0""", str(run_id))
+        if purchase is None:
+            return None
 
-    run = await pool.fetchrow(
-        "SELECT cost_usd, procedure_row_id::text AS way FROM way_runs WHERE id = $1::uuid", str(run_id))
-    way = (run["way"] if run else None) or purchase["way"]
+        run = await conn.fetchrow(
+            "SELECT cost_usd, procedure_row_id::text AS way FROM way_runs WHERE id = $1::uuid", str(run_id))
+        way = (run["way"] if run else None) or purchase["way"]
 
-    tool_usd = await pool.fetchval(
-        "SELECT COALESCE(SUM(cost_usd), 0) FROM tool_calls WHERE run_id = $1::uuid", str(run_id))
-    verifier = await pool.fetchrow(
-        """SELECT id::text AS id, verifier_user_id, (payout_cap_paise - earned_paise) AS room_left
-             FROM way_verifications
-            WHERE run_id = $1::uuid AND procedure_row_id = $2::uuid AND payout_cap_paise > earned_paise
-            LIMIT 1""", str(run_id), way)
-    upstream_bps = 0
-    try:
-        upstream_bps = int(await pool.fetchval(
-            """SELECT ul.royalty_bps FROM upstream_licences ul
-                 JOIN procedures p ON p.source_key = ul.github_repo
-                WHERE p.id = $1::uuid LIMIT 1""", way) or 0)
-    except Exception:  # noqa: BLE001 -- an unmatched licence is 0 bps, never a failed settlement
+        tool_usd = await conn.fetchval(
+            "SELECT COALESCE(SUM(cost_usd), 0) FROM tool_calls WHERE run_id = $1::uuid", str(run_id))
+        verifier = await conn.fetchrow(
+            """SELECT id::text AS id, verifier_user_id, (payout_cap_paise - earned_paise) AS room_left
+                 FROM way_verifications
+                WHERE run_id = $1::uuid AND procedure_row_id = $2::uuid AND payout_cap_paise > earned_paise
+                LIMIT 1""", str(run_id), way)
         upstream_bps = 0
+        try:
+            upstream_bps = int(await conn.fetchval(
+                """SELECT ul.royalty_bps FROM upstream_licences ul
+                     JOIN procedures p ON p.source_key = ul.github_repo
+                    WHERE p.id = $1::uuid LIMIT 1""", way) or 0)
+        except Exception:  # noqa: BLE001 -- an unmatched licence is 0 bps, never a failed settlement
+            upstream_bps = 0
 
-    # The verifier's 5% is asked for here and clamped inside the pool by settlement_split, so a
-    # self-verified Way can never dilute the creator's 25% (S05 3.9).
-    net_estimate = max(0, int(purchase["amount_paise"]) - int(purchase["fee_paise"] or 0))
-    verifier_request = (net_estimate * 5) // 100 if verifier is not None else 0
-    if verifier is not None:
-        verifier_request = min(verifier_request, int(verifier["room_left"] or 0))
+        # The verifier's 5% is asked for here and clamped inside the pool by settlement_split, so a
+        # self-verified Way can never dilute the creator's 25% (S05 3.9).
+        net_estimate = max(0, int(purchase["amount_paise"]) - int(purchase["fee_paise"] or 0))
+        verifier_request = (net_estimate * 5) // 100 if verifier is not None else 0
+        if verifier is not None:
+            verifier_request = min(verifier_request, int(verifier["room_left"] or 0))
 
-    split = way_pricing.settlement_split(
-        int(purchase["amount_paise"]),
-        model_paise=_usd_to_paise(run["cost_usd"] if run else 0),
-        tool_paise=_usd_to_paise(tool_usd),
-        verifier_request_paise=verifier_request,
-        upstream_bps=upstream_bps,
-    )
+        split = way_pricing.settlement_split(
+            int(purchase["amount_paise"]),
+            model_paise=_usd_to_paise(run["cost_usd"] if run else 0),
+            tool_paise=_usd_to_paise(tool_usd),
+            verifier_request_paise=verifier_request,
+            upstream_bps=upstream_bps,
+        )
 
-    inserted = await pool.fetchrow(
-        """INSERT INTO room_settlements
-             (room_id, purchase_id, gross_paise, fee_paise, creator_paise, verifier_paise,
-              upstream_paise, model_paise, tool_paise, reviewer_paise, platform_paise)
-           VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-           ON CONFLICT (room_id) DO NOTHING
-           RETURNING room_id::text AS room_id""",
-        str(run_id), purchase["id"], split["gross"], split["fee"], split["creator"], split["verifier"],
-        split["upstream"], split["model"], split["tool"], split["reviewer"], split["platform"])
-    if inserted is None:
-        return None                     # already settled: the retry does nothing, by design
+        inserted = await conn.fetchrow(
+            """INSERT INTO room_settlements
+                 (room_id, purchase_id, gross_paise, fee_paise, creator_paise, verifier_paise,
+                  upstream_paise, model_paise, tool_paise, reviewer_paise, platform_paise)
+               VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+               ON CONFLICT (room_id) DO NOTHING
+               RETURNING room_id::text AS room_id""",
+            str(run_id), purchase["id"], split["gross"], split["fee"], split["creator"], split["verifier"],
+            split["upstream"], split["model"], split["tool"], split["reviewer"], split["platform"])
+        if inserted is None:
+            return None                     # already settled: the retry does nothing, by design
 
-    await pool.execute(
-        "UPDATE procedure_purchases SET room_id = $1::uuid WHERE id = $2::uuid AND room_id IS NULL",
-        str(run_id), purchase["id"])
+        await conn.execute(
+            "UPDATE procedure_purchases SET room_id = $1::uuid WHERE id = $2::uuid AND room_id IS NULL",
+            str(run_id), purchase["id"])
 
-    creator = await pool.fetchval(
-        "SELECT owner_id FROM procedures WHERE id = $1::uuid", way)
-    if creator and split["creator"] > 0:
-        await pool.execute(
-            """INSERT INTO creator_earnings
-                 (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
-                  status, available_at)
-               VALUES ($1::uuid, 'sale', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
-               ON CONFLICT (purchase_id, kind) DO NOTHING""",
-            purchase["id"], str(creator), way, split["gross"], split["creator"], _EARN_HOLD_DAYS)
-    if verifier is not None and split["verifier"] > 0:
-        await pool.execute(
-            """INSERT INTO creator_earnings
-                 (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
-                  status, available_at)
-               VALUES ($1::uuid, 'verifier', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
-               ON CONFLICT (purchase_id, kind) DO NOTHING""",
-            purchase["id"], verifier["verifier_user_id"], way, split["gross"], split["verifier"],
-            _EARN_HOLD_DAYS)
-        await pool.execute(
-            "UPDATE way_verifications SET earned_paise = earned_paise + $2 WHERE id = $1::uuid",
-            verifier["id"], split["verifier"])
-    if split["tool"] > 0:
-        tool_owner = await pool.fetchval(
-            """SELECT tc.registration FROM tool_calls tc
-                WHERE tc.run_id = $1::uuid AND tc.cost_usd > 0 ORDER BY tc.cost_usd DESC LIMIT 1""",
-            str(run_id))
-        if tool_owner:
-            await pool.execute(
+        creator = await conn.fetchval(
+            "SELECT owner_id FROM procedures WHERE id = $1::uuid", way)
+        if creator and split["creator"] > 0:
+            await conn.execute(
                 """INSERT INTO creator_earnings
                      (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
                       status, available_at)
-                   VALUES ($1::uuid, 'tool_usage', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
-                   ON CONFLICT (purchase_id, kind) DO NOTHING""",
-                purchase["id"], str(tool_owner), way, split["gross"], split["tool"], _EARN_HOLD_DAYS)
+                   VALUES ($1::uuid, 'sale', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
+                   ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
+                purchase["id"], str(creator), way, split["gross"], split["creator"], _EARN_HOLD_DAYS)
+        if verifier is not None and split["verifier"] > 0:
+            await conn.execute(
+                """INSERT INTO creator_earnings
+                     (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
+                      status, available_at)
+                   VALUES ($1::uuid, 'verifier', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
+                   ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
+                purchase["id"], verifier["verifier_user_id"], way, split["gross"], split["verifier"],
+                _EARN_HOLD_DAYS)
+            await conn.execute(
+                "UPDATE way_verifications SET earned_paise = earned_paise + $2 WHERE id = $1::uuid",
+                verifier["id"], split["verifier"])
+        if split["tool"] > 0:
+            # Attribute the tool cut to the registrations' OWNERS, split in proportion to what each tool
+            # cost. `tc.registration` is a registration id, not an owner, so the old query paid whoever
+            # happened to be first in the list (S08 A3A.2).
+            owners = await conn.fetch(
+                """SELECT tr.owner_id AS owner, SUM(tc.cost_usd)::float8 AS cost_usd
+                     FROM tool_calls tc JOIN tool_registrations tr ON tr.id = tc.registration
+                    WHERE tc.run_id = $1::uuid AND tc.cost_usd > 0
+                    GROUP BY tr.owner_id ORDER BY 2 DESC""", str(run_id))
+            total_cost = sum(float(o["cost_usd"] or 0) for o in owners)
+            remaining = int(split["tool"])
+            for index, owner in enumerate(owners):
+                if index == len(owners) - 1:
+                    share = remaining
+                else:
+                    share = int(round(split["tool"] * float(owner["cost_usd"] or 0) / total_cost))
+                    share = max(0, min(share, remaining))
+                remaining -= share
+                if share <= 0:
+                    continue
+                await conn.execute(
+                    """INSERT INTO creator_earnings
+                         (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
+                          status, available_at)
+                       VALUES ($1::uuid, 'tool_usage', $2, $3::uuid, $4, $5, 'held',
+                               now() + make_interval(days => $6))
+                       ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
+                    purchase["id"], str(owner["owner"]), way, split["gross"], share, _EARN_HOLD_DAYS)
 
     return {"room_id": str(run_id), "purchase_id": purchase["id"], **split}
 

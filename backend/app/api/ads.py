@@ -47,6 +47,7 @@ class PatchBody(BaseModel):
 
 class FundBody(BaseModel):
     amount_paise: int = Field(gt=0)
+    payment_id: Optional[str] = None      # the captured Razorpay payment this budget comes from
 
 
 class AdEventBody(BaseModel):
@@ -97,7 +98,7 @@ async def fund_campaign(
     try:
         return await ads_service.fund_campaign(
             pool, campaign_id=campaign_id, advertiser_sub=principal.subject,
-            amount_paise=body.amount_paise)
+            amount_paise=body.amount_paise, payment_id=body.payment_id)
     except ads_service.AdError as exc:
         raise HTTPException(exc.status_code, str(exc))
 

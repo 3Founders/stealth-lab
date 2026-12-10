@@ -74,16 +74,18 @@ async def claim(pool: Any, worker_id: str, *, lease_seconds: int = LEASE_SECONDS
         """WITH due AS (
                SELECT id
                  FROM way_runs
-                WHERE status = 'queued'
-                   OR (status = 'running'
-                       AND lease_expires_at_ms IS NOT NULL
-                       AND lease_expires_at_ms < $1)
+                WHERE room_key IS NULL
+                  AND (status = 'queued'
+                       OR (status = 'running'
+                           AND lease_expires_at_ms IS NOT NULL
+                           AND lease_expires_at_ms < $1))
                 ORDER BY COALESCE(next_wake_at_ms, 0), started_at
                 FOR UPDATE SKIP LOCKED
                 LIMIT 1)
            UPDATE way_runs r
               SET status = 'running',
                   lease_owner = $2,
+                  lease_epoch = lease_epoch + 1,
                   lease_expires_at_ms = $3,
                   next_wake_at_ms = NULL,
                   attempt_count = attempt_count + 1,

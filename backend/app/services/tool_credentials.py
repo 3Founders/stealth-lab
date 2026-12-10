@@ -83,7 +83,12 @@ async def put_credential(pool: Any, owner_id: str, registration_id: str, secret:
     row = await pool.fetchrow(
         """SELECT id::text AS id, owner_id, url, visibility, pricing_model
              FROM tool_registrations WHERE id::text = $1""", str(registration_id))
-    if row is None or str(row["owner_id"]) != str(owner_id):
+    if row is None:
+        raise CredentialError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
+    # A `byo_only` public tool is the buyer's key on the publisher's registration, so the record's owner
+    # is not the caller. Everything else still requires the registration to be yours (S08 A3A.2).
+    byo = str(row.get("pricing_model") or "free") == "byo_only"
+    if str(row["owner_id"]) != str(owner_id) and not byo:
         raise CredentialError("no such tool of yours", status=404, code="TOOL_NOT_FOUND")
     host = destination_host(row["url"])
     plaintext = _clean_secret(secret)
@@ -98,9 +103,17 @@ async def put_credential(pool: Any, owner_id: str, registration_id: str, secret:
         raise CredentialError("scope must be space-separated scope tokens")
     bound = _clean_resource(resource, host)
 
-    credential_id = uuid7()
-    sealed = secret_box.seal(plaintext, org_id=str(owner_id), connection_id=str(credential_id))
-    refresh = (secret_box.seal(refresh_token, org_id=str(owner_id), connection_id=str(credential_id))
+    # The associated data must be the id the row actually keeps. `ON CONFLICT DO UPDATE` preserves
+    # Postgres's OLD `id`, so sealing under a fresh uuid7 and then updating encrypted every refresh
+    # against an id that no longer existed: `usable()` could never open it again. Read the persisted id
+    # first and seal with that (S08 A3A.2).
+    existing = await pool.fetchrow(
+        """SELECT id::text AS id FROM tool_credentials
+            WHERE owner_id = $1 AND registration_id = $2::uuid AND destination_host = $3""",
+        str(owner_id), str(registration_id), host)
+    credential_id = str(existing["id"]) if existing else str(uuid7())
+    sealed = secret_box.seal(plaintext, org_id=str(owner_id), connection_id=credential_id)
+    refresh = (secret_box.seal(refresh_token, org_id=str(owner_id), connection_id=credential_id)
                if refresh_token else None)
     hint = plaintext[-4:] if len(plaintext) >= 4 else ""
 
@@ -116,9 +129,20 @@ async def put_credential(pool: Any, owner_id: str, registration_id: str, secret:
                    resource = EXCLUDED.resource, token_expires_at = EXCLUDED.token_expires_at,
                    key_hint = EXCLUDED.key_hint, revoked_at = NULL
            RETURNING id::text AS id, destination_host, kind, scope, resource, key_hint, token_expires_at""",
-        str(credential_id), str(owner_id), str(registration_id), host, kind, str(header_name),
+        credential_id, str(owner_id), str(registration_id), host, kind, str(header_name),
         str(header_prefix or ""), sealed.encode("utf-8"), (refresh.encode("utf-8") if refresh else None),
         str(scope or ""), bound, token_expires_at, hint)
+    # A concurrent first write can win the row between the read and the upsert; the winner's id is what
+    # RETURNING hands back. Re-seal against it so the stored blob and its row agree even then.
+    if str(saved["id"]) != credential_id:
+        credential_id = str(saved["id"])
+        sealed = secret_box.seal(plaintext, org_id=str(owner_id), connection_id=credential_id)
+        refresh = (secret_box.seal(refresh_token, org_id=str(owner_id), connection_id=credential_id)
+                   if refresh_token else None)
+        await pool.execute(
+            """UPDATE tool_credentials SET ciphertext = $2, refresh_ciphertext = $3
+                WHERE id = $1::uuid""",
+            credential_id, sealed.encode("utf-8"), (refresh.encode("utf-8") if refresh else None))
     return {"id": saved["id"], "destination_host": saved["destination_host"], "kind": saved["kind"],
             "scope": saved["scope"], "resource": saved["resource"], "key_hint": saved["key_hint"],
             "token_expires_at": saved["token_expires_at"].isoformat() if saved["token_expires_at"] else None}

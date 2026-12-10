@@ -2665,6 +2665,17 @@ async def claim_jobs(
     """
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # Recover leases a dead worker left behind. `processing` is a lease, not a state a job can
+            # sit in forever: after `lease_until` (or the default window from `claimed_at`) the job goes
+            # back to `pending`, until `max_attempts` is exhausted. Without this a crash stranded every
+            # claimed job permanently (S08 A3A.2).
+            await conn.execute(
+                "UPDATE ingestion_jobs "
+                "   SET status = 'pending', claimed_by = NULL, claimed_at = NULL, lease_until = NULL, "
+                "       last_error = COALESCE(last_error, 'lease expired; requeued') "
+                " WHERE status = 'processing' "
+                "   AND COALESCE(lease_until, claimed_at + INTERVAL '15 minutes') < now() "
+                "   AND attempts < max_attempts")
             rows = await conn.fetch(
                 "SELECT id, job_type, payload, attempts, scope_type, scope_entity_id, owner_id, visibility, "
                 "idempotency_key, source_id, config_version FROM ingestion_jobs "
@@ -2681,8 +2692,10 @@ async def claim_jobs(
             ids = [r["id"] for r in rows]
             await conn.execute(
                 "UPDATE ingestion_jobs SET status = 'processing', claimed_at = now(), "
-                "claimed_by = $2 WHERE id = ANY($1::bigint[])",
-                ids, worker_id,
+                "claimed_by = $2, "
+                "lease_until = now() + make_interval(mins => $3) "
+                "WHERE id = ANY($1::bigint[])",
+                ids, worker_id, int(os.environ.get("INGESTION_JOB_LEASE_MINUTES", "15")),
             )
     return [dict(r) for r in rows]
 

@@ -318,6 +318,10 @@ async def reserve_call(pool: Any, *, org_id: str, actor_subject: str, tool: str,
     """Evaluate the policy and hold the worst case against the budgets, atomically. Raises PolicyMissing,
     PolicyDenied or BudgetExceeded; on success the call may be sent."""
     async with tenant_transaction(pool, _scope(org_id)) as conn:
+        # The wallet balance is read and the call is held in the same transaction, so the lock must be
+        # the one every wallet writer takes; locking `org_policies` serialized policy reads but not the
+        # balance (S08 A3A.2).
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"wallet:{org_id}")
         row = await conn.fetchrow("SELECT * FROM org_policies WHERE organization_id = $1::uuid FOR UPDATE", str(org_id))
         if row is None:
             raise PolicyMissing("this organization has no policy configured, so provider calls are denied until an "
