@@ -487,21 +487,21 @@
 .dg-room { transition: background-color var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro), transform var(--dg-micro-d) var(--dg-micro); font: inherit; width: 100%; text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; color: var(--ink); display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dg-room-label { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit !important; }
 .dg-room-text { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: inherit !important; }
-.dg-room:hover .dg-room-text[data-long="on"],
-.dg-room[aria-current="page"] .dg-room-text[data-long="on"] {
+.dg-room:hover .dg-room-text[data-overflow="on"],
+.dg-room[aria-current="page"] .dg-room-text[data-overflow="on"] {
   max-width: none;
   overflow: visible;
   text-overflow: clip;
-  animation: dg-room-marquee 7.5s linear 0.35s infinite alternate;
+  animation: dg-room-marquee var(--marquee-d, 5s) linear 0.4s infinite alternate;
   will-change: transform;
 }
 @keyframes dg-room-marquee {
-  0%, 14% { transform: translate3d(0, 0, 0); }
-  86%, 100% { transform: translate3d(calc(-100% + 148px), 0, 0); }
+  0%, 15% { transform: translate3d(0, 0, 0); }
+  85%, 100% { transform: translate3d(var(--marquee-x, 0px), 0, 0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dg-room:hover .dg-room-text[data-long="on"],
-  .dg-room[aria-current="page"] .dg-room-text[data-long="on"] {
+  .dg-room:hover .dg-room-text[data-overflow="on"],
+  .dg-room[aria-current="page"] .dg-room-text[data-overflow="on"] {
     animation: none;
     max-width: 100%;
     overflow: hidden;

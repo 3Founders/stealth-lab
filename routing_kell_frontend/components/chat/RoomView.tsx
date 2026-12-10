@@ -1776,11 +1776,35 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         <ul className="dg-rooms">
           {roomList.rooms.map((r) => {
             const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
+            const active = r === room;
+            const measureTitle = (btn: HTMLElement | null) => {
+              const wrap = btn?.querySelector<HTMLElement>(".dg-room-label");
+              const txt = btn?.querySelector<HTMLElement>(".dg-room-text");
+              if (!wrap || !txt) return;
+              const overflow = Math.ceil(txt.scrollWidth - wrap.clientWidth);
+              if (overflow > 2) {
+                txt.style.setProperty("--marquee-x", `-${overflow}px`);
+                txt.style.setProperty("--marquee-d", `${Math.max(3.2, Math.min(14, overflow / 28)).toFixed(2)}s`);
+                txt.dataset.overflow = "on";
+              } else {
+                txt.style.removeProperty("--marquee-x");
+                txt.style.removeProperty("--marquee-d");
+                delete txt.dataset.overflow;
+              }
+            };
             return (
             <li key={r}>
-              <button type="button" className="dg-room" aria-current={r === room ? "page" : undefined} onClick={() => chooseRoom(r)} title={label}>
+              <button
+                type="button"
+                className="dg-room"
+                aria-current={active ? "page" : undefined}
+                ref={active ? measureTitle : undefined}
+                onMouseEnter={(e) => measureTitle(e.currentTarget)}
+                onClick={() => chooseRoom(r)}
+                title={label}
+              >
                 <span className="dg-room-label">
-                  <span className="dg-room-text" data-long={label.length > 22 ? "on" : undefined}>{label}</span>
+                  <span className="dg-room-text">{label}</span>
                 </span>
                 {/* A room that runs a Way is an execution room: it opens on the step-by-step page, not the chat. Marked
                     in the list so the two kinds are told apart before opening one (owner, 2026-11-26). */}
