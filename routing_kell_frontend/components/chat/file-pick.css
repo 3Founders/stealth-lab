@@ -15,24 +15,34 @@
 .dg-filepick.is-over { background: var(--soft); box-shadow: inset 0 0 0 2px var(--yellow), var(--shadow-card-hover); }
 .dg-filepick[aria-disabled="true"] { opacity: .5; cursor: not-allowed; transform: none; }
 .dg-filepick-native { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
-.dg-filepick-mark { display: grid; place-items: center; width: 34px; height: 34px; flex: none;
-  border-radius: 999px; background: var(--paper); color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1;
-  box-shadow: var(--shadow-btn); }
+.dg-filepick-mark { display: grid; place-items: center; width: 38px; height: 38px; flex: none;
+  border-radius: 11px; background: var(--paper); color: var(--ink); line-height: 1;
+  box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    background-color var(--dg-micro-d, 160ms) var(--dg-micro, ease); }
+.dg-filepick-mark.has-file { background: var(--soft); color: var(--ink); }
+.dg-fp-svg { display: block; transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)); }
+.dg-filepick:hover .dg-fp-svg,
+.dg-filepick.is-over .dg-fp-svg { transform: translateY(-1.5px); }
+.dg-fp-spin { animation: dg-fp-spin .75s linear infinite; }
+@keyframes dg-fp-spin { to { transform: rotate(360deg); } }
 .dg-filepick-copy { display: grid; gap: 3px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: left; }
 .dg-filepick-copy b { font-size: 14px; font-weight: 600; color: var(--ink); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-filepick-copy small { font-size: 12.5px; color: var(--text-2); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-filepick-x { margin-left: auto; flex: none; width: 26px; height: 26px; border: 0; border-radius: 999px;
-  background: var(--paper); color: var(--text-2); font-size: 16px; line-height: 1; cursor: pointer;
+  background: var(--paper); color: var(--text-2); line-height: 1; cursor: pointer;
   display: inline-grid; place-items: center;
   transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease), background-color var(--dg-micro-d, 160ms) var(--dg-micro, ease); }
 .dg-filepick-x:hover { color: var(--ink); background: var(--soft); }
 .dg-filepick-x:active { transform: scale(.94); }
-.dg-filepick.is-compact { display: inline-flex; padding: 7px 14px; border-radius: 999px; gap: 8px; box-shadow: var(--shadow-btn); }
+.dg-filepick.is-compact { display: inline-flex; padding: 7px 14px; border-radius: 999px; gap: 7px; box-shadow: var(--shadow-btn); }
 .dg-filepick.is-compact:hover { box-shadow: var(--shadow-btn-hover); }
-.dg-filepick.is-compact .dg-filepick-mark { display: none; }
+.dg-filepick.is-compact .dg-filepick-mark { width: auto; height: auto; border-radius: 0; background: none; box-shadow: none; color: var(--text-2); }
+.dg-filepick.is-compact:hover .dg-filepick-mark { color: var(--ink); }
 .dg-filepick.is-compact .dg-filepick-copy b { font-size: 13px; font-weight: 500; }
 .dg-filepick.is-compact .dg-filepick-copy small { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  .dg-filepick, .dg-filepick-x { transition: none; }
-  .dg-filepick:hover, .dg-filepick:active, .dg-filepick-x:active { transform: none; }
+  .dg-filepick, .dg-filepick-mark, .dg-fp-svg, .dg-filepick-x { transition: none; animation: none; }
+  .dg-filepick:hover, .dg-filepick:active, .dg-filepick-x:active,
+  .dg-filepick:hover .dg-fp-svg, .dg-filepick.is-over .dg-fp-svg { transform: none; }
 }
