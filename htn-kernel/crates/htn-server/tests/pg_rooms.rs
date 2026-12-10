@@ -811,6 +811,57 @@ async fn a_step_suspended_a_second_time_gets_the_new_token_and_can_be_answered_a
 
 #[tokio::test]
 #[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn one_room_per_purchase_in_postgres() {
+    // S05 §3.3 against the real store: the partial unique index in `255` is the arbiter, not the route.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    let purchase = uuid::Uuid::new_v4().to_string();
+
+    let first = Fixture::new("kernel-purchase-test");
+    first.cleanup(&rooms).await;
+    let mut row = first.row();
+    row.purchase_id = Some(purchase.clone());
+    assert!(
+        rooms.insert(&row).await.expect("first insert"),
+        "the first room for a purchase is written"
+    );
+
+    let second = Fixture::new("kernel-purchase-test");
+    second.cleanup(&rooms).await;
+    let mut duplicate = second.row();
+    duplicate.purchase_id = Some(purchase.clone());
+    assert!(
+        !rooms.insert(&duplicate).await.expect("second insert"),
+        "a second room for the same purchase writes nothing"
+    );
+
+    let found = rooms
+        .load_by_purchase(&purchase)
+        .await
+        .expect("load by purchase")
+        .expect("the purchase has a room");
+    assert_eq!(found.run_id, first.run_id, "the purchase keeps the room it opened");
+
+    first.cleanup(&rooms).await;
+    second.cleanup(&rooms).await;
+}
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_room_without_a_purchase_is_never_a_conflict() {
+    // Two unpurchased rooms are two rooms: `purchase_id` is NULL and NULLs are distinct in the index.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    for _ in 0..2 {
+        let fixture = Fixture::new("kernel-nopurchase-test");
+        fixture.cleanup(&rooms).await;
+        assert!(rooms.insert(&fixture.row()).await.expect("insert"));
+        fixture.cleanup(&rooms).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
 async fn a_credential_pause_that_expires_fails_the_run_and_releases_its_lease() {
     // S04 exit test 9. A room suspended on a tool credential is parked with `next_wake_at_ms` and an S01
     // callback carrying a `cred:` id and a TTL. Nothing else moves it: `claim_due` only picks `queued` and
