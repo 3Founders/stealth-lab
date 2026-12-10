@@ -193,7 +193,7 @@ export default function CreatorStudio() {
   const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
-  const [forkSource, setForkSource] = useState<{ id: string; goal: string } | null>(null);
+  const [forkSource, setForkSource] = useState<{ id: string; goal: string; mode: "fork" | "extend" } | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
@@ -313,11 +313,105 @@ export default function CreatorStudio() {
     setMdStatus(`Loaded "${label}" starter template.`);
   }, []);
 
+  const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend") => {
+    setEditingId(undefined);
+    setEditingListingId(undefined);
+    prevTab.current = "create";
+    setTab("create");
+    try {
+      const token = await getAccessToken();
+      const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(sourceId)}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) return;
+      const orig = (await res.json()) as {
+        id?: string;
+        goal_name?: string;
+        description?: string;
+        steps?: Array<{
+          kind?: string;
+          title?: string;
+          description?: string;
+          prompt?: string;
+          locator?: string | { type: "url" | "file" | "script" | "tool"; value: string } | null;
+          inputs?: Array<{ key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }>;
+        }>;
+      };
+      const origGoal = (orig.goal_name || "").trim();
+      if (!origGoal) return;
+      const mappedSteps = Array.isArray(orig.steps) && orig.steps.length > 0
+        ? orig.steps.map((s) => ({
+            kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
+            title: s.title || "",
+            description: s.kind === "human" ? (s.description || "") : undefined,
+            prompt: s.kind === "human" ? undefined : (s.prompt || ""),
+            locator: s.locator ?? "",
+            inputs: Array.isArray(s.inputs) ? s.inputs : [],
+          }))
+        : INITIAL_STUDIO_DRAFT.steps;
+      const steps = mode === "extend"
+        ? [...mappedSteps, { kind: "automated" as const, title: "", prompt: "", locator: "", inputs: [] }]
+        : mappedSteps;
+      const nextDraft: WayDraft = {
+        ...INITIAL_STUDIO_DRAFT,
+        goal: origGoal,
+        description: orig.description || "",
+        specializes: "",
+        forked_from_id: sourceId,
+        steps,
+      };
+      setForkSource({ id: sourceId, goal: origGoal, mode });
+      setDraft(nextDraft);
+      setProcedureMd(draftToProcedureMd(nextDraft));
+      setGoalMd(draftToGoalMd(nextDraft));
+      setMdStatus(
+        mode === "extend"
+          ? `Extending "${origGoal}" — all ${mappedSteps.length} steps loaded + a new step appended at the end.`
+          : `Forked "${origGoal}" — linked via a FORKED_FROM procedure edge (same Goal).`,
+      );
+    } catch { /* ignore fetch errors */ }
+  }, []);
+
+  const appendTexPdfSteps = useCallback(() => {
+    setDraft((prev) => {
+      const cleaned = prev.steps.filter((s, idx) => idx < prev.steps.length - 1 || s.title?.trim() || s.prompt?.trim() || s.description?.trim() || s.locator);
+      const next: WayDraft = {
+        ...prev,
+        steps: [
+          ...cleaned,
+          {
+            kind: "automated",
+            title: "Convert report to publication-ready LaTeX (.tex)",
+            prompt: "Convert the prior step's final report into a clean, self-contained LaTeX (.tex) document using standard packages (geometry, hyperref, booktabs) with zero undefined macros. Output valid LaTeX source only.",
+            locator: "",
+            outputs: "paper_tex",
+            check: "$.paper_tex != ''",
+            inputs: [],
+          },
+          {
+            kind: "automated",
+            title: "Compile LaTeX (.tex) to PDF artifact",
+            prompt: "Compile {{paper_tex}} into a clean PDF document and return the compiled PDF artifact.",
+            locator: "",
+            outputs: "paper_pdf",
+            check: "$.paper_pdf != ''",
+            inputs: [],
+          },
+        ],
+      };
+      setProcedureMd(draftToProcedureMd(next));
+      setGoalMd(draftToGoalMd(next));
+      setMdStatus("Appended LaTeX (.tex) and PDF compilation steps to your extended Way.");
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     void getSession().then(setSession);
     const params = new URLSearchParams(window.location.search);
     const id = params.get("id");
     const forkId = params.get("fork");
+    const extendId = params.get("extend");
     const t = params.get("tab") as StudioTab | null;
     if (id) {
       setEditingId(id);
@@ -328,58 +422,13 @@ export default function CreatorStudio() {
       prevTab.current = t;
       setTab(t);
     }
-    if (forkId) {
-      prevTab.current = "create";
-      setTab("create");
-      void (async () => {
-        try {
-          const token = await getAccessToken();
-          const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(forkId)}`, {
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          });
-          if (!res.ok) return;
-          const orig = (await res.json()) as {
-            id?: string;
-            goal_name?: string;
-            description?: string;
-            steps?: Array<{
-              kind?: string;
-              title?: string;
-              description?: string;
-              prompt?: string;
-              locator?: string | { type: "url" | "file" | "script" | "tool"; value: string } | null;
-            }>;
-          };
-          const origGoal = (orig.goal_name || "").trim();
-          if (!origGoal) return;
-          const mappedSteps = Array.isArray(orig.steps) && orig.steps.length > 0
-            ? orig.steps.map((s) => ({
-                kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
-                title: s.title || "",
-                description: s.kind === "human" ? (s.description || "") : undefined,
-                prompt: s.kind === "human" ? undefined : (s.prompt || ""),
-                locator: s.locator ?? "",
-                inputs: [],
-              }))
-            : INITIAL_STUDIO_DRAFT.steps;
-          const nextDraft: WayDraft = {
-            ...INITIAL_STUDIO_DRAFT,
-            goal: origGoal,
-            description: orig.description || "",
-            specializes: "",
-            forked_from_id: forkId,
-            steps: mappedSteps,
-          };
-          setForkSource({ id: forkId, goal: origGoal });
-          setDraft(nextDraft);
-          setProcedureMd(draftToProcedureMd(nextDraft));
-          setGoalMd(draftToGoalMd(nextDraft));
-          setMdStatus(`Forked "${origGoal}" — linked via a FORKED_FROM procedure edge (same Goal).`);
-        } catch { /* ignore fork fetch errors */ }
-      })();
+    if (extendId) {
+      void loadWayIntoEditor(extendId, "extend");
+    } else if (forkId) {
+      void loadWayIntoEditor(forkId, "fork");
     }
     return onSessionChange(setSession);
-  }, []);
+  }, [loadWayIntoEditor]);
 
   const loadWays = useCallback(async () => {
     setWaysState("loading");
@@ -627,9 +676,17 @@ export default function CreatorStudio() {
                       {forkSource && (
                         <div className="st-fork-banner" role="status">
                           <span>
-                            Forking from <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · recorded as a <code>FORKED_FROM</code> procedure edge (same Goal; only set <code>Specializes:</code> if you are narrowing the Goal).
+                            {forkSource.mode === "extend" ? "Extending" : "Forking from"}{" "}
+                            <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · recorded as a <code>FORKED_FROM</code> procedure edge (original stays live; only set <code>Specializes:</code> if narrowing the Goal).
                           </span>
-                          <button type="button" className="st-btn" onClick={() => { setForkSource(null); setDraft((d) => ({ ...d, forked_from_id: undefined })); }}>Dismiss</button>
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            {forkSource.mode === "extend" && (
+                              <button type="button" className="st-btn" onClick={appendTexPdfSteps}>
+                                + Add .tex → PDF steps
+                              </button>
+                            )}
+                            <button type="button" className="st-btn" onClick={() => { setForkSource(null); setDraft((d) => ({ ...d, forked_from_id: undefined })); }}>Dismiss</button>
+                          </div>
                         </div>
                       )}
                       <div className="st-import-row">
@@ -854,6 +911,7 @@ export default function CreatorStudio() {
                         way={target}
                         api={api}
                         onSaved={() => void loadWays()}
+                        onExtend={() => void loadWayIntoEditor(target.id, "extend")}
                         onClose={() => setEditingListingId(undefined)}
                       />
                     ) : (
@@ -910,13 +968,22 @@ export default function CreatorStudio() {
                               <div className="st-way-actions">
                                 <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
                                 {isAccepted && (
-                                  <button
-                                    type="button"
-                                    className="st-btn"
-                                    onClick={() => { setEditingId(undefined); setEditingListingId(row.id); }}
-                                  >
-                                    Edit listing
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="st-btn"
+                                      onClick={() => void loadWayIntoEditor(row.id, "extend")}
+                                    >
+                                      Extend (+ steps)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="st-btn"
+                                      onClick={() => { setEditingId(undefined); setEditingListingId(row.id); }}
+                                    >
+                                      Edit listing
+                                    </button>
+                                  </>
                                 )}
                                 <button
                                   type="button"
