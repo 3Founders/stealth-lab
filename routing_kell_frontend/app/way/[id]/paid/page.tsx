@@ -23,6 +23,8 @@ export default function PaidPage() {
   const params = useParams<{ id: string }>();
   const id = String(params?.id || "");
   const [confirm, setConfirm] = useState<Confirm>("checking");
+  /** Bumped by "Check again": the webhook can arrive a minute late, and a page that only waits once strands it. */
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     if (!id) return;
@@ -65,7 +67,7 @@ export default function PaidPage() {
       live = false;
       if (timer) clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, retry]);
 
   /**
    * Once the payment is confirmed, open the room that runs it.
@@ -138,7 +140,14 @@ export default function PaidPage() {
           ) : confirm === "slow" ? (
             <p className="kwm-small kwm-muted">
               The payment is still confirming.{" "}
-              <Link href={wayHref}>Open the Way</Link>; the run appears once it is confirmed.
+              <button
+                type="button"
+                className="kwm-link"
+                onClick={() => { setConfirm("checking"); setRetry((n) => n + 1); }}
+              >
+                Check again
+              </button>{" "}
+              or <Link href={wayHref}>open the Way</Link>; the run appears once it is confirmed.
             </p>
           ) : (
             <p className="kwm-small kwm-muted" role="status">Confirming the payment…</p>

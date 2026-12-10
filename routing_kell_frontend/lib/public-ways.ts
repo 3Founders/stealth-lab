@@ -18,6 +18,8 @@ export type PublicWay = {
   step_count: number;
   /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the card shows its text tile. */
   thumb_url?: string | null;
+  /** Who made it. The catalogue's public projection carries a name and a username, never an email or an internal id. */
+  creator?: { sub?: string | null; display_name?: string | null; username?: string | null } | null;
 };
 
 /** Published Ways, newest first. `q` searches the goal name and the description. */

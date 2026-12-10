@@ -31,6 +31,8 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
   const [sandbox, setSandbox] = useState<"agent37" | "daytona" | "docker">("agent37")
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  /** A licence refusal: not an error, a different outcome, so it gets its own block. */
+  const [license, setLicense] = useState<{ message: string; roomUrl: string | null } | null>(null)
 
   useEffect(() => {
     const d = dialog.current
@@ -72,14 +74,23 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
     if (!url.trim() || busy) return
     setBusy(true)
     setMessage(null)
+    setLicense(null)
     const result = await importGithub(url.trim(), mode, sandbox)
     setBusy(false)
     if (result.kind === "ok") {
-      router.push(`/trial/${result.data.room_id}`)
+      // A Way runs in its room, not on the old trial screen (S05 §3.10.3). The server names the URL; the fallback
+      // builds the same one from the id, so an older server still lands in the right place.
+      router.push(result.data.room_url || `/chat?room=${encodeURIComponent(result.data.room_id)}`)
       return
     }
     if (result.kind === "unauthenticated") {
       setMessage("Sign in first. A trial belongs to an account.")
+      return
+    }
+    if (result.kind === "error" && (result.status === 403 || result.code === "LICENSE_REQUIRED")) {
+      // Distinct from a generic failure: nothing is broken, this repository's licence does not permit sale. Say so,
+      // and offer the room when the server made one, so the person can still try it.
+      setLicense({ message: result.message, roomUrl: result.roomUrl ?? null })
       return
     }
     setMessage(result.message)
@@ -145,6 +156,18 @@ export default function GithubImportDialog({ label = "Import from GitHub", defau
               </label>
             </div>
 
+            {license ? (
+              <div className="gi-license" role="status">
+                <p className="gi-license-head">This repository cannot be published</p>
+                <p>{license.message || "Its licence does not permit sale."}</p>
+                {license.roomUrl && (
+                  <p>
+                    You can still try it:{" "}
+                    <a href={license.roomUrl}>open the trial room</a>.
+                  </p>
+                )}
+              </div>
+            ) : null}
             {message ? <p className="gi-note" role="alert">{message}</p> : null}
 
             <p className="gi-fine" id="gi-fine">

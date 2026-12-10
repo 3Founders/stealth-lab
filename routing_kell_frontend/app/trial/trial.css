@@ -231,3 +231,11 @@
   line-height: 1.5;
   resize: vertical;
 }
+
+/* A licence refusal is an outcome, not a fault (S05 3.10): the repository is fine, it may not be sold. Yellow marks
+   it as "read this" rather than "something broke", which is what the ink-coloured .gi-note means. */
+.gi-license { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--yellow); border-radius: 6px; background: var(--surface); font-size: 13.5px; line-height: 1.5; }
+.gi-license p { margin: 0; }
+.gi-license-head { font-weight: 500; }
+.gi-license a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }

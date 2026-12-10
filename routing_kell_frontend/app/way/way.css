@@ -239,3 +239,9 @@
 /* The one action in the buy box is the filled button. */
 .wp-cta.kwm-cta { background: var(--ink); color: var(--paper); border-color: var(--ink); padding: 11px 16px; font-weight: 500; }
 .wp-cta.kwm-cta:hover:not(:disabled) { background: var(--ink); opacity: .9; }
+
+/* A link that is a button (the paid page's "Check again"): same type and colour as the sentence it sits in, with the
+   underline that says it is pressable. */
+.kwm-link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; }
+.kwm-link:hover, .kwm-link:focus-visible { color: var(--ink); }

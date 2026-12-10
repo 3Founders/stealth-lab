@@ -10,11 +10,13 @@
  */
 import { useCallback, useRef, useState } from "react";
 import { listPublicWaysPage, type PublicWay } from "./public-ways";
+import { searchGoals, type PublicGoal } from "./public-goals";
 
 export type WaysState = "idle" | "loading" | "ok" | "error";
 
 export function usePublicWays(pageSize = 12) {
   const [ways, setWays] = useState<PublicWay[]>([]);
+  const [goals, setGoals] = useState<PublicGoal[]>([]);
   const [state, setState] = useState<WaysState>("idle");
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -28,11 +30,18 @@ export function usePublicWays(pageSize = 12) {
     c.hasMore = false;
     c.busy = true;
     setWays([]);
+    setGoals([]);
     setHasMore(false);
     setState("loading");
-    const page = await listPublicWaysPage(term, pageSize, 0);
+    // Goals and Ways are one search: the same term, in parallel, and a Goal section that fails to load must not
+    // take the Ways down with it. `goalSearch` is therefore not part of the page's state.
+    const [page, goalSearch] = await Promise.all([
+      listPublicWaysPage(term, pageSize, 0),
+      searchGoals(term),
+    ]);
     if (generation !== c.generation) return;          // a newer search already started
     c.busy = false;
+    if (goalSearch.kind === "ok") setGoals(goalSearch.data);
     if (page.kind !== "ok") {
       setState("error");
       return;
@@ -68,5 +77,5 @@ export function usePublicWays(pageSize = 12) {
     setHasMore(page.data.hasMore);
   }, [pageSize]);
 
-  return { ways, state, hasMore, loadingMore, load, more };
+  return { ways, goals, state, hasMore, loadingMore, load, more };
 }

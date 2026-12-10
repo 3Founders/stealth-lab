@@ -1006,3 +1006,25 @@ main section > .install + p { margin-top: 14px; }
 .load-more button { border: 1px solid var(--rule-strong); border-radius: 999px; padding: 9px 20px; font: inherit; font-size: 15px; background: transparent; color: var(--ink); cursor: pointer; }
 .load-more button:disabled { opacity: .6; cursor: progress; }
 .load-more button:hover:not(:disabled) { background: var(--ink); color: var(--paper); }
+
+/* A Way's creator, under its title (S05 3.7). Shared: the task cards and the Way page show the same person the same
+   way. The avatar is `PersonAvatar`, so it is the photo a room would show, with initials when there is none. */
+.way-byline { display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0; font-size: 12.5px; color: var(--grey); }
+.way-byline .dg-avatar { width: 20px; height: 20px; font-size: 10px; }
+.way-byline-name { color: var(--ink); }
+.way-byline-handle { color: var(--grey); }
+
+/* "This is more than this output covers" (S05 3.8). Two numbers and a next step, not a dead end. The entrance is
+   transform/opacity only, and the global prefers-reduced-motion rule above switches it off. */
+.wp-tier-limit, .dg-way-tier-limit { display: grid; gap: 6px; margin: 0 0 14px; padding: 14px 16px;
+  border: 1px solid var(--rule-strong); border-left: 3px solid var(--yellow); border-radius: 8px; background: var(--surface);
+  animation: tier-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
+.wp-tier-limit-head { margin: 0; font-size: 14px; font-weight: 500; color: var(--ink); }
+.wp-tier-limit-numbers { margin: 0; display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--grey); }
+.wp-tier-limit-numbers b { color: var(--ink); font-weight: 500; }
+.wp-tier-limit-why { margin: 0; font-size: 13px; line-height: 1.5; color: var(--grey); }
+.wp-tier-limit-upgrade { justify-self: start; margin-top: 2px; font: inherit; font-size: 13px; padding: 6px 14px;
+  border: 1px solid var(--ink); border-radius: 999px; background: transparent; color: var(--ink); cursor: pointer;
+  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.wp-tier-limit-upgrade:hover, .wp-tier-limit-upgrade:focus-visible { transform: translateY(-1px); }
+@keyframes tier-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }

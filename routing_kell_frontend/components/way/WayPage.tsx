@@ -29,6 +29,8 @@ import { MCP_ORIGIN } from "@/lib/connector";
 import { rateFor, priceLabel } from "@/lib/way-rate";
 import { type CostEstimate, type WayInputDef } from "@/components/way/WayChat";
 import WayThumb from "@/components/way/WayThumb";
+import CreatorByline from "@/components/way/CreatorByline";
+import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner";
 import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
 import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
 import "@/app/way/way.css";
@@ -54,6 +56,8 @@ export type Submission = {
   description: string;
   mode: string;
   mode_label: string;
+  /** Who made it (S05 §3.7). The public projection carries a name and a username, never an email or an internal id. */
+  creator?: { sub?: string | null; display_name?: string | null; username?: string | null } | null;
   status: "reviewing" | "needs_changes" | "ai_approved" | "approved" | "withdrawn";
   parent_procedure_id: string | null;
   steps: Step[];
@@ -384,6 +388,8 @@ export function WayCard({ way }: { way: Submission }) {
   // reload as if the purchase had happened.
   const [buying, setBuying] = useState(false);
   const [buyError, setBuyError] = useState<string | null>(null);
+  /** A `422 InputExceedsTier` from the checkout: shown as numbers, not as a failure. */
+  const [tierLimit, setTierLimit] = useState<TierLimit | null>(null);
   // The thumbnail is the one part of the Way its author changes from this page, so it is kept here and replaced by
   // the server's answer after an upload, a new look, or a switch back.
   const [thumb, setThumb] = useState({ url: way.thumb_url ?? null, state: way.thumbnail ?? null });
@@ -424,6 +430,7 @@ export function WayCard({ way }: { way: Submission }) {
     checkout.current = null;
     setReadyUrl(null);
     setBuyError(null);
+    setTierLimit(null);
   }
 
   // The hosted checkout is created ahead of the click: a Razorpay link takes about five seconds to
@@ -449,6 +456,12 @@ export function WayCard({ way }: { way: Submission }) {
       }
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        // A tier refusal is not a generic payment error: it names two numbers and possibly a larger size.
+        const limit = tierLimitFrom(body);
+        if (limit) {
+          setTierLimit(limit);
+          return { url: null, error: null };
+        }
         const message = body?.error?.message || body?.error || body?.detail;
         return { url: null, error: String(message || `The server answered ${res.status}. You have not been charged.`) };
       }
@@ -477,6 +490,7 @@ export function WayCard({ way }: { way: Submission }) {
   async function buy() {
     setBuying(true);
     setBuyError(null);
+    setTierLimit(null);
     try {
       const token = await getAccessToken();
       if (!token) {
@@ -537,6 +551,7 @@ export function WayCard({ way }: { way: Submission }) {
 
         <header className="wp-head">
           <h1 className="wp-title">{way.goal_name}</h1>
+          <CreatorByline creator={way.creator} />
           <p className="wp-sub">
             {rating && rating.count > 0 ? (
               <a href="#kwm-reviews-h" className="wp-rating">
@@ -555,6 +570,7 @@ export function WayCard({ way }: { way: Submission }) {
         </header>
 
         <aside className="wp-buy" aria-label="Buy">
+          {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
           {price ? (
             <PriceBlock
               way={way}

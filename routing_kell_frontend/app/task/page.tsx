@@ -5,6 +5,7 @@ import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
 import WayThumb from "@/components/way/WayThumb";
+import CreatorByline from "@/components/way/CreatorByline";
 import "./route.css";
 
 /** What people come here for, as a one-click search. */
@@ -69,6 +70,28 @@ export default function TaskPage() {
           ))}
         </div>
 
+        {/* The Goals a search lands on, before the Ways that achieve them (S05 §3.6). A Goal is what a person
+            means; the Ways are one answer to it. Clicking one searches it, so the Ways below become its Ways. */}
+        {publicWays.goals.length > 0 && (
+          <div className="task-goals" aria-label="Goals">
+            {publicWays.goals.map((goal) => (
+              <Link
+                key={goal.id}
+                className="task-goal"
+                href={`/task?q=${encodeURIComponent(goal.canonical_name)}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  setQuery(goal.canonical_name);
+                  void load(goal.canonical_name);
+                }}
+              >
+                <span>{goal.canonical_name}</span>
+                <small>{goal.procedure_count} {goal.procedure_count === 1 ? "Way" : "Ways"}</small>
+              </Link>
+            ))}
+          </div>
+        )}
+
         <section aria-labelledby="h-ways" style={{ marginTop: 32, gridColumn: "1 / -1" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16, flexWrap: "wrap" }}>
             <h2 id="h-ways" className="h2" style={{ margin: 0 }}>Ways</h2>
@@ -94,6 +117,7 @@ export default function TaskPage() {
                     <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
                     <header>
                       <h2>{way.goal_name}</h2>
+                      <CreatorByline creator={way.creator} />
                       <span className="caption">{way.mode_label || way.mode}</span>
                     </header>
                     <p className="route-lead">

@@ -231,3 +231,16 @@
 .task-chips button { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px;
   background: none; color: var(--grey); cursor: pointer; }
 .task-chips button:hover, .task-chips button:focus-visible { color: var(--ink); border-color: var(--ink); }
+
+/* Goals, above the Ways (S05 3.6). A Goal is what a person means; a Way is one way to achieve it, so the Goals are
+   the narrower answer and sit first. The entrance is transform/opacity only and the whole animation is switched off
+   by the global prefers-reduced-motion rule. */
+.task-goals { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;
+  animation: task-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
+.task-goal { display: inline-flex; align-items: baseline; gap: 8px; padding: 7px 14px; border: 1px solid var(--rule-strong);
+  border-radius: 999px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 14px;
+  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease), border-color var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.task-goal:hover, .task-goal:focus-visible { border-color: var(--ink); transform: translateY(-1px); }
+.task-goal small { color: var(--grey); font-size: 12px; }
+@keyframes task-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+

@@ -19,6 +19,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
+import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner"
 import { editField, getCanvasHtml, getDocument, type TrialDocument } from "@/lib/trials"
 import {
   choicesOf, clearDraft, countSize, diffLines, intakeComplete, intakeKind, meterLabel, overLimit,
@@ -335,6 +336,17 @@ function parseValue(text: string): unknown {
   return text
 }
 
+/**
+ * A refusal the page can act on, not just print. `detail` is the server's typed body (`{code, message, ...}`), which
+ * is what lets a `422 InputExceedsTier` become a banner with two numbers instead of a sentence in an error line.
+ */
+class ApiError extends Error {
+  constructor(message: string, readonly status?: number, readonly detail?: unknown) {
+    super(message)
+    this.name = "ApiError"
+  }
+}
+
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const token = await getAccessToken()
   const headers: Record<string, string> = { Accept: "application/json" }
@@ -372,7 +384,14 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
       continue
     }
     const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(String(body?.error?.message || body?.error || `the server answered ${res.status}`))
+    if (!res.ok) {
+      const detail = body?.detail ?? body?.error ?? null
+      const typed = detail && typeof detail === "object" ? (detail as { code?: string; message?: string }) : null
+      throw new ApiError(
+        String(typed?.message || body?.error?.message || body?.error || `the server answered ${res.status}`),
+        res.status, detail,
+      )
+    }
     return body as T
   }
   throw new Error(`Could not reach the keळ server at ${MCP_ORIGIN} — check your connection and try again.`)
@@ -440,6 +459,8 @@ export default function WayRunPanel({
   /** A field the person is editing, by key, and what they have typed. */
   const [editing, setEditing] = useState<{ key: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** A `422 InputExceedsTier` from starting the run: two numbers and, when the server names one, a larger tier. */
+  const [tierLimit, setTierLimit] = useState<TierLimit | null>(null)
   const [note, setNote] = useState("")
   /** What the person wants and the files they attach for the whole run -- asked on EVERY Way, declared inputs or not
    *  (owner, 2026-12-03: "user should be able to put anything anyways"). Sent as "0.task" / "0.fileN". */
@@ -656,7 +677,12 @@ export default function WayRunPanel({
       setTaskText(""); setStartFiles([])
       clearDraft(roomId)                 // the answers are the run's now; a reload must not re-offer them
       await load()
-    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+    } catch (e) {
+      // A tier refusal is the one error that has a next step, so it gets the banner rather than the error line.
+      const limit = tierLimitFrom((e as ApiError)?.detail)
+      if (limit) setTierLimit(limit)
+      else setError(String((e as Error)?.message || e))
+    } finally { setBusy(false) }
   }
 
   async function resume(noteOverride?: string) {
@@ -1692,6 +1718,13 @@ export default function WayRunPanel({
         </div>
       )}
 
+      {tierLimit && (
+        <TierLimitBanner
+          limit={tierLimit}
+          className="dg-way-tier-limit"
+          onUpgrade={() => { setTierLimit(null); setError("Choose the larger size on the Way's page, then come back to this room.") }}
+        />
+      )}
       {error && (
         <p className="dg-way-error" role="alert">
           {error}{" "}

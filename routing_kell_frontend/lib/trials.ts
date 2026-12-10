@@ -24,7 +24,8 @@ export type TrialState<T> =
   | { kind: "ok"; data: T }
   | { kind: "unauthenticated" }
   | { kind: "conflict"; revision: number | null; message: string }
-  | { kind: "error"; message: string; status: number };
+  /** `code` and `roomUrl` are the server's structured refusal, when it sent one (S05 §3.10). */
+  | { kind: "error"; message: string; status: number; code?: string; roomUrl?: string };
 
 async function call<T>(
   path: string,
@@ -58,7 +59,15 @@ async function call<T>(
         : detail && typeof detail === "object" && "message" in detail
           ? String((detail as { message: unknown }).message)
           : `the request answered ${response.status}`;
-    return { kind: "error", message, status: response.status };
+    return {
+      kind: "error",
+      message,
+      status: response.status,
+      code: detail && typeof detail === "object" && "code" in detail ? String((detail as { code: unknown }).code) : undefined,
+      roomUrl: body && typeof body === "object" && typeof (body as { room_url?: unknown }).room_url === "string"
+        ? (body as { room_url: string }).room_url
+        : undefined,
+    };
   }
   return { kind: "ok", data: body as T };
 }
