@@ -63,7 +63,7 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
     # card, not a second one.
     extra = await pool.fetch(
         """SELECT 'proc-' || p.id::text AS id, p.owner_id AS owner_sub,
-                  COALESCE(NULLIF(p.display_name, ''), p.name) AS goal_name,
+                  COALESCE(NULLIF(p.display_name, ''), NULLIF(p.goal, ''), p.name) AS goal_name,
                   COALESCE(p.display_description, p.goal) AS description,
                   'publish_way' AS mode, 'approved' AS status, p.created_at,
                   p.id::text AS parent_procedure_id,

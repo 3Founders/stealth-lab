@@ -299,7 +299,7 @@ async def _get_public_procedure(pool: Any, viewer_id: Optional[str], raw_id: str
     try:
         proc = await pool.fetchrow(
             """SELECT id::text AS id, owner_id,
-                      COALESCE(NULLIF(display_name, ''), name) AS goal_name,
+                      COALESCE(NULLIF(display_name, ''), NULLIF(goal, ''), name) AS goal_name,
                       COALESCE(display_description, goal, '') AS description,
                       approval_status, visibility, created_at, updated_at,
                       price_paise, price_currency
