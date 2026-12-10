@@ -207,8 +207,13 @@ function renderValue(value: unknown): string {
  * the workspace source. It creates no state of its own: `board` is `snapshot_json()` and every action goes through the
  * same `setField` the deck's pin uses, so the two views can never disagree.
  */
-function WorkspaceInspector({ board, revision, busy, editing, onEditing, onField, onReload, roomId }: {
+function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, roomId }: {
   board: TrialDocument | null
+  boardLoaded: boolean
+  hasRun: boolean
+  fallbackInputs: Record<string, string | { name?: string }>
+  fallbackSteps: RunStep[]
+  fallbackOutputs: Output[]
   revision?: number
   busy: boolean
   editing: { key: string; text: string } | null
@@ -220,7 +225,7 @@ function WorkspaceInspector({ board, revision, busy, editing, onEditing, onField
   const [source, setSource] = useState<string | null>(null)
   const [sourceError, setSourceError] = useState<string | null>(null)
   useEffect(() => {
-    if (!roomId) return
+    if (!roomId || !board) return
     let gone = false
     void getCanvasHtml(roomId).then((html) => {
       if (gone) return
@@ -228,12 +233,62 @@ function WorkspaceInspector({ board, revision, busy, editing, onEditing, onField
       setSourceError(html ? null : "the workspace document could not be read")
     }).catch((e) => { if (!gone) setSourceError(String((e as Error)?.message || e)) })
     return () => { gone = true }
-  }, [roomId])
+  }, [roomId, board])
 
-  if (!board) {
+  if (!board && !boardLoaded) {
     return (
       <section className="dg-way-workspace" aria-label="Workspace">
-        <p className="dg-way-note" aria-busy="true">Reading this run's workspace…</p>
+        <p className="dg-way-note" aria-busy="true">Reading this run&rsquo;s workspace…</p>
+      </section>
+    )
+  }
+  if (!board) {
+    const inputEntries = Object.entries(fallbackInputs || {})
+    return (
+      <section className="dg-way-workspace" aria-label="Workspace">
+        <header className="dg-way-ws-head">
+          <p className="wr-meta">
+            {hasRun
+              ? `${inputEntries.length} input${inputEntries.length === 1 ? "" : "s"} · ${fallbackSteps.length || fallbackOutputs.length} step${(fallbackSteps.length || fallbackOutputs.length) === 1 ? "" : "s"}`
+              : "Not started"}
+          </p>
+          <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+        </header>
+        <p className="dg-way-note">
+          {hasRun
+            ? "This run does not have a live kernel blackboard (earlier runner). Start a new run to inspect and pin live fields."
+            : "Start this Way to create its live workspace."}
+        </p>
+        {hasRun && inputEntries.length > 0 && (
+          <section className="dg-way-ws-block" aria-label="Recorded inputs">
+            <h3>Recorded inputs</h3>
+            <table className="dg-way-fields">
+              <thead><tr><th>Key</th><th>Value</th></tr></thead>
+              <tbody>
+                {inputEntries.map(([k, v]) => (
+                  <tr key={k}>
+                    <td><code>{k}</code></td>
+                    <td>{typeof v === "string" ? v : v?.name || ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+        {hasRun && fallbackSteps.length > 0 && (
+          <section className="dg-way-ws-block" aria-label="Recorded steps">
+            <h3>Steps</h3>
+            <ol className="dg-way-ws-steps">
+              {fallbackSteps.map((s) => (
+                <li key={s.n}>
+                  <span className="dg-way-ws-coord">{s.n}</span>
+                  <span className="dg-way-ws-label">{s.title || `Step ${s.n}`}</span>
+                  <span className="dg-way-ws-state">{s.kind || s.by || "recorded"}</span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
       </section>
     )
   }
@@ -464,6 +519,7 @@ export default function WayRunPanel({
   const [busy, setBusy] = useState(false)
   /** The kernel's blackboard (fields, revision, DAG), for the Workspace view and for pin/unpin. Null until loaded. */
   const [board, setBoard] = useState<TrialDocument | null>(null)
+  const [boardLoaded, setBoardLoaded] = useState(false)
   /** `Guided` is the deck (default); `Workspace` is the same snapshot read as a DAG, a field table and the source. */
   const [pane, setPane] = useState<"guided" | "workspace">("guided")
   /** A field the person is editing, by key, and what they have typed. */
@@ -555,7 +611,11 @@ export default function WayRunPanel({
         // The kernel's blackboard, for the Workspace view and the pin affordance. Loaded separately and allowed to
         // fail: a room whose kernel is unreachable must still show its steps and files, not an error page.
         const board = await boardPromise
-        if (board?.kind === "ok") setBoard(board.data)
+        setBoard(board?.kind === "ok" ? board.data : null)
+        setBoardLoaded(true)
+      } else {
+        setBoard(null)
+        setBoardLoaded(true)
       }
       if (r.submission_id) {
         void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
@@ -578,6 +638,7 @@ export default function WayRunPanel({
     setValues({})
     setOutputs([])
     setBoard(null)
+    setBoardLoaded(false)
     setError(null)
     setStreamLive(false)
   }, [roomId])
@@ -1210,7 +1271,9 @@ export default function WayRunPanel({
           switch re-fetch workspace.html from the kernel (0e989810). `hidden` keeps the inactive view out of the
           layout and the accessibility tree while its loaded source and state survive. */}
       <div className="dg-way-pane" data-pane="workspace" hidden={pane !== "workspace"}>
-        <WorkspaceInspector board={board} revision={board?.revision} busy={busy} editing={editing}
+        <WorkspaceInspector board={board} boardLoaded={boardLoaded} hasRun={Boolean(view?.run?.run_id)}
+          fallbackInputs={runInputs} fallbackSteps={runSteps} fallbackOutputs={outputs}
+          revision={board?.revision} busy={busy} editing={editing}
           onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
       </div>
       {pane !== "workspace" && (<>
