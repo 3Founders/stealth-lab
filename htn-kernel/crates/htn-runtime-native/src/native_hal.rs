@@ -149,6 +149,9 @@ pub struct NativeHal {
     /// whose gateway authenticates services with its own header (kell's `x-stealth-service-token`)
     /// names that instead, and the token is sent as-is (no scheme to guess).
     model_auth_header: String,
+    /// `run_id -> (traceparent, request id)`, so an outbound kernel call carries the trace the
+    /// request that opened the room started. Set by the room worker on claim.
+    traces: Mutex<HashMap<String, (String, Option<String>)>>,
     /// Where a `tool://<registration>/<tool>` step is executed: the product's bridge, which holds the
     /// credential and the manifest pins. `None` means a tool step refuses — the kernel never dials a
     /// user-supplied URL itself (S04 §3.6).
@@ -195,6 +198,7 @@ impl NativeHal {
             model_endpoint: None,
             model_token: None,
             model_auth_header: "Authorization".to_string(),
+            traces: Mutex::new(HashMap::new()),
             tool_gateway: None,
             internal_token: None,
         })
@@ -306,6 +310,40 @@ impl NativeHal {
         let bytes = http::guarded_get_bytes(&self.guarded, url, self.ssrf_guard).await?;
         self.note(format!("doc:{url}"));
         String::from_utf8(bytes).map_err(|e| HalError::Other(format!("{url} is not UTF-8: {e}")))
+    }
+
+    /// Deliver a queued `commit: true` step's side effect.
+    ///
+    /// This is phase two of the run: the step ran, the assertion passed, and the effect is delivered
+    /// only once the whole run is ready — with the step's idempotency key, so a retried flush is the
+    /// same request. The URL comes from the document, so it is guarded like any other document-named
+    /// endpoint.
+    pub async fn commit(
+        &self,
+        url: &str,
+        payload: &Value,
+        idempotency_key: &str,
+    ) -> Result<(), HalError> {
+        let headers = vec![
+            ("Idempotency-Key".to_string(), idempotency_key.to_string()),
+            ("X-HTN-Commit".to_string(), "1".to_string()),
+        ];
+        let outcome = http::guarded_post_json(
+            &self.guarded,
+            url,
+            payload,
+            &headers,
+            self.ssrf_guard,
+        )
+        .await?;
+        if !(200..=299).contains(&outcome.status) {
+            return Err(HalError::Protocol(format!(
+                "commit to {url} answered {}: {}",
+                outcome.status, outcome.body
+            )));
+        }
+        self.note(format!("commit:{url}"));
+        Ok(())
     }
 
     /// The digest of a module the host already holds, so a counterexample can name the exact
@@ -1253,8 +1291,12 @@ impl NativeHal {
                         }
                     }
                 }
-                KernelAction::FlushCommitsAndFinish { .. } => break,
-                KernelAction::Idle => break,
+                KernelAction::FlushCommitsAndFinish { .. } => {
+                    // The inline child path does not deliver commits either; the release is what
+                    // makes the child's document say VERIFIED.
+                    let _ = engine.release_after_commit(&mut doc, now);
+                    break;
+                }                KernelAction::Idle => break,
                 KernelAction::RollbackAndFail { message, .. } => {
                     return Err(HalError::Workflow(format!("child run rolled back: {message}")))
                 }
@@ -1324,7 +1366,50 @@ impl NativeHal {
                 headers.push(("Authorization".to_string(), format!("Bearer {secret}")));
             }
         }
+        // The trace follows the run: the gateway's `traceparent` goes out again with this kernel's
+        // span as the parent, and the request id with it, so one trace joins the purchase to the
+        // model call.
+        if let Some((traceparent, request_id)) = self
+            .traces
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(run_id)
+            .cloned()
+        {
+            headers.push(("traceparent".to_string(), traceparent));
+            if let Some(request_id) = request_id {
+                headers.push(("X-Request-ID".to_string(), request_id));
+            }
+        }
         headers
+    }
+
+    /// Give the host the W3C trace this run belongs to, so every outbound call carries it.
+    ///
+    /// The worker sets this when it claims the room; the header the gateway sent is preserved, and
+    /// this kernel's own span becomes the parent.
+    pub fn set_trace(&self, run_id: &str, traceparent: &str, request_id: Option<&str>) {
+        let mut traces = self.traces.lock().unwrap_or_else(|p| p.into_inner());
+        if traces.len() >= 1024 && !traces.contains_key(run_id) {
+            if let Some(oldest) = traces.keys().next().cloned() {
+                traces.remove(&oldest);
+            }
+        }
+        traces.insert(
+            run_id.to_string(),
+            (
+                traceparent.to_string(),
+                request_id.map(str::to_string),
+            ),
+        );
+    }
+
+    /// Drop a finished run's trace.
+    pub fn forget_trace(&self, run_id: &str) {
+        self.traces
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(run_id);
     }
 
     /// The headers for a request whose target is *not* the invocation's URL.

@@ -248,6 +248,45 @@ async fn a_procedure_that_names_itself_is_refused_as_a_cycle() {
 }
 
 #[tokio::test]
+async fn a_child_inherits_the_taint_of_what_its_parent_step_read() {
+    // The child's document is fresh, so its inputs would be `INTERNAL` by default. The rule that
+    // stops a `PRIVATE` value being laundered across the room boundary is this inherited level,
+    // applied to every child input at spawn time. It is asserted directly because the static IFC
+    // pass already refuses the *external* case a room-level test would need to build.
+    let parent = "---\nhtn_type: procedure\ntrust_ceiling: SESSION_SANDBOX\nmax_cost_inr: 20\n---\n\
+                  # Taint\n\n## Inputs\n\n- `invoice`: text (sensitivity: PRIVATE)\n\n## Steps\n\n\
+                  1. [Child](db://procedures/child)\n   - trust: SessionSandbox\n   - max_cost_inr: 3\n   \
+                  - inputs: { invoice: $.invoice }\n";
+    let workflow = htn_core::parse_procedure(parent).expect("parses");
+    let (_, doc) = htn_core::Engine::init(
+        &workflow,
+        None,
+        [("invoice".to_string(), json!("PAN AABCS1429B"))]
+            .into_iter()
+            .collect(),
+        "run-taint",
+        1,
+    )
+    .expect("init");
+    let coord = htn_core::StepCoord::parse("1").unwrap();
+    assert_eq!(
+        htn_server::room_worker::inherited_sensitivity(&doc, &coord),
+        htn_core::Sensitivity::Private,
+        "a child of a step that read PRIVATE is PRIVATE"
+    );
+
+    let public = parent.replace(" (sensitivity: PRIVATE)", "");
+    let workflow = htn_core::parse_procedure(&public).expect("parses");
+    let (_, doc) = htn_core::Engine::init(&workflow, None, Default::default(), "run-public", 1)
+        .expect("init");
+    assert_eq!(
+        htn_server::room_worker::inherited_sensitivity(&doc, &coord),
+        htn_core::Sensitivity::Internal,
+        "a declared input defaults to INTERNAL; nothing private was read, so nothing is raised"
+    );
+}
+
+#[tokio::test]
 async fn the_kill_switch_runs_the_child_inline_and_creates_no_room() {
     let mock = start_mock().await;
     let dir = tempfile::tempdir().unwrap();

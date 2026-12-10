@@ -107,11 +107,20 @@ fn prompt_on_a_non_model_step_is_refused() {
 }
 
 #[test]
-fn system_without_a_prompt_is_refused() {
+fn a_system_message_without_a_prompt_uses_the_step_goal() {
+    // S09 §3.6: the step's `[label]` is its goal, and the goal is the instruction when no explicit
+    // `prompt:` is written. A `system` message alone used to be refused; it is now a model step
+    // whose user message is the goal.
     let document = PROMPT_PROCEDURE
         .replace("   - prompt: \"Summarise this invoice in two lines.\\n\\n{{invoice}}\"\n", "");
-    let error = parse_procedure(&document).expect_err("a system message alone is a parse error");
-    assert!(error.to_string().contains("`prompt`"), "{error}");
+    let workflow = parse_procedure(&document).expect("the label is the prompt");
+    let step = &workflow.steps[0];
+    assert!(step.prompt.is_none());
+    assert_eq!(step.label, "Summarise the invoice");
+    assert_eq!(
+        step.system.as_deref(),
+        Some("You are a bookkeeper. Answer only from the text.")
+    );
 }
 
 #[test]

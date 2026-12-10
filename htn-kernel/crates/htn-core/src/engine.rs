@@ -106,12 +106,10 @@ pub enum KernelAction {
         prompt: String,
         expires_at_ms: Option<u64>,
     },
-    /// Every step passed. Flush these commits, then the run is done.
-    FlushCommitsAndFinish {
-        commits: Vec<PendingCommit>,
-        net_margin_inr: f64,
-        dispute_window_hours: u32,
-    },
+    /// Every step passed and nothing has been paid out yet. The host executes these commits, then
+    /// calls [`Engine::release_after_commit`] — which is the point of the two-phase shape: a commit
+    /// that cannot be delivered must fail the run *before* the creator is paid.
+    FlushCommitsAndFinish { commits: Vec<PendingCommit> },
     /// A step failed hard. Everything unspent has been refunded and the run is rolled back.
     RollbackAndFail {
         coord: StepCoord,
@@ -732,7 +730,9 @@ impl Engine {
             map.insert(param.clone(), outcome.value);
         }
         let inputs = Value::Object(map);
-        if step.executor == Executor::Model && step.prompt.is_some() {
+        if step.executor == Executor::Model {
+            // A model step always composes a chat body: `prompt` is the explicit instruction, and
+            // without one the step's goal (its label) is the instruction.
             let mut body = compose_chat_body(step, &inputs);
             self.thread_the_step(step, &mut body);
             return Ok(body);
@@ -822,12 +822,27 @@ impl Engine {
     }
 
     fn finish(&self, doc: &mut BlackboardDoc, now_ms: u64) -> Result<KernelAction> {
+        // Two-phase: every step passed, but the money is not released until the host has delivered
+        // the queued commits. Releasing here meant a `commit: true` step whose side effect failed
+        // still paid the creator.
         doc.status = "READY_FOR_COMMIT".to_string();
         let commits = doc.pending_commits.clone();
-        let has_human_step = self.steps.iter().any(|step| step.is_human());
+        doc.pending_commits.clear();
+        doc.revision += 1;
+        doc.push_snapshot("run ready for commit; commits queued", now_ms);
+        Ok(KernelAction::FlushCommitsAndFinish { commits })
+    }
 
-        // A run can be re-opened by an edit after it finished. Releasing escrow twice would be a
-        // double payment, so a second finish reuses the release that already happened.
+    /// Phase two: the commits were delivered, so release the escrow and mark the run verified.
+    ///
+    /// Idempotent, because a run can be re-opened by an edit after it finished: a second release
+    /// would be a double payment, so it reuses the release that already happened.
+    pub fn release_after_commit(
+        &self,
+        doc: &mut BlackboardDoc,
+        now_ms: u64,
+    ) -> Result<(f64, u32)> {
+        let has_human_step = self.steps.iter().any(|step| step.is_human());
         let already_released = doc.escrow_events.iter().rev().find_map(|event| match event {
             escrow::EscrowEvent::RunReleased {
                 net_margin_inr,
@@ -840,16 +855,10 @@ impl Engine {
             Some(values) => values,
             None => escrow::release_run(doc, has_human_step, &self.creators, now_ms)?,
         };
-
-        doc.pending_commits.clear();
         doc.status = "VERIFIED".to_string();
         doc.revision += 1;
         doc.push_snapshot("run verified; commits flushed", now_ms);
-        Ok(KernelAction::FlushCommitsAndFinish {
-            commits,
-            net_margin_inr,
-            dispute_window_hours,
-        })
+        Ok((net_margin_inr, dispute_window_hours))
     }
 
     // -------------------------------------------------------------- complete
@@ -1359,6 +1368,11 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     if let Some(model) = &step.model_name {
         body.insert("model".to_string(), Value::String(model.clone()));
     }
+    // The resource the step is about rides with the request, so the model can refer to the exact
+    // thing the document named rather than to a paraphrase of it.
+    if let Some(locator) = &step.locator {
+        body.insert("locator".to_string(), Value::String(locator.clone()));
+    }
     let mut messages = Vec::new();
     if let Some(system) = &step.system {
         messages.push(serde_json::json!({
@@ -1366,9 +1380,12 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
             "content": interpolate(system, inputs),
         }));
     }
+    // `prompt` is the explicit instruction; without one the step's goal (its label) is the
+    // instruction. Sending an empty user message instead was a model call with nothing to do.
+    let instruction = step.prompt.as_deref().unwrap_or(step.label.as_str());
     messages.push(serde_json::json!({
         "role": "user",
-        "content": interpolate(step.prompt.as_deref().unwrap_or_default(), inputs),
+        "content": interpolate(instruction, inputs),
     }));
     body.insert("messages".to_string(), Value::Array(messages));
     Value::Object(body)

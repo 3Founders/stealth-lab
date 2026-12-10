@@ -298,16 +298,18 @@ pub async fn run_local(
             KernelAction::PollAsyncStep { coord, .. } => {
                 return Err(format!("step {} is asynchronous", coord.raw_id))
             }
-            KernelAction::FlushCommitsAndFinish {
-                net_margin_inr,
-                commits,
-                ..
-            } => {
+            KernelAction::FlushCommitsAndFinish { commits } => {
+                let _ = engine.release_after_commit(&mut doc, now);
                 progress("run", "verified");
                 if !commits.is_empty() {
-                    progress("commits", &format!("{} staged, not executed", commits.len()));
+                    progress(
+                        "commits",
+                        &format!(
+                            "{} staged, not executed (a CLI run has no side-effect channel)",
+                            commits.len()
+                        ),
+                    );
                 }
-                let _ = net_margin_inr;
                 break;
             }
             KernelAction::RollbackAndFail { message, .. } => {

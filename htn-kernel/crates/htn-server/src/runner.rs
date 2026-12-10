@@ -376,11 +376,43 @@ async fn drive(
                 persist(&state, &run_id, &doc).await;
             }
 
-            KernelAction::FlushCommitsAndFinish {
-                commits,
-                net_margin_inr,
-                dispute_window_hours,
-            } => {
+            KernelAction::FlushCommitsAndFinish { commits } => {
+                // Deliver the queued side effects before the run is called verified, for the same
+                // reason the room worker does: a `commit: true` step whose effect fails must not be
+                // paid for.
+                if let Some((coord, error)) =
+                    crate::room_worker::flush_commits(&state, &commits).await
+                {
+                    let _ = engine.fail_step(
+                        &mut doc,
+                        &coord,
+                        "COMMIT_FAILED",
+                        &error,
+                        state.now(),
+                    );
+                    persist(&state, &run_id, &doc).await;
+                    state.broadcast(event(
+                        &run_id,
+                        &doc,
+                        "run_failed",
+                        json!({ "error": format!("commit failed: {error}") }),
+                    ));
+                    continue;
+                }
+                let (net_margin_inr, dispute_window_hours) =
+                    match engine.release_after_commit(&mut doc, state.now()) {
+                        Ok(values) => values,
+                        Err(error) => {
+                            persist(&state, &run_id, &doc).await;
+                            state.broadcast(event(
+                                &run_id,
+                                &doc,
+                                "run_failed",
+                                json!({ "error": error.to_string() }),
+                            ));
+                            continue;
+                        }
+                    };
                 persist(&state, &run_id, &doc).await;
                 if let Some(procedure_id) = &procedure_id {
                     let outcome = if overridden {

@@ -278,7 +278,13 @@ fn sandbox_traps_memory_bomb_above_32mb() {
 
 #[test]
 fn sandbox_rejects_out_of_bounds_return_pointer() {
-    let sandbox = sandbox();
+    // This test is about the pointer check, not the clock: a loaded machine must not turn it into
+    // a timeout, or the assertion stops testing what it names.
+    let sandbox = WasmSandbox::new(SandboxLimits {
+        timeout_ms: 10_000,
+        ..SandboxLimits::default()
+    })
+    .expect("the sandbox configures");
     let liar = assemble(
         r#"(module
              (memory (export "memory") 1)
@@ -418,11 +424,10 @@ fn end_to_end_htn_core_with_real_wasm_sanitizer_and_verifier() {
                     .complete_step(&mut doc, &invocation.coord, output, cost, now)
                     .expect("complete");
             }
-            KernelAction::FlushCommitsAndFinish {
-                commits,
-                net_margin_inr,
-                ..
-            } => {
+            KernelAction::FlushCommitsAndFinish { commits } => {
+                let (net_margin_inr, _) = engine
+                    .release_after_commit(&mut doc, now)
+                    .expect("release");
                 finished = Some((commits.len(), net_margin_inr));
                 break;
             }

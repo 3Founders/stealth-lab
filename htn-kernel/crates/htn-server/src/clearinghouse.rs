@@ -840,7 +840,13 @@ pub async fn shadow_replay(
                         break;
                     }
                 }
-                KernelAction::FlushCommitsAndFinish { .. } => break,
+                KernelAction::FlushCommitsAndFinish { .. } => {
+                    // The replay does not deliver commits (a `commit: true` step is never dispatched
+                    // in a replay), but the release is bookkeeping: without it the document stops at
+                    // READY_FOR_COMMIT and the replay reads a run that never finished.
+                    let _ = engine.release_after_commit(&mut doc, now);
+                    break;
+                }
                 KernelAction::RollbackAndFail { message, .. } => {
                     verdict = Some(message);
                     break;

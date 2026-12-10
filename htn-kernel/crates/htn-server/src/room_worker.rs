@@ -192,6 +192,16 @@ pub async fn run_room(
     let room_id = row.room_id().to_string();
     let caller = row.owner_id.clone().unwrap_or_default();
 
+    // The trace the request that opened the room carried: the worker's logs join it, and every
+    // outbound kernel call re-emits it so one trace spans the purchase and the step.
+    if let Some(trace) = state.traces.get(&run_id) {
+        let traceparent = format!("00-{}-{}-01", trace.trace_id, trace.parent_span_id);
+        state
+            .hal
+            .set_trace(&run_id, &traceparent, trace.request_id.as_deref());
+    }
+    let claimed_at = state.now();
+
     // The fence. `claim_due` wrote both halves, so the row that came back is the proof of this
     // claim; every write below presents it. It is an argument, not a task-local, so a write that
     // forgot it does not compile - a `tokio::spawn`ed task cannot silently escape the fence.
@@ -505,8 +515,31 @@ pub async fn run_room(
             .rooms
             .release(&run_id, &lease, state.now() as i64)
             .await;
+        // A finished room's trace is not needed again; dropping it keeps the table bounded.
+        state.hal.forget_trace(&run_id);
+        state.traces.forget(&run_id);
     }
+    emit_span(
+        state,
+        &run_id,
+        "room.claim",
+        vec![("status", outcome_label(&outcome).to_string())],
+        claimed_at,
+        state.now(),
+    );
     outcome
+}
+
+/// The span attribute for an outcome: the vocabulary a dashboard filters on.
+fn outcome_label(outcome: &RoomOutcome) -> &'static str {
+    match outcome {
+        RoomOutcome::Verified => "verified",
+        RoomOutcome::RolledBack(_) => "rolled_back",
+        RoomOutcome::Parked { .. } => "parked",
+        RoomOutcome::Failed(_) => "failed",
+        RoomOutcome::LeaseLost => "lease_lost",
+        RoomOutcome::Idle => "idle",
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -536,6 +569,7 @@ async fn drive(
 
         match action {
             KernelAction::InvokeStep(invocation) => {
+                let step_started = state.now();
                 let outcome = state
                     .hal
                     .dispatch_as(&invocation, &run_id, 0, Some(caller))
@@ -555,6 +589,17 @@ async fn drive(
                             // stop, not persist RUNNING over a rolled-back document.
                             Ok(Some(KernelAction::RollbackAndFail { .. })) => {
                                 flush_refutations(state, engine, &run_id, room_id, lease).await;
+                                emit_span(
+                                    state,
+                                    &run_id,
+                                    "verify.gate",
+                                    vec![
+                                        ("coord", invocation.coord.raw_id.clone()),
+                                        ("result", "refuted".to_string()),
+                                    ],
+                                    step_started,
+                                    state.now(),
+                                );
                                 return rollback(state, doc, room_id, lease).await;
                             }
                             Ok(Some(_)) => {}
@@ -562,6 +607,18 @@ async fn drive(
                                 return fail(state, &run_id, &error.to_string(), lease).await
                             }
                         }
+                        emit_span(
+                            state,
+                            &run_id,
+                            "step.execute",
+                            vec![
+                                ("coord", invocation.coord.raw_id.clone()),
+                                ("executor", invocation.executor.label().to_string()),
+                                ("cost_inr", format!("{:.2}", meter.cost_inr)),
+                            ],
+                            step_started,
+                            state.now(),
+                        );
                         if !persist(state, doc, db::RUNNING, None, lease).await {
                             return RoomOutcome::LeaseLost;
                         }
@@ -662,12 +719,33 @@ async fn drive(
                             results.push((invocation.coord.clone(), output, meter.cost_inr))
                         }
                         Ok(_) => {
+                            // The branches that already completed are real: their outputs and their
+                            // spend are applied before the room parks, so a slow sibling does not
+                            // throw them away and re-run them on the next claim.
+                            if let Err(outcome) = apply_parallel_results(
+                                state, engine, doc, &run_id, results, now, lease,
+                            )
+                            .await
+                            {
+                                return outcome;
+                            }
                             return RoomOutcome::Parked {
                                 status: db::RUNNING.to_string(),
                                 wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
-                            }
+                            };
                         }
                         Err(error) => {
+                            // Same rule on the failure path: apply what did complete, then fail the
+                            // branch that did not. `fail_step` leaves `Done` steps alone, so a
+                            // rollback keeps the partial outputs a person can inspect.
+                            if let Err(outcome) = apply_parallel_results(
+                                state, engine, doc, &run_id, results, now, lease,
+                            )
+                            .await
+                            {
+                                return outcome;
+                            }
+                            results = Vec::new();
                             match failed_step(
                                 state,
                                 engine,
@@ -688,13 +766,10 @@ async fn drive(
                         }
                     }
                 }
-                if !results.is_empty() {
-                    if let Err(error) = engine.complete_parallel_batch(doc, results, now) {
-                        return fail(state, &run_id, &error.to_string(), lease).await;
-                    }
-                }
-                if !persist(state, doc, db::RUNNING, None, lease).await {
-                    return RoomOutcome::LeaseLost;
+                if let Err(outcome) =
+                    apply_parallel_results(state, engine, doc, &run_id, results, now, lease).await
+                {
+                    return outcome;
                 }
             }
 
@@ -889,12 +964,18 @@ async fn drive(
                 // The product's review queue (S06 §3.8). This is best effort on purpose: the pause is already
                 // recorded in `way_run_callbacks` and durable, and a database that has no `human_jobs` table (or a
                 // product that will call `sync_run` later) must not fail the run over a queue row.
+                //
+                // A step the buyer answers is *not* a review job (S09 §3.6): it parks in the canvas for the person
+                // who paid, and enqueuing a paid external reviewer for it would both pay a stranger and put the
+                // buyer's own question in someone else's queue.
                 let title = doc
                     .steps
                     .get(&coord)
                     .map(|record| record.label.clone())
                     .unwrap_or_default();
-                if let Err(error) = state
+                if buyer_answered(engine, &coord) {
+                    // Nothing to enqueue: the buyer answers it in the canvas.
+                } else if let Err(error) = state
                     .rooms
                     .open_human_job(
                         &run_id,
@@ -913,11 +994,47 @@ async fn drive(
                 };
             }
 
-            KernelAction::FlushCommitsAndFinish {
-                commits,
-                net_margin_inr,
-                dispute_window_hours,
-            } => {
+            KernelAction::FlushCommitsAndFinish { commits } => {
+                // Phase one: deliver every queued `commit: true` side effect. A commit that cannot
+                // be delivered fails its step, which rolls the run back and refunds it — the money
+                // is not released until this has succeeded.
+                if let Some((coord, error)) = flush_commits(state, &commits).await {
+                    match failed_step(
+                        state,
+                        engine,
+                        doc,
+                        room_id,
+                        &coord,
+                        "COMMIT_FAILED",
+                        &error,
+                        now,
+                        lease,
+                    )
+                    .await
+                    {
+                        Ok(Some(outcome)) => return outcome,
+                        Ok(None) => {}
+                        Err(message) => return fail(state, &run_id, &message, lease).await,
+                    }
+                }
+                // Phase two: the effects are out, so the run can be paid.
+                let (net_margin_inr, dispute_window_hours) =
+                    match engine.release_after_commit(doc, now) {
+                        Ok(values) => values,
+                        Err(error) => return fail(state, &run_id, &error.to_string(), lease).await,
+                    };
+                emit_span(
+                    state,
+                    &run_id,
+                    "verify.gate",
+                    vec![
+                        ("result", "verified".to_string()),
+                        ("commits", commits.len().to_string()),
+                        ("net_margin_inr", format!("{net_margin_inr:.2}")),
+                    ],
+                    now,
+                    state.now(),
+                );
                 let now = state.now() as i64;
                 let outputs = public_outputs(doc);
                 match state
@@ -1164,6 +1281,75 @@ async fn failed_step(
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Apply the branches of a parallel batch that completed, then persist.
+///
+/// `complete_parallel_batch` is what keeps the write-conflict check (two branches writing one field
+/// is a refused batch, not last-writer-wins) and what settles each branch's money. Calling it over
+/// the subset that arrived is the point: a batch is not all-or-nothing for the document.
+async fn apply_parallel_results(
+    state: &AppState,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    run_id: &str,
+    results: Vec<(StepCoord, Value, f64)>,
+    now: u64,
+    lease: &db::Lease,
+) -> Result<(), RoomOutcome> {
+    if results.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = engine.complete_parallel_batch(doc, results, now) {
+        return Err(fail(state, run_id, &error.to_string(), lease).await);
+    }
+    if !persist(state, doc, db::RUNNING, None, lease).await {
+        return Err(RoomOutcome::LeaseLost);
+    }
+    Ok(())
+}
+
+/// Deliver every queued commit. `Some((coord, message))` is the first one that failed.
+///
+/// Sequential on purpose: a run's commits are few, and the first failure is the one a person needs
+/// to see — reporting three failures for one cause is noise.
+pub(crate) async fn flush_commits(
+    state: &AppState,
+    commits: &[htn_core::PendingCommit],
+) -> Option<(StepCoord, String)> {
+    for commit in commits {
+        if let Err(error) = state
+            .hal
+            .commit(&commit.url, &commit.payload, &commit.idempotency_key)
+            .await
+        {
+            return Some((commit.step_coord.clone(), error.to_string()));
+        }
+    }
+    None
+}
+
+/// Emit one span if a collector is configured and the run has a trace. Attributes are ids and
+/// numbers only: a trace backend is not a place a field value may land.
+fn emit_span(
+    state: &AppState,
+    run_id: &str,
+    name: &str,
+    attributes: Vec<(&str, String)>,
+    start_ms: u64,
+    end_ms: u64,
+) {
+    let Some(telemetry) = state.telemetry.as_ref() else {
+        return;
+    };
+    let Some(trace) = state.traces.get(run_id) else {
+        return;
+    };
+    let mut span = crate::telemetry::Span::new(&trace, name, start_ms).attr("run_id", run_id);
+    for (key, value) in attributes {
+        span = span.attr(key, value);
+    }
+    telemetry.record(span.finish(end_ms));
 }
 
 /// Write the counterexamples the engine produced, then let it forget them.
@@ -1508,6 +1694,17 @@ async fn spawn_child_room(
         now,
     )
     .map_err(|e| spawn_err("CHILD_DOCUMENT", e.to_string()))?;
+    // IFC across the spawn: a child's document is fresh, so its inputs would be `INTERNAL` by
+    // default — and a `PRIVATE` value handed to a child would be laundered into a level that may
+    // leave the machine. The child inherits the highest sensitivity the spawning step read, so the
+    // taint follows the data instead of stopping at the room boundary.
+    let inherited = inherited_sensitivity(doc, coord);
+    let mut child_doc = child_doc;
+    for field in child_doc.fields.values_mut() {
+        if field.author == "input" {
+            field.sensitivity = field.sensitivity.max(inherited);
+        }
+    }
 
     let child = RoomRow {
         run_id: child_run_id,
@@ -1552,6 +1749,19 @@ async fn spawn_child_room(
     if child.status == db::QUEUED {
         state.wake.notify_waiters();
     }
+    emit_span(
+        state,
+        &row.run_id,
+        "child_room.spawn",
+        vec![
+            ("coord", coord.raw_id.clone()),
+            ("depth", depth.to_string()),
+            ("child_room_id", child.room_id().to_string()),
+            ("slice_inr", format!("{amount:.2}")),
+        ],
+        now,
+        state.now(),
+    );
 
     Ok(Some(RoomOutcome::Parked {
         status: db::WAITING_CHILD.to_string(),
@@ -1618,6 +1828,50 @@ async fn resume_from_child(
             wake_at_ms: Some(now as i64 + CHILD_RECHECK_MS),
         })),
     }
+}
+
+/// The sensitivity a spawned child inherits: the highest the spawning step read.
+///
+/// A child's document is fresh, so its inputs are `INTERNAL` unless something says otherwise. This
+/// is what says otherwise: the taint follows the data across the room boundary, so a `PRIVATE`
+/// value cannot be laundered by handing it to a child that may send it out.
+pub fn inherited_sensitivity(
+    doc: &BlackboardDoc,
+    coord: &StepCoord,
+) -> htn_core::Sensitivity {
+    doc.steps
+        .get(coord)
+        .map(|record| {
+            record
+                .reads
+                .iter()
+                .filter_map(|key| doc.fields.get(key).map(|field| field.sensitivity))
+                .max()
+                .unwrap_or(htn_core::Sensitivity::Public)
+        })
+        .unwrap_or(htn_core::Sensitivity::Public)
+}
+
+/// True when the buyer answers this step, so it parks in the canvas instead of the review queue.
+///
+/// `- assignee: buyer` says it outright; the `human:self` / `human:quiz` / `human:practice` URL
+/// spellings are the older way a document says the same thing (S09 §3.6).
+pub fn buyer_answered(engine: &Engine, coord: &StepCoord) -> bool {    let Some(step) = engine.step_def(coord) else {
+        return false;
+    };
+    let assigned = step
+        .assignee
+        .as_deref()
+        .map(|who| who.trim().eq_ignore_ascii_case("buyer"))
+        .unwrap_or(false);
+    let url = step.url.trim();
+    assigned
+        || url.starts_with("human:self")
+        || url.starts_with("human:quiz")
+        || url.starts_with("human:practice")
+        || url.starts_with("htn://human/self")
+        || url.starts_with("htn://human/quiz")
+        || url.starts_with("htn://human/practice")
 }
 
 /// A refused spawn: the error code a step failure carries, and the sentence a person reads.

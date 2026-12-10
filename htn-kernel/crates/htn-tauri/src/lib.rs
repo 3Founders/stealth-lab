@@ -315,6 +315,9 @@ impl LocalSession {
                     });
                 }
                 KernelAction::FlushCommitsAndFinish { .. } => {
+                    // A local session has no side-effect channel for a queued commit; the release is
+                    // still the phase that makes the document say VERIFIED.
+                    let _ = self.engine.release_after_commit(&mut self.doc, now);
                     self.persist()?;
                     return Ok(LocalStatus::Finished);
                 }

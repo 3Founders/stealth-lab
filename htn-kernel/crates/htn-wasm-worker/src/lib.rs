@@ -115,16 +115,13 @@ pub fn tick(run: &mut RunHandle) -> Result<JsValue, JsValue> {
             "callback_id": callback_id,
             "prompt": prompt,
         }),
-        KernelAction::FlushCommitsAndFinish {
-            commits,
-            net_margin_inr,
-            dispute_window_hours,
-        } => json!({
-            "kind": "done",
-            "commits": commits.len(),
-            "net_margin_inr": net_margin_inr,
-            "dispute_window_hours": dispute_window_hours,
-        }),
+        KernelAction::FlushCommitsAndFinish { commits } => {
+            let _ = run.engine.release_after_commit(&mut run.doc, now);
+            json!({
+                "kind": "done",
+                "commits": commits.len(),
+            })
+        }
         KernelAction::RollbackAndFail {
             message, refund_inr, ..
         } => json!({ "kind": "failed", "message": message, "refund_inr": refund_inr }),

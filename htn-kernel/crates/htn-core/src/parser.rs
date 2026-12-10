@@ -677,6 +677,12 @@ pub struct Step {
     pub outputs: IndexMap<String, String>,
     /// For a `model` step: the user message. `{{name}}` interpolates a declared input.
     pub prompt: Option<String>,
+    /// The resource this step is about — a URL, a `tool:` name, a `bb:sha256/...` blob. Carried to
+    /// the model as context and to the canvas so a person can open the exact thing the step names.
+    pub locator: Option<String>,
+    /// Who answers a `human:` step: `buyer` parks it for the person who bought the run; anything
+    /// else (or absent) is an external reviewer and goes to the paid queue.
+    pub assignee: Option<String>,
     /// For a `model` step: the system message, if the document wants one.
     pub system: Option<String>,
     /// For a `model` step: the body's `model` field. Absent = the endpoint's own default.
@@ -710,6 +716,8 @@ impl Step {
             inputs: IndexMap::new(),
             outputs: IndexMap::new(),
             prompt: None,
+            locator: None,
+            assignee: None,
             system: None,
             model_name: None,
             context_group: None,
@@ -987,15 +995,12 @@ fn check_executor(coord: &StepCoord, executor: Executor, url: &str) -> Result<()
 /// time, when the field would already have left the machine.
 fn check_prompt(step: &Step) -> Result<()> {
     if step.prompt.is_none() {
-        if step.context_group.is_some() && (step.executor != Executor::Model || step.prompt.is_none()) {
+        // No `prompt:` is not an error any more: the step's goal (its label) is the instruction, so
+        // a `model` step may carry `system`, `model_name` and `context_group` without repeating
+        // itself in a `prompt:`. What must still hold is that a *declared* prompt is on a model step.
+        if step.context_group.is_some() && step.executor != Executor::Model {
             return Err(KernelError::Parse(format!(
-                "step {}: `context_group` only means something on a `model` step with `prompt`",
-                step.coord.raw_id
-            )));
-        }
-        if step.system.is_some() || step.model_name.is_some() {
-            return Err(KernelError::Parse(format!(
-                "step {}: `system` and `model_name` only mean something with `prompt`",
+                "step {}: `context_group` only means something on a `model` step",
                 step.coord.raw_id
             )));
         }
@@ -1442,6 +1447,11 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
             // The prompt form. Deliberately three keys and no more: a template with conditionals or
             // loops is a chain, and a chain belongs behind a URL, not inside the document.
             "prompt" => step.prompt = Some(scalar(value)),
+            // A `[model]` step's resource. It is not a URL the kernel dials: it is context for the
+            // prompt and a pointer the canvas can render.
+            "locator" => step.locator = Some(scalar(value)),
+            // `buyer` parks the step for the person who paid; anything else is an external reviewer.
+            "assignee" => step.assignee = Some(scalar(value)),
             "system" => step.system = Some(scalar(value)),
             "model_name" => step.model_name = Some(scalar(value)),
             "context_group" => step.context_group = Some(scalar(value)),

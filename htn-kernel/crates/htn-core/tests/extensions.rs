@@ -290,6 +290,8 @@ fn only_hypertext_paths_are_sub_workflows() {
         inputs: Default::default(),
         outputs: Default::default(),
         prompt: None,
+        locator: None,
+        assignee: None,
         system: None,
         model_name: None,
         context_group: None,

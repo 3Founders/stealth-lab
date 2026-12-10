@@ -23,6 +23,9 @@ struct Mock {
     base: String,
     extract: Arc<AtomicU64>,
     journal: Arc<AtomicU64>,
+    commits: Arc<AtomicU64>,
+    /// Calls to `/once`: the first answers 200, every later one 500.
+    once: Arc<AtomicU64>,
 }
 
 async fn start_mock() -> Mock {
@@ -32,11 +35,15 @@ async fn start_mock() -> Mock {
         base,
         extract: Arc::new(AtomicU64::new(0)),
         journal: Arc::new(AtomicU64::new(0)),
+        commits: Arc::new(AtomicU64::new(0)),
+        once: Arc::new(AtomicU64::new(0)),
     };
     let router = Router::new()
         .route("/extract", post(extract))
         .route("/journal", post(journal))
         .route("/verify", post(verify))
+        .route("/commit", post(commit))
+        .route("/once", post(once))
         .route("/level1.proce", axum::routing::get(level1))
         .route("/level2.proce", axum::routing::get(level2))
         .route("/level3.proce", axum::routing::get(level3))
@@ -46,6 +53,30 @@ async fn start_mock() -> Mock {
         let _ = axum::serve(listener, router).await;
     });
     mock
+}
+
+async fn commit(
+    axum::extract::State(mock): axum::extract::State<Mock>,
+    headers: axum::http::HeaderMap,
+) -> Json<Value> {
+    mock.commits.fetch_add(1, Ordering::SeqCst);
+    Json(json!({
+        "committed": true,
+        "idempotency_key": headers.get("idempotency-key").and_then(|v| v.to_str().ok()),
+    }))
+}
+
+/// The step's own call is the first request and succeeds; its commit is the second and fails.
+async fn once(
+    axum::extract::State(mock): axum::extract::State<Mock>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let call = mock.once.fetch_add(1, Ordering::SeqCst);
+    if call == 0 {
+        (axum::http::StatusCode::OK, Json(json!({ "total": 7 }))).into_response()
+    } else {
+        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no").into_response()
+    }
 }
 
 async fn extract(
@@ -970,4 +1001,128 @@ async fn a_room_that_never_reaches_a_checkpoint_is_quarantined_instead_of_crashi
         "the poisoned room never ran a step"
     );
     assert_eq!(row.lease_owner, None, "a terminal room holds no lease");
+}
+
+// ============ 9. a parallel batch keeps the branches that completed
+
+#[tokio::test]
+async fn a_parallel_batch_keeps_the_branches_that_completed() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("parallel.sqlite"), FixtureStore::new(), 1).await;
+
+    // Two independent steps, so the engine runs them as one batch. The second one 404s.
+    let procedure_text = procedure(&format!(
+        "1. [Extract]({base}/extract)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ total: $.total }}\n\n\
+         2. [Broken]({base}/missing)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ missing: $.x }}\n",
+        base = mock.base
+    ));
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": procedure_text, "owner_id": "alice" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(&server.base_url(), &room_id, "ROLLED_BACK", Duration::from_secs(20)).await;
+    assert_eq!(
+        room["fields"]["total"]["value"],
+        json!(1000.0),
+        "the branch that completed kept its output through the rollback: {room}"
+    );
+    assert_eq!(
+        mock.extract.load(Ordering::SeqCst),
+        1,
+        "the completed branch ran once; the failed one did not re-run it"
+    );
+    assert_eq!(
+        room["escrow"]["settled_inr"],
+        json!(1.0),
+        "the completed branch's spend is accounted for, not discarded: {}",
+        room["escrow"]
+    );
+}
+
+// ============ 10. a `commit: true` step is delivered before the run is paid
+
+#[tokio::test]
+async fn a_commit_step_is_delivered_once_before_the_run_is_verified() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("commit.sqlite"), FixtureStore::new(), 1).await;
+
+    // The step's URL is where its commit goes: one request to run the step, one to deliver it.
+    let procedure_text = procedure(&format!(
+        "1. [Extract]({base}/commit)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - commit: true\n   - outputs: {{ committed: $.committed }}\n",
+        base = mock.base
+    ));
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": procedure_text, "owner_id": "alice" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(&server.base_url(), &room_id, "VERIFIED", Duration::from_secs(20)).await;
+    assert_eq!(room["room_status"], "VERIFIED");
+    assert_eq!(
+        mock.commits.load(Ordering::SeqCst),
+        2,
+        "the step ran once and its queued commit was delivered once"
+    );
+    assert_eq!(
+        room["escrow"]["refunded_inr"],
+        json!(0.0),
+        "a committed run releases, it does not refund: {}",
+        room["escrow"]
+    );
+}
+
+#[tokio::test]
+async fn a_commit_that_cannot_be_delivered_rolls_the_run_back() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("commit-fail.sqlite"), FixtureStore::new(), 1).await;
+
+    // The step's own call is the first request and succeeds; the commit is the second and fails.
+    // That is the case two-phase exists for: the work happened, the side effect did not.
+    let procedure_text = procedure(&format!(
+        "1. [Extract]({base}/once)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - commit: true\n   - outputs: {{ total: $.total }}\n",
+        base = mock.base
+    ));
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": procedure_text, "owner_id": "alice" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(&server.base_url(), &room_id, "ROLLED_BACK", Duration::from_secs(20)).await;
+    let step = room["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["coord"] == "1")
+        .expect("step 1");
+    assert_eq!(
+        step["detail"]["error_code"], json!("COMMIT_FAILED"),
+        "the step says the commit is what failed: {step}"
+    );
+    // The step's own cost is real money already spent; what a failed commit must not do is *release*
+    // the run to its creator. The refund is the unspent part, and no `RunReleased` happened.
+    let locked = room["escrow"]["locked_inr"].as_f64().unwrap_or(0.0);
+    let settled = room["escrow"]["settled_inr"].as_f64().unwrap_or(0.0);
+    let refunded = room["escrow"]["refunded_inr"].as_f64().unwrap_or(0.0);
+    assert!(
+        (refunded - (locked - settled)).abs() < 0.01,
+        "the unspent budget went back and nothing was released: {}",
+        room["escrow"]
+    );
 }

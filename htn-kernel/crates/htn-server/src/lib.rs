@@ -34,6 +34,7 @@ pub mod room_worker;
 pub mod routes;
 pub mod runner;
 pub mod settlement;
+pub mod telemetry;
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -190,6 +191,10 @@ pub struct AppState {
     /// The product's `problem_bank`/`procedure_rollouts` (`db/258`) when Postgres is configured.
     /// `None` keeps both in this server's SQLite file, which is what a standalone kernel does.
     pub bank: Option<Arc<crate::pg_bank::PgBank>>,
+    /// Each room's W3C trace context, so the worker can log and propagate it.
+    pub traces: crate::telemetry::TraceTable,
+    /// The OTLP exporter. `None` when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
+    pub telemetry: Option<crate::telemetry::Telemetry>,
 }
 
 impl AppState {
@@ -528,6 +533,8 @@ impl Server {
             draining: AtomicBool::new(false),
             child_rooms: config.child_rooms,
             bank,
+            traces: crate::telemetry::TraceTable::default(),
+            telemetry: crate::telemetry::Telemetry::from_env(),
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the

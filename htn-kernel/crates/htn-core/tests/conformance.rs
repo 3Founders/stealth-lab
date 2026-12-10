@@ -1466,19 +1466,19 @@ max_cost_inr: 10
         .unwrap();
 
     match engine.step(&mut doc, 1_500).unwrap() {
-        KernelAction::FlushCommitsAndFinish {
-            commits,
-            net_margin_inr,
-            dispute_window_hours,
-        } => {
+        KernelAction::FlushCommitsAndFinish { commits } => {
             assert_eq!(commits.len(), 1);
             assert_eq!(commits[0].step_coord.raw_id, "1");
-            assert_eq!(net_margin_inr, 9.0, "10 locked, 1 spent");
-            assert_eq!(dispute_window_hours, 24);
         }
         other => panic!("expected FlushCommitsAndFinish, got {other:?}"),
     }
     assert!(doc.pending_commits.is_empty());
+    // Phase one only: the money is released after the host has delivered the commit.
+    assert_eq!(doc.status, "READY_FOR_COMMIT");
+    let (net_margin_inr, dispute_window_hours) =
+        engine.release_after_commit(&mut doc, 1_550).unwrap();
+    assert_eq!(net_margin_inr, 9.0, "10 locked, 1 spent");
+    assert_eq!(dispute_window_hours, 24);
     assert_eq!(doc.status, "VERIFIED");
     // A finished run stays finished.
     assert_eq!(engine.step(&mut doc, 1_600).unwrap(), KernelAction::Idle);

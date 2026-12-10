@@ -1388,6 +1388,7 @@ async fn preflight(Json(body): Json<PreflightBody>) -> ApiResult<Json<Value>> {
 
 async fn create_room(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreateRoom>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let procedure = match body.procedure_path.as_deref() {
@@ -1497,6 +1498,11 @@ async fn create_room(
             .grant(&room_id, owner, crate::db::RoomRole::Owner)
             .await
             .map_err(bad)?;
+    }
+    // The trace the gateway sent follows the room: the worker logs it and every outbound call
+    // carries it (`slice08spec.md` §3.5). No header means no trace, which is not an error.
+    if let Some(trace) = crate::telemetry::TraceContext::from_headers(&headers) {
+        state.traces.insert(&run_id, trace);
     }
     state.wake.notify_waiters();
 
