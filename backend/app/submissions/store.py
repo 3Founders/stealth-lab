@@ -348,7 +348,7 @@ async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict
             LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
             LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
             {thumbs.ACTIVE_LATERAL}
-            WHERE g.owner_id = $1
+            WHERE g.owner_id = $1 AND g.status <> 'withdrawn'
             GROUP BY g.id, th.thumb_sha, th.thumb_stored_in, th.thumb_source
             ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
     out = []
@@ -397,6 +397,42 @@ async def update_listing(
         "SELECT id::text AS id, goal_name, description, hidden_at, updated_at FROM goal_submissions WHERE id = $1::uuid",
         submission_id)
     return _plain(dict(updated))
+
+
+async def withdraw(pool: Any, submission_id: str, owner_id: str) -> dict:
+    """Soft-delete (withdraw) a creator's Way/procedure while keeping its Goal and all graph edges intact.
+
+    Never deletes `goals`, `goal_relations` (SPECIALIZES), `procedure_relations` (FORKED_FROM),
+    or historical `way_runs`; only marks the submission withdrawn and retires its procedures from retrieval.
+    """
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, parent_procedure_id::text AS parent_procedure_id "
+        "FROM goal_submissions WHERE id = $1::uuid AND owner_id = $2",
+        submission_id, owner_id)
+    if row is None:
+        raise SubmissionError("no such Way owned by you")
+    async with pool.acquire() as conn, conn.transaction():
+        if row["parent_procedure_id"]:
+            await conn.execute(
+                "UPDATE procedures SET availability = 'quarantined', t_invalid = COALESCE(t_invalid, now()) "
+                "WHERE id = $1::uuid AND t_invalid IS NULL",
+                row["parent_procedure_id"])
+        await conn.execute(
+            """UPDATE procedures SET availability = 'quarantined', t_invalid = COALESCE(t_invalid, now())
+               WHERE id IN (
+                   SELECT procedure_row_id FROM goal_submission_steps
+                   WHERE submission_id = $1::uuid AND procedure_row_id IS NOT NULL
+               ) AND t_invalid IS NULL""",
+            submission_id)
+        await conn.execute(
+            """UPDATE goal_submissions
+                  SET status = 'withdrawn',
+                      hidden_at = COALESCE(hidden_at, now()),
+                      hidden_reason = 'creator_deleted',
+                      updated_at = now()
+                WHERE id = $1::uuid""",
+            submission_id)
+    return {"id": submission_id, "status": "withdrawn"}
 
 
 def _plain(row: dict) -> dict:

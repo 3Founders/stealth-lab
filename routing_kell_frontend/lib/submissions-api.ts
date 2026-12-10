@@ -244,6 +244,8 @@ export function submissionsApi(deps: SubmissionsDeps) {
         "DELETE",
         `/submissions/${encodeURIComponent(id)}/thumbnail`,
       ),
+    remove: (id: string) =>
+      call<{ id: string; status: string }>("DELETE", `/submissions/${encodeURIComponent(id)}`),
   };
 }
 export type SubmissionsApi = ReturnType<typeof submissionsApi>;

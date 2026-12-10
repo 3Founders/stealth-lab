@@ -137,12 +137,18 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         return _json(request, {"ways": ways, "has_more": len(rows) > limit,
                                "next_offset": offset + len(ways)})
 
-    @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "PATCH", "OPTIONS"], include_in_schema=False)
+    @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
     async def submission_get(request: Request) -> Response:
         # PUBLIC GET. A Way page is a sales page, so GET is readable without an account (docs/procedure_outputs.md).
-        # PATCH is owner-only: updates safe listing metadata (description, visibility) without re-reviewing steps.
+        # PATCH updates safe listing metadata; DELETE soft-deletes (withdraws) the procedure while keeping Goals & edges intact.
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=cors_headers(request))
+        if request.method == "DELETE":
+            pool, subject, err = await _begin(request)
+            if err is not None:
+                return err
+            from app.submissions import store as _store
+            return await _answer(request, _store.withdraw(pool, request.path_params["submission_id"], subject))
         if request.method == "PATCH":
             pool, subject, err = await _begin(request)
             if err is not None:

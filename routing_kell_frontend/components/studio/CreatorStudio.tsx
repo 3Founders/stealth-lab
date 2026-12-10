@@ -430,6 +430,21 @@ export default function CreatorStudio() {
     return onSessionChange(setSession);
   }, [loadWayIntoEditor]);
 
+  const deleteWay = useCallback(async (row: SubmissionRow) => {
+    const ok = window.confirm(
+      `Delete "${row.goal_name}"?\n\nOnly this procedure is withdrawn from Browse and My Ways. The shared Goal and any forks or graph edges stay intact.`,
+    );
+    if (!ok) return;
+    try {
+      await api.remove(row.id);
+      setWays((prev) => prev.filter((w) => w.id !== row.id));
+      if (editingId === row.id) setEditingId(undefined);
+      if (editingListingId === row.id) setEditingListingId(undefined);
+    } catch (err) {
+      setWaysError(err instanceof Error ? err.message : "Could not delete Way.");
+    }
+  }, [api, editingId, editingListingId]);
+
   const loadWays = useCallback(async () => {
     setWaysState("loading");
     setWaysError("");
@@ -999,6 +1014,13 @@ export default function CreatorStudio() {
                                   onClick={() => { setEditingListingId(undefined); setEditingId(row.id); }}
                                 >
                                   Review &amp; Run →
+                                </button>
+                                <button
+                                  type="button"
+                                  className="st-btn st-btn-danger"
+                                  onClick={() => void deleteWay(row)}
+                                >
+                                  Delete
                                 </button>
                               </div>
                             </li>
