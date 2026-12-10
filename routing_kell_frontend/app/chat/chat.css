@@ -468,7 +468,9 @@
 
 .dg-side { background: var(--paper); border-right: 1px solid var(--rule); padding: 14px 12px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; min-height: 0; }
 /* The sidebar itself never scrolls: its header (close, logo, Back to home) and the profile at the bottom stay put. Rooms, agents and people scroll in between. */
-.dg-side > .dg-side-scroll { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin: 0 -12px; padding: 0 12px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-gutter: stable; -webkit-overflow-scrolling: touch; }
+/* Do NOT set `scroll-behavior: smooth` here: `sideScrollRef` drives `scrollTop` at 60fps via `useSmoothScroll`,
+   and CSS smooth scrolling fights every programmatic frame and makes the sidebar stutter or jam. */
+.dg-side > .dg-side-scroll { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; margin: 0 -12px; padding: 0 12px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scroll-behavior: auto; scrollbar-width: thin; scrollbar-gutter: stable; -webkit-overflow-scrolling: touch; }
 .dg-side-scroll > * { flex-shrink: 0; }
 /* A soft shadow under the fixed top ("Back to home") once the list has scrolled, and over the fixed profile while more is below
    (RoomView's sideScrollRef sets data-top / data-bottom). Both bands are painted in the sidebar colour and run edge to edge. */
