@@ -610,11 +610,15 @@ impl RoomStore for PgRooms {
     }
 
     async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        // `AND lease_owner IS NULL` is the fence that makes this safe to call from a route: a room a worker is
+        // actually running must not be made due underneath it, or `claim_due` would hand the same room to a second
+        // worker while the first still believes it owns it. A live worker will see the edit on its next step.
         let sql = "UPDATE way_runs SET
                 next_wake_at_ms = $2,
                 lease_expires_at_ms = NULL,
                 status = CASE WHEN status IN ('suspended', 'queued') THEN 'queued' ELSE status END
-              WHERE ($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3";
+              WHERE (($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $3)
+                AND lease_owner IS NULL";
         sqlx::query(sql)
             .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
             .bind(now_ms)

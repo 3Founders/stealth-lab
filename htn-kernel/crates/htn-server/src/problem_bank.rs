@@ -409,7 +409,7 @@ pub fn specialist_procedure(problem: &ProblemRow, goal: &Workflow) -> String {
     format!(
         "---\nhtn_type: procedure\nversion: \"1.0\"\ntrust_ceiling: SESSION_SANDBOX\n\
          max_cost_inr: 0\n---\n# Solve: {}\n\n{}\n\n## Steps\n\n\
-         1. [Fill in the values](htn://human?mode=form)\n\
+         1. [Fill in the values](human:?mode=form)\n\
          \x20  - trust: SessionSandbox\n\
          \x20  - max_cost_inr: 0\n\
          \x20  - outputs: {{ {outputs} }}\n",

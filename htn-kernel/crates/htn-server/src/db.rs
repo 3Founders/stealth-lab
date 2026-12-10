@@ -862,12 +862,13 @@ impl Db {
     /// Make a suspended or parked room due immediately. Called when a person answers, edits a
     /// field, or a device posts a result.
     pub async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
+        // The same fence as the Postgres store: a room a worker holds must not be made due underneath it.
         sqlx::query(
             "UPDATE runs SET
                 next_wake_at_ms = ?2,
                 lease_expires_at_ms = NULL,
                 status = CASE WHEN status IN ('SUSPENDED', 'QUEUED') THEN 'QUEUED' ELSE status END
-              WHERE run_id = ?1",
+              WHERE run_id = ?1 AND lease_owner IS NULL",
         )
         .bind(run_id)
         .bind(now_ms)
@@ -927,12 +928,18 @@ impl Db {
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
+            // A suspension is a fresh ask, not a re-ask of the old answer: the payload is cleared and both markers
+            // with it, so the step is waiting again whatever it held before. The old `WHERE consumed_at_ms IS NULL`
+            // guard silently skipped a second suspension, leaving the row on the previous token.
             "INSERT INTO room_callbacks (run_id, coord, payload, at_ms, callback_id, expires_at_ms)
              VALUES (?1, ?2, '', ?3, ?4, ?5)
              ON CONFLICT(run_id, coord) DO UPDATE SET
+                payload = '',
+                at_ms = excluded.at_ms,
                 callback_id = excluded.callback_id,
-                expires_at_ms = excluded.expires_at_ms
-              WHERE room_callbacks.consumed_at_ms IS NULL",
+                expires_at_ms = excluded.expires_at_ms,
+                answered_at_ms = NULL,
+                consumed_at_ms = NULL",
         )
         .bind(run_id)
         .bind(coord)

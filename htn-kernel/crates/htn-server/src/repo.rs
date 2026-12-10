@@ -342,11 +342,11 @@ fn step_url(step: &Value) -> Option<String> {
     }
     if let Some(human) = step.get("human").and_then(Value::as_bool) {
         if human {
-            return Some("htn://human/approve".to_string());
+            return Some("human:approve".to_string());
         }
     }
     if step.get("kind").and_then(Value::as_str) == Some("human") {
-        return Some("htn://human/approve".to_string());
+        return Some("human:approve".to_string());
     }
     None
 }

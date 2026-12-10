@@ -106,7 +106,15 @@ impl EventRing {
         // holding it is the leak this bound exists to prevent.
         let terminal = queue
             .back()
-            .map(|e| e.kind == "done" || e.kind == "run_completed" || e.kind == "run_failed")
+            .map(|e| {
+                e.kind == "done"
+                    || e.kind == "run_completed"
+                    || e.kind == "run_failed"
+                    // The room worker's own terminal kinds. Without these a verified or failed room kept its
+                    // window forever, and once the ring filled, new rooms evicted their own replay buffer.
+                    || e.kind == "room_verified"
+                    || e.kind == "room_failed"
+            })
             .unwrap_or(false);
         if terminal {
             if let Some(dropped) = self.per_run.remove(&run_id) {

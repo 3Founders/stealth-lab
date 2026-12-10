@@ -236,13 +236,16 @@ pub async fn run_room(
     }
 
     let stop = Arc::new(AtomicBool::new(false));
-    let heartbeat = tokio::spawn(heartbeat(
+    // A guard, not a bare handle: if this future is cancelled mid-`drive` (a shutdown, a dropped worker), the
+    // heartbeat must stop too. `abort()` on the line below only runs on the normal path, and a leaked heartbeat
+    // renews a lease nobody owns.
+    let heartbeat = AbortOnDrop(tokio::spawn(heartbeat(
         state.rooms.clone(),
         run_id.clone(),
         lease.clone(),
         config.lease_ms,
         Arc::clone(&stop),
-    ));
+    )));
 
     let outcome = drive(
         state,
@@ -258,7 +261,7 @@ pub async fn run_room(
     .await;
 
     stop.store(true, Ordering::SeqCst);
-    heartbeat.abort();
+    heartbeat.0.abort();
 
     match &outcome {
         RoomOutcome::Verified | RoomOutcome::RolledBack(_) => {
@@ -994,6 +997,15 @@ fn public_outputs(doc: &BlackboardDoc) -> Value {
         out.insert(key.clone(), field.value.clone());
     }
     Value::Object(out)
+}
+
+/// Aborts a task when dropped, so a cancelled worker cannot leave a heartbeat renewing its lease.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 async fn heartbeat(

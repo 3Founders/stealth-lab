@@ -68,6 +68,11 @@ pub fn modern(url: &str) -> Cow<'_, str> {
     if trimmed == "htn://human" {
         return Cow::Owned("human:".to_string());
     }
+    // A single-colon `htn:` is a spelling that never existed as a scheme but does appear in hand-edited documents.
+    // It is the same human step, so it normalizes the same way rather than falling through to `Http`.
+    if let Some(rest) = trimmed.strip_prefix("htn:human") {
+        return Cow::Owned(format!("human:{}", rest.trim_start_matches('/')));
+    }
     for (old, modern) in LEGACY_ALIASES {
         if let Some(rest) = trimmed.strip_prefix(old) {
             return Cow::Owned(format!("{modern}{rest}"));
@@ -150,6 +155,10 @@ mod tests {
         assert_eq!(modern("htn://human"), "human:");
         assert_eq!(legacy("human:"), "htn://human/");
         assert!(legacy("human:").starts_with("htn://human"));
+        // The other spellings that mean the same step: single-colon `htn:`, with and without a path.
+        assert_eq!(modern("htn:human"), "human:");
+        assert_eq!(modern("htn:human/approve"), "human:approve");
+        assert_eq!(modern("human:approve"), "human:approve");
 
         assert_eq!(modern("a2a://agent.example/card"), "a2a:agent.example/card");
         assert_eq!(legacy("a2a:agent.example/card"), "a2a+agent.example/card");

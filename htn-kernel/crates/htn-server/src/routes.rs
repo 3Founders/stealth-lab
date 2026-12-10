@@ -1736,6 +1736,10 @@ async fn room_events(
     let run_id = row.run_id.clone();
     let doc = board_for(&row)?;
 
+    // Subscribe BEFORE reading the ring. The other order has a gap: an event recorded between the replay and the
+    // subscription was in neither, so a client that reconnected at that instant silently lost it.
+    let receiver = state.events.subscribe();
+
     // The resume point (docs/blinkit/slice02spec.md Â§3.2). `Last-Event-ID` is the browser's own header,
     // and the id we send is the revision (Â§3.1), so "after N" means "the events since revision N".
     let after: Option<u32> = headers
@@ -1797,12 +1801,57 @@ async fn room_events(
         );
     }
 
-    let receiver = state.events.subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(move |item| match item {
-        Ok(event) if !terminal && event.run_id == run_id => sse_frame(&event),
-        _ => None,
+    // The live stream ends at the terminal event instead of hanging: a finished room's subscribers were kept
+    // connected forever, and every one of them held a broadcast receiver for the life of the process.
+    //
+    // A relay task rather than a combinator chain, because the two rules (stop after the terminal frame, answer a
+    // lag with a snapshot) are both "after yielding", which no `take_while` can express: its predicate runs before.
+    let snapshot_rev = doc.revision;
+    let snapshot_data = doc.snapshot_json().to_string();
+    let (sender, live) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
+    let relay_run = run_id.clone();
+    tokio::spawn(async move {
+        if terminal {
+            // A finished room has nothing live to say; the preface already carried its snapshot and `done`. Dropping
+            // the sender here ends the receiver stream immediately.
+            return;
+        }
+        let mut source = BroadcastStream::new(receiver);
+        while let Some(item) = source.next().await {
+            match item {
+                Ok(event) if event.run_id == relay_run => {
+                    let Some(frame) = sse_frame(&event) else { continue };
+                    let ends = is_terminal_event(&event.kind);
+                    if sender.send(frame).await.is_err() {
+                        break; // the client went away
+                    }
+                    if ends {
+                        break;
+                    }
+                }
+                // This client fell behind and frames were dropped. One snapshot at the current revision is the
+                // answer that is correct without them; dropping the signal silently left it on a stale document.
+                Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(_)) => {
+                    let snapshot = Ok(Event::default()
+                        .id(snapshot_rev.to_string())
+                        .event("snapshot")
+                        .data(snapshot_data.clone()));
+                    if sender.send(snapshot).await.is_err() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
     });
+    let stream = tokio_stream::wrappers::ReceiverStream::new(live);
     Ok(Sse::new(tokio_stream::iter(preface.into_iter().map(Ok)).chain(stream)).keep_alive(KeepAlive::default()))
+}
+
+/// The kinds that end a room's stream. Both vocabularies: the runner's (`done`) and the room worker's
+/// (`room_verified`/`room_failed`).
+fn is_terminal_event(kind: &str) -> bool {
+    matches!(kind, "done" | "run_completed" | "run_failed" | "room_verified" | "room_failed")
 }
 
 /// One run event as an SSE frame: the revision is the `id` (so a reconnect can resume from it) and the
