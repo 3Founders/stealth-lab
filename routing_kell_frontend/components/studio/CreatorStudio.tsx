@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
-import ThumbnailSuggestion from "@/components/submit/ThumbnailSuggestion";
 import FilePick from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
@@ -674,9 +673,6 @@ export default function CreatorStudio() {
                         onSubmitted={openSubmittedWay}
                         key="new-split"
                       />
-                      <div style={{ marginTop: 20 }}>
-                        <ThumbnailSuggestion />
-                      </div>
                     </div>
 
                     <div className="st-split-pane st-split-md" ref={mdPaneScroll.attach} data-lenis-prevent>
@@ -772,9 +768,6 @@ export default function CreatorStudio() {
                       onSubmitted={openSubmittedWay}
                       key="new-guided"
                     />
-                    <div style={{ marginTop: 20 }}>
-                      <ThumbnailSuggestion />
-                    </div>
                   </>
                 ) : (
                   <div className="st-md-wrap">

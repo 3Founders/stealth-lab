@@ -32,8 +32,8 @@ interface DiscoveredToolReg {
 
 let cachedToolsPromise: Promise<DiscoveredToolReg[]> | null = null;
 
-function loadDiscoveredTools(): Promise<DiscoveredToolReg[]> {
-  if (cachedToolsPromise) return cachedToolsPromise;
+function loadDiscoveredTools(force = false): Promise<DiscoveredToolReg[]> {
+  if (!force && cachedToolsPromise) return cachedToolsPromise;
   cachedToolsPromise = (async () => {
     try {
       const token = await getAccessToken();
@@ -79,13 +79,13 @@ export function locatorProblem(kind: LocatorKind, value: string): string {
 const PLACEHOLDER: Record<LocatorKind, string> = {
   url: "https://example.com/page-to-read",
   script: "https://raw.githubusercontent.com/you/repo/main/tool.py",
-  tool: "tool://<registration>/<tool_name> or server/tool",
+  tool: "Paste https://… MCP/OpenAPI URL or pick a registered tool below",
 };
 
 const HINT: Record<LocatorKind, string> = {
   url: "A page kell reads for this step.",
   script: "kell fetches this file and runs it. Python, shell or JavaScript, and public — a GitHub raw link works.",
-  tool: "Pick a registered MCP or HTTPS tool below, or enter tool://<registration>/<tool_name>.",
+  tool: "Paste any https:// MCP or OpenAPI URL to probe & register inline, or pick a registered tool below.",
 };
 
 export default function LocatorField({ n, value, onChange, disabled }: {
@@ -99,8 +99,12 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   // before typing anything would appear to do nothing, which is how this control failed the first time it was written.
   const [chosen, setChosen] = useState<LocatorKind | null>(null);
   const [regs, setRegs] = useState<DiscoveredToolReg[]>([]);
+  const [regBusy, setRegBusy] = useState(false);
+  const [regMsg, setRegMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const kind = chosen ?? kindOf(value);
   const problem = locatorProblem(kind, value);
+  const trimmed = value.trim();
+  const isRawHttpsToolUrl = kind === "tool" && /^https:\/\/[^\s]+$/i.test(trimmed);
 
   useEffect(() => {
     if (kind !== "tool") return;
@@ -110,6 +114,73 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     });
     return () => { alive = false; };
   }, [kind]);
+
+  const probeAndRegister = async (rawUrl: string) => {
+    const url = rawUrl.trim();
+    if (!/^https:\/\//i.test(url)) return;
+    setRegBusy(true);
+    setRegMsg(null);
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        setRegMsg({ tone: "bad", text: "Sign in first to register a tool." });
+        return;
+      }
+      const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+      const probeRes = await fetch(`${MCP_ORIGIN}/v1/tools/probe`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ url }),
+      });
+      const probeData = probeRes.ok
+        ? ((await probeRes.json()) as { kind?: string; name?: string; tools_count?: number })
+        : {};
+      let hostLabel = "Custom tool";
+      try { hostLabel = new URL(url).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+      const label = (probeData.name || hostLabel).slice(0, 120);
+      const regKind = probeData.kind === "https" ? "https" : "remote_mcp";
+
+      const regRes = await fetch(`${MCP_ORIGIN}/v1/tools/registrations`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          label,
+          kind: regKind,
+          url,
+          visibility: "private",
+          pricing_model: "free",
+        }),
+      });
+      const regBody = (await regRes.json().catch(() => ({}))) as {
+        id?: string;
+        tools?: { name: string }[];
+        detail?: string | { message?: string };
+      };
+      if (!regRes.ok || !regBody.id) {
+        const msg = typeof regBody.detail === "string"
+          ? regBody.detail
+          : regBody.detail?.message || `Could not register (${regRes.status}).`;
+        setRegMsg({ tone: "bad", text: msg });
+        return;
+      }
+      const fresh = await loadDiscoveredTools(true);
+      setRegs(fresh);
+      const matched = fresh.find((r) => r.id === regBody.id);
+      const firstTool = regBody.tools?.[0]?.name || matched?.tools?.[0]?.name;
+      if (firstTool) {
+        const uri = `tool://${regBody.id}/${firstTool}`;
+        onChange(uri);
+        setRegMsg({ tone: "ok", text: `Registered ${label} and attached ${firstTool}.` });
+      } else {
+        onChange(`tool://${regBody.id}/`);
+        setRegMsg({ tone: "ok", text: `Registered ${label}. Complete sign-in in Tools if it requires OAuth, then pick its action.` });
+      }
+    } catch (err) {
+      setRegMsg({ tone: "bad", text: err instanceof Error ? err.message : "Could not reach tool endpoint." });
+    } finally {
+      setRegBusy(false);
+    }
+  };
 
   const pick = (k: LocatorKind) => {
     setChosen(k);
@@ -143,6 +214,22 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         aria-invalid={problem ? true : undefined} data-problem={problem || undefined} />
       {kind === "tool" && (
         <div className="sw-tool-picker">
+          {isRawHttpsToolUrl && (
+            <div className="sw-tool-inline-reg">
+              <span>Unregistered URL — probe &amp; register it directly from Studio:</span>
+              <button
+                type="button"
+                className="sw-tool-reg-btn"
+                disabled={disabled || regBusy}
+                onClick={() => void probeAndRegister(trimmed)}
+              >
+                {regBusy ? "Probing…" : "Probe & Register"}
+              </button>
+            </div>
+          )}
+          {regMsg && (
+            <p className="sw-tool-reg-msg" data-tone={regMsg.tone} role="status">{regMsg.text}</p>
+          )}
           {toolChips.length > 0 && (
             <div className="sw-tool-chips" role="list" aria-label="Registered MCP and HTTPS tools">
               {toolChips.slice(0, 12).map((chip) => (

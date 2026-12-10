@@ -352,6 +352,44 @@
 .sw-tool-foot { font-size: 12px; }
 .sw-tool-link { color: var(--cobalt); text-decoration: none; font-weight: 500; }
 .sw-tool-link:hover { text-decoration: underline; }
+.sw-tool-inline-reg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--soft);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.sw-tool-reg-btn {
+  border: 0;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+}
+.sw-tool-reg-btn:disabled { opacity: .6; cursor: wait; }
+.sw-tool-reg-msg {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--soft);
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.sw-tool-reg-msg[data-tone="bad"] {
+  background: color-mix(in srgb, #b3261e 11%, transparent);
+  color: #b3261e;
+}
 
 /* "Ask kell to fix it" */
 .sw-askfix { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
