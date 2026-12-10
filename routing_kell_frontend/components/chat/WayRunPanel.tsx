@@ -20,6 +20,7 @@ import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner"
+import HumanForm, { hasFields, summarize, type FormSchema } from "@/components/review/HumanForm"
 import { editField, getCanvasHtml, getDocument, type TrialDocument } from "@/lib/trials"
 import {
   choicesOf, clearDraft, countSize, diffLines, intakeComplete, intakeKind, meterLabel, overLimit,
@@ -65,7 +66,11 @@ type RunState = {
   run: { run_id: string; status: string; error?: string | null } | null
   inputs: InputDef[]
   submission_id?: string
-  waiting?: { kind?: string; order?: number; title?: string; description?: string } | null
+  waiting?: {
+    kind?: string; order?: number; title?: string; description?: string
+    /** The published form for this step (S06 §3.2), when the Way carries one. */
+    form_schema?: Record<string, unknown> | null
+  } | null
   /** This buyer's standing on this version: none | paid | used | refunded | nobody (priced, not signed in). */
   purchase?: "none" | "paid" | "used" | "refunded" | "nobody"
   /** Whether a Start would be accepted now. False on a paid Way whose one output was already produced. */
@@ -500,6 +505,9 @@ export default function WayRunPanel({
       setError(null)
       setView(r)
       if (r.run?.run_id) {
+        // The blackboard is independent of the run's outputs, so it starts now and is applied when it lands: the
+        // panel used to fetch them one after the other, which put a whole round trip between the two.
+        const boardPromise = getDocument(roomId).catch(() => null)
         // Loaded separately from the state, so a failure here cannot hide the run's state too: before, one throw
         // left `outputs` empty and every slide said "No output from this step yet" over a run that had all of them.
         try {
@@ -530,12 +538,8 @@ export default function WayRunPanel({
         }
         // The kernel's blackboard, for the Workspace view and the pin affordance. Loaded separately and allowed to
         // fail: a room whose kernel is unreachable must still show its steps and files, not an error page.
-        try {
-          const board = await getDocument(roomId)
-          if (board.kind === "ok") setBoard(board.data)
-        } catch {
-          /* the workspace view says "not available" when `board` is null, and the rest of the panel is unaffected */
-        }
+        const board = await boardPromise
+        if (board?.kind === "ok") setBoard(board.data)
       }
       if (r.submission_id) {
         void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
@@ -1262,6 +1266,20 @@ export default function WayRunPanel({
                 </div>
               </>
             )}
+            {hasFields(waiting.form_schema as FormSchema) ? (
+              // The published form, when the Way carries one (S06 §3.2). The room's resume route takes text, so the
+              // answers are summarised for the kernel; the structured payload goes through /review's own route.
+              <HumanForm
+                schema={waiting.form_schema as FormSchema}
+                busy={busy}
+                error={error}
+                submitLabel={waiting.kind === "question" ? "Answer and continue" : "Continue"}
+                onSubmit={(payload, extra) => {
+                  const said = summarize(payload, waiting.form_schema as FormSchema)
+                  void resume(extra ? `${said}\n\n${extra}` : said)
+                }}
+              />
+            ) : (
             <form className="dg-way-pause-form" onSubmit={(e) => {
               e.preventDefault()
               const redo = pauseMode === "redo" && waiting.kind !== "question" && note.trim()
@@ -1298,6 +1316,7 @@ export default function WayRunPanel({
                 </button>
               </div>
             </form>
+            )}
           </section>
         ) : null
         const body = (() => {

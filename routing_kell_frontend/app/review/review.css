@@ -1,0 +1,88 @@
+/* /review — the expert and verifier queue (S06 §3.7/§3.8).
+   Tokens only: --paper, --ink, --surface, --rule, --rule-strong, --grey, --yellow, --soft. Dark mode follows the
+   variables, so there is no second palette. Motion is transform/opacity, and the global prefers-reduced-motion rule
+   in globals.css switches it off. */
+
+.rv-page { padding-top: clamp(96px, 9vw, 124px); padding-bottom: 120px; }
+.rv-head { grid-column: 1 / -1; display: grid; gap: 8px; max-width: 860px; }
+.rv-head .lead { margin: 0; }
+
+/* The tab strip. Two jobs, not two filters: a step waiting for a person and a Way nobody has tested. */
+.rv-tabs { grid-column: 1 / -1; display: flex; gap: 4px; margin: 22px 0 8px; padding: 3px; width: fit-content;
+  border: 1px solid var(--rule); border-radius: 999px; background: var(--paper); }
+.rv-tab { font: inherit; font-size: 13.5px; padding: 7px 16px; border: 0; border-radius: 999px; background: transparent;
+  color: var(--grey); cursor: pointer; transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.rv-tab[aria-selected="true"] { color: var(--ink); background: var(--yellow); }
+.rv-tab:active { transform: scale(.97); }
+
+.rv-list { grid-column: 1 / -1; list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.rv-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 18px;
+  border: 1px solid var(--rule); border-radius: 10px; background: var(--surface);
+  animation: rv-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
+.rv-row[data-tier="high"] { border-left: 3px solid var(--yellow); }
+.rv-row-main { display: grid; gap: 4px; min-width: 0; }
+.rv-row-main h2 { margin: 0; font-size: 16px; font-weight: 500; }
+.rv-row-brief { margin: 0; font-size: 13px; color: var(--grey); line-height: 1.5; }
+.rv-row-meta { display: flex; flex-wrap: wrap; gap: 10px; margin: 2px 0 0; font-size: 12.5px; color: var(--grey); }
+
+.rv-tier { padding: 1px 8px; border: 1px solid var(--rule); border-radius: 999px; font-size: 11px;
+  letter-spacing: .06em; text-transform: uppercase; }
+.rv-tier-high { background: var(--yellow); color: var(--ink); border-color: var(--ink); }
+
+.rv-primary { font: inherit; font-size: 13px; padding: 8px 18px; border: 1px solid var(--ink); border-radius: 999px;
+  background: var(--ink); color: var(--paper); cursor: pointer; white-space: nowrap;
+  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.rv-primary:hover:not(:disabled) { transform: translateY(-1px); }
+.rv-primary:disabled { opacity: .55; cursor: progress; }
+
+.rv-link { font: inherit; font-size: 13px; border: 0; background: none; color: var(--grey); cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; padding: 0; }
+
+.rv-note { grid-column: 1 / -1; margin: 10px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--grey); }
+.rv-bad { color: var(--ink); border-left: 3px solid var(--yellow); padding-left: 10px; }
+.rv-good { color: var(--ink); }
+.rv-fine { grid-column: 1 / -1; margin: 12px 0 0; font-size: 12.5px; color: var(--grey); }
+
+/* The console: evidence left, form right, history below. One column on a narrow screen. */
+.rv-grid { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 22px;
+  margin-top: 16px; align-items: start; }
+.rv-col { display: grid; gap: 10px; padding: 18px 20px; border: 1px solid var(--rule); border-radius: 10px;
+  background: var(--surface); min-width: 0; }
+.rv-col h2 { margin: 0; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--grey); }
+.rv-brief { margin: 0; font-size: 14px; line-height: 1.6; }
+.rv-history { margin-top: 22px; }
+
+.rv-evidence { display: grid; gap: 10px; margin: 0; }
+.rv-evidence-row { display: grid; gap: 2px; }
+.rv-evidence-row dt { font-size: 12px; color: var(--grey); text-transform: capitalize; }
+.rv-evidence-row dd { margin: 0; font-size: 13.5px; line-height: 1.55; word-break: break-word; }
+.rv-evidence-row a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.rv-evidence-row pre { margin: 0; padding: 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper);
+  font-size: 12px; overflow-x: auto; }
+
+.rv-form { display: grid; gap: 14px; animation: rv-glass-in var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
+.rv-field { display: grid; gap: 5px; }
+.rv-field > label { font-size: 13px; color: var(--ink); }
+.rv-field-why { margin: 0; font-size: 12.5px; color: var(--grey); }
+.rv-field input[type="text"], .rv-field input[type="number"], .rv-field textarea, .rv-field select {
+  font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid var(--rule-strong); border-radius: 6px;
+  background: var(--paper); color: var(--ink); width: 100%; box-sizing: border-box; }
+.rv-field textarea { resize: vertical; min-height: 72px; }
+.rv-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.rv-required { color: var(--ink); }
+.rv-optional { color: var(--grey); font-size: 12px; margin-left: 4px; }
+.rv-form-error { margin: 0; font-size: 13px; color: var(--ink); border-left: 3px solid var(--yellow); padding-left: 10px; }
+
+.rv-timeline { list-style: none; margin: 0; padding: 0 0 0 14px; display: grid; gap: 10px; border-left: 1px solid var(--rule); }
+.rv-timeline li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+.rv-timeline-kind { font-weight: 500; }
+.rv-timeline-by, .rv-timeline time { color: var(--grey); font-size: 12.5px; }
+.rv-timeline p { margin: 2px 0 0; width: 100%; color: var(--grey); font-size: 13px; line-height: 1.5; }
+
+@keyframes rv-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes rv-glass-in { from { opacity: 0; transform: translateY(6px) scale(.995); } to { opacity: 1; transform: none; } }
+
+@media (max-width: 860px) {
+  .rv-grid { grid-template-columns: minmax(0, 1fr); }
+  .rv-row { flex-direction: column; align-items: stretch; }
+}
