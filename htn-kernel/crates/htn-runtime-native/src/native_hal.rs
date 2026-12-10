@@ -275,6 +275,46 @@ impl NativeHal {
         &self.sandbox
     }
 
+    /// Read a stored document through this host's store.
+    ///
+    /// A dispatched step resolves a `db://` reference itself; a *child room* needs the text before
+    /// there is anything to dispatch, so the worker asks for it here. `None` is "not available to
+    /// this caller", the same answer the step path gives, so a child cannot enumerate another
+    /// tenant's procedures by watching which ids answer.
+    pub async fn load_document(
+        &self,
+        kind: DbKind,
+        caller: &str,
+        id: &str,
+    ) -> Result<Option<(String, String)>, HalError> {
+        let store = self.store.as_ref().ok_or_else(|| {
+            HalError::Protocol("this host has no database, so a stored document cannot resolve".to_string())
+        })?;
+        let stored = store
+            .load(kind, caller, id)
+            .await
+            .map_err(HalError::Protocol)?;
+        Ok(stored.map(|stored| (stored.body, stored.source)))
+    }
+
+    /// Fetch a document (a `.procedure.md`, a `.goal.md`) as text.
+    ///
+    /// Inherent rather than a `PlatformHal` method because that trait is `?Send` (it also serves the
+    /// wasm and desktop hosts) and a room worker is a `Send` task. Same guard as any other
+    /// document-named URL: shape, resolution and no redirects.
+    pub async fn fetch_document(&self, url: &str) -> Result<String, HalError> {
+        let bytes = http::guarded_get_bytes(&self.guarded, url, self.ssrf_guard).await?;
+        self.note(format!("doc:{url}"));
+        String::from_utf8(bytes).map_err(|e| HalError::Other(format!("{url} is not UTF-8: {e}")))
+    }
+
+    /// The digest of a module the host already holds, so a counterexample can name the exact
+    /// `.wasm` that produced the value. `None` when the step did not run a local module.
+    pub fn module_digest(&self, url: &str) -> Option<String> {
+        self.local_module(url)
+            .map(|bytes| WasmSandbox::digest(&bytes))
+    }
+
     pub fn client(&self) -> &reqwest::Client {
         &self.client
     }

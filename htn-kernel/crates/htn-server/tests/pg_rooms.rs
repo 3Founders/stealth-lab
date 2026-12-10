@@ -121,6 +121,7 @@ impl Fixture {
             owner_id: Some(self.owner.clone()),
             tenant_id: Some(self.owner.clone()),
             parent_room_id: None,
+            parent_coord: None,
             goal_id: None,
             purchase_id: None,
         }
@@ -1193,9 +1194,62 @@ async fn a_blob_is_readable_only_inside_its_tenant() {
 }
 
 #[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_child_room_is_unique_per_parent_step() {
+    // `uq_way_run_child` is what makes a retried spawn find the child instead of minting a second
+    // one — and a second slice of the parent's budget.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+    let parent = Fixture::new("kernel-child-test");
+    parent.cleanup(&rooms).await;
+    rooms.insert(&parent.row()).await.expect("insert parent");
+
+    let child_id = uuid::Uuid::new_v4();
+    let mut child = parent.row();
+    child.run_id = format!("run-{child_id}");
+    child.room_id = Some(child_id.to_string());
+    child.parent_room_id = Some(parent.room_key.clone());
+    child.parent_coord = Some("1".to_string());
+    child.status = htn_server::db::QUEUED.to_string();
+    child.escrow_locked_inr = Some(2.0);
+    child.escrow_spent_inr = Some(0.0);
+    child.next_wake_at_ms = Some(now_ms());
+    child.owner_id = Some(parent.owner.clone());
+    child.tenant_id = Some(parent.owner.clone());
+
+    let created = rooms.create_child(&child).await.expect("create child");
+    assert_eq!(created.run_id, child.run_id);
+    assert_eq!(created.parent_coord.as_deref(), Some("1"));
+    assert_eq!(created.parent_room_id.as_deref(), Some(parent.room_key.as_str()));
+
+    // A retried spawn answers with the row the first attempt created.
+    let mut retried = child.clone();
+    retried.run_id = format!("run-{}", uuid::Uuid::new_v4());
+    retried.room_id = Some(uuid::Uuid::new_v4().to_string());
+    let again = rooms.create_child(&retried).await.expect("retry");
+    assert_eq!(
+        again.run_id, created.run_id,
+        "one child per (parent, coord), not one per attempt"
+    );
+
+    let children = rooms.children(&parent.room_key).await.expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].run_id, created.run_id);
+
+    let _ = sqlx::query("DELETE FROM way_runs WHERE run_id = $1")
+        .bind(&created.run_id)
+        .execute(rooms.pool())
+        .await;
+    parent.cleanup(&rooms).await;
+}
+
+#[tokio::test]
 #[ignore = "connects to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
-async fn the_pool_sets_a_statement_timeout_on_every_connection() {
-    // Eight connections and no ceiling is how one slow scan starves every room: the query keeps its slot long after
+async fn the_pool_sets_a_statement_timeout_on_every_connection() {    // Eight connections and no ceiling is how one slow scan starves every room: the query keeps its slot long after
     // the caller has given up. The setting is on the startup packet, so it applies to each pooled connection.
     let rooms = connect().await;
     let (timeout,): (String,) = sqlx::query_as("SHOW statement_timeout")

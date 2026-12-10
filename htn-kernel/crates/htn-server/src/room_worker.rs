@@ -33,8 +33,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use htn_core::blackboard::BlackboardDoc;
-use htn_core::parser::{parse_document, parse_for_path};
-use htn_core::{Engine, Executor, KernelAction, StepCoord, StepInvocation, TrustLevel};
+use htn_core::escrow::{self, EscrowEvent};
+use htn_core::parser::{parse_document, parse_for_path, HtnType};
+use htn_core::{Engine, Executor, KernelAction, ParentLink, StepCoord, StepInvocation, TrustLevel};
+use htn_runtime_native::adapters::db::DbKind;
 use htn_runtime_native::AdapterOutcome;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -215,9 +217,14 @@ pub async fn run_room(
 
     let procedure = match parse_for_path(&row.procedure_text, "room.procedure.md") {
         Ok(procedure) => procedure,
-        Err(error) => {
-            return fail(state, &run_id, &error.to_string(), &lease).await;
-        }
+        // A child whose document is a goal declares `htn_type: goal`; the path hint above is the
+        // room's, not the document's. Fall back to what the document says it is.
+        Err(_) => match parse_document(&row.procedure_text) {
+            Ok(procedure) => procedure,
+            Err(error) => {
+                return fail(state, &run_id, &error.to_string(), &lease).await;
+            }
+        },
     };
     let goal = match row
         .goal_text
@@ -419,8 +426,38 @@ pub async fn run_room(
                 let _ = state.rooms.wake(&run_id, now).await;
                 state.wake.notify_waiters();
             }
+
+            // A child that finished *while this worker still held the lease* had its wake dropped:
+            // `wake` refuses to make a room due underneath a live worker. The lease is gone now, so
+            // look once and wake again — otherwise the parent waits out its whole re-check window.
+            if status == db::WAITING_CHILD {
+                let children = state.rooms.children(&room_id).await.unwrap_or_default();
+                let finished = children.iter().any(|child| {
+                    matches!(
+                        child.status.as_str(),
+                        db::VERIFIED | db::FAILED | db::ROLLED_BACK
+                    )
+                });
+                if finished {
+                    let _ = state.rooms.wake(&run_id, now).await;
+                    state.wake.notify_waiters();
+                }
+            }
         }
         RoomOutcome::Failed(_) | RoomOutcome::LeaseLost | RoomOutcome::Idle => {}
+    }
+
+    // A child's finish is what wakes its parent: the parent parks in `WAITING_CHILD` and must not
+    // poll. A lost wake is covered by the parent's slow re-check, not by this notification being
+    // reliable — the row is the record.
+    if let Some(parent) = row.parent_room_id.clone() {
+        if matches!(
+            outcome,
+            RoomOutcome::Verified | RoomOutcome::RolledBack(_) | RoomOutcome::Failed(_)
+        ) {
+            let _ = state.rooms.wake(&parent, state.now() as i64).await;
+            state.wake.notify_waiters();
+        }
     }
 
     // A terminal room has no worker, so it must not keep one's lease: the edit endpoint refuses
@@ -471,14 +508,25 @@ async fn drive(
                     .await;
                 match outcome {
                     Ok(AdapterOutcome::Completed { output, meter }) => {
-                        if let Err(error) = engine.complete_step(
+                        match engine.complete_step(
                             doc,
                             &invocation.coord,
                             output,
                             meter.cost_inr,
                             now,
                         ) {
-                            return fail(state, &run_id, &error.to_string(), lease).await;
+                            Ok(None) => {}
+                            // An assertion inside the completion failed. The engine has already
+                            // rolled the document back; the host must record the counterexample and
+                            // stop, not persist RUNNING over a rolled-back document.
+                            Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+                                flush_refutations(state, engine, &run_id, room_id, lease).await;
+                                return rollback(state, doc, room_id, lease).await;
+                            }
+                            Ok(Some(_)) => {}
+                            Err(error) => {
+                                return fail(state, &run_id, &error.to_string(), lease).await
+                            }
                         }
                         if !persist(state, doc, db::RUNNING, None, lease).await {
                             return RoomOutcome::LeaseLost;
@@ -617,8 +665,52 @@ async fn drive(
             }
 
             KernelAction::SpawnSubWorkflow {
-                coord, url, inputs, ..
+                coord,
+                url,
+                depth,
+                inputs,
+                budget_frame,
             } => {
+                if state.child_rooms {
+                    match spawn_child_room(
+                        state,
+                        engine,
+                        doc,
+                        row,
+                        room_id,
+                        caller,
+                        &coord,
+                        &url,
+                        depth,
+                        inputs,
+                        &budget_frame,
+                        now,
+                        lease,
+                    )
+                    .await
+                    {
+                        Ok(Some(outcome)) => return outcome,
+                        Ok(None) => {}
+                        Err((code, message)) => {
+                            // A spawn the kernel refuses (a cycle, a depth cap, a document it
+                            // cannot read) is a *step* failure, not a room failure: the step is
+                            // marked failed, its hold released, and the run rolls back and refunds.
+                            match failed_step(
+                                state, engine, doc, room_id, &coord, &code, &message, now, lease,
+                            )
+                            .await
+                            {
+                                Ok(Some(outcome)) => return outcome,
+                                Ok(None) => {}
+                                Err(message) => {
+                                    return fail(state, &run_id, &message, lease).await
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                // The kill switch: run the child inline, as the kernel did before child rooms.
                 let (trust, max_cost_inr, executor) = engine
                     .step_def(&coord)
                     .map(|step| (step.trust, step.max_cost_inr, step.executor))
@@ -803,7 +895,7 @@ async fn drive(
                         doc.revision as i64,
                         Some(&outputs.to_string()),
                         htn_core::escrow::locked_inr(doc),
-                        htn_core::escrow::settled_inr(doc),
+                        htn_core::escrow::spent_inr(doc),
                         None,
                         now,
                         lease,
@@ -855,7 +947,7 @@ async fn drive(
                         doc.revision as i64,
                         None,
                         htn_core::escrow::locked_inr(doc),
-                        htn_core::escrow::settled_inr(doc),
+                        htn_core::escrow::spent_inr(doc),
                         Some(&message),
                         now,
                         lease,
@@ -939,7 +1031,7 @@ async fn persist(
             doc.revision as i64,
             Some(&outputs.to_string()),
             htn_core::escrow::locked_inr(doc),
-            htn_core::escrow::settled_inr(doc),
+            htn_core::escrow::spent_inr(doc),
             error,
             now,
             lease,
@@ -994,6 +1086,19 @@ async fn fail(state: &AppState, run_id: &str, message: &str, lease: &db::Lease) 
         status: db::FAILED.to_string(),
         detail: json!({ "error": message }),
     });
+    // A child that failed before its first checkpoint still has a parent waiting for it. The
+    // terminal path in `run_room` notifies, but this early exit does not go through it.
+    if let Some(parent) = state
+        .rooms
+        .load(run_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.parent_room_id)
+    {
+        let _ = state.rooms.wake(&parent, now).await;
+        state.wake.notify_waiters();
+    }
     RoomOutcome::Failed(message.to_string())
 }
 
@@ -1011,7 +1116,9 @@ async fn failed_step(
     now: u64,
     lease: &db::Lease,
 ) -> Result<Option<RoomOutcome>, String> {
-    match engine.fail_step(doc, coord, code, message, now) {
+    let outcome = engine.fail_step(doc, coord, code, message, now);
+    flush_refutations(state, engine, &doc.run_id, room_id, lease).await;
+    match outcome {
         Ok(Some(KernelAction::RollbackAndFail { .. })) => {
             Ok(Some(rollback(state, doc, room_id, lease).await))
         }
@@ -1022,6 +1129,49 @@ async fn failed_step(
             Ok(None)
         }
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Write the counterexamples the engine produced, then let it forget them.
+///
+/// A `.wasm` step's counterexample names the module that produced the value; without that, a proof
+/// viewer has a number and no source. The digest comes from the module the host holds, so a remote
+/// module the host never registered simply has no digest rather than a guessed one.
+async fn flush_refutations(
+    state: &AppState,
+    engine: &mut Engine,
+    run_id: &str,
+    room_id: &str,
+    _lease: &db::Lease,
+) {
+    let mut pending: Vec<htn_core::Refutation> = engine.pending_refutations().to_vec();
+    if pending.is_empty() {
+        return;
+    }
+    for refutation in &mut pending {
+        if refutation.module_digest.is_some() {
+            continue;
+        }
+        if let Ok(coord) = StepCoord::parse(&refutation.coord) {
+            if let Some(step) = engine.step_def(&coord) {
+                refutation.module_digest = state.hal.module_digest(&step.url);
+            }
+        }
+    }
+    match state
+        .rooms
+        .put_refutations(run_id, room_id, &pending, state.now() as i64)
+        .await
+    {
+        Ok(()) => {
+            engine.take_refutations();
+        }
+        // Not fatal: the run's outcome is already decided, and the evidence is kept on the engine
+        // until a later flush succeeds rather than dropped on a transient database error.
+        Err(error) => eprintln!(
+            "room {run_id}: could not record {} refutation(s): {error}",
+            pending.len()
+        ),
     }
 }
 
@@ -1046,7 +1196,7 @@ async fn rollback(
             doc.revision as i64,
             None,
             htn_core::escrow::locked_inr(doc),
-            htn_core::escrow::settled_inr(doc),
+            htn_core::escrow::spent_inr(doc),
             Some(&message),
             now,
             lease,
@@ -1185,4 +1335,376 @@ pub fn suspended_coord(doc: &BlackboardDoc) -> Option<StepCoord> {
         .iter()
         .find(|(_, record)| matches!(record.status, htn_core::StepStatus::Suspended { .. }))
         .map(|(coord, _)| coord.clone())
+}
+
+// ==================================================================== child rooms
+
+/// How long a parent waits before it re-checks a child that has not reported back.
+///
+/// The child's completion is what normally wakes the parent; this is the safety net for a wake that
+/// was lost to a crash, and it is minutes rather than seconds because a parent that polls is a
+/// parent burning a worker slot per second per child.
+pub const CHILD_RECHECK_MS: i64 = 5 * 60 * 1000;
+
+/// Spawn `coord`'s `[procedure]` step as a child room, or finish it if the child already has.
+///
+/// The order is the contract (S07 §3.2): slice the parent's budget first, persist the parent as
+/// `WAITING_CHILD`, and only then create the child. A crash between the slice and the child leaves
+/// the parent short with no child — recoverable, because the slice is an event and the retry is
+/// idempotent per coord. Creating the child first would leave it running with money nobody moved.
+#[allow(clippy::too_many_arguments)]
+async fn spawn_child_room(
+    state: &AppState,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    row: &RoomRow,
+    room_id: &str,
+    caller: &str,
+    coord: &StepCoord,
+    url: &str,
+    depth: u32,
+    inputs: Value,
+    budget_frame: &str,
+    now: u64,
+    lease: &db::Lease,
+) -> Result<Option<RoomOutcome>, (String, String)> {
+    // A child that already exists for this step decides the outcome. This is also the recovery
+    // path: a restart, or a wake that arrived after the child finished.
+    if let Ok(children) = state.rooms.children(room_id).await {
+        if let Some(child) = children
+            .into_iter()
+            .find(|child| child.parent_coord.as_deref() == Some(coord.raw_id.as_str()))
+        {
+            return resume_from_child(state, engine, doc, room_id, &child, coord, now, lease).await;
+        }
+    }
+
+    if depth > htn_core::engine::MAX_RECURSION_DEPTH {
+        return Err(spawn_err(
+            "RECURSION_DEPTH_EXCEEDED",
+            format!(
+                "depth {depth} is over the cap of {}",
+                htn_core::engine::MAX_RECURSION_DEPTH
+            ),
+        ));
+    }
+
+    let (text, source) = resolve_child_document(state, caller, url)
+        .await
+        .map_err(|message| spawn_err("CHILD_DOCUMENT", message))?;
+    // A cycle is a document that is already an ancestor of this room. Comparing the text is exact
+    // and needs no registry: two procedures with the same body are the same procedure here.
+    for ancestor in ancestor_chain(state, room_id).await {
+        if ancestor.procedure_text.trim() == text.trim() {
+            return Err(spawn_err(
+                "RECURSION_CYCLE",
+                format!(
+                    "`{url}` is the document `{}` is already running",
+                    ancestor.room_id()
+                ),
+            ));
+        }
+    }
+
+    let child_wf = parse_for_path(&text, &source)
+        .map_err(|e| spawn_err("CHILD_DOCUMENT", e.to_string()))?;
+    let (child_procedure, child_goal, goal_text) = if child_wf.htn_type == HtnType::Goal {
+        (child_wf, None, None)
+    } else {
+        match child_wf.implements.clone() {
+            Some(reference) => {
+                let (goal_text, goal_source) = resolve_implements(state, caller, &source, &reference)
+                    .await
+                    .map_err(|message| spawn_err("CHILD_GOAL", message))?;
+                let goal = parse_for_path(&goal_text, &goal_source)
+                    .map_err(|e| spawn_err("CHILD_GOAL", e.to_string()))?;
+                if goal.htn_type != HtnType::Goal {
+                    return Err(spawn_err(
+                        "CHILD_GOAL",
+                        format!("`{reference}` is a procedure, not a goal"),
+                    ));
+                }
+                (child_wf, Some(goal), Some(goal_text))
+            }
+            None => (child_wf, None, None),
+        }
+    };
+
+    // The sub-budget is the step's own cap, and the slice is idempotent per coord: a retried spawn
+    // must not move the money twice.
+    let amount = engine
+        .step_def(coord)
+        .map(|step| step.max_cost_inr)
+        .unwrap_or(0.0);
+    let already_sliced = doc.escrow_events.iter().any(|event| {
+        matches!(event, EscrowEvent::SubBudgetSliced { child_frame, .. } if child_frame == &coord.raw_id)
+    });
+    if !already_sliced {
+        // `prepare` held the step's own budget before the spawn. The slice *is* that hold: leaving
+        // both would charge the parent twice, and the hold would never be settled because a
+        // delegated step settles nothing.
+        escrow::release_reservation(doc, &engine.frame_id, coord)
+            .map_err(|e| spawn_err("CHILD_BUDGET", e.to_string()))?;
+        escrow::slice_sub_budget(doc, &engine.frame_id, budget_frame, amount)
+            .map_err(|e| spawn_err("CHILD_BUDGET", e.to_string()))?;
+    }
+
+    // The parent is short of `amount` before the child can spend it.
+    if !persist(state, doc, db::WAITING_CHILD, None, lease).await {
+        return Ok(Some(RoomOutcome::LeaseLost));
+    }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let child_run_id = format!("run-{id}");
+    let inputs_map: indexmap::IndexMap<String, Value> = match &inputs {
+        Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        _ => indexmap::IndexMap::new(),
+    };
+    let (_, child_doc) = Engine::init_child_with_slice(
+        &child_procedure,
+        child_goal.as_ref(),
+        inputs_map,
+        &child_run_id,
+        ParentLink {
+            run_id: row.run_id.clone(),
+            budget_frame: coord.raw_id.clone(),
+        },
+        depth,
+        amount,
+        now,
+    )
+    .map_err(|e| spawn_err("CHILD_DOCUMENT", e.to_string()))?;
+
+    let child = RoomRow {
+        run_id: child_run_id,
+        procedure_text: text,
+        goal_text,
+        workspace_html: child_doc.to_html(),
+        status: db::QUEUED.to_string(),
+        hybrid: false,
+        procedure_id: None,
+        goal_uri: None,
+        created_at_ms: now as i64,
+        updated_at_ms: now as i64,
+        room_id: Some(id),
+        current_revision: child_doc.revision as i64,
+        inputs_json: Some(serde_json::to_string(&inputs).unwrap_or_else(|_| "{}".to_string())),
+        outputs_json: None,
+        escrow_locked_inr: Some(amount),
+        escrow_spent_inr: Some(0.0),
+        lease_owner: None,
+        lease_epoch: 0,
+        lease_expires_at_ms: None,
+        next_wake_at_ms: Some(now as i64),
+        attempt_count: 0,
+        last_error: None,
+        webhook_url: None,
+        owner_id: row.owner_id.clone(),
+        tenant_id: row.tenant_id.clone(),
+        parent_room_id: Some(room_id.to_string()),
+        parent_coord: Some(coord.raw_id.clone()),
+        goal_id: None,
+        purchase_id: None,
+    };
+    // `create_child` is idempotent on `(parent, coord)`, so a retried spawn gets the row the first
+    // attempt created rather than a second child funded by a second slice.
+    let child = state
+        .rooms
+        .create_child(&child)
+        .await
+        .map_err(|e| spawn_err("CHILD_CREATE", e.to_string()))?;
+
+    // A queued child is work for the pool right now.
+    if child.status == db::QUEUED {
+        state.wake.notify_waiters();
+    }
+
+    Ok(Some(RoomOutcome::Parked {
+        status: db::WAITING_CHILD.to_string(),
+        wake_at_ms: Some(now as i64 + CHILD_RECHECK_MS),
+    }))
+}
+
+/// Finish — or re-park — the parent's step from the child room's own row.
+#[allow(clippy::too_many_arguments)]
+async fn resume_from_child(
+    state: &AppState,
+    engine: &mut Engine,
+    doc: &mut BlackboardDoc,
+    room_id: &str,
+    child: &RoomRow,
+    coord: &StepCoord,
+    now: u64,
+    lease: &db::Lease,
+) -> Result<Option<RoomOutcome>, (String, String)> {
+    match child.status.as_str() {
+        db::VERIFIED => {
+            let output = child_output(child);
+            let spent = child.escrow_spent_inr.unwrap_or(0.0);
+            // `prepare` held the step's own budget before the spawn. The slice paid for the child,
+            // so the hold goes back and the delegated completion settles nothing.
+            escrow::release_reservation(doc, &engine.frame_id, coord)
+                .map_err(|e| spawn_err("CHILD_OUTPUT", e.to_string()))?;
+            match engine.complete_delegated_step(doc, coord, output, spent, now) {
+                Ok(None) => {}
+                Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+                    flush_refutations(state, engine, &doc.run_id, room_id, lease).await;
+                    return Ok(Some(rollback(state, doc, room_id, lease).await));
+                }
+                Ok(Some(_)) => {}
+                Err(error) => return Err(spawn_err("CHILD_OUTPUT", error.to_string())),
+            }
+            if !persist(state, doc, db::RUNNING, None, lease).await {
+                return Ok(Some(RoomOutcome::LeaseLost));
+            }
+            Ok(None)
+        }
+        db::FAILED | db::ROLLED_BACK => {
+            let message = child
+                .last_error
+                .clone()
+                .unwrap_or_else(|| format!("the child room {} failed", child.room_id()));
+            failed_step(
+                state,
+                engine,
+                doc,
+                room_id,
+                coord,
+                "CHILD_FAILED",
+                &message,
+                now,
+                lease,
+            )
+            .await
+            .map_err(|message| spawn_err("CHILD_FAILED", message))
+        }
+        // Still running, queued, or waiting on a person: the parent keeps waiting.
+        _ => Ok(Some(RoomOutcome::Parked {
+            status: db::WAITING_CHILD.to_string(),
+            wake_at_ms: Some(now as i64 + CHILD_RECHECK_MS),
+        })),
+    }
+}
+
+/// A refused spawn: the error code a step failure carries, and the sentence a person reads.
+fn spawn_err(code: &str, message: impl Into<String>) -> (String, String) {
+    (code.to_string(), message.into())
+}
+
+/// What a finished child produced: its persisted outputs, or its document's fields.
+fn child_output(child: &RoomRow) -> Value {
+    if let Some(text) = child.outputs_json.as_deref() {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            if value.is_object() {
+                return value;
+            }
+        }
+    }
+    match BlackboardDoc::from_html(&child.workspace_html) {
+        Ok(doc) => Value::Object(
+            doc.fields
+                .iter()
+                .map(|(key, field)| (key.clone(), field.value.clone()))
+                .collect(),
+        ),
+        Err(_) => Value::Object(serde_json::Map::new()),
+    }
+}
+
+/// The document a child step names: a stored procedure or goal, or a URL.
+async fn resolve_child_document(
+    state: &AppState,
+    caller: &str,
+    url: &str,
+) -> Result<(String, String), String> {
+    if let Some(id) = goal_id_of(url) {
+        return state
+            .hal
+            .load_document(DbKind::Goal, caller, id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("`{url}` is not available to this run"));
+    }
+    // `db://procedures/<id>` is a stored document, not a URL to fetch: the store answers for this
+    // caller and returns nothing for anyone else's row.
+    if htn_runtime_native::adapters::db::is_db_url(url) {
+        let (kind, id) = htn_runtime_native::adapters::db::parse_step(url)
+            .map_err(|e| e.to_string())?;
+        return state
+            .hal
+            .load_document(kind, caller, &id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("`{url}` is not available to this run"));
+    }
+    let text = state
+        .hal
+        .fetch_document(url)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((text, url.to_string()))
+}
+
+/// Resolve a procedure's `implements:` to the goal's text.
+async fn resolve_implements(
+    state: &AppState,
+    caller: &str,
+    source: &str,
+    reference: &str,
+) -> Result<(String, String), String> {
+    if let Some(id) = goal_id_of(reference) {
+        return state
+            .hal
+            .load_document(DbKind::Goal, caller, id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("CHILD_GOAL: `{reference}` is not available to this run"));
+    }
+    let url = if reference.starts_with("http://") || reference.starts_with("https://") {
+        reference.to_string()
+    } else {
+        // A sibling of the document that named it, which is how a file-backed procedure points at
+        // the goal next to it.
+        match source.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{reference}"),
+            None => {
+                return Err(format!(
+                    "CHILD_GOAL: `{reference}` cannot be resolved from `{source}`"
+                ))
+            }
+        }
+    };
+    let text = state.hal.fetch_document(&url).await.map_err(|e| e.to_string())?;
+    Ok((text, url))
+}
+
+/// `goal:<id>` or the legacy `goal://<id>`.
+fn goal_id_of(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("goal://")
+        .or_else(|| url.strip_prefix("goal:"))?;
+    let id = rest.trim_start_matches('/').trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+/// This room and its ancestors, nearest first. The bound is the recursion cap, so a corrupted
+/// parent pointer cannot make the walk run forever.
+async fn ancestor_chain(state: &AppState, room_id: &str) -> Vec<RoomRow> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(room_id.to_string());
+    while let Some(id) = cursor {
+        if chain.len() > htn_core::engine::MAX_RECURSION_DEPTH as usize + 1 {
+            break;
+        }
+        let Some(row) = state.rooms.load(&id).await.ok().flatten() else {
+            break;
+        };
+        cursor = row.parent_room_id.clone();
+        chain.push(row);
+    }
+    chain
 }

@@ -213,7 +213,11 @@ fn sandbox_traps_infinite_loop_via_fuel_and_epoch_timeout() {
         ),
         other => panic!("expected SandboxExhausted, got {other:?}"),
     }
-    assert!(elapsed < 600, "fuel stops the loop in {elapsed} ms");
+    assert!(
+        elapsed < 2_500,
+        "fuel stops the loop in {elapsed} ms (the bound is a liveness check under load, not a \
+         latency benchmark: the fuel itself is deterministic)"
+    );
 
     // Epoch: the wall-clock backstop for a guest that is waiting rather than computing. The bound
     // here is deliberately loose — the watchdog is a sleeping thread, and it competes with every

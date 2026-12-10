@@ -706,7 +706,16 @@ fn resolve(
             };
         }
         return match ctx.root {
-            Some(root) => walk(root, rest),
+            Some(root) => {
+                // The head key is still a read: the root here is the merged view of the document's
+                // fields and the step's own output, so naming it is what makes an `assert:`
+                // counterexample carry the values that decided it.
+                let (head, _) = split_head(rest);
+                if !head.is_empty() && root.get(head).is_some() {
+                    reads.insert(head.to_string());
+                }
+                walk(root, rest)
+            }
             None => {
                 let (head, tail) = split_head(rest);
                 let field = ctx

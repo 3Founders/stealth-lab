@@ -1,4 +1,4 @@
-﻿//! HTTP: the API, the canvas, and the event stream.
+//! HTTP: the API, the canvas, and the event stream.
 //!
 //! The canvas is the `workspace.html` the kernel already knows how to write, with two additions: a
 //! block of Approve/Reject buttons for whatever is suspended, and a small script that subscribes to
@@ -92,6 +92,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/preflight", post(preflight))
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
+        .route("/api/rooms/{room_id}/children", get(room_children))
         .route("/api/rooms/{room_id}/fields", patch(room_field))
         .route(
             "/api/rooms/{room_id}/steps/{coord}/human-callback",
@@ -239,6 +240,7 @@ async fn create_run(
         owner_id: None,
         tenant_id: None,
         parent_room_id: None,
+        parent_coord: None,
         goal_id: None,
         purchase_id: None,
     };
@@ -1328,6 +1330,9 @@ struct CreateRoom {
     room_id: Option<String>,
     #[serde(default)]
     parent_room_id: Option<String>,
+    /// The step a child room was spawned for; ignored for a top-level room.
+    #[serde(default)]
+    parent_coord: Option<String>,
     #[serde(default)]
     goal_id: Option<String>,
     /// The product's purchase this room is for (S05 §3.3). One room per purchase: a retried or concurrent start
@@ -1455,6 +1460,7 @@ async fn create_room(
         owner_id: body.owner_id.clone(),
         tenant_id: body.tenant_id.clone(),
         parent_room_id: body.parent_room_id.clone(),
+        parent_coord: body.parent_coord.clone(),
         goal_id: body.goal_id.clone(),
         purchase_id,
     };
@@ -1714,6 +1720,37 @@ async fn room_document(
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
     let doc = board_for(&row)?;
     Ok(Json(doc.snapshot_json()))
+}
+
+/// The child rooms a `[procedure]` step spawned (S07 §3.2).
+///
+/// A child is a room, so this is a list of rooms: its own status, its own budget, and the id a
+/// person opens in the canvas. Ordered oldest first, which is the order the steps ran.
+async fn room_children(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+    let children = state.rooms.children(row.room_id()).await.map_err(bad)?;
+    Ok(Json(json!({
+        "room_id": row.room_id(),
+        "children": children
+            .iter()
+            .map(|child| json!({
+                "room_id": child.room_id(),
+                "run_id": child.run_id,
+                "parent_coord": child.parent_coord,
+                "status": child.status,
+                "revision": child.current_revision,
+                "locked_inr": child.escrow_locked_inr.unwrap_or(0.0),
+                "spent_inr": child.escrow_spent_inr.unwrap_or(0.0),
+                "last_error": child.last_error,
+                "created_at_ms": child.created_at_ms,
+            }))
+            .collect::<Vec<_>>(),
+    })))
 }
 
 async fn room_canvas(
@@ -2766,6 +2803,7 @@ async fn problem_attempt(
         owner_id: subject.clone(),
         tenant_id: Some(tenant.clone()),
         parent_room_id: None,
+        parent_coord: None,
         // The worker finds the problem from this, so a finished attempt settles its own scoreboard.
         goal_id: Some(problem.goal_id.clone()),
         purchase_id: None,

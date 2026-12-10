@@ -43,7 +43,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::blackboard::{humanise_key, BlackboardDoc, FieldEntry, PendingCommit, StepRecord, StepStatus};
-use crate::escrow::{self, ROOT_FRAME};
+use crate::escrow::{self, EscrowEvent, ROOT_FRAME};
 use crate::ifc;
 use crate::parser::{CoordSegment, Executor, OnError, Sanitizer, Sensitivity, Step, StepCoord, TrustLevel, Workflow};
 use crate::projection::{self, EvalCtx};
@@ -162,6 +162,10 @@ pub struct Engine {
     /// The turns `prepare` composed for a step that is about to run, so completion can append the
     /// exact prompt that was asked (not a re-interpolation against fields that have since moved).
     pending_turns: Mutex<HashMap<String, Vec<Value>>>,
+    /// Counterexamples produced since the host last drained them. A refutation is evidence, so it is
+    /// kept until the host has written it to `step_refutations` — including for a step that failed
+    /// with `on_error: continue` or took a fallback, where no rollback happens to carry it.
+    pending_refutations: Vec<crate::refutation::Refutation>,
 }
 
 impl Engine {
@@ -208,6 +212,54 @@ impl Engine {
         depth: u32,
         frame_id: &str,
         now_ms: u64,
+    ) -> Result<(Engine, BlackboardDoc)> {
+        Self::init_at_with_budget(procedure, goal, inputs, run_id, depth, frame_id, now_ms, None)
+    }
+
+    /// Start a child room whose root frame is exactly the slice its parent moved to it.
+    ///
+    /// The parent already paid: `escrow::slice_sub_budget` took the money out of the parent's frame
+    /// before the child row existed. Locking the child at its own document's `max_cost_inr` instead
+    /// would let it spend money nobody moved, so the slice *is* the child's budget — no more, and
+    /// (because the child can only settle against what it locked) no less.
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_child_with_slice(
+        procedure: &Workflow,
+        goal: Option<&Workflow>,
+        inputs: IndexMap<String, Value>,
+        run_id: &str,
+        parent: ParentLink,
+        depth: u32,
+        slice_inr: f64,
+        now_ms: u64,
+    ) -> Result<(Engine, BlackboardDoc)> {
+        let (engine, mut doc) = Self::init_at_with_budget(
+            procedure,
+            goal,
+            inputs,
+            run_id,
+            depth,
+            ROOT_FRAME,
+            now_ms,
+            Some(slice_inr),
+        )?;
+        doc.parent_run_id = Some(parent.run_id);
+        doc.parent_budget_frame = Some(parent.budget_frame);
+        Ok((engine, doc))
+    }
+
+    /// The body of both constructors: `budget_inr` overrides the document's own `max_cost_inr`, and
+    /// is how a child room is funded by its parent's slice.
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_at_with_budget(
+        procedure: &Workflow,
+        goal: Option<&Workflow>,
+        inputs: IndexMap<String, Value>,
+        run_id: &str,
+        depth: u32,
+        frame_id: &str,
+        now_ms: u64,
+        budget_inr: Option<f64>,
     ) -> Result<(Engine, BlackboardDoc)> {
         ifc::validate_workflow(procedure, goal)?;
         let steps = Self::build_steps(procedure, goal);
@@ -276,9 +328,12 @@ impl Engine {
             }
         }
 
-        let max_cost_inr = match goal {
-            Some(goal) if goal.max_cost_inr > 0.0 => goal.max_cost_inr,
-            _ => procedure.max_cost_inr,
+        let max_cost_inr = match budget_inr {
+            Some(slice) => slice,
+            None => match goal {
+                Some(goal) if goal.max_cost_inr > 0.0 => goal.max_cost_inr,
+                _ => procedure.max_cost_inr,
+            },
         };
         escrow::lock_run(&mut doc, max_cost_inr, now_ms)?;
 
@@ -302,6 +357,7 @@ impl Engine {
             human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
             context_threads: Mutex::new(HashMap::new()),
             pending_turns: Mutex::new(HashMap::new()),
+            pending_refutations: Vec::new(),
         };
         Ok((engine, doc))
     }
@@ -389,7 +445,22 @@ impl Engine {
             human_ttl_ms: HUMAN_CALLBACK_TTL_MS,
             context_threads: Mutex::new(HashMap::new()),
             pending_turns: Mutex::new(HashMap::new()),
+            pending_refutations: Vec::new(),
         })
+    }
+
+    /// The counterexamples this engine has produced since the last drain.
+    ///
+    /// The host writes them to `step_refutations`. They are held on the engine rather than on the
+    /// document because a refutation is evidence the *host* persists, and the document's HTML
+    /// rendering has no place for it.
+    pub fn pending_refutations(&self) -> &[crate::refutation::Refutation] {
+        &self.pending_refutations
+    }
+
+    /// Forget the counterexamples after the host has written them.
+    pub fn take_refutations(&mut self) -> Vec<crate::refutation::Refutation> {
+        std::mem::take(&mut self.pending_refutations)
     }
 
     /// Park a step on something outside this host — a browser tab, a desktop CLI.
@@ -646,7 +717,14 @@ impl Engine {
     /// and every other declared input (`temperature`, `max_tokens`, a provider's own field) passes
     /// through untouched.
     fn prepare(&self, doc: &mut BlackboardDoc, step: &Step) -> Result<Value> {
-        escrow::reserve_step(doc, &self.frame_id, &step.coord, step.max_cost_inr)?;
+        // A step whose budget was delegated to a child room has no hold of its own: the slice is
+        // the money, and re-reserving on every wake would fail against a frame the slice emptied.
+        let delegated = doc.escrow_events.iter().any(|event| {
+            matches!(event, EscrowEvent::SubBudgetSliced { child_frame, .. } if child_frame == &step.coord.raw_id)
+        });
+        if !delegated {
+            escrow::reserve_step(doc, &self.frame_id, &step.coord, step.max_cost_inr)?;
+        }
         let mut map = serde_json::Map::new();
         for (param, expr) in &step.inputs {
             let ctx = EvalCtx::from_doc(doc, None);
@@ -793,11 +871,37 @@ impl Engine {
         actual_cost_inr: f64,
         now_ms: u64,
     ) -> Result<Option<KernelAction>> {
-        let outcome = self.complete_step_inner(doc, coord, raw_output, actual_cost_inr, now_ms);
+        let outcome =
+            self.complete_step_inner(doc, coord, raw_output, actual_cost_inr, now_ms, Funding::Own);
         if outcome.is_err() {
             let _ = escrow::release_reservation(doc, &self.frame_id, coord);
         }
         outcome
+    }
+
+    /// Complete a step whose budget was delegated to a child room.
+    ///
+    /// The money is already accounted for: the parent sliced the child's budget out of its own
+    /// frame, and the child settled its own spend against that slice. Reserving and settling again
+    /// here would charge the parent twice — and the reservation would fail, because the slice
+    /// already reduced `available_inr`. The child's spend is still recorded on the step, so an
+    /// `assert: steps.N.cost < ...` sees the real number.
+    pub fn complete_delegated_step(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        raw_output: Value,
+        child_spent_inr: f64,
+        now_ms: u64,
+    ) -> Result<Option<KernelAction>> {
+        self.complete_step_inner(
+            doc,
+            coord,
+            raw_output,
+            child_spent_inr,
+            now_ms,
+            Funding::Delegated,
+        )
     }
 
     fn complete_step_inner(
@@ -807,6 +911,7 @@ impl Engine {
         raw_output: Value,
         actual_cost_inr: f64,
         now_ms: u64,
+        funding: Funding,
     ) -> Result<Option<KernelAction>> {
         // A step has one life: it may complete once. Without this guard a retried completion settled a second time
         // (the reservation was already gone, so it re-reserved and re-settled), and a suspended step could be
@@ -834,7 +939,7 @@ impl Engine {
             .cloned()
             .ok_or_else(|| KernelError::UnknownStep(coord.raw_id.clone()))?;
 
-        if escrow::active_reservation(doc, &self.frame_id, coord).is_none() {
+        if funding == Funding::Own && escrow::active_reservation(doc, &self.frame_id, coord).is_none() {
             escrow::reserve_step(
                 doc,
                 &self.frame_id,
@@ -875,15 +980,18 @@ impl Engine {
             }
             let merged = Value::Object(merged);
             let ctx = EvalCtx::from_doc(doc, Some(&merged));
-            let outcome = projection::eval(assert, &ctx)?;
+            // An assertion that cannot be evaluated is not evidence that the output is wrong.
+            // `unknown` says kell could not tell; `failed` would accuse the output.
+            let outcome = match projection::eval(assert, &ctx) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let refutation = unknown_refutation(coord, assert, &merged, &error.to_string());
+                    return self.fail_step_with(doc, coord, refutation, now_ms);
+                }
+            };
             if !projection::truthy(&outcome.value) {
-                return self.fail_step(
-                    doc,
-                    coord,
-                    "ASSERT_FAILED",
-                    &format!("assert: {assert} was false"),
-                    now_ms,
-                );
+                let refutation = counterexample(coord, assert, doc, &merged, &outcome.reads);
+                return self.fail_step_with(doc, coord, refutation, now_ms);
             }
         }
 
@@ -929,13 +1037,15 @@ impl Engine {
             });
         }
 
-        escrow::settle_step(
-            doc,
-            &self.frame_id,
-            coord,
-            actual_cost_inr,
-            &format!("step:{}", coord.raw_id),
-        )?;
+        if funding == Funding::Own {
+            escrow::settle_step(
+                doc,
+                &self.frame_id,
+                coord,
+                actual_cost_inr,
+                &format!("step:{}", coord.raw_id),
+            )?;
+        }
 
         let was_stale = matches!(
             doc.steps.get(coord).map(|r| &r.status),
@@ -1001,6 +1111,41 @@ impl Engine {
         message: &str,
         now_ms: u64,
     ) -> Result<Option<KernelAction>> {
+        self.fail_step_inner(doc, coord, error_code, message, None, now_ms)
+    }
+
+    /// Fail a step with a typed counterexample.
+    ///
+    /// The refutation is kept on the engine until the host drains it, because a step that failed
+    /// with `on_error: continue` or took a fallback produces no rollback for it to ride on — and
+    /// evidence that is only written on the terminal path is evidence that goes missing.
+    pub fn fail_step_with(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        refutation: crate::refutation::Refutation,
+        now_ms: u64,
+    ) -> Result<Option<KernelAction>> {
+        let error_code = refutation.code.clone();
+        let message = refutation.detail.clone();
+        self.fail_step_inner(doc, coord, &error_code, &message, Some(refutation), now_ms)
+    }
+
+    fn fail_step_inner(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        error_code: &str,
+        message: &str,
+        refutation: Option<crate::refutation::Refutation>,
+        now_ms: u64,
+    ) -> Result<Option<KernelAction>> {
+        // Only a step that produced a *counterexample* is recorded in `step_refutations`. An
+        // adapter error is not evidence against the output, and writing it as one would fill the
+        // table a creator reads with rows that say nothing.
+        if let Some(refutation) = refutation {
+            self.pending_refutations.push(refutation);
+        }
         let step = self
             .step_def(coord)
             .cloned()
@@ -1268,6 +1413,15 @@ fn doc_ref(workflow: &Workflow) -> String {
     }
 }
 
+/// How a completed step's cost is paid for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Funding {
+    /// Reserved and settled against this document's frame.
+    Own,
+    /// Paid through a sub-budget the parent sliced out before the child ran.
+    Delegated,
+}
+
 /// A deterministic signature for a human callback: the same run, step and revision always
 /// produce the same id, and no other triple does.
 fn signature(run_id: &str, coord: &StepCoord, revision: u32) -> String {
@@ -1290,4 +1444,99 @@ fn idempotency_key(run_id: &str, coord: &StepCoord, revision: u32, payload: &Val
     hasher.update(b"|");
     hasher.update(serde_json::to_vec(payload).unwrap_or_default());
     hex::encode(hasher.finalize())
+}
+
+// ------------------------------------------------------------------ refutations
+
+/// The values that made an assertion false: exactly the fields it read.
+fn counterexample(
+    coord: &StepCoord,
+    assert: &str,
+    doc: &BlackboardDoc,
+    merged: &Value,
+    reads: &HashSet<String>,
+) -> crate::refutation::Refutation {
+    let mut keys: Vec<String> = reads.iter().cloned().collect();
+    keys.sort();
+    let mut values = std::collections::BTreeMap::new();
+    for key in &keys {
+        if let Some(value) = merged.get(key) {
+            values.insert(key.clone(), value.clone());
+        }
+    }
+    let minimal = is_minimal(assert, doc, merged, &keys);
+    crate::refutation::Refutation {
+        coord: coord.raw_id.clone(),
+        code: "ASSERT_FAILED".to_string(),
+        outcome: crate::refutation::RefutationOutcome::Failed,
+        violated: assert.to_string(),
+        read_set: keys,
+        values,
+        minimal,
+        detail: format!("assert: {assert} was false"),
+        module_digest: None,
+    }
+}
+
+/// An assertion that could not be evaluated. `unknown`, never `failed`: kell could not tell.
+fn unknown_refutation(
+    coord: &StepCoord,
+    assert: &str,
+    merged: &Value,
+    error: &str,
+) -> crate::refutation::Refutation {
+    let mut keys = projection::reads_of(assert).unwrap_or_default();
+    keys.sort();
+    let mut values = std::collections::BTreeMap::new();
+    for key in &keys {
+        if let Some(value) = merged.get(key) {
+            values.insert(key.clone(), value.clone());
+        }
+    }
+    crate::refutation::Refutation {
+        coord: coord.raw_id.clone(),
+        code: "ASSERT_UNKNOWN".to_string(),
+        outcome: crate::refutation::RefutationOutcome::Unknown,
+        violated: assert.to_string(),
+        read_set: keys,
+        values,
+        minimal: false,
+        detail: format!("assert: {assert} could not be evaluated: {error}"),
+        module_digest: None,
+    }
+}
+
+/// Every value was needed to reproduce the false evaluation.
+///
+/// For each read, the assertion is re-evaluated with that value absent from the merged view. It is
+/// `minimal` when no removal still evaluates to false — that is, when no value can be dropped and
+/// the same counterexample reproduced. Two honest limits:
+///
+/// * a removal usually makes the expression *unevaluable* (the path is gone), which counts as
+///   "needed" because the counterexample cannot be reproduced without it;
+/// * a bare identifier resolves from the document's fields rather than from the merged view, so
+///   removing it here has no effect and the answer is conservative.
+///
+/// This is a reproducibility claim, not a logical-necessity one. A full minimiser is out of scope,
+/// and the flag says which check it is.
+fn is_minimal(assert: &str, doc: &BlackboardDoc, merged: &Value, keys: &[String]) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    if keys.len() == 1 {
+        return true;
+    }
+    keys.iter().all(|key| {
+        let mut reduced = merged.clone();
+        if let Value::Object(map) = &mut reduced {
+            map.remove(key);
+        }
+        let ctx = EvalCtx::from_doc(doc, Some(&reduced));
+        match projection::eval(assert, &ctx) {
+            // Dropping this value made the assertion hold, so the value was needed.
+            Ok(outcome) => projection::truthy(&outcome.value),
+            // Or made it unevaluable, which is also "the value mattered".
+            Err(_) => true,
+        }
+    })
 }

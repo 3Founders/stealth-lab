@@ -780,9 +780,18 @@ async fn a_procedure_that_calls_itself_stops_at_the_depth_cap() {
     )
     .await;
     let error = room["last_error"].as_str().unwrap_or_default();
+    // Either refusal is correct and they are different guards: a self-reference is caught as a
+    // cycle (`RECURSION_CYCLE`) before the depth cap can be reached, and a cycle that is not a
+    // self-reference — A names B names A — is caught at the cap. What must not happen is running
+    // forever, and the room is terminal with its budget refunded.
     assert!(
-        error.contains("recursion depth"),
-        "a cycle must stop at the engine's cap, not run forever: {error}"
+        error.contains("is already running") || error.contains("recursion depth"),
+        "a cycle must stop at a guard, not run forever: {error}"
+    );
+    assert_eq!(
+        room["escrow"]["refunded_inr"], room["escrow"]["locked_inr"],
+        "a refused cycle refunds the run: {}",
+        room["escrow"]
     );
 }
 

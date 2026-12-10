@@ -184,6 +184,8 @@ pub struct AppState {
     /// Set on `SIGTERM`/`SIGINT`. The pool stops claiming new rooms; the room in flight is allowed
     /// to reach its next park before the process exits.
     pub draining: AtomicBool,
+    /// A `[procedure]` step becomes a child room (`HTN_ENABLE_CHILD_ROOMS`, on by default).
+    pub child_rooms: bool,
 }
 
 impl AppState {
@@ -380,6 +382,11 @@ pub struct ServerConfig {
     /// redirect from one (`HTN_SSRF_GUARD`). Off in `ServerConfig::new`, because the test mocks and
     /// the desktop companion talk to loopback on purpose; `main.rs` turns it **on** for the binary.
     pub ssrf_guard: bool,
+    /// Run a `[procedure]` step as a child *room* rather than inline (`HTN_ENABLE_CHILD_ROOMS`).
+    ///
+    /// On by default. Off is the kill switch: the step still runs, but inside the parent's worker as
+    /// it did before child rooms existed, so turning it off cannot strand a run.
+    pub child_rooms: bool,
 }
 
 impl ServerConfig {
@@ -408,6 +415,10 @@ impl ServerConfig {
                 Ok("1") | Ok("true") | Ok("yes")
             ),
             ssrf_guard: false,
+            child_rooms: !matches!(
+                std::env::var("HTN_ENABLE_CHILD_ROOMS").as_deref(),
+                Ok("0") | Ok("false") | Ok("no")
+            ),
         }
     }
 }
@@ -495,6 +506,7 @@ impl Server {
             trust_subject_header: config.trust_subject_header,
             ring: Mutex::new(EventRing::default()),
             draining: AtomicBool::new(false),
+            child_rooms: config.child_rooms,
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the

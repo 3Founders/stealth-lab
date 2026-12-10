@@ -96,6 +96,7 @@ const ROOM_COLUMNS: &str = "
     owner_id,
     tenant_key,
     parent_room_key,
+    parent_coord,
     goal_id,
     purchase_id::text                               AS purchase_id";
 
@@ -109,6 +110,7 @@ fn status_to_db(status: &str) -> &'static str {
         "QUEUED" => "queued",
         "RUNNING" => "running",
         "SUSPENDED" => "suspended",
+        "WAITING_CHILD" => "waiting_child",
         "VERIFIED" => "verified",
         "ROLLED_BACK" => "rolled_back",
         "FAILED" => "failed",
@@ -123,6 +125,7 @@ fn status_from_db(status: &str) -> String {
         "queued" => "QUEUED",
         "running" => "RUNNING",
         "suspended" | "waiting_session" | "waiting_human" => "SUSPENDED",
+        "waiting_child" => "WAITING_CHILD",
         "verified" | "done" => "VERIFIED",
         "rolled_back" | "cancelled" => "ROLLED_BACK",
         "failed" => "FAILED",
@@ -198,6 +201,7 @@ fn room_from(row: &PgRow) -> RoomRow {
         owner_id: if owner.is_empty() { None } else { Some(owner) },
         tenant_id: row.get("tenant_key"),
         parent_room_id: row.get("parent_room_key"),
+        parent_coord: row.get("parent_coord"),
         goal_id: row.get("goal_id"),
         purchase_id: row.get("purchase_id"),
     }
@@ -216,7 +220,7 @@ impl RoomStore for PgRooms {
                 lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
                 last_error, webhook_url,
                 procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
-                tenant_key, tenant_id, parent_room_key, goal_id, purchase_id
+                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id
              ) VALUES (
                 $1::uuid, $2, 'headless', $3,
                 to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
@@ -225,7 +229,7 @@ impl RoomStore for PgRooms {
                 $13, $14, $15, $16,
                 $17, $18,
                 $19, $20, $21, $22, $23,
-                $24, $25::uuid, $26, $27, $28::uuid
+                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid
              )
              ON CONFLICT (purchase_id) WHERE purchase_id IS NOT NULL DO NOTHING",
         )
@@ -255,6 +259,7 @@ impl RoomStore for PgRooms {
         .bind(&row.tenant_id)
         .bind(row.tenant_id.as_deref().and_then(uuid_text))
         .bind(&row.parent_room_id)
+        .bind(&row.parent_coord)
         .bind(&row.goal_id)
         .bind(&row.purchase_id)
         .execute(&self.pool)
@@ -493,6 +498,91 @@ impl RoomStore for PgRooms {
         Ok(row.as_ref().map(room_from))
     }
 
+    async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
+        let parent = row.parent_room_id.as_deref().unwrap_or_default();
+        let coord = row.parent_coord.as_deref().unwrap_or_default();
+        // `ON CONFLICT` on the *child* index, not on the purchase one: a child has no purchase, and
+        // a retried spawn must land on the row the first attempt created.
+        let sql = format!(
+            "INSERT INTO way_runs (
+                id, owner_id, mode, status, started_at, updated_at,
+                room_key, room_id, room_workspace_html, current_revision,
+                inputs_json, outputs_json, escrow_locked_inr, escrow_spent_inr,
+                lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
+                last_error, webhook_url,
+                procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
+                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id
+             ) VALUES (
+                $1::uuid, $2, 'headless', $3,
+                to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
+                $5, $6::uuid, $7, $8,
+                $9::jsonb, $10::jsonb, $11, $12,
+                $13, $14, $15, $16,
+                $17, $18,
+                $19, $20, $21, $22, $23,
+                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid
+             )
+             ON CONFLICT (parent_room_key, parent_coord) WHERE parent_room_key IS NOT NULL AND parent_coord IS NOT NULL
+             DO NOTHING
+             RETURNING {ROOM_COLUMNS}"
+        );
+        let inserted = sqlx::query(&sql)
+            .bind(run_uuid(&row.run_id)?)
+            .bind(row.owner_id.clone().unwrap_or_default())
+            .bind(status_to_db(&row.status))
+            .bind(row.created_at_ms)
+            .bind(row.room_id())
+            .bind(uuid_text(row.room_id()))
+            .bind(&row.workspace_html)
+            .bind(row.current_revision)
+            .bind(row.inputs_json.as_deref().unwrap_or("{}"))
+            .bind(&row.outputs_json)
+            .bind(row.escrow_locked_inr.unwrap_or(0.0))
+            .bind(row.escrow_spent_inr.unwrap_or(0.0))
+            .bind(&row.lease_owner)
+            .bind(row.lease_expires_at_ms)
+            .bind(row.next_wake_at_ms)
+            .bind(row.attempt_count)
+            .bind(&row.last_error)
+            .bind(&row.webhook_url)
+            .bind(&row.procedure_text)
+            .bind(&row.goal_text)
+            .bind(&row.procedure_id)
+            .bind(&row.goal_uri)
+            .bind(row.hybrid)
+            .bind(&row.tenant_id)
+            .bind(row.tenant_id.as_deref().and_then(uuid_text))
+            .bind(&row.parent_room_id)
+            .bind(&row.parent_coord)
+            .bind(&row.goal_id)
+            .bind(&row.purchase_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if let Some(row) = inserted {
+            return Ok(room_from(&row));
+        }
+        // The child already exists: answer with it, so the caller can see whether it has finished.
+        let sql = select_room("parent_room_key = $1 AND parent_coord = $2");
+        let existing = sqlx::query(&sql)
+            .bind(parent)
+            .bind(coord)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or_else(|| {
+                sqlx::Error::RowNotFound
+            })?;
+        Ok(room_from(&existing))
+    }
+
+    async fn children(&self, room_id: &str) -> Result<Vec<RoomRow>, sqlx::Error> {
+        let sql = select_room("parent_room_key = $1").to_string() + " ORDER BY started_at ASC";
+        let rows = sqlx::query(&sql)
+            .bind(room_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(room_from).collect())
+    }
+
     async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
         // Only the kernel's rooms: an inline `way_runs` row has no `room_key` and is the product's
         // own executor's business, not this store's.
@@ -503,7 +593,7 @@ impl RoomStore for PgRooms {
 
     async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
         let sql =
-            select_room("room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended')")
+            select_room("room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended', 'waiting_child')")
                 + " ORDER BY started_at ASC";
         let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
         Ok(rows.iter().map(room_from).collect())
@@ -565,7 +655,7 @@ impl RoomStore for PgRooms {
               WHERE id = (
                 SELECT id FROM way_runs
                  WHERE room_key IS NOT NULL
-                   AND status IN ('queued', 'running')
+                   AND status IN ('queued', 'running', 'waiting_child')
                    AND (lease_expires_at_ms IS NULL
                         OR lease_expires_at_ms <= (EXTRACT(EPOCH FROM now()) * 1000)::bigint)
                    AND (next_wake_at_ms IS NULL
@@ -824,6 +914,55 @@ impl RoomStore for PgRooms {
         Ok(())
     }
 
+    async fn put_refutations(
+        &self,
+        run_id: &str,
+        room_id: &str,
+        refutations: &[htn_core::Refutation],
+        _now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        // `room_id` is a uuid in `258`; a standalone room id like `my-room` is stored as NULL rather
+        // than failing the insert, because the run id is the key a refutation is read by.
+        let room_uuid = uuid_text(room_id);
+        for refutation in refutations {
+            let read_set = serde_json::to_value(&refutation.read_set)
+                .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+            let values = serde_json::to_value(&refutation.values)
+                .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+            sqlx::query(
+                "INSERT INTO step_refutations
+                    (run_id, room_id, coord, code, outcome, violated, read_set, \"values\", minimal,
+                     module_digest, detail)
+                 VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)",
+            )
+            .bind(run_id)
+            .bind(room_uuid)
+            .bind(&refutation.coord)
+            .bind(&refutation.code)
+            .bind(refutation.outcome.as_str())
+            .bind(&refutation.violated)
+            .bind(read_set)
+            .bind(values)
+            .bind(refutation.minimal)
+            .bind(refutation.module_digest.as_deref())
+            .bind(&refutation.detail)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn refutations(&self, run_id: &str) -> Result<Vec<htn_core::Refutation>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT coord, code, outcome, violated, read_set, \"values\", minimal, module_digest, detail
+               FROM step_refutations WHERE run_id = $1 ORDER BY id ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.iter().map(refutation_from_pg).collect())
+    }
+
     async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {
         sqlx::query("DELETE FROM way_run_callbacks WHERE run_id = $1 AND coord = $2")
             .bind(run_id)
@@ -898,5 +1037,34 @@ impl RoomStore for PgRooms {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|row| (row.get("ciphertext"), row.get("content_type"))))
+    }
+}
+
+/// Decode one `step_refutations` row.
+fn refutation_from_pg(row: &PgRow) -> htn_core::Refutation {
+    let outcome = match row.get::<String, _>("outcome").as_str() {
+        "unknown" => htn_core::RefutationOutcome::Unknown,
+        _ => htn_core::RefutationOutcome::Failed,
+    };
+    let read_set = row
+        .try_get::<serde_json::Value, _>("read_set")
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let values = row
+        .try_get::<serde_json::Value, _>("\"values\"")
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    htn_core::Refutation {
+        coord: row.get("coord"),
+        code: row.get("code"),
+        outcome,
+        violated: row.get("violated"),
+        read_set,
+        values,
+        minimal: row.get("minimal"),
+        detail: row.get("detail"),
+        module_digest: row.get("module_digest"),
     }
 }

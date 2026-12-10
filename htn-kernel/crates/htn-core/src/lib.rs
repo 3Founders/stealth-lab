@@ -43,6 +43,7 @@ pub mod parser;
 pub mod preflight;
 pub mod pricing;
 pub mod projection;
+pub mod refutation;
 pub mod urn;
 
 pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};
@@ -50,6 +51,7 @@ pub use engine::{Engine, KernelAction, ParentLink, StepInvocation};
 pub use escrow::{EscrowEvent, RoyaltySplit};
 pub use hal::{MockHal, PlatformHal};
 pub use ifc::validate_workflow;
+pub use refutation::{Refutation, RefutationOutcome};
 pub use parser::{
     classify_path, parse_document, parse_for_path, parse_goal, parse_procedure, CoordSegment,
     ExecutionMode, Executor, HtnType, HypertextKind, InputDecl, OnError, Sanitizer, Sensitivity,

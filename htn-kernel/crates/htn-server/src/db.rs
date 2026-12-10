@@ -80,6 +80,25 @@ CREATE TABLE IF NOT EXISTS room_callbacks (
     PRIMARY KEY (run_id, coord)
 );
 
+-- Counterexamples: the SQLite mirror of db/258 `step_refutations`, for a standalone kernel. Append
+-- only: a refutation is a fact, so nothing here is ever updated.
+CREATE TABLE IF NOT EXISTS step_refutations (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id        TEXT NOT NULL,
+    room_id       TEXT,
+    coord         TEXT NOT NULL,
+    code          TEXT NOT NULL,
+    outcome       TEXT NOT NULL CHECK (outcome IN ('failed', 'unknown')),
+    violated      TEXT NOT NULL,
+    read_set      TEXT NOT NULL DEFAULT '[]',
+    value_json    TEXT NOT NULL DEFAULT '{}',
+    minimal       INTEGER NOT NULL DEFAULT 0,
+    module_digest TEXT,
+    detail        TEXT NOT NULL DEFAULT '',
+    at_ms         INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_step_refutations_run ON step_refutations (run_id, at_ms DESC);
+
 CREATE TABLE IF NOT EXISTS room_acl (
     room_id     TEXT NOT NULL,
     subject     TEXT NOT NULL,
@@ -225,6 +244,7 @@ const ROOM_COLUMNS: &[(&str, &str)] = &[
     ("owner_id", "TEXT"),
     ("tenant_id", "TEXT"),
     ("parent_room_id", "TEXT"),
+    ("parent_coord", "TEXT"),
     ("goal_id", "TEXT"),
     ("purchase_id", "TEXT"),
 ];
@@ -233,6 +253,8 @@ const ROOM_COLUMNS: &[(&str, &str)] = &[
 pub const QUEUED: &str = "QUEUED";
 pub const RUNNING: &str = "RUNNING";
 pub const SUSPENDED: &str = "SUSPENDED";
+/// A parent waiting on a child room. Neither running nor waiting on a person, and it holds no`r`n/// worker: the child wakes it when it finishes, with a slow re-check as the safety net.
+pub const WAITING_CHILD: &str = "WAITING_CHILD";
 pub const VERIFIED: &str = "VERIFIED";
 pub const ROLLED_BACK: &str = "ROLLED_BACK";
 pub const FAILED: &str = "FAILED";
@@ -390,6 +412,9 @@ pub struct RoomRow {
     pub owner_id: Option<String>,
     pub tenant_id: Option<String>,
     pub parent_room_id: Option<String>,
+    /// The step that spawned this room. With `parent_room_id` it is the unique key of a child
+    /// (`uq_way_run_child`), so a retried spawn finds the child instead of minting a second one.
+    pub parent_coord: Option<String>,
     pub goal_id: Option<String>,
     /// The product's purchase this room was opened for. One room per purchase: a retried or concurrent start
     /// must land on the room that already exists, not mint a second one.
@@ -520,10 +545,10 @@ impl Db {
                 room_id, current_revision, inputs_json, outputs_json,
                 escrow_locked_inr, escrow_spent_inr, lease_owner, lease_expires_at_ms,
                 next_wake_at_ms, attempt_count, last_error, webhook_url,
-                owner_id, tenant_id, parent_room_id, goal_id, purchase_id
+                owner_id, tenant_id, parent_room_id, parent_coord, goal_id, purchase_id
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
              )
              ON CONFLICT (purchase_id) DO NOTHING",
         )
@@ -552,6 +577,7 @@ impl Db {
         .bind(&row.owner_id)
         .bind(&row.tenant_id)
         .bind(&row.parent_room_id)
+        .bind(&row.parent_coord)
         .bind(&row.goal_id)
         .bind(&row.purchase_id)
         .execute(&self.pool)
@@ -739,10 +765,34 @@ impl Db {
         Ok(rows.into_iter().map(room_from).collect())
     }
 
+    /// Create a child room, idempotently: `uq_run_child` makes `(parent, coord)` unique, so a
+    /// retried spawn answers with the child that already exists.
+    pub async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
+        self.insert(row).await?;
+        let existing = sqlx::query(
+            "SELECT * FROM runs WHERE parent_room_id = ?1 AND parent_coord = ?2",
+        )
+        .bind(&row.parent_room_id)
+        .bind(&row.parent_coord)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+        Ok(room_from(existing))
+    }
+
+    /// The children of a room, oldest first.
+    pub async fn children(&self, room_id: &str) -> Result<Vec<RoomRow>, sqlx::Error> {
+        let rows = sqlx::query("SELECT * FROM runs WHERE parent_room_id = ?1 ORDER BY created_at_ms ASC")
+            .bind(room_id)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(room_from).collect())
+    }
+
     /// Rooms a restarted server should pick up again.
     pub async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
         let rows = sqlx::query(
-            "SELECT * FROM runs WHERE status IN ('QUEUED', 'RUNNING', 'SUSPENDED')
+            "SELECT * FROM runs WHERE status IN ('QUEUED', 'RUNNING', 'SUSPENDED', 'WAITING_CHILD')
              ORDER BY created_at_ms ASC",
         )
         .fetch_all(&self.pool)
@@ -759,6 +809,59 @@ impl Db {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(room_from).collect())
+    }
+
+    // ------------------------------------------------------------- refutations
+
+    /// Append the counterexamples the engine produced. Nothing is ever updated: a refutation is a
+    /// fact, and a fact that can be rewritten is not evidence.
+    pub async fn put_refutations(
+        &self,
+        run_id: &str,
+        room_id: &str,
+        refutations: &[htn_core::Refutation],
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        for refutation in refutations {
+            let read_set = serde_json::to_string(&refutation.read_set).unwrap_or_else(|_| "[]".into());
+            let values = serde_json::to_string(&refutation.values).unwrap_or_else(|_| "{}".into());
+            sqlx::query(
+                "INSERT INTO step_refutations
+                    (run_id, room_id, coord, code, outcome, violated, read_set, value_json, minimal,
+                     module_digest, detail, at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )
+            .bind(run_id)
+            .bind(room_id)
+            .bind(&refutation.coord)
+            .bind(&refutation.code)
+            .bind(refutation.outcome.as_str())
+            .bind(&refutation.violated)
+            .bind(read_set)
+            .bind(values)
+            .bind(if refutation.minimal { 1i64 } else { 0 })
+            .bind(refutation.module_digest.as_deref())
+            .bind(&refutation.detail)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The counterexamples recorded for a run, oldest first.
+    pub async fn refutations(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<htn_core::Refutation>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT coord, code, outcome, violated, read_set, value_json, minimal, module_digest, detail
+               FROM step_refutations WHERE run_id = ?1 ORDER BY id ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(refutation_from_sqlite).collect())
     }
 
     // ------------------------------------------------------------------ leases
@@ -808,7 +911,7 @@ impl Db {
               WHERE run_id = (
                 SELECT run_id FROM runs
                  WHERE room_id IS NOT NULL
-                   AND status IN ('QUEUED', 'RUNNING')
+                   AND status IN ('QUEUED', 'RUNNING', 'WAITING_CHILD')
                    AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?3)
                    AND (next_wake_at_ms IS NULL OR next_wake_at_ms <= ?3)
                  ORDER BY COALESCE(next_wake_at_ms, 0) ASC, created_at_ms ASC
@@ -883,12 +986,13 @@ impl Db {
     /// field, or a device posts a result.
     pub async fn wake(&self, run_id: &str, now_ms: i64) -> Result<(), sqlx::Error> {
         // The same fence as the Postgres store: a room a worker holds must not be made due underneath it.
+        // Either id resolves, because a child room names its parent by the id a person sees.
         sqlx::query(
             "UPDATE runs SET
                 next_wake_at_ms = ?2,
                 lease_expires_at_ms = NULL,
                 status = CASE WHEN status IN ('SUSPENDED', 'QUEUED') THEN 'QUEUED' ELSE status END
-              WHERE run_id = ?1 AND lease_owner IS NULL",
+              WHERE (run_id = ?1 OR room_id = ?1) AND lease_owner IS NULL",
         )
         .bind(run_id)
         .bind(now_ms)
@@ -1755,6 +1859,16 @@ pub trait RoomStore: Send + Sync {
     /// caller has: the pool has the run id, a route has the room id from the URL.
     async fn load(&self, run_id: &str) -> Result<Option<RoomRow>, sqlx::Error>;
 
+    /// Create a child room for `row.parent_room_id`'s step `row.parent_coord`, idempotently.
+    ///
+    /// `uq_way_run_child` makes the pair unique, so a retried spawn finds the child that already
+    /// exists instead of minting a second one and slicing the parent's budget twice. The returned
+    /// row is the child, new or existing.
+    async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error>;
+
+    /// The children of a room, oldest first.
+    async fn children(&self, room_id: &str) -> Result<Vec<RoomRow>, sqlx::Error>;
+
     async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error>;
 
     /// Rooms a restarted server should pick up again.
@@ -1846,6 +1960,18 @@ pub trait RoomStore: Send + Sync {
         run_id: &str,
         now_ms: i64,
     ) -> Result<Vec<(String, String)>, sqlx::Error>;
+
+    /// Append counterexamples. Nothing is updated: a refutation is a fact.
+    async fn put_refutations(
+        &self,
+        run_id: &str,
+        room_id: &str,
+        refutations: &[htn_core::Refutation],
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error>;
+
+    /// The counterexamples recorded for a run, oldest first.
+    async fn refutations(&self, run_id: &str) -> Result<Vec<htn_core::Refutation>, sqlx::Error>;
 
     /// Mark an answer applied, after the document is persisted.
     async fn consume_callback(
@@ -1994,8 +2120,15 @@ impl RoomStore for Db {
         Db::load(self, run_id).await
     }
 
-    async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
-        Db::all(self).await
+    async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
+        Db::create_child(self, row).await
+    }
+
+    async fn children(&self, room_id: &str) -> Result<Vec<RoomRow>, sqlx::Error> {
+        Db::children(self, room_id).await
+    }
+
+    async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {        Db::all(self).await
     }
 
     async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
@@ -2101,6 +2234,20 @@ impl RoomStore for Db {
         now_ms: i64,
     ) -> Result<Vec<(String, String)>, sqlx::Error> {
         Db::expired_callbacks(self, run_id, now_ms).await
+    }
+
+    async fn put_refutations(
+        &self,
+        run_id: &str,
+        room_id: &str,
+        refutations: &[htn_core::Refutation],
+        now_ms: i64,
+    ) -> Result<(), sqlx::Error> {
+        Db::put_refutations(self, run_id, room_id, refutations, now_ms).await
+    }
+
+    async fn refutations(&self, run_id: &str) -> Result<Vec<htn_core::Refutation>, sqlx::Error> {
+        Db::refutations(self, run_id).await
     }
 
     async fn consume_callback(
@@ -2223,6 +2370,16 @@ async fn ensure_room_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS runs_purchase ON runs (purchase_id)")
         .execute(pool)
         .await?;
+    // One child per (parent room, step): a retried spawn finds the child instead of minting a second
+    // one and slicing the parent's budget twice. The Postgres mirror is `uq_way_run_child` (db/258).
+    // Partial, because a top-level room has neither column.
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_run_child
+             ON runs (parent_room_id, parent_coord)
+             WHERE parent_room_id IS NOT NULL AND parent_coord IS NOT NULL",
+    )
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -2324,7 +2481,40 @@ fn room_from(row: sqlx::sqlite::SqliteRow) -> RoomRow {
         owner_id: row.get("owner_id"),
         tenant_id: row.get("tenant_id"),
         parent_room_id: row.get("parent_room_id"),
+        parent_coord: row.get("parent_coord"),
         goal_id: row.get("goal_id"),
         purchase_id: row.try_get("purchase_id").unwrap_or(None),
+    }
+}
+
+/// Decode one `step_refutations` row. The two JSON columns are the counterexample; a row whose JSON
+/// cannot be read still carries its expression and outcome, so it is kept rather than dropped.
+fn refutation_from_sqlite(row: sqlx::sqlite::SqliteRow) -> htn_core::Refutation {
+    let outcome = match row.get::<String, _>("outcome").as_str() {
+        "unknown" => htn_core::RefutationOutcome::Unknown,
+        _ => htn_core::RefutationOutcome::Failed,
+    };
+    let read_set = row
+        .get::<String, _>("read_set")
+        .parse::<serde_json::Value>()
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let values = row
+        .get::<String, _>("value_json")
+        .parse::<serde_json::Value>()
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    htn_core::Refutation {
+        coord: row.get("coord"),
+        code: row.get("code"),
+        outcome,
+        violated: row.get("violated"),
+        read_set,
+        values,
+        minimal: row.get::<i64, _>("minimal") != 0,
+        detail: row.get("detail"),
+        module_digest: row.get("module_digest"),
     }
 }

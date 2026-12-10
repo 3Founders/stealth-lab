@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::blackboard::BlackboardDoc;
+use crate::blackboard::{BlackboardDoc, StepStatus};
 use crate::parser::StepCoord;
 use crate::KernelError;
 
@@ -98,6 +98,37 @@ pub fn settled_inr(doc: &BlackboardDoc) -> f64 {
             _ => None,
         })
         .sum()
+}
+
+/// What a delegated step's child spent, as the parent recorded it when the step completed.
+///
+/// The parent does not settle a delegated step — the slice already took the money — so its own
+/// `StepSettled` events do not include the child's spend. A budget bar that showed only
+/// `settled_inr` would tell a person the child was free.
+pub fn delegated_spent_inr(doc: &BlackboardDoc) -> f64 {
+    let sliced: std::collections::HashSet<&str> = doc
+        .escrow_events
+        .iter()
+        .filter_map(|event| match event {
+            EscrowEvent::SubBudgetSliced { child_frame, .. } => Some(child_frame.as_str()),
+            _ => None,
+        })
+        .collect();
+    doc.steps
+        .iter()
+        .filter(|(coord, _)| sliced.contains(coord.raw_id.as_str()))
+        .filter_map(|(_, record)| match &record.status {
+            StepStatus::Done {
+                actual_cost_inr, ..
+            } => Some(*actual_cost_inr),
+            _ => None,
+        })
+        .sum()
+}
+
+/// What the run spent in total: its own settlements plus its children's.
+pub fn spent_inr(doc: &BlackboardDoc) -> f64 {
+    round2(settled_inr(doc) + delegated_spent_inr(doc))
 }
 
 pub fn released_inr(doc: &BlackboardDoc) -> f64 {
