@@ -562,7 +562,7 @@ export default function CreatorStudio() {
       )}
 
       {session && (
-        <div className="st-shell" data-layout={isSplit ? "split" : "default"}>
+        <div className="st-shell" data-layout="split">
           <aside className="st-rail" ref={railScroll.attach} data-lenis-prevent aria-label="Studio navigation">
             <div className="st-rail-brand">
               <div className="st-rail-logo">
@@ -1035,58 +1035,6 @@ export default function CreatorStudio() {
               </div>
             )}
           </main>
-
-          {!isSplit && (
-            <aside className="st-inspector" ref={inspectorScroll.attach} data-lenis-prevent aria-label="Studio inspector">
-            <div className="st-insp-box">
-              <h3>Simple Markdown Shorthand</h3>
-              <p className="st-card-desc">
-                Any 1-line Goal or numbered checklist compiles cleanly to the verified kernel format.
-              </p>
-              <pre className="st-code mono">{`# Series A Readiness
-Needs: financial CSV, stage
-1. [Extract metrics][model][auto]
-   - prompt: Compute burn & runway
-   - locator: bb:sha256/...
-   - group: draft
-2. [Verify numbers][human][human:self]
-   - check: $.runway_months > 0`}</pre>
-            </div>
-
-            <div className="st-insp-box">
-              <h3>Rollout & Preflight</h3>
-              <div className="st-kv">
-                <span className="dim">Stage</span>
-                <select className="st-rollout-select" value={rollout?.stage ?? "stable"}
-                        style={{ border: 0, borderRadius: 8, padding: "4px 8px", background: "var(--paper)", color: "var(--ink)" }}
-                        disabled={!editingId || rolloutBusy}
-                        onChange={(e) => void saveRollout(e.target.value, rollout?.canary_pct ?? 100)}
-                        aria-label="Rollout stage">
-                  <option value="shadow_replay">Shadow replay</option>
-                  <option value="micro_canary">Micro-canary</option>
-                  <option value="stable">Stable</option>
-                  <option value="rolled_back">Rolled back</option>
-                </select>
-              </div>
-              <div className="st-kv">
-                <span className="dim">Canary traffic</span>
-                <span className="mono">{typeof rollout?.canary_pct === "number" ? `${rollout.canary_pct}%` : "0%"}</span>
-              </div>
-              {editingId && (
-                <RolloutControls rollout={rollout} disabled={rolloutBusy}
-                                 onSave={(stage, pct) => void saveRollout(stage, pct)} />
-              )}
-              <div className="st-kv">
-                <span className="dim">Max nesting depth</span>
-                <span className="mono">5 (cycle-checked)</span>
-              </div>
-              <div className="st-kv">
-                <span className="dim">Canonical URNs</span>
-                <span className="mono">human: · goal: · tool:</span>
-              </div>
-            </div>
-          </aside>
-          )}
         </div>
       )}
 
