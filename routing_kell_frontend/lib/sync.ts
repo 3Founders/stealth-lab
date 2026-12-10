@@ -10,7 +10,7 @@
  * encryption or network upload happens -- no project is ever synced
  * merely because the browser could see it was available.
  */
-import { API_URL } from "@/lib/api";
+import { API_URL, BASE_URL } from "@/lib/api";
 import { issueSyncDevice } from "@/lib/kel-api";
 import {
   isLocalBridgeAvailable, startHandshake, listLocalProjects, preparePayload, registerLocalKeys,
@@ -103,7 +103,7 @@ export async function syncSelectedProjects(
       }
       const deviceToken = deviceResult.data.token;
 
-      const uploadRes = await fetch(`${API_URL}/v1/me/synced-projects/${encodeURIComponent(projectId)}/sync`, {
+      const uploadRes = await fetch(`${BASE_URL}/v1/me/synced-projects/${encodeURIComponent(projectId)}/sync`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${deviceToken}` },
         body: JSON.stringify({

@@ -21,7 +21,7 @@ import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner"
 import HumanForm, { hasFields, summarize, type FormSchema } from "@/components/review/HumanForm"
-import { editField, getCanvasHtml, getDocument, type TrialDocument } from "@/lib/trials"
+import { editField, getCanvasHtml, getDocument, newEditKey, type TrialDocument } from "@/lib/trials"
 import {
   choicesOf, clearDraft, countSize, diffLines, intakeComplete, intakeKind, meterLabel, overLimit,
   readDraft, validateIntake, writeDraft,
@@ -139,7 +139,10 @@ type RunStep = {
 type Sandbox = { provider: string; state: "starting" | "ready" | "ended" | "unavailable"; why?: string }
 /** A page of the deck: one step, or the results. The steps are the procedure; there is no page between them. */
 type Page = { key: string; kind: "step" | "results"; step?: StepDef }
-type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string }
+type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string;
+  /** The artifact's content digest: the key `file_authors` uses (GET /v1/rooms/{id}/open). */
+  sha256?: string; author?: FileAuthor }
+type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
 type Refused = { name: string; why: string }
 /** A file the person picked, held until it is uploaded to the room with the action that sends it. */
 type Picked = { file: File; name: string }
@@ -444,6 +447,8 @@ export default function WayRunPanel({
   const [steps, setSteps] = useState<StepDef[]>([])
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
+  // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
+  const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
   /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
@@ -485,6 +490,15 @@ export default function WayRunPanel({
   /** Which of the three things a paused step offers is armed: Accept, Edit inline, or Redo with a note. */
   const [pauseMode, setPauseMode] = useState<"accept" | "edit" | "redo">("accept")
   useEffect(() => { setPauseMode("accept") }, [roomId, view?.waiting?.order])
+  // File creators are a display nicety: a failed read leaves the chips off, never blocks the run.
+  useEffect(() => {
+    if (!roomId) { setFileAuthors({}); return }
+    let live = true
+    void call<{ file_authors?: Record<string, FileAuthor> }>(`/v1/rooms/${encodeURIComponent(roomId)}/open`)
+      .then((body) => { if (live) setFileAuthors(body?.file_authors || {}) })
+      .catch(() => { if (live) setFileAuthors({}) })
+    return () => { live = false }
+  }, [roomId])
   /** The key a person pastes for a tool the run is paused on (S04 §3.5). Never shown back, never stored here. */
   const [credentialDraft, setCredentialDraft] = useState("")
   // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
@@ -768,7 +782,7 @@ export default function WayRunPanel({
   async function setField(key: string, value: unknown, pinned?: boolean) {
     if (!roomId || !board) return
     setBusy(true); setError(null)
-    const result = await editField(roomId, key, value, board.revision, undefined, pinned)
+    const result = await editField(roomId, key, value, board.revision, undefined, pinned, newEditKey())
     setBusy(false)
     if (result.kind === "ok") {
       setBoard(result.data)
@@ -1232,16 +1246,24 @@ export default function WayRunPanel({
         const onWaitingStep = page?.step && waitingOrder === page.step.order
         const fileItem = (f: FileOut, where: string) => {
           const full = files.find((x) => x.name === f.name) || f
+          const author = full.author || (full.sha256 ? fileAuthors[full.sha256] : undefined)
+            || (f.sha256 ? fileAuthors[f.sha256] : undefined)
+          const withAuthor = author ? { ...full, author } : full
           const k = `${where}:${f.name}`
           return (
             <li key={k}>
               <div className="dg-way-filerow">
                 <span className="dg-way-fname">{f.name}</span>
+                {author && (
+                  <span className="dg-way-fauthor" title="Who made this file">
+                    Made by @{author.username || author.name || author.display_name || "a member"}
+                  </span>
+                )}
                 <span className="dg-way-fsize">{kb(f.size_bytes)}</span>
                 {full.url && (
                   <span className="dg-way-facts">
                     {/* One way to read a file: the right-hand canvas (RunFilePanel). No inline "View" beside it. */}
-                    {onOpenFile && <button type="button" onClick={() => onOpenFile(full)} title="Open in the canvas" aria-label={`Open ${f.name} in the canvas`}>Open</button>}
+                    {onOpenFile && <button type="button" onClick={() => onOpenFile(withAuthor)} title="Open in the canvas" aria-label={`Open ${f.name} in the canvas`}>Open</button>}
                     <button type="button" onClick={() => void downloadOne(full)}>Download</button>
                   </span>
                 )}

@@ -3,6 +3,9 @@ import { MCP_ORIGIN } from "@/lib/connector";
 
 export const API_URL = (process.env.NEXT_PUBLIC_KEL_API_URL || "").replace(/\/$/, "");
 
+/** The origin every request actually uses: the explicit API host, else the MCP origin (always set in prod). */
+export const BASE_URL = API_URL || MCP_ORIGIN;
+
 export type ApiState<T> =
   | { kind: "idle" }
   | { kind: "loading" }
@@ -22,12 +25,12 @@ async function _errorDetail(res: Response): Promise<unknown> {
 
 /** GET a keळ backend `/v1` route. Never fabricates: failures surface as an explicit state. */
 export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<ApiState<T>> {
-  if (!API_URL) return { kind: "unconfigured" };
+  if (!BASE_URL) return { kind: "unconfigured" };
   try {
     const token = await getAccessToken();
     const headers: Record<string, string> = { Accept: "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${API_URL}${path}`, { signal, headers });
+    const res = await fetch(`${BASE_URL}${path}`, { signal, headers });
     if (res.status === 401) return { kind: "unauthenticated" };
     if (res.status === 403) return { kind: "forbidden", message: "You don't have access to this." };
     if (!res.ok) return { kind: "error", message: `The backend answered ${res.status}.`, status: res.status, detail: await _errorDetail(res) };

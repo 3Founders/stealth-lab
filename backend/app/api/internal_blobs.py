@@ -45,8 +45,9 @@ MAX_BLOB_BYTES = 64 * 1024 * 1024
 
 
 def _expected_token() -> Optional[str]:
-    token = (os.environ.get("HTN_INTERNAL_TOKEN") or "").strip()
-    return token or None
+    from app.api.internal_auth import current_internal_token
+
+    return current_internal_token()
 
 
 def _require_kernel(request: Request) -> None:
@@ -54,20 +55,14 @@ def _require_kernel(request: Request) -> None:
 
     With no token configured this endpoint is closed rather than open: an unauthenticated blob
     reader is a data leak, and "nobody configured it" is not a reason to hand one out. The kernel
-    only calls this route when it has a gateway configured, which implies a token.
+    only calls this route when it has a gateway configured, which implies a token. Any configured
+    key is accepted (`current,previous`) so a rotation does not break the kernel mid-deploy.
     """
-    expected = _expected_token()
-    if expected is None:
+    from app.api.internal_auth import internal_tokens, token_matches
+
+    if not internal_tokens():
         raise HTTPException(status_code=503, detail="HTN_INTERNAL_TOKEN is not configured")
-    presented = request.headers.get("x-htn-internal-token") or ""
-    # Constant-time-ish: compare lengths first, then every byte, so a timing probe learns nothing
-    # about how much of the secret it guessed.
-    if len(presented) != len(expected):
-        raise HTTPException(status_code=401, detail="the internal token does not match")
-    diff = 0
-    for a, b in zip(presented.encode(), expected.encode()):
-        diff |= a ^ b
-    if diff:
+    if not token_matches(request.headers.get("x-htn-internal-token") or ""):
         raise HTTPException(status_code=401, detail="the internal token does not match")
 
 

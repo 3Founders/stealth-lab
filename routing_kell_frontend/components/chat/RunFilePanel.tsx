@@ -45,6 +45,11 @@ export default function RunFilePanel({ file, onClose }: { file: ArtifactFile; on
           <div className="dg-canvas-ver" dir="ltr">
             <span className="dg-cv-label dg-cv-file" title={file.name}>{file.name}</span>
             <span className="dg-cv-kind">{KIND[kind] || "file"}</span>
+            {file.author && (
+              <span className="dg-cv-kind" title="Who made this file">
+                Made by @{file.author.username || file.author.name || file.author.display_name || "a member"}
+              </span>
+            )}
           </div>
           <div className="dg-canvas-tools">
             <div className="dg-cv-switch" role="group" aria-label="Show this file as it is, or its bytes">

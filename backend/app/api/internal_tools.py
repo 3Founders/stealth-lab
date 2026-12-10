@@ -31,16 +31,19 @@ CALL_TIMEOUT = 15.0
 
 
 def _token() -> str:
-    return os.environ.get("HTN_INTERNAL_TOKEN", "")
+    from app.api.internal_auth import current_internal_token
+
+    return current_internal_token() or ""
 
 
 def _require_token(presented: Optional[str]) -> None:
-    expected = _token()
-    if not expected:
+    from app.api.internal_auth import internal_tokens, token_matches
+
+    if not internal_tokens():
         raise HTTPException(status_code=503, detail={
             "code": "TOOL_BRIDGE_CLOSED",
             "message": "HTN_INTERNAL_TOKEN is not set, so this endpoint refuses every call"})
-    if not presented or not hmac.compare_digest(presented, expected):
+    if not token_matches(presented):
         raise HTTPException(status_code=401, detail={
             "code": "TOOL_BRIDGE_UNAUTHORIZED", "message": "a valid internal token is required"})
 

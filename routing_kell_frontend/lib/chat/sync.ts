@@ -185,9 +185,14 @@ export class SyncEngine {
 
   private async loop(): Promise<void> {
     while (!this.stopped) {
-      await this.syncNow();
+      // A live stream for the open room already delivers new messages (it calls `kick`); while it is up and
+      // nothing is waiting to go out, polling the whole room list is wasted load (S09 3A.3). A kick, a queued
+      // send, a hidden tab or a dropped stream all fall back to the normal pass.
+      const queued = (await this.d.history.outboxIds().catch(() => [])).length;
+      if (!(this.connected && !this.kicked && queued === 0)) await this.syncNow();
       if (this.stopped) break;
-      const ms = this.failures ? Math.min(60_000, 2000 * 2 ** Math.min(this.failures, 5)) : this.d.hidden?.() ? 30_000 : this.connected ? 15_000 : this.d.busy?.() ? 2500 : 5000;
+      const ms = this.failures ? Math.min(60_000, 2000 * 2 ** Math.min(this.failures, 5))
+        : this.d.hidden?.() ? 30_000 : this.connected ? 60_000 : this.d.busy?.() ? 2500 : 5000;
       if (this.kicked) { this.kicked = false; continue; }
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, ms);

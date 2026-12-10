@@ -50,6 +50,9 @@ export async function getSession(): Promise<Session | null> {
 }
 
 export async function signOut(): Promise<void> {
+  // Key material must not outlive the session on this tab (S09 3A.3).
+  const { clearAllCachedProjectKeys } = await import("@/lib/sync-key-cache");
+  clearAllCachedProjectKeys();
   const client = getSupabase();
   if (!client) return;
   await client.auth.signOut();

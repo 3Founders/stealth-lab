@@ -15,6 +15,9 @@ export type ArtifactFile = {
   size_bytes?: number
   /** The server's own "this is text" hint, for a file whose media type says nothing. */
   text?: boolean
+  /** Who made this file, from GET /v1/rooms/{id}/open `file_authors` (S09 3.2.2). */
+  sha256?: string
+  author?: { sub?: string; name?: string; username?: string; display_name?: string }
 }
 
 export type ArtifactKind =

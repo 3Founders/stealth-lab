@@ -124,12 +124,10 @@ async def status(goal: str, pool: Any = None) -> list[dict]:
     python -c "import asyncio; from app.tool_routing.trials import status; print(asyncio.run(status('web')))")."""
     if pool is not None:
         return [{k: v for k, v in t.items() if k not in ("window_start",)} for t in await active(pool, goal)]
-    import asyncpg
-    from dotenv import dotenv_values
+    from app.db.session import create_pool
 
-    env = dotenv_values(Path(__file__).resolve().parents[2] / ".env")
-    conn = await asyncpg.connect(os.environ.get("DATABASE_URL") or env.get("DATABASE_URL") or "", timeout=30)
+    db = await create_pool()
     try:
-        return await status(goal, conn)
+        return await status(goal, db)
     finally:
-        await conn.close()
+        await db.close()

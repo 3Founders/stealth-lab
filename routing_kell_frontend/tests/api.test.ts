@@ -21,12 +21,14 @@ describe("apiGet — unconfigured backend", () => {
   beforeEach(() => { process.env.NEXT_PUBLIC_KEL_API_URL = ""; });
   afterEach(() => { process.env.NEXT_PUBLIC_KEL_API_URL = ORIGINAL_ENV; });
 
-  it("returns unconfigured without ever calling fetch", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const { apiGet } = await freshApi();
+  it("falls back to the MCP origin instead of refusing every request", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } }));
+    const { apiGet, BASE_URL } = await freshApi();
     const result = await apiGet("/v1/goals");
-    expect(result).toEqual({ kind: "unconfigured" });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(BASE_URL).not.toBe("");
+    expect(fetchSpy).toHaveBeenCalledWith(expect.stringContaining("/v1/goals"), expect.anything());
+    expect(result).toEqual({ kind: "ok", data: { ok: true } });
     fetchSpy.mockRestore();
   });
 });

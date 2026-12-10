@@ -5,7 +5,7 @@ import AnimatedHeading from "@/components/AnimatedHeading";
 import PlanSummary from "@/components/billing/PlanSummary";
 import CreditPacks from "@/components/billing/CreditPacks";
 import FreeCodeRedeem from "@/components/billing/FreeCodeRedeem";
-import { billingApi, buyPlansOn } from "@/lib/billing";
+import SponsoredPlacements from "@/components/billing/SponsoredPlacements";import { billingApi, buyPlansOn } from "@/lib/billing";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
 
 const api = billingApi({ token: getAccessToken });
@@ -45,6 +45,7 @@ export default function AccountBillingPage() {
           )}
           {session ? <FreeCodeRedeem api={api} onRedeemed={() => setWalletKey((n) => n + 1)} /> : null}
           <CreditPacks key={walletKey} api={api} session={session} buy={buyPlansOn()} history returnTo={back} />
+          {session ? <SponsoredPlacements /> : null}
           <p className="small dim">
             <Link href="/pricing" style={link}>Plans and pricing</Link> · <Link href="/docs/legal/terms" style={link}>Terms</Link> · <Link href="/docs/legal/privacy" style={link}>Privacy</Link> · <Link href="/legal/refunds" style={link}>Refunds and cancellation</Link> · <Link href="/contact" style={link}>Contact</Link>
           </p>

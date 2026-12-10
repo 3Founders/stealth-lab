@@ -147,14 +147,38 @@ async def by_way(pool: Any, *, days: int = 30) -> list[dict]:
         x["failed_runs"] += r["status"] == "failed"
         for k, v in c.items():
             x[k] += v
-    for s in await sales(pool, days=days, limit=100000):
+    # Aggregate the sales in Postgres, not by pulling up to 100k rows into a Python loop (S09 3B #2).
+    for s in await pool.fetch(
+            """SELECT pp.procedure_row_id::text AS way,
+                      count(*) FILTER (WHERE pp.status <> 'refunded') AS sales,
+                      count(*) FILTER (WHERE pp.status = 'refunded') AS refunds,
+                      COALESCE(sum(CASE WHEN pp.status <> 'refunded' THEN pp.amount_paise END), 0)::float8
+                          / 100.0 AS revenue,
+                      COALESCE(sum(CASE WHEN pp.status <> 'refunded'
+                                        THEN pp.amount_paise - pp.amount_paise / (1 + $2) END), 0)::float8
+                          / 100.0 AS gst,
+                      COALESCE(sum(CASE WHEN pp.fee_paise IS NOT NULL THEN pp.fee_paise
+                                        ELSE pp.amount_paise * $3 END), 0)::float8 / 100.0 AS fee,
+                      COALESCE(sum(x.creator_paise), 0)::float8 / 100.0 AS creator,
+                      count(*) FILTER (WHERE pp.fee_paise IS NULL) AS fee_assumed
+                 FROM procedure_purchases pp
+                 LEFT JOIN LATERAL (
+                      SELECT sum(e.amount_paise) AS creator_paise
+                        FROM creator_earnings e
+                       WHERE e.purchase_id = pp.id AND e.status <> 'reversed'
+                 ) x ON true
+                WHERE pp.payment_ref IS NOT NULL AND pp.amount_paise > 0
+                  AND (pp.consumed_at IS NOT NULL OR pp.status = 'refunded')
+                  AND COALESCE(pp.consumed_at, pp.refunded_at, pp.granted_at) > now() - make_interval(days => $1)
+                GROUP BY pp.procedure_row_id""", int(days), float(terms.gst), float(terms.fee)):
         x = w(s["way"])
-        x["sales" if not s["refunded"] else "refunds"] += 1
-        x["revenue"] += 0 if s["refunded"] else s["price"]
-        x["gst"] += s["gst"]
-        x["fee"] += s["fee"]
-        x["creator"] += s["creator"]
-        x["fee_assumed"] += s["fee_assumed"]
+        x["sales"] += int(s["sales"] or 0)
+        x["refunds"] += int(s["refunds"] or 0)
+        x["revenue"] += float(s["revenue"] or 0)
+        x["gst"] += float(s["gst"] or 0)
+        x["fee"] += float(s["fee"] or 0)
+        x["creator"] += float(s["creator"] or 0)
+        x["fee_assumed"] += int(s["fee_assumed"] or 0)
     names = {r["id"]: r["name"] for r in await pool.fetch(
         "SELECT id::text AS id, name FROM procedures WHERE id = ANY($1::uuid[])", list(ways))} if ways else {}
     out = []

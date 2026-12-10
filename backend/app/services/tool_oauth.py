@@ -194,14 +194,32 @@ async def start(pool: Any, owner_id: str, registration_id: str, *,
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(24)
     now = time.time()
-    for key in [k for k, v in _PENDING.items() if now - v["created"] > PENDING_TTL]:
-        _PENDING.pop(key, None)
-    if len(_PENDING) >= _MAX_PENDING:
-        raise OAuthError("too many consents in progress; try again shortly", status=429,
-                         code="TOOL_OAUTH_BUSY")
-    _PENDING[state] = {"owner": str(owner_id), "registration": str(registration_id), "verifier": verifier,
-                       "resource": meta["resource"], "scopes": list(scopes or []), "created": now,
-                       "redirect_uri": redirect_uri}
+    # The pending state is a short-lived Postgres row, not a process-local dict: `kell-mcp` runs two
+    # replicas and a callback may land on the one that did not start the consent (S09 3.5).
+    try:
+        await pool.execute("DELETE FROM oauth_pending_consents WHERE expires_at < now()")
+        pending_count = int(await pool.fetchval("SELECT count(*) FROM oauth_pending_consents") or 0)
+        if pending_count >= _MAX_PENDING:
+            raise OAuthError("too many consents in progress; try again shortly", status=429,
+                             code="TOOL_OAUTH_BUSY")
+        await pool.execute(
+            """INSERT INTO oauth_pending_consents
+                   (state, owner_id, registration_id, verifier, resource, scopes, redirect_uri, expires_at)
+               VALUES ($1, $2, $3::uuid, $4, $5, $6::text[], $7, to_timestamp($8))""",
+            state, str(owner_id), str(registration_id), verifier, str(meta["resource"]),
+            list(scopes or []), redirect_uri, now + PENDING_TTL)
+    except OAuthError:
+        raise
+    except Exception:  # noqa: BLE001 -- before 263 is applied: one replica still works, a retry re-starts
+        log.warning("tool_oauth: could not persist the pending consent; falling back to this process", exc_info=True)
+        for key in [k for k, v in _PENDING.items() if now - v["created"] > PENDING_TTL]:
+            _PENDING.pop(key, None)
+        if len(_PENDING) >= _MAX_PENDING:
+            raise OAuthError("too many consents in progress; try again shortly", status=429,
+                             code="TOOL_OAUTH_BUSY")
+        _PENDING[state] = {"owner": str(owner_id), "registration": str(registration_id), "verifier": verifier,
+                           "resource": meta["resource"], "scopes": list(scopes or []), "created": now,
+                           "redirect_uri": redirect_uri}
     return {"authorization_url": authorization_url(
                 meta, redirect_uri=redirect_uri, resource=meta["resource"],
                 scopes=list(scopes or meta["scopes_supported"]), state=state, challenge=challenge),
@@ -209,8 +227,26 @@ async def start(pool: Any, owner_id: str, registration_id: str, *,
 
 
 async def finish(pool: Any, state: str, code: str, *, client: Optional[httpx.AsyncClient] = None) -> dict[str, Any]:
-    """Exchange the code and seal the token. The credential is bound to the resource it was minted for."""
-    pending = _PENDING.pop(str(state), None)
+    """Exchange the code and seal the token. The credential is bound to the resource it was minted for.
+
+    `DELETE ... RETURNING` makes the state single-use even when two replicas see the same callback at
+    once: exactly one of them gets the row.
+    """
+    pending: Optional[dict[str, Any]] = None
+    try:
+        row = await pool.fetchrow(
+            """DELETE FROM oauth_pending_consents WHERE state = $1 AND expires_at > now()
+               RETURNING owner_id, registration_id::text AS registration_id, verifier, resource,
+                         scopes, redirect_uri, extract(epoch FROM created_at) AS created""", str(state))
+        if row is not None:
+            pending = {"owner": row["owner_id"], "registration": row["registration_id"],
+                       "verifier": row["verifier"], "resource": row["resource"],
+                       "scopes": list(row["scopes"] or []), "redirect_uri": row["redirect_uri"],
+                       "created": float(row["created"] or 0)}
+    except Exception:  # noqa: BLE001 -- before 263 is applied: fall back to this process
+        log.warning("tool_oauth: could not read the pending consent from Postgres", exc_info=True)
+    if pending is None:
+        pending = _PENDING.pop(str(state), None)
     if pending is None or time.time() - pending["created"] > PENDING_TTL:
         raise OAuthError("this consent expired; start it again", status=400, code="TOOL_OAUTH_EXPIRED")
     row = await pool.fetchrow(
@@ -223,9 +259,11 @@ async def finish(pool: Any, state: str, code: str, *, client: Optional[httpx.Asy
         "client_id": _client_id(meta), "redirect_uri": pending.get("redirect_uri", ""),
         "code_verifier": pending["verifier"], "resource": pending["resource"],
     })
-    saved = await _store(pool, str(row["owner_id"]), str(row["id"]), token, resource=pending["resource"])
+    # The credential belongs to whoever began the consent (a `byo_only` buyer, not the publisher).
+    saved = await _store(pool, str(pending.get("owner") or row["owner_id"]), str(row["id"]), token,
+                         resource=pending["resource"])
     # The route wakes the runs parked on this registration; it needs the id, which `finish` is the only place
-    # that still knows (the pending state was popped above).
+    # that still knows (the pending state was consumed above).
     return {**saved, "registration_id": str(row["id"])}
 
 

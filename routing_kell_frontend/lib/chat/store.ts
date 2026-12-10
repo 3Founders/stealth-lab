@@ -47,8 +47,15 @@ const td = new TextDecoder();
 const pad = (t: number) => String(Math.max(0, Math.floor(t))).padStart(15, "0");
 
 export class HistoryStore {
+  /** Singleflight for this device's id (two first loads must agree, or one device looks like two). */
+  private deviceP: Promise<string> | null = null
+  private bc: BroadcastChannel | null =
+    typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("kel-history") : null
+
   constructor(private store: KvStore, private subject: string) {
     if (!subject) throw new Error("History belongs to a signed-in account.");
+    // Another tab may have trimmed or written records; a cached device id is the only thing we hold.
+    this.bc?.addEventListener("message", () => { this.deviceP = null })
   }
 
   private evKey = (room: string, t: number, id: string) => `ev:${this.subject}:${room}:${pad(t)}:${id}`;
@@ -120,12 +127,23 @@ export class HistoryStore {
     await this.store.set(this.metaKey(name), await this.seal("meta", "", name, 0, value));
   }
 
-  /** An id for this browser, so a device can tell its own messages from another device's. */
+  /** An id for this browser, so a device can tell its own messages from another device's. Single-flight. */
   async deviceId(): Promise<string> {
+    if (!this.deviceP) this.deviceP = this.loadOrCreateDeviceId()
+    try {
+      return await this.deviceP
+    } catch (error) {
+      this.deviceP = null
+      throw error
+    }
+  }
+
+  private async loadOrCreateDeviceId(): Promise<string> {
     const have = await this.getMeta<string>("device");
     if (have) return have;
     const id = crypto.randomUUID();
     await this.setMeta("device", id);
+    this.bc?.postMessage({ type: "device-created" })   // other tabs adopt this id instead of minting another
     return id;
   }
 
@@ -161,8 +179,7 @@ export class HistoryStore {
 
   /** The room's saved messages (oldest first) and tasks. Records that fail to decrypt are skipped. */
   async load(room: string): Promise<{ messages: GroupMessage[]; tasks: RelayTask[] }> {
-    const messages: GroupMessage[] = [];
-    const tasks: RelayTask[] = [];
+    const messages: GroupMessage[] = [];    const tasks: RelayTask[] = [];
     const evP = `${this.evPrefix(room)}:`;
     const tkP = `${this.taskPrefix(room)}:`;
     for (const k of (await this.store.keys()).sort()) {
@@ -178,6 +195,8 @@ export class HistoryStore {
     }
     const seen = new Set<string>();
     const unique = messages.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true))); // two tabs can store one message twice
+    // Bound the room: `trim` existed but nothing called it, so IndexedDB grew forever (S09 3A.3).
+    await this.trim(room)
     return { messages: unique.sort((a, b) => a.timestamp - b.timestamp), tasks: tasks.sort((a, b) => a.created_at.localeCompare(b.created_at)) };
   }
 

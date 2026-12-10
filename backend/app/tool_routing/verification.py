@@ -230,12 +230,10 @@ async def report(goal: str, pool: Any = None) -> list[dict]:
     """Verifier results for a goal with signature status and weight (opens its own connection when not given one)."""
     if pool is not None:
         return await weighted_results(pool, goal)
-    import asyncpg
-    from dotenv import dotenv_values
+    from app.db.session import create_pool
 
-    env = dotenv_values(Path(__file__).resolve().parents[2] / ".env")
-    conn = await asyncpg.connect(os.environ.get("DATABASE_URL") or env.get("DATABASE_URL") or "", timeout=30)
+    db = await create_pool()
     try:
-        return await weighted_results(conn, goal)
+        return await weighted_results(db, goal)
     finally:
-        await conn.close()
+        await db.close()

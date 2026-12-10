@@ -142,10 +142,20 @@ SUBJECT_TOKEN_AUDIENCE = "kell-kernel"
 SUBJECT_TOKEN_TTL_S = 60
 
 
+def _env_values(name: str) -> list[str]:
+    """A comma-separated secret setting, current first. Two keys make rotation a deploy, not a flag day."""
+    return [part.strip() for part in (os.environ.get(name) or "").split(",") if part.strip()]
+
+
+def signing_keys() -> list[str]:
+    """Every accepted subject-signing key: `current` first, then `previous` during a rotation."""
+    return _env_values("HTN_SUBJECT_SIGNING_KEY")
+
+
 def _signing_key() -> Optional[str]:
-    """The key the kernel verifies subject tokens with (`HTN_SUBJECT_SIGNING_KEY` on both sides)."""
-    key = (os.environ.get("HTN_SUBJECT_SIGNING_KEY") or "").strip()
-    return key or None
+    """The key the kernel verifies subject tokens with; new tokens are signed with the CURRENT one."""
+    keys = signing_keys()
+    return keys[0] if keys else None
 
 
 def _b64(raw: bytes) -> str:
@@ -188,13 +198,32 @@ def subject_token(subject: str, tenant: Optional[str] = None, *, key: Optional[s
 def _internal_token() -> Optional[str]:
     """The shared secret the kernel requires before it believes a caller's subject.
 
-    Both sides read `HTN_INTERNAL_TOKEN`. Unset on both = the old posture (a private network where
-    the kernel trusts `X-HTN-Subject`), which is fine for one machine and is not fine for anything
-    that can reach the kernel's port. Sending it when it is set is not optional: the kernel answers
-    `401` to every room call without it.
+    Both sides read `HTN_INTERNAL_TOKEN`. It accepts `current,previous` so a rotation can deploy a new
+    secret before the old one is retired (S09 3B/3C); the CURRENT (first) value is what we send.
     """
-    token = (os.environ.get("HTN_INTERNAL_TOKEN") or "").strip()
-    return token or None
+    tokens = _env_values("HTN_INTERNAL_TOKEN")
+    return tokens[0] if tokens else None
+
+
+def _trace_headers() -> dict[str, str]:
+    """`traceparent` + `X-Request-ID` for a gateway -> kernel hop (S09 3C).
+
+    The gateway already exports OTLP spans; without these headers the kernel's work is a separate
+    trace. A request id is always sent so one call can be found in both services' logs.
+    """
+    import uuid
+
+    headers = {"X-Request-ID": uuid.uuid4().hex}
+    try:
+        from opentelemetry import trace
+
+        ctx = trace.get_current_span().get_span_context()
+        if ctx is not None and ctx.is_valid:
+            flags = "01" if ctx.trace_flags.sampled else "00"
+            headers["traceparent"] = f"00-{ctx.trace_id:032x}-{ctx.span_id:016x}-{flags}"
+    except Exception:  # noqa: BLE001 -- tracing is observability, never a reason to fail a room call
+        pass
+    return headers
 
 
 async def _room_for_caller(pool: Any, room_id: str, subject: str) -> dict[str, Any]:
@@ -243,7 +272,7 @@ async def _kernel_call(
       client that guessed the kernel's port. When the kernel has a token configured it refuses a
       request that does not present it, so this is not decoration.
     """
-    headers = {"Accept": accept}
+    headers = {"Accept": accept, **_trace_headers()}
     if subject:
         headers["X-HTN-Subject"] = subject
     if tenant:
@@ -426,7 +455,7 @@ async def room_events(room_id: str, request: Request, principal: AuthContext = D
     """
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    headers = {"Accept": "text/event-stream"}
+    headers = {"Accept": "text/event-stream", **_trace_headers()}
     if request.headers.get("last-event-id"):
         headers["Last-Event-ID"] = request.headers["last-event-id"]
     if principal.subject:

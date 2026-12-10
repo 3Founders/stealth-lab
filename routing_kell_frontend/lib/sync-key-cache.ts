@@ -21,3 +21,8 @@ export function setCachedProjectKey(projectId: string, key: CryptoKey): void {
 export function clearCachedProjectKey(projectId: string): void {
   _cache.delete(projectId);
 }
+
+/** Drop every unwrapped key, e.g. on sign-out so PII key material does not survive the session. */
+export function clearAllCachedProjectKeys(): void {
+  _cache.clear();
+}

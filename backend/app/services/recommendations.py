@@ -107,7 +107,7 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
     # Public signals only. `way_recommendation_events` is the public impression/start record.
     try:
         rows = await pool.fetch(
-            """SELECT p.id::text AS id, p.name, p.display_name, p.goal,
+            """SELECT p.id::text AS id, p.name, p.display_name, p.goal, p.price_paise,
                       p.owner_id AS creator_user_id, p.verification_state,
                       (p.verification_state = 'verified') AS verified,
                       COALESCE(e.shown, 0) AS shown, COALESCE(e.started, 0) AS started
@@ -130,7 +130,7 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
                 LIMIT 40""", str(viewer_sub or ""), goal_id)
     except Exception:  # noqa: BLE001 -- a schema without goal_hierarchy falls back to public popularity
         rows = await pool.fetch(
-            """SELECT p.id::text AS id, p.name, p.display_name, p.goal,
+            """SELECT p.id::text AS id, p.name, p.display_name, p.goal, p.price_paise,
                       p.owner_id AS creator_user_id, p.verification_state,
                       (p.verification_state = 'verified') AS verified, 0 AS shown, 0 AS started
                  FROM procedures p

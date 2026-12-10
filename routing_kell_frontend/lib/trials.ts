@@ -158,14 +158,16 @@ export const editField = (
   editor = "human:you",
   /** `undefined` pins (an ordinary edit), `false` unpins without changing the value, `true` pins an unchanged value. */
   pinned?: boolean,
+  /** One id for ONE UI action, minted by the caller so a retry of that press reuses it. */
+  editKey?: string,
 ) =>
   call<TrialDocument>(`/v1/rooms/${encodeURIComponent(roomId)}/canvas/fields`, {
     method: "PATCH",
     body: JSON.stringify({
       base_revision: baseRevision,
-      // Minted here, at the press, and reused by every retry of this same press: a request that applied and whose
-      // answer was lost is replayed rather than applied twice (backend/app/api/room_canvas.py, S02 §3.9.4).
-      edit_key: newEditKey(),
+      // The caller mints this once per press (S09 3A.3): a request that applied and whose answer was lost is
+      // replayed rather than applied twice, while a genuinely new edit gets a new key.
+      edit_key: editKey || newEditKey(),
       edits: [{ key, value, base_revision: baseRevision, editor, ...(pinned === undefined ? {} : { pinned }) }],
     }),
   });

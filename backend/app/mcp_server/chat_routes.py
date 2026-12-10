@@ -75,6 +75,29 @@ class Window:
 BY_ADDRESS = Window(int(os.environ.get("KELL_CHAT_PER_IP_PER_MIN", "120")))
 BY_PERSON = Window(int(os.environ.get("KELL_CHAT_PER_USER_PER_MIN", "20")))
 
+#: The limits, shared by the in-process fallback and the Postgres counter (S09: `numReplicas: 2`).
+ADDRESS_PER_MIN = int(os.environ.get("KELL_CHAT_PER_IP_PER_MIN", "120"))
+PERSON_PER_MIN = int(os.environ.get("KELL_CHAT_PER_USER_PER_MIN", "20"))
+
+
+async def allow_shared(pool: Any, key: str, limit: int, *, seconds: float = 60.0) -> bool:
+    """One atomic fixed-window counter in Postgres, shared by every replica.
+
+    The in-process `Window` halved the real budget with two replicas. This is one upsert per request;
+    a database error falls back to allowing the request (availability over a false 429).
+    """
+    if pool is None:
+        return True
+    try:
+        hits = await pool.fetchval(
+            """INSERT INTO rate_windows (key, window_start, hits)
+               VALUES ($1, to_timestamp(floor(extract(epoch FROM now()) / $2) * $2), 1)
+               ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_windows.hits + 1
+               RETURNING hits""", str(key), float(seconds))
+        return int(hits or 0) <= int(limit)
+    except Exception:  # noqa: BLE001 -- before 263: the in-process fallback still protects one worker
+        return True
+
 
 def client_address(request: Request) -> str:
     """The caller's address; behind Railway's proxy that is the first X-Forwarded-For entry."""
@@ -283,11 +306,14 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
     """Attach the routes to the MCP server's custom-route table."""
 
     async def authed(request: Request):
-        if not BY_ADDRESS.allow(client_address(request)):
+        address_ok = await allow_shared(pool_getter(), f"chat:ip:{client_address(request)}", ADDRESS_PER_MIN)
+        if not address_ok:
             return None, ("too many requests from this address; slow down", 429)
         who, refusal = await resolve_identity(verifier, pool_getter(), request, is_local)
-        if who is not None and not BY_PERSON.allow(who.actor_id):
-            return None, ("too many requests; wait a minute", 429)
+        if who is not None:
+            person_ok = await allow_shared(pool_getter(), f"chat:user:{who.actor_id}", PERSON_PER_MIN)
+            if not person_ok:
+                return None, ("too many requests; wait a minute", 429)
         return who, refusal
 
     @server.custom_route("/v1/models", methods=["GET", "OPTIONS"], include_in_schema=False)

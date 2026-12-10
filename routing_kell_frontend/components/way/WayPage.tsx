@@ -425,6 +425,7 @@ export function WayCard({ way }: { way: Submission }) {
 
   function pickTier(i: number) {
     if (i === tier) return;
+    tierGen.current += 1;                 // invalidate any checkout already being prepared for the old tier
     setTier(i);
     // A prepared checkout is for the old size's amount: drop it so the next one is made for this size.
     checkout.current = null;
@@ -437,6 +438,8 @@ export function WayCard({ way }: { way: Submission }) {
   // make, so hover/focus starts the request and the click only redirects. One in-flight promise is
   // shared, so a fast hover-then-click never opens two purchases.
   const checkout = useRef<Promise<{ url: string | null; error: string | null }> | null>(null);
+  // A prewarm for tier A must never redirect a click made after switching to tier B (S09 3A.3).
+  const tierGen = useRef(0);
   const [readyUrl, setReadyUrl] = useState<string | null>(null);
 
   async function openCheckout(): Promise<{ url: string | null; error: string | null }> {
@@ -483,8 +486,14 @@ export function WayCard({ way }: { way: Submission }) {
 
   function prewarm() {
     if (readyUrl || checkout.current) return;
+    const gen = tierGen.current
     checkout.current = openCheckout();
-    checkout.current.then((r) => { if (r.url) setReadyUrl(r.url); }).catch(() => {});
+    checkout.current
+      .then((r) => {
+        if (r.url && gen === tierGen.current) setReadyUrl(r.url)
+        else if (gen === tierGen.current) checkout.current = null   // a transient failure retries on the next hover
+      })
+      .catch(() => { if (gen === tierGen.current) checkout.current = null });
   }
 
   async function buy() {
@@ -912,6 +921,7 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
   async function load() {
@@ -920,7 +930,7 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
         `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(submissionId)}/reviews`,
         { headers: { Accept: "application/json" } },
       );
-      if (!res.ok) return;
+      if (!res.ok) { setLoadError(`Reviews could not be loaded (${res.status}).`); return; }
       const body = await res.json();
       const next = {
         reviews: Array.isArray(body?.reviews) ? body.reviews : [],
@@ -928,8 +938,12 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
         average: typeof body?.average === "number" ? body.average : null,
       };
       setData(next);
+      setLoadError(null);
       onSummary?.({ average: next.average, count: next.count });
-    } catch { /* the section stays on "loading", which is honest: it could not read them */ }
+    } catch {
+      // An explicit failure, not a permanent "Loading…": the rest of the page is still usable (S09 3A.3).
+      setLoadError("Reviews could not be loaded. Check your connection and reload.");
+    }
   }
 
   useEffect(() => {
@@ -998,7 +1012,9 @@ function Reviews({ submissionId, onSummary }: { submissionId: string; onSummary?
         <p className="kwm-muted">No reviews yet. If you have run this Way, say what the output was like.</p>
       )}
 
-      {data === null ? (
+      {loadError ? (
+        <p className="kwm-small" role="alert">{loadError} <button type="button" className="link-btn" onClick={() => void load()}>Try again</button></p>
+      ) : data === null ? (
         <p className="kwm-small kwm-muted" role="status">Loading reviews…</p>
       ) : data.reviews.length > 0 ? (
         <ul className="kwm-review-list">

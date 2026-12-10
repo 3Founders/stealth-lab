@@ -430,7 +430,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     if (!id) { note("This room could not be set up on the server yet, so the question was not sent. Check your connection and send it again.", r); done(); return; }
     const ctl = new AbortController();
     let held = false;
-    controllers.current.set(who, ctl);
+    controllers.current.set(`${r}|${who}`, ctl);
     if (who !== "@kell") setStreaming((p) => ({ ...p, [who]: { room: r, text: "" } }));
     try {
       const out = await roomsAgent.agentStream(id, text, (delta) => {
@@ -462,7 +462,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       else if (err instanceof Error && /prepaid balance|buy credits|no plan|top up/i.test(err.message)) note(`${err.message.replace(/;?\s*buy credits to continue\.?$/i, "")}. Buy credits or pick a plan: https://www.kell.org.in/account/billing`, r);
       else note(err instanceof Error ? err.message : `${nameOf(who)} could not answer just now.`, r);
     } finally {
-      controllers.current.delete(who);
+      controllers.current.delete(`${r}|${who}`);
       if (!held) setStreaming((p) => { const n = { ...p }; delete n[who]; return n; });
       done();
       const next = drain(queues.current, key);
@@ -586,7 +586,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const openRoomRef = useRef<(r: string | null) => void>(() => {});
   useEffect(() => { const p = loadPrefs(subject); prefsRef.current = p; setPrefsState(p); }, [subject]);
   const setPrefs = useCallback((p: Prefs) => { prefsRef.current = p; setPrefsState(p); savePrefs(subject, p); }, [subject]);
-  useEffect(() => { unlockAudio(); }, []);
+  useEffect(() => { const off = unlockAudio(); return off; }, []);
   const notify = useCallback((kind: NoteKind, r: string | null, title: string, body: string) => {
     const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
     const d = decide({ kind, room: r, onScreen: r !== null && r === roomRef.current, hidden }, prefsRef.current);
@@ -614,7 +614,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   };
 
   const removeAgent = (handle: string) => {
-    controllers.current.get(handle)?.abort();
+    controllers.current.get(`${roomRef.current}|${handle}`)?.abort();
     { const id = tempRef.current.has(roomRef.current) ? null : engineRef.current?.roomId(roomRef.current) ?? infoRef.current[roomRef.current]?.id; if (id) void roomsAgent.stopAgent(id, handle); }
     agentsRef.current = agentsRef.current.filter((h) => h !== handle);
     { const { [handle]: _gone, ...rest } = presetsRef.current; presetsRef.current = rest; setPresets(rest); writePresets(kv, subject, rest); }
@@ -765,6 +765,11 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
       if (!live) return;
+      // A temporary room and a Way's room have no relay agents of their own; polling there was pure background
+      // load (S09 3A.3). The effect re-runs when the room changes.
+      const wayRoom = Boolean(infoRef.current[room]?.way_id)
+        || new URLSearchParams(window.location.search).get("way")
+      if (tempRef.current.has(room) || wayRoom) return;
       let busy = false;
       if (typeof document === "undefined" || document.visibilityState !== "hidden") {
         try {
@@ -1081,14 +1086,15 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
    * receives room *names*, not that projection, and inventing a fetch here would be a second source of truth. Absent
    * is honest — the rail then shows its advertising slot and says there is nothing to relate yet.
    */
-  const wayIdFromUrl = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    try {
-      return new URLSearchParams(window.location.search).get("way") || "";
-    } catch {
-      return "";
-    }
-  }, []);
+  const [urlSearch, setUrlSearch] = useState(() => (typeof window === "undefined" ? "" : window.location.search))
+  useEffect(() => {
+    const sync = () => setUrlSearch(window.location.search)
+    window.addEventListener("popstate", sync)
+    return () => window.removeEventListener("popstate", sync)
+  }, [])
+  const urlParams = useMemo(() => new URLSearchParams(urlSearch), [urlSearch])
+
+  const wayIdFromUrl = urlParams.get("way") || ""
   /**
    * The Way this room runs. The URL is only one of the sources: a room opened from the sidebar carries no `?way=`, and
    * reading the URL alone left the rail showing "Open a Way to see related ones" for a room that plainly is one
@@ -1105,27 +1111,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
    * whatever room was last open, with a run panel pointed at the wrong room. Rooms are keyed by NAME on this device
    * while the URL carries the server's room id, so the name is found through `info` once sync has filled it in.
    */
-  const wantedRoomId = useMemo(() => {
-    if (typeof window === "undefined") return "";
-    try {
-      return new URLSearchParams(window.location.search).get("room") || "";
-    } catch {
-      return "";
-    }
-  }, []);
+  const wantedRoomId = urlParams.get("room") || "";
   /**
    * Arrived from the Way page's "Run it" (`?start=inputs`). The room is reused per (owner, Way), so
    * without this the panel opens on the previous run's files; with it, the inputs are revealed and
    * the person starts a run instead of reading an old one.
    */
-  const startOnInputs = useMemo(() => {
-    if (typeof window === "undefined") return false;
-    try {
-      return new URLSearchParams(window.location.search).get("start") === "inputs";
-    } catch {
-      return false;
-    }
-  }, []);
+  const startOnInputs = urlParams.get("start") === "inputs";
   /**
    * The room the URL asked for, once sync has resolved it to this device's name. `?way=` arriving is a hint that this
    * is a Way's room, never the proof: the room row's own `kind` is.

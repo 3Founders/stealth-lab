@@ -158,6 +158,8 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
   const timer = useRef<number | undefined>(undefined);
   const activeRef = useRef<string | null>(null);
   activeRef.current = activeId;
+  /** Unsaved text and the document it belongs to (so a doc switch saves the right one). */
+  const pendingDoc = useRef<{ id: string; body: string; version: number } | null>(null);
 
   const flash = useCallback((t: string) => { setNote(t); window.setTimeout(() => setNote((n) => (n === t ? "" : n)), 4000); }, []);
 
@@ -268,6 +270,7 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
         setStatus(textRef.current === base.current.body ? "saved" : "typing");
       }
       setError("");
+      pendingDoc.current = null;
       if (textRef.current !== base.current.body) timer.current = window.setTimeout(() => void save(), saveMs);
     } catch (e) {
       const err = e as DocsApiError;
@@ -279,6 +282,8 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
 
   const onType = (v: string) => {
     textRef.current = v;
+    // Remember which document this unsaved text belongs to: a doc switch must save THAT doc, not the new one.
+    pendingDoc.current = { id: activeRef.current ?? "", body: v, version: base.current.version };
     setText(v);
     setStatus("typing");
     window.clearTimeout(timer.current);
@@ -372,6 +377,19 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
   useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => { if (open && activeId) onSeen?.(activeId, base.current.version); }, [open, activeId, text, onSeen]);
   useEffect(() => { onContext?.(open && activeId ? { title, kind, text } : null); }, [open, activeId, title, kind, text, onContext]);   // what is on screen is no longer new
+
+  // On a document switch, save the doc that was open with ITS text, before the new doc's state is used.
+  useEffect(() => {
+    if (!open) return;
+    const docId = activeId;
+    return () => {
+      const pending = pendingDoc.current;
+      if (pending && pending.id === docId && pending.body !== "") {
+        pendingDoc.current = null;
+        void api.save(roomId, pending.id, pending.body, pending.version).catch(() => undefined);
+      }
+    };
+  }, [open, activeId, api, roomId]);
 
   // a last save when the panel closes or the page is left
   useEffect(() => {

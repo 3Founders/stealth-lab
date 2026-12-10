@@ -114,8 +114,8 @@ export async function askPermission(): Promise<Permission> {
 
 let audio: AudioContext | null = null;
 /** Browsers keep an AudioContext silent until the person has touched the page: make it on the first touch, so the chime can play later. */
-export function unlockAudio(): void {
-  if (typeof window === "undefined") return;
+export function unlockAudio(): () => void {
+  if (typeof window === "undefined") return () => {};
   const make = () => {
     try {
       const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -124,9 +124,14 @@ export function unlockAudio(): void {
       if (audio.state === "suspended") void audio.resume();
     } catch { /* sound is a nicety */ }
   };
-  const once = () => { make(); window.removeEventListener("pointerdown", once); window.removeEventListener("keydown", once); };
-  window.addEventListener("pointerdown", once, { once: false });
-  window.addEventListener("keydown", once, { once: false });
+  const cleanup = () => {
+    window.removeEventListener("pointerdown", once);
+    window.removeEventListener("keydown", once);
+  };
+  const once = () => { make(); cleanup(); };
+  window.addEventListener("pointerdown", once);
+  window.addEventListener("keydown", once);
+  return cleanup;
 }
 /** A short two-note chime made in the browser (no sound file). Silent if the browser has not allowed audio yet. */
 export function chime(): void {

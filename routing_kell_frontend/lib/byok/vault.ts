@@ -67,15 +67,33 @@ export function idbStore(dbName = "kel-byok"): KvStore {
 }
 
 export class Vault {
+  /** Singleflight: two concurrent first loads must not generate two keys and lose the first. */
+  private keyP: Promise<CryptoKey> | null = null
+  private bc: BroadcastChannel | null =
+    typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("kel-vault") : null
+
   constructor(private store: KvStore, private subject: string) {
     if (!subject) throw new Error("A vault belongs to a signed-in account.");
+    // Another tab may have created the device key first; drop any cached promise and re-read on next use.
+    this.bc?.addEventListener("message", () => { this.keyP = null })
   }
 
   private async deviceKey(): Promise<CryptoKey> {
+    if (!this.keyP) this.keyP = this.loadOrCreateKey()
+    try {
+      return await this.keyP
+    } catch (error) {
+      this.keyP = null
+      throw error
+    }
+  }
+
+  private async loadOrCreateKey(): Promise<CryptoKey> {
     const existing = await this.store.get(DEVICE_KEY);
     if (existing) return existing as CryptoKey;
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]); // non-extractable
     await this.store.set(DEVICE_KEY, key);
+    this.bc?.postMessage({ type: "key-created" })     // other tabs re-read instead of minting a second key
     return key;
   }
 

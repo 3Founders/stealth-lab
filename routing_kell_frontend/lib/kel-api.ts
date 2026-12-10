@@ -1,4 +1,5 @@
 import { API_URL, apiDelete, apiGet, apiPost, apiPut, apiUpload, type ApiState } from "@/lib/api";
+import { MCP_ORIGIN } from "@/lib/connector";
 
 /**
  * Typed reads for the Goal → Procedure surface. Every shape here mirrors what
@@ -817,7 +818,7 @@ export const getPublicProfileByUsername = (username: string, signal?: AbortSigna
 /** Always resolves to a real image — the backend serves either the
  * contributor's own picture or a deterministic initials fallback, never a
  * broken link (backend/app/services/avatar.py). */
-export const avatarUrlFor = (username: string): string => `${API_URL}/v1/contributors/by-username/${j(username)}/avatar`;
+export const avatarUrlFor = (username: string): string => `${API_URL || MCP_ORIGIN}/v1/contributors/by-username/${j(username)}/avatar`;
 
 // ---------------------------------------------------------------------------
 // Synced local `.kell` projects — CLIENT-SIDE END-TO-END ENCRYPTED. See
