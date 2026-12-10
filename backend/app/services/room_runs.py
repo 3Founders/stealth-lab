@@ -32,9 +32,18 @@ log = logging.getLogger(__name__)
 
 
 class RoomRunError(ValueError):
-    def __init__(self, message: str, status_code: int = 400) -> None:
+    """A refusal a person can read, with the status it answers.
+
+    `detail` carries a STRUCTURED body when the refusal is one a client can act on (the hard input
+    cap names the measured size, the limit and the next tier). Flattening that to a string is how
+    the pane lost the upgrade button: it received "this is 60 pages" and nothing to compare it to.
+    """
+
+    def __init__(self, message: str, status_code: int = 400,
+                 detail: Optional[dict[str, Any]] = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.detail = detail
 
 
 # A failed run may be continued this many times, and a step that DID produce may be re-run this many times
@@ -157,7 +166,33 @@ MAX_CHOICES = 20
 MAX_CHOICE_LEN = 80
 
 
-def normalize_declared_input(item: Mapping[str, Any]) -> dict[str, Any]:
+#: Spellings older Ways (and hand-written declarations) use for the same kind. The authoring route stays
+#: strict; only the READ side aliases, so what an old Way already stores keeps surfacing in the form.
+KIND_ALIASES: dict[str, str] = {
+    "string": "text", "str": "text", "markdown": "text", "textarea": "text", "longtext": "text",
+    "upload": "file", "attachment": "file", "pdf": "file", "image": "file", "document": "file",
+    "bool": "boolean", "checkbox": "boolean", "switch": "boolean",
+    "int": "number", "float": "number", "integer": "number", "decimal": "number", "currency": "number",
+    "array": "list", "list": "list", "tags": "list",
+    "select": "choice", "dropdown": "choice", "radio": "choice",
+    "multiselect": "multi", "multi_select": "multi", "multichoice": "multi",
+    "repository": "repo", "git": "repo",
+}
+
+
+def _legacy_key(item: Mapping[str, Any], *, step: int, index: int) -> str:
+    """A deterministic key for a declaration that never had one.
+
+    It must be stable across reads (the form and `missing_required` have to agree on the name), so it
+    is derived from the label or title and, when those are empty, the step and position.
+    """
+    raw = str(item.get("label") or item.get("title") or item.get("name") or "").strip()
+    slug = re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_")[:40]
+    return slug or f"input_{step}_{index}"
+
+
+def normalize_declared_input(item: Mapping[str, Any], *, strict: bool = True,
+                             step: int = 0, index: int = 0) -> dict[str, Any]:
     """One author-declared input, in the single shape the authoring route stores and the run hands the form.
 
     Only the fields a kind uses are kept. Raises ValueError on a declaration that cannot be drawn, so the
@@ -165,10 +200,17 @@ def normalize_declared_input(item: Mapping[str, Any]) -> dict[str, Any]:
     """
     key = str(item.get("key") or "").strip()
     if not key:
-        raise ValueError("each input needs a key")
+        if strict:
+            raise ValueError("each input needs a key")
+        key = _legacy_key(item, step=step, index=index)
     kind = str(item.get("kind") or "text").strip().lower()
     if kind not in INPUT_KINDS:
-        raise ValueError(f"input kind must be one of {', '.join(INPUT_KINDS)}")
+        if strict:
+            raise ValueError(f"input kind must be one of {', '.join(INPUT_KINDS)}")
+        # An older spelling, or something we have never seen: draw it as text rather than dropping the
+        # input. Dropping it is how a required field disappeared from the form and the run started
+        # without it (the exact failure this fallback exists to stop).
+        kind = KIND_ALIASES.get(kind, "text")
     out: dict[str, Any] = {
         "key": key,
         "label": str(item.get("label") or key)[:120],
@@ -215,15 +257,18 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
                 declared = json.loads(declared)
             except ValueError:
                 declared = None
-        for item in declared or []:
-            if not isinstance(item, Mapping) or not item.get("key"):
+        for position, item in enumerate(declared or []):
+            if not isinstance(item, Mapping):
                 continue
+            # READ side: an old Way's declaration is reconciled here (missing key, legacy kind
+            # spelling) instead of being skipped. A room must open, and every input the author
+            # declared must still be asked for.
             try:
-                clean = normalize_declared_input(item)
+                clean = normalize_declared_input(item, strict=False, step=int(r["step_order"]),
+                                                 index=position)
             except ValueError:
-                # An older or hand-written declaration with an unknown kind is skipped: a room must open,
-                # and the step simply asks nothing rather than 500ing the panel.
-                continue
+                clean = normalize_declared_input({"label": "input"}, strict=False,
+                                                 step=int(r["step_order"]), index=position)
             out.append({"step": int(r["step_order"]), "step_title": r["title"], **clean})
     return out
 
@@ -457,7 +502,7 @@ async def start(
     try:
         quote = await way_tiers.enforce(pool, row["parent"], task=summary, step_inputs=dict(supplied))
     except way_tiers.InputExceedsTier as exc:
-        raise RoomRunError(str(exc), 422) from exc
+        raise RoomRunError(str(exc), 422, detail=exc.as_json()) from exc
 
     # `way_runs.start` runs the licence gate and binds the purchase itself (one purchase, one run), so this path does
     # not repeat either — doing it twice would bind a purchase twice and fail the second time.

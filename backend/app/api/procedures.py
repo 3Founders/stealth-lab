@@ -294,24 +294,68 @@ async def create_procedure_from_text(
     }
 
 
+class PublishDocumentBody(BaseModel):
+    """Publishing a DOCUMENT (docs/blinkit/slice05spec.md 3.4): the bytes a buyer will run.
+
+    Absent `body_md` keeps the original commons gate below, so an existing caller is unchanged.
+    """
+
+    body_md: str = Field(min_length=1)
+    goal_name: Optional[str] = None
+    author_source: Optional[dict[str, Any]] = None
+    #: A creative/subjective Way (a deck, a video) with no deterministic verifier: publish it
+    #: `ai_approved` rather than refusing it for the missing `.wasm`. PII and ownership still gate it.
+    creative: bool = False
+    price_paise: Optional[int] = Field(default=None, ge=0)
+    measured_cost_paise: Optional[int] = Field(default=None, ge=0)
+
+
 @router.post("/{procedure_row_id}/publish", status_code=201)
 async def publish_procedure_to_commons(
     procedure_row_id: UUID,
+    body: Optional[PublishDocumentBody] = None,
     pool=Depends(get_pool),
     principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
 ) -> dict:
-    """The one canonical private/org -> Global Commons publication (LC-002).
+    """Publish a document, or move a private row to the Global Commons (LC-002).
 
-    Runs the publication gate: ownership, scope, classification, dependency
-    traversal, provenance/license, sanitization. On success creates a fresh
-    GLOBAL CANDIDATE (no private evidence or verification counts carried)
-    and a durable `publication_records` row, and emits audit events.
+    With a `body_md`, this is the S05 document publish: normalise the Simple Markdown, validate it
+    and name the offending line, hash it, write `version + 1` (older versions keep their hash), index
+    its `goal:` edges, resolve its canonical Goal, and either soft-check it `ai_approved` (a creative
+    Way) or leave it `submitted`.
+
+    Without a body, it runs the original gate: ownership, scope, classification, dependency
+    traversal, provenance/license, sanitization -> a fresh GLOBAL CANDIDATE.
     """
     from app.services.publication import (
+        DocumentRefused,
+        GoalAmbiguous,
         PublicationDenied,
         SourceProcedureNotFound,
+        publish_document,
         publish_procedure,
     )
+
+    if body is not None:
+        # The body path still proves ownership: the actor must own the row they are publishing from.
+        owner = await pool.fetchval(
+            "SELECT owner_id FROM procedures WHERE id = $1::uuid", str(procedure_row_id))
+        if owner is None:
+            raise HTTPException(404, "procedure not found")
+        if str(owner) != str(principal.subject):
+            raise HTTPException(403, "only the Way's owner may publish it")
+        try:
+            return await publish_document(
+                pool, body_md=body.body_md, owner_id=principal.subject,
+                author_source=body.author_source, goal_name=body.goal_name, creative=body.creative,
+                source_row_id=str(procedure_row_id), price_paise=body.price_paise,
+                measured_cost_paise=body.measured_cost_paise)
+        except DocumentRefused as exc:
+            raise HTTPException(422, {"detail": exc.as_json()})
+        except GoalAmbiguous as exc:
+            raise HTTPException(409, {"detail": exc.as_json()})
+        except PublicationDenied as exc:
+            raise HTTPException(422, {"detail": "publication gate refused", "reasons": exc.reasons})
 
     try:
         return await publish_procedure(

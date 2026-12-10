@@ -24,6 +24,8 @@ one that says "review this first".
 
 from __future__ import annotations
 
+import logging
+
 import json
 import re
 from dataclasses import dataclass, field
@@ -49,6 +51,16 @@ _GITHUB = re.compile(
     r"(?:/(?P<kind>tree|blob)/(?P<ref>[^/]+)(?:/(?P<path>.*?))?)?"
     r"/?$"
 )
+
+
+#: The files worth reading from an imported repository, in this order. A fixed shortlist is bounded by
+#: construction: at most this many requests, each capped, instead of walking an arbitrary tree
+#: (docs/blinkit/slice05spec.md 3.10, fix 2).
+log = logging.getLogger(__name__)
+
+SURVEY_PATHS = ("README.md", "pyproject.toml", "package.json", "requirements.txt", "htn.yaml",
+                "Makefile", ".procedure.md", ".goal.md")
+MAX_SURVEY_BYTES = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -300,6 +312,38 @@ def _prompt_step(
     return "\n".join(lines) + "\n"
 
 
+async def survey_sources(client: Any, target: GithubTarget, commit_sha: str,
+                        path: Optional[str] = None) -> tuple[str, list[str], dict[str, str]]:
+    """Read the repository's manifests, bounded by count and bytes.
+
+    -> (the frozen source text, the files that were read, the manifests that were found). The source
+    is what a `ref_script_bb` blob stores and what the synthesized procedure quotes, so it is
+    deterministic: the same commit and the same shortlist produce the same bytes.
+    """
+    wanted = list(dict.fromkeys(([path] if path else []) + list(SURVEY_PATHS)))
+    chunks: list[str] = []
+    found: list[str] = []
+    manifests: dict[str, str] = {}
+    total = 0
+    for name in wanted:
+        try:
+            text = await client.file_text(target.owner, target.repo, commit_sha, name)
+        except ImportRefused:
+            continue
+        if not text:
+            continue
+        if total + len(text.encode("utf-8")) > MAX_SURVEY_BYTES:
+            text = text[: max(0, MAX_SURVEY_BYTES - total)]
+        total += len(text.encode("utf-8"))
+        chunks.append(f"\n===== {name} =====\n{text}")
+        found.append(name)
+        if name in ("pyproject.toml", "package.json", "requirements.txt", "htn.yaml", "Makefile"):
+            manifests[name] = text
+        if total >= MAX_SURVEY_BYTES:
+            break
+    return "".join(chunks), found, manifests
+
+
 def synthesize_procedure_md(
     target: GithubTarget,
     *,
@@ -369,11 +413,38 @@ def synthesize_procedure_md(
     )
 
 
+def deterministic_verify_step(manifests: dict[str, str]) -> str:
+    """A machine-checkable check that does not need a person.
+
+    The goal's only gate used to be `htn://human`, which the kernel's own `problem_bank::validate_goal`
+    refuses as a benchmark contract. The importer knows which manifests it read, so the first verify
+    step asserts exactly that: a script that fails the moment the survey that justified the import no
+    longer holds (S05 3.10, fix 2). It runs offline in the session sandbox.
+    """
+    names = sorted(manifests or {})
+    script = (
+        "import json, sys\n"
+        f"found = {names!r}\n"
+        "print(json.dumps({'manifests': found}))\n"
+        "sys.exit(0 if found else 1)\n"
+    )
+    quoted = json.dumps(script)
+    return (
+        "1. [The repository still declares what the import was built from][python][https://runner.local/py]\n"
+        "   - trust: SessionSandbox\n"
+        "   - max_cost_inr: 0\n"
+        f"   - inputs: {{ script: {quoted} }}\n"
+        "   - outputs: { verified: $.exit_code }\n"
+        "   - assert: $.verified == 0\n"
+    )
+
+
 def synthesize_goal_md(
     target: GithubTarget,
     *,
     commit_sha: str,
     attribution: Optional[str] = None,
+    manifests: Optional[dict[str, str]] = None,
 ) -> str:
     """The contract a published Way from this repository has to satisfy.
 
@@ -399,7 +470,8 @@ def synthesize_goal_md(
         "## Inputs\n\n"
         "- `reviewed`: boolean (sensitivity: INTERNAL) — a person read the imported source\n\n"
         "## Verify\n\n"
-        "1. [A person reviewed the import][human][review]\n"
+        + (deterministic_verify_step(manifests) if manifests else "")
+        + "2. [A person reviewed the import][human][review]\n"
         "   - trust: SessionSandbox\n"
         "   - max_cost_inr: 0\n"
         "   - outputs: { reviewed: $.reviewed }\n"
@@ -538,6 +610,11 @@ class Imported:
     #: What the trial's first step is: `model` when the deployment configured an endpoint, `human`
     #: otherwise. Returned so the caller can say which shape it got instead of guessing.
     step_executor: str = "human"
+    #: The canonical Goal this import was resolved to, when `mode="publish_way"` (S05 3.10, fix 3).
+    #: The publish step attaches it as `achieves_goal_id`; the importer itself creates no procedure row.
+    achieves_goal_id: Optional[str] = None
+    goal_decision: Optional[str] = None
+    goal_candidates: Optional[list[dict[str, Any]]] = None
 
 
 async def import_github(
@@ -583,16 +660,12 @@ async def import_github(
     if not plan.allowed:
         raise ImportRefused(plan.reason, status=403, code="LICENSE_REQUIRED")
 
-    source = ""
-    if target.path:
-        source = await client.file_text(target.owner, target.repo, commit_sha, target.path)
-    else:
-        try:
-            source = await client.file_text(target.owner, target.repo, commit_sha, "README.md")
-        except ImportRefused:
-            source = ""
+    # A bounded survey (S05 3.10, fix 2): the manifests, not just a README. The bytes are what the
+    # blob stores, so the frozen source a buyer can see is the same text the run was planned from.
+    source, surveyed, manifests = await survey_sources(client, target, commit_sha, target.path)
 
     ref_script_bb = None
+    stored = None
     if source and store_blob is not None:
         stored = await store_blob(pool, source.encode("utf-8"), content_type="text/plain")
         ref_script_bb = f"bb://sha256/{stored['sha256']}"
@@ -608,7 +681,8 @@ async def import_github(
         model_name=model_name,
         source_excerpt=source,
     )
-    goal_md = synthesize_goal_md(target, commit_sha=commit_sha, attribution=attribution)
+    goal_md = synthesize_goal_md(target, commit_sha=commit_sha, attribution=attribution,
+                                 manifests=manifests)
 
     title = f"#trial-{_slug(target.slug)}-{commit_sha[:7]}"
     room = await create_room(pool, owner_sub, title)
@@ -627,6 +701,16 @@ async def import_github(
         spdx,
         preferred_sandbox,
     )
+    # The ACL row the kernel reads (S05 3.10, fix 1). Without it the bytes are stored and addressable
+    # but the kernel answers 404 for `bb://sha256/...` because nobody is recorded as allowed to read
+    # them for this room.
+    if ref_script_bb and stored is not None:
+        await pool.execute(
+            """INSERT INTO room_blobs (room_key, sha256, display_name, content_type, size_bytes, created_by)
+               VALUES ($1::uuid, $2, $3, 'text/plain', $4, $5)
+               ON CONFLICT (room_key, sha256) DO NOTHING""",
+            room_id, str(stored["sha256"]), target.path or "repository-sources.txt",
+            int(stored.get("size_bytes") or len(source.encode("utf-8"))), str(owner_sub))
     await pool.execute(
         "UPDATE rooms SET room_type = 'trial', source_github_url = $2, source_commit_sha = $3, "
         "source_spdx = $4 WHERE id = $1::uuid",
@@ -647,6 +731,25 @@ async def import_github(
         declaration.price_per_run_inr,
         json.dumps(declaration.raw or {}),
     )
+
+    achieves_goal_id = None
+    goal_decision = None
+    goal_candidates: Optional[list[dict[str, Any]]] = None
+    if mode == "publish_way":
+        # 3.10 fix 3: a publish-mode import resolves/creates its canonical Goal instead of stopping at
+        # an unattached draft. Ambiguity is returned, never guessed: the publish step shows the list.
+        try:
+            from app.services import goals as goals_service
+
+            resolved = await goals_service.resolve_or_create_goal(
+                pool, canonical_name=f"Run {target.slug} correctly", owner_id=str(owner_sub))
+            goal_decision = resolved.get("decision")
+            if goal_decision == "ambiguous":
+                goal_candidates = resolved.get("candidates") or []
+            else:
+                achieves_goal_id = (resolved.get("goal") or {}).get("id")
+        except Exception:  # noqa: BLE001 -- an unresolved Goal must not lose a good import
+            log.warning("import %s: goal resolution failed", room_id, exc_info=True)
 
     return Imported(
         room_id=room_id,

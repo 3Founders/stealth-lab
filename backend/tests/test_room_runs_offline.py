@@ -804,3 +804,64 @@ def test_inputs_needed_carries_the_kind_so_the_pane_can_draw_the_right_control()
     assert by_key["brief"]["kind"] == "file"
     assert by_key["brief"]["accept"] == ".pdf"
     assert by_key["old"]["kind"] == "text"
+
+@pytest.mark.asyncio
+async def test_a_start_over_the_tier_carries_the_structured_detail(monkeypatch):
+    """The pane gets {code, measured, size_limit, unit, upgrade_tier}, not a flattened sentence (S05 3.8).
+
+    The route turns RoomRunError.detail into the JSON body; this pins that start() puts it there.
+    """
+    from app.services import way_tiers
+
+    async def over(pool, row_id, **kwargs):
+        raise way_tiers.InputExceedsTier(
+            measured=60, size_limit=25, unit="pages",
+            upgrade_tier={"limit_text": "up to 100 pages"}, message="this input is 60 pages")
+
+    monkeypatch.setattr(way_tiers, "enforce", over)
+
+    async def standing(pool, **kwargs):
+        return ("paid", 10000)
+
+    monkeypatch.setattr(rr, "_purchase_standing", standing)
+    pool = _PaidPool(price_paise=10000, purchase="paid")
+    with pytest.raises(rr.RoomRunError) as caught:
+        await rr.start(pool, room_id="room-1", submission_id="sub-1", supplied={}, owner_id="user:1")
+    assert caught.value.status_code == 422
+    detail = caught.value.detail
+    assert detail and detail["code"] == "InputExceedsTier"
+    assert detail["measured"] == 60 and detail["size_limit"] == 25
+    assert detail["upgrade_tier"]["limit_text"] == "up to 100 pages"
+
+
+class _DeclaredPool:
+    def __init__(self, rows):
+        self.rows = rows
+
+    async def fetch(self, sql, *args):
+        return self.rows
+
+
+@pytest.mark.asyncio
+async def test_legacy_input_declarations_still_surface_every_field():
+    """An older Way with missing keys and legacy kind spellings must still ask for every input (S05)."""
+    pool = _DeclaredPool([
+        {"step_order": 1, "title": "Read the sheet", "inputs": [
+            {"label": "Spreadsheet URL", "kind": "string"},
+            {"key": "rows", "label": "Rows", "kind": "int"},
+            {"label": "Attachment", "kind": "upload"},
+            {"key": "notes", "label": "Notes", "kind": "markdown", "required": False},
+            {"key": "x", "label": "Odd", "kind": "something-new"},
+        ]},
+        {"step_order": 2, "title": "Write", "inputs": "null"},
+    ])
+    got = await rr.inputs_needed(pool, submission_id="sub-1")
+    assert len(got) == 5, "nothing is silently dropped"
+    by_kind = {item["kind"] for item in got}
+    assert by_kind == {"text", "number", "file"}
+    assert got[0]["key"] == "spreadsheet_url", "a deterministic slug when the key is missing"
+    assert got[1]["key"] == "rows" and got[1]["kind"] == "number"
+    assert got[2]["kind"] == "file"
+    assert got[3]["required"] is False
+    assert got[4]["kind"] == "text", "an unknown kind falls back to text, never disappears"
+    assert all(item["step"] == 1 for item in got)

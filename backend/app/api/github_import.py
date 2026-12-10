@@ -90,6 +90,9 @@ async def import_github(
         "publish_allowed": result.publish_allowed,
         "reason": result.reason,
         "step_executor": result.step_executor,
+        "achieves_goal_id": result.achieves_goal_id,
+        "goal_decision": result.goal_decision,
+        "goal_candidates": result.goal_candidates,
     }
 
 

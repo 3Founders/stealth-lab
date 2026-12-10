@@ -232,6 +232,12 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
             out = await rr.start(pool, room_id=str(request.path_params["room_id"]), submission_id=submission_id,
                                  supplied=values, owner_id=subject)
         except rr.RoomRunError as exc:
+            # A refusal that names its own data (the hard input cap) answers with the STRUCTURED body,
+            # exactly as the trial intake does: `{detail: {code, message, measured, size_limit, unit,
+            # upgrade_tier}}`, so the pane can show "60 of 25 pages - next tier 100" instead of a
+            # sentence it cannot act on.
+            if exc.detail is not None:
+                return _json(request, {"detail": exc.detail}, exc.status_code)
             return _error(request, str(exc), exc.status_code)
         except Exception as exc:  # noqa: BLE001 -- the licence gate's refusals are named, not generic 500s
             # way_runs.start raises ProcedureAlreadyUsed / ProcedureNotPurchased / ProcedureInUse when its gate

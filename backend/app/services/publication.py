@@ -26,6 +26,9 @@ RETAINED_AS_INDEPENDENTLY_SOURCED without rewriting historical evidence.
 """
 from __future__ import annotations
 
+import json
+import re
+
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -374,6 +377,237 @@ async def publish_procedure(
             "global_verification_required", True
         ),
         "scope": "GLOBAL CANDIDATE",
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# S05: publishing a DOCUMENT (docs/blinkit/slice05spec.md 3.4)
+#
+# The commons gate above moves a private procedures row into the global catalogue. This is the other
+# half: a submission's `.procedure.md` becomes the priced bytes a buyer runs, with a hash, an
+# immutable version, its Goal, and a refusal that names the offending line.
+# ---------------------------------------------------------------------------------------------
+
+#: The executors the kernel parser accepts in `[label][executor][url]` (htn-core/src/parser.rs).
+DOC_EXECUTORS = ("http", "wasm", "model", "python", "mcp", "stdio", "a2a", "langserve", "webmcp",
+                 "human", "db", "procedure", "goal")
+
+#: A URN written with `scheme://` is the older spelling; the canonical form has one colon.
+_LEGACY_URN = re.compile(r"\b(human|goal|tool|bb)://")
+_URN = re.compile(r"\b(human|goal|tool|bb):")
+
+
+class DocumentRefused(PublicationDenied):
+    """A document that cannot be published, naming the line that stops it."""
+
+    def __init__(self, line: int, message: str, *, code: str = "DOCUMENT_INVALID") -> None:
+        super().__init__([f"line {line}: {message}"])
+        self.line = line
+        self.message = message
+        self.code = code
+
+    def as_json(self) -> dict:
+        return {"code": self.code, "message": self.message, "line": self.line}
+
+
+class GoalAmbiguous(PublicationDenied):
+    """The Goal name matched more than one goal; the publisher must pick one."""
+
+    def __init__(self, candidates: list[dict]) -> None:
+        super().__init__(["the Goal is ambiguous"])
+        self.candidates = candidates
+
+    def as_json(self) -> dict:
+        return {"code": "GOAL_AMBIGUOUS", "message": "this Goal name matches more than one goal",
+                "candidates": self.candidates}
+
+
+def normalize_simple_markdown(text: str) -> str:
+    """Simple Markdown -> the canonical document the kernel parses (S05 3.4/3.5).
+
+    Shorthand a non-technical author writes is accepted and expanded, once, here:
+
+      * `Needs: a, b`            -> a `## Inputs` section with one `- a` line per name
+      * a one-line `# Goal`      -> kept as a heading (it is already canonical)
+      * `- check: ...`           -> a `- assert: ...` attribute on the step above it
+      * `- group: ...`           -> `- context_group: ...`
+      * `human://x`, `goal://x`  -> `human:x`, `goal:x` (one colon; `scheme://` is the old spelling)
+
+    Never emits the banned word. A document that is already canonical comes back byte-for-byte, so a
+    publish round trip is a no-op on its body.
+    """
+    if not text:
+        return ""
+    lines = text.replace("\r\n", "\n").split("\n")
+    out: list[str] = []
+    needs: list[str] = []
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.lower().startswith("needs:"):
+            needs.extend(p.strip() for p in stripped[6:].split(",") if p.strip())
+            continue
+        line = _LEGACY_URN.sub(lambda m: f"{m.group(1)}:", raw)
+        low = stripped.lower()
+        if low.startswith("- check:"):
+            out.append(f"   - assert: {stripped[8:].strip()}")
+            continue
+        if low.startswith("- group:"):
+            out.append(f"   - context_group: {stripped[8:].strip()}")
+            continue
+        out.append(line)
+    if needs:
+        # Put the inputs where the parser expects them: before the first `##`.
+        heading = next((i for i, l in enumerate(out) if l.startswith("## ")), len(out))
+        block = ["## Inputs", ""] + [f"- `{name}`: text" for name in needs] + [""]
+        out[heading:heading] = block
+    return "\n".join(out).rstrip() + "\n"
+
+
+def validate_document(body_md: str) -> list[str]:
+    """The structural checks a published document must pass, as `(line, message)` pairs.
+
+    Deliberately local and pure: the same rules the kernel parser enforces, checked here so a publish
+    can name the line before anything is stored (and so it is unit-testable without a kernel).
+    """
+    problems: list[tuple[int, str]] = []
+    if not body_md.strip():
+        return [(1, "the document is empty")]
+    if "<meta" in body_md.lower():
+        problems.append((1, "a procedure document is Markdown, not a workspace.html"))
+    if "hypergoal" in body_md.lower():
+        problems.append((1, "`hypergoal` is not a word this product uses"))
+    lines = body_md.split("\n")
+    if not any(l.startswith("# ") for l in lines):
+        problems.append((1, "the document needs a `# Title` line"))
+    steps_at = next((i for i, l in enumerate(lines) if l.strip() == "## Steps"), None)
+    if steps_at is None:
+        problems.append((max(1, len(lines)), "the document needs a `## Steps` section"))
+        return problems
+    seen = 0
+    for offset, line in enumerate(lines[steps_at + 1:], start=steps_at + 2):
+        if not line.strip() or line.startswith("## "):
+            continue
+        if line[0] in " \t":
+            continue                                   # an attribute under a step
+        m = re.match(r"^(?:\*|\d+[a-z]?\.)\s+\[(?P<label>[^\]]+)\]\[(?P<exec>[^\]]+)\]\[(?P<url>[^\]]+)\]", line)
+        if not m:
+            if line.strip().startswith("-") or line.strip().startswith("*"):
+                continue
+            problems.append((offset, "a step must be written `N. [label][executor][url]`"))
+            continue
+        if m.group("exec").lower() not in DOC_EXECUTORS:
+            problems.append((offset, f"unknown executor `{m.group('exec')}`; one of "
+                                    f"{', '.join(DOC_EXECUTORS)}"))
+        seen += 1
+    if seen == 0:
+        problems.append((steps_at + 1, "`## Steps` has no steps in it"))
+    return problems
+
+
+def content_sha256(body_md: str) -> str:
+    import hashlib
+
+    return hashlib.sha256((body_md or "").encode("utf-8")).hexdigest()
+
+
+def goal_dependencies(body_md: str) -> list[tuple[str, str]]:
+    """`(goal_id, step_coord)` for every `goal:` URN in the document, for `procedure_goal_deps`."""
+    out: list[tuple[str, str]] = []
+    coord = ""
+    for line in (body_md or "").split("\n"):
+        m = re.match(r"^(?:\*|(\d+[a-z]?\.))\s+\[", line)
+        if m:
+            coord = (m.group(1) or "").rstrip(".") or coord
+        for urn in re.findall(r"\bgoal:([A-Za-z0-9_\-:.]+)", line):
+            out.append((urn, coord or "1"))
+    return out
+
+
+def hard_verifier(body_md: str) -> bool:
+    """Whether the document can be checked mechanically (a `.wasm`, a `goal:` step, or an `assert:`).
+
+    A creative Way (a deck, a video) legitimately has none. It is not refused for that: it goes down
+    the soft-check path (`ai_approved`), which is a DIFFERENT bar, not a lower one - the PII and
+    ownership gates still run.
+    """
+    low = (body_md or "").lower()
+    if ".wasm" in low or "goal:" in low:
+        return True
+    return bool(re.search(r"^\s*-\s*assert:", low, re.M))
+
+
+async def publish_document(
+    pool: Any,
+    *,
+    body_md: str,
+    owner_id: str,
+    author_source: Optional[dict] = None,
+    goal_name: Optional[str] = None,
+    creative: bool = False,
+    source_row_id: Optional[str] = None,
+    price_paise: Optional[int] = None,
+    measured_cost_paise: Optional[int] = None,
+) -> dict:
+    """Publish one document: normalize, validate, hash, version, attach its Goal (S05 3.4/3.5).
+
+    Immutability: the same name publishes `version + 1` with a NEW row; an older version's
+    `content_sha256` is never touched. Ambiguity is a refusal with candidates, never a guess.
+    """
+    from app.services import goals as goals_service
+    from app.services import way_pricing
+
+    normalized = normalize_simple_markdown(body_md)
+    problems = validate_document(normalized)
+    if problems:
+        line, message = problems[0]
+        raise DocumentRefused(line, message)
+    digest = content_sha256(normalized)
+
+    goal_row = None
+    if goal_name:
+        resolved = await goals_service.resolve_or_create_goal(
+            pool, canonical_name=goal_name, owner_id=owner_id)
+        if resolved.get("decision") == "ambiguous":
+            raise GoalAmbiguous(resolved.get("candidates") or [])
+        goal_row = resolved.get("goal") or {}
+
+    # Cost drift: a revision whose sampled cost no longer fits the price would bleed margin or hit
+    # BUDGET_EXCEEDED for the buyer. Refuse and ask for a re-measure instead of shipping it.
+    if price_paise and measured_cost_paise:
+        allowed = way_pricing.allowed_cost(price_paise / 100.0) * 100
+        if measured_cost_paise > allowed:
+            raise DocumentRefused(
+                1, f"this version's measured cost ({measured_cost_paise / 100:.2f}) exceeds what "
+                   f"{price_paise / 100:.2f} can carry ({allowed / 100:.2f}); re-measure the tier before publishing",
+                code="COST_DRIFT")
+
+    name = next((l.lstrip("# ").strip() for l in normalized.split("\n") if l.startswith("# ")), "Untitled Way")
+    # Immutable versions: a new row with `version + 1`; the older rows keep their hash and body.
+    version_expr = "(SELECT COALESCE(MAX(version), 0) + 1 FROM procedures WHERE owner_id = $2 AND name = $1)"
+    row = await pool.fetchrow(
+        f"""INSERT INTO procedures
+              (name, goal, steps, body_md, content_sha256, author_source, version, owner_id,
+               visibility, scope_type, approval_status, verification_state, achieves_goal_id)
+            VALUES ($1, $4, '[]'::jsonb, $5, $6, $7::jsonb, {version_expr}, $2,
+                    'private', 'global', $8, 'candidate', $9::uuid)
+            RETURNING id::text AS id, procedure_id::text AS procedure_id, version""",
+        name, owner_id, None, goal_name or "", normalized, digest,
+        json.dumps(author_source) if author_source else None,
+        "ai_approved" if (creative and not hard_verifier(normalized)) else "submitted",
+        (goal_row or {}).get("id"))
+    for goal_id, coord in goal_dependencies(normalized):
+        try:
+            await pool.execute(
+                """INSERT INTO procedure_goal_deps (procedure_row_id, goal_id, step_coord)
+                   VALUES ($1::uuid, $2::uuid, $3) ON CONFLICT DO NOTHING""",
+                row["id"], goal_id, coord)
+        except Exception:  # noqa: BLE001 -- a `goal:` URN that names no row is a later note, not a failed publish
+            log.warning("publish %s: could not index a goal dependency", row["id"], exc_info=True)
+    return {
+        "row_id": row["id"], "procedure_id": row["procedure_id"], "version": int(row["version"]),
+        "content_sha256": digest, "body_md": normalized,
+        "achieves_goal_id": (goal_row or {}).get("id"),
+        "verification": "ai_approved" if (creative and not hard_verifier(normalized)) else "submitted",
     }
 
 
