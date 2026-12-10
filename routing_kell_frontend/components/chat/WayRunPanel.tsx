@@ -1671,11 +1671,14 @@ export default function WayRunPanel({
                   )}
                   {s.order === formStep && (
                     <>
-                      {showAgain && finished && (
-                        <p className="dg-way-note">
-                          This starts a new run. The previous run stopped; its record stays in the room and its
-                          history is hidden until this one starts.
-                        </p>
+                      {showAgain && finished && Boolean(view?.run?.run_id) && (
+                        <div className="dg-way-act-row">
+                          <span className="dg-way-note">Starting a new run — your previous run stays saved.</span>
+                          <button type="button" className="dg-way-swap" disabled={busy}
+                            onClick={() => setShowAgain(false)}>
+                            View previous run
+                          </button>
+                        </div>
                       )}
                       <h3>Anything else you want to add?</h3>
                       <textarea
@@ -1950,6 +1953,12 @@ export default function WayRunPanel({
             onClick={() => void start()}>
             {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
           </button>
+          {showAgain && finished && Boolean(view?.run?.run_id) && (
+            <button type="button" className="dg-way-swap" disabled={busy}
+              onClick={() => setShowAgain(false)}>
+              View previous run
+            </button>
+          )}
           {/* The live size meter (§3.8 #1): what has been typed, in the unit the Way is sold in, against the
               tier that was bought. A free Way shows the count alone. */}
           {view?.inputs?.length ? sizeMeter(view.inputs) : null}
