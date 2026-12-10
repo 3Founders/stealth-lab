@@ -8,7 +8,6 @@ import Composer from "@/components/chat/Composer";
 import RoomRail from "@/components/chat/RoomRail"
 import RunName from "@/components/chat/RunName";
 import WayRunPanel from "@/components/chat/WayRunPanel";
-import OnboardButton from "@/components/chat/OnboardButton";
 import { drain, enqueue, inRoom, removeAt, type Queues } from "@/lib/chat/queue";
 import { quoteText, withReplyContext } from "@/lib/chat/reply";
 import { tempLabel, toTurns } from "@/lib/chat/temporary";
@@ -1854,7 +1853,6 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         </div>
 
         <h2>Agents</h2>
-        <OnboardButton onOnboard={onboardAgent} className="dg-onboard-side" />
         <ul className="dg-members">
           <li className="dg-agentrow">
             <span className="dg-dot" data-a={kellBusy[room] ? "processing" : "online"} aria-hidden="true" />
