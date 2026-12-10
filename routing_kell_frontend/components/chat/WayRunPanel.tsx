@@ -378,6 +378,11 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     }
     return renderValue(val)
   }
+  const sameFieldName = (key: string, label?: string): boolean => {
+    if (!label || !label.trim()) return true
+    const norm = (s: string) => s.toLowerCase().replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim()
+    return norm(key) === norm(label)
+  }
   const steps = board.steps || []
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
@@ -411,7 +416,9 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
               <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                 <th scope="row">
                   <code>{key}</code>
-                  <span className="dg-way-ws-label">{f.label}</span>
+                  {!sameFieldName(key, f.label) && (
+                    <span className="dg-way-ws-label">{f.label}</span>
+                  )}
                   {f.sensitivity && f.sensitivity !== "INTERNAL" && (
                     <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
                   )}

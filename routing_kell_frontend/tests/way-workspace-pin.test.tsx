@@ -194,6 +194,8 @@ describe("pin / unpin", () => {
 
     const rows = () => Array.from(host!.querySelectorAll(".dg-way-fields tbody tr")).map((r) => r.getAttribute("data-field-key"));
     expect(rows()).toEqual(["focus", "document", "step_2"]);
+    const focusHead = host!.querySelector('tr[data-field-key="focus"] th');
+    expect(focusHead!.querySelector(".dg-way-ws-label")).toBeNull();
     const docRow = host!.querySelector('tr[data-field-key="document"]');
     expect(docRow!.textContent).toContain("CV_Aarya.pdf");
 
