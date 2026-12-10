@@ -37,9 +37,10 @@ export default function SearchPalette({ open, onClose, rooms, currentRoom, load,
   const label = useCallback((r: string) => (nameOfRoom ? nameOfRoom(r) : roomName(r)), [nameOfRoom]);
   // Rooms whose name matches come first, then the messages that match; with nothing typed, every room.
   const roomRows = useMemo(() => {
+    const pool = here ? rooms.filter((r) => r === currentRoom) : rooms;
     const t = q.trim().toLowerCase();
-    return t ? rooms.filter((r) => label(r).toLowerCase().includes(t)) : rooms;
-  }, [q, rooms, label]);
+    return t ? pool.filter((r) => label(r).toLowerCase().includes(t)) : pool;
+  }, [q, rooms, here, currentRoom, label]);
   const count = roomRows.length + (q.trim() ? hits.length : 0);
   const idx = Math.min(active, Math.max(0, count - 1));
 
@@ -73,7 +74,7 @@ export default function SearchPalette({ open, onClose, rooms, currentRoom, load,
           ))}
           {q.trim() !== "" && hits.map((h, k) => { const i = roomRows.length + k; return (
             <li key={`${h.room}:${h.id}`} id={`${listId}-${i}`} role="option" aria-selected={i === idx} data-active={i === idx} onMouseDown={(e) => { e.preventDefault(); pick(i); }}>
-              <span className="dim small">{roomName(h.room)} · {h.who} · {new Date(h.t).toLocaleDateString()}</span>
+              <span className="dim small">{label(h.room)} · {h.who} · {new Date(h.t).toLocaleDateString()}</span>
               <span>{snippet(h.text, q).map((p, j) => (p.hit ? <mark key={j}>{p.s}</mark> : <span key={j}>{p.s}</span>))}</span>
             </li>
           ); })}

@@ -1438,11 +1438,21 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     return () => window.removeEventListener("keydown", k);
   }, []);
   const loadForSearch = useCallback(async () => {
+    const activeRooms = new Set(roomListRef.current.rooms);
     const seen = new Set<string>();
     const out: Array<{ room: string; m: GroupMessage }> = [];
-    const add = (room: string, m: GroupMessage) => { const key = `${room}:${m.id}`; if (!seen.has(key)) { seen.add(key); out.push({ room, m }); } };
+    const add = (room: string, m: GroupMessage) => {
+      if (!activeRooms.has(room)) return;
+      const key = `${room}:${m.id}`;
+      if (!seen.has(key)) { seen.add(key); out.push({ room, m }); }
+    };
     for (const [room, lines] of Object.entries(lineStore.current)) for (const l of lines) if (l.kind === "msg") add(room, l.m);
-    try { for (const room of await history.rooms()) for (const m of (await history.load(room)).messages) add(room, m); } catch { /* storage blocked: search what is on screen */ }
+    try {
+      for (const room of await history.rooms()) {
+        if (!activeRooms.has(room)) continue;
+        for (const m of (await history.load(room)).messages) add(room, m);
+      }
+    } catch { /* storage blocked: search what is on screen */ }
     return out;
   }, [history]);
   const pickSearch = (r: string, id: string | null) => {
@@ -2073,7 +2083,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         </div>,
         document.body,
       )}
-      {searchOpen && <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} rooms={roomList.rooms} currentRoom={room} nameOfRoom={shownName} load={loadForSearch} onPick={pickSearch} />}
+      {searchOpen && <SearchPalette open={searchOpen} onClose={() => setSearchOpen(false)} rooms={sortedRooms} currentRoom={room} nameOfRoom={shownName} load={loadForSearch} onPick={pickSearch} />}
       {manageOpen && (
         <ManageRooms
           open={manageOpen} onClose={() => setManageOpen(false)} rooms={roomList.rooms} initial={room}
