@@ -1248,6 +1248,59 @@ async fn a_child_room_is_unique_per_parent_step() {
 }
 
 #[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_problem_and_its_attempts_are_persisted_in_postgres() {
+    // `db/258`'s `problem_bank`, so a container redeploy does not drop the fixture and the
+    // scoreboard beside `procedures`/`goals`.
+    let bank = htn_server::pg_bank::PgBank::connect(
+        &std::env::var("HTN_TEST_DATABASE_URL").expect("a database url"),
+    )
+    .await
+    .expect("connect");
+    let id = format!("kernel-bank-test-{}", uuid::Uuid::new_v4());
+    let row = htn_server::db::ProblemRow {
+        problem_id: id.clone(),
+        tenant_id: "kernel-bank-test".to_string(),
+        // Not a uuid: `258`'s `goal_id` is a uuid with a foreign key, so the store writes NULL
+        // rather than a guess that would be refused (or, worse, point at another goal).
+        goal_id: "goal-not-a-uuid".to_string(),
+        title: "A mined regression".to_string(),
+        summary: "one field disagreed".to_string(),
+        difficulty_tier: "REGRESSION".to_string(),
+        source_bb_uri: None,
+        fixture_workspace_bb_uri: None,
+        created_from_room_id: Some("run-test".to_string()),
+        reference_proce_id: None,
+        bounty_inr: 0.0,
+        attempt_count: 0,
+        pass_count: 0,
+        pinned_json: Some("{\"total\": 5}".to_string()),
+        created_at_ms: now_ms(),
+    };
+    bank.upsert_problem(&row).await.expect("upsert");
+    bank.record_attempt(&id, true).await.expect("pass");
+    bank.record_attempt(&id, false).await.expect("fail");
+
+    let stored = bank.problem(&id).await.expect("read").expect("the row");
+    assert_eq!(stored.attempt_count, 2);
+    assert_eq!(stored.pass_count, 1);
+    assert_eq!(stored.pinned_json.as_deref(), Some("{\"total\": 5}"));
+    assert_eq!(stored.goal_id, "");
+
+    // A rollout is only written for a procedure whose id is a uuid: the foreign key would refuse
+    // anything else, and pinning a rollout to a guess is worse than not pinning it.
+    assert!(!bank
+        .put_rollout("not-a-uuid", None, "micro_canary", 5, None)
+        .await
+        .expect("skip"));
+
+    let _ = sqlx::query("DELETE FROM problem_bank WHERE problem_id = $1")
+        .bind(&id)
+        .execute(bank.pool())
+        .await;
+}
+
+#[tokio::test]
 #[ignore = "connects to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
 async fn the_pool_sets_a_statement_timeout_on_every_connection() {    // Eight connections and no ceiling is how one slow scan starves every room: the query keeps its slot long after
     // the caller has given up. The setting is on the startup packet, so it applies to each pooled connection.

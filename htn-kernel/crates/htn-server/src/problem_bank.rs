@@ -173,6 +173,15 @@ async fn store(
         created_at_ms: now,
     };
     state.db.put_problem(&row).await.map_err(|e| e.to_string())?;
+    // The same row in the product's Postgres when there is one, so Creator Studio and the
+    // cross-Way scoreboards read it beside `procedures`/`goals` (`db/258`). Best-effort: the
+    // kernel's own copy is authoritative for this server, and a Postgres hiccup must not fail a
+    // mint that already happened.
+    if let Some(bank) = state.bank.as_ref() {
+        if let Err(error) = bank.upsert_problem(&row).await {
+            eprintln!("problem {}: could not mirror to Postgres: {error}", row.problem_id);
+        }
+    }
     Ok(row)
 }
 
@@ -458,6 +467,14 @@ pub async fn settle_attempt(state: &crate::AppState, row: &crate::db::RoomRow, p
             "problem {}: could not record the attempt: {error}",
             problem.problem_id
         );
+    }
+    if let Some(bank) = state.bank.as_ref() {
+        if let Err(error) = bank.record_attempt(&problem.problem_id, passed).await {
+            eprintln!(
+                "problem {}: could not record the attempt in Postgres: {error}",
+                problem.problem_id
+            );
+        }
     }
 }
 

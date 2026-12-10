@@ -447,6 +447,40 @@ pub async fn run_room(
         RoomOutcome::Failed(_) | RoomOutcome::LeaseLost | RoomOutcome::Idle => {}
     }
 
+    // The canary cascade advances on this run's outcome, and its stage is written where a restart
+    // reads it (`procedure_rollouts`, db/258). Before this the registry only learned from the
+    // explicit `/outcome` route, so a room that verified on its own never moved the weight.
+    if let Some(procedure_id) = row.procedure_id.as_deref() {
+        let event = match &outcome {
+            RoomOutcome::Verified => Some(crate::clearinghouse::Outcome::Verified),
+            RoomOutcome::RolledBack(_) => Some(crate::clearinghouse::Outcome::RolledBack),
+            RoomOutcome::Failed(_) => Some(crate::clearinghouse::Outcome::Failed),
+            _ => None,
+        };
+        if let Some(event) = event {
+            let spent = htn_core::escrow::spent_inr(&doc);
+            if let Some(stage) = state.clearinghouse.record_outcome(procedure_id, event, spent) {
+                if let Some(bank) = state.bank.as_ref() {
+                    let pct = (stage.share() * 100.0).round() as i32;
+                    if let Err(error) = bank
+                        .put_rollout(
+                            procedure_id,
+                            row.goal_id.as_deref(),
+                            stage.as_str(),
+                            pct,
+                            None,
+                        )
+                        .await
+                    {
+                        eprintln!(
+                            "rollout {procedure_id}: could not persist the stage: {error}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     // A child's finish is what wakes its parent: the parent parks in `WAITING_CHILD` and must not
     // poll. A lost wake is covered by the parent's slow re-check, not by this notification being
     // reliable — the row is the record.

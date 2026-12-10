@@ -126,6 +126,56 @@ pub struct RoyaltyShare {
     pub amount_inr: f64,
 }
 
+/// The read graph, as weights for [`royalties`]: `run_id -> [(author, weight)]`.
+///
+/// For every child document, each field the *spawning step* declared as an output and the child
+/// actually produced is one unit of weight for that field's author. That is the edge "the parent
+/// read the child's output", derived from data the engine already records — no Shapley, which needs
+/// subset re-evaluation a third-party tool cannot provide.
+///
+/// A node with no children has no weights and keeps its own margin: only a margin a parent earned
+/// *from a child's output* is shared with that child's author.
+pub fn read_graph_weights(docs: &[BlackboardDoc]) -> HashMap<String, Vec<(String, f64)>> {
+    let by_run: HashMap<&str, &BlackboardDoc> =
+        docs.iter().map(|doc| (doc.run_id.as_str(), doc)).collect();
+
+    let mut weights: HashMap<String, Vec<(String, f64)>> = HashMap::new();
+    for child in docs {
+        let (Some(parent_id), Some(frame)) = (
+            child.parent_run_id.as_deref(),
+            child.parent_budget_frame.as_deref(),
+        ) else {
+            continue;
+        };
+        let Some(parent) = by_run.get(parent_id) else {
+            continue;
+        };
+        let spawn_coord = htn_core::StepCoord::parse(frame).ok();
+        let Some(spawn_coord) = spawn_coord else {
+            continue;
+        };
+        let Some(step) = parent.steps.get(&spawn_coord) else {
+            continue;
+        };
+        for key in &step.writes {
+            let Some(field) = child.fields.get(key) else {
+                continue;
+            };
+            // An input field is authored by "input": the child did not produce it, so reading it is
+            // not an edge in the causal graph.
+            if field.author == "input" {
+                continue;
+            }
+            let entry = weights.entry(parent.run_id.clone()).or_default();
+            match entry.iter_mut().find(|(author, _)| author == &field.author) {
+                Some((_, weight)) => *weight += 1.0,
+                None => entry.push((field.author.clone(), 1.0)),
+            }
+        }
+    }
+    weights
+}
+
 /// Split each node's margin across that node's creators, in proportion to their weights.
 pub fn royalties(nodes: &[RunNode], weights: &HashMap<String, Vec<(String, f64)>>) -> Vec<RoyaltyShare> {
     let mut shares = Vec::new();
@@ -150,4 +200,131 @@ pub fn royalties(nodes: &[RunNode], weights: &HashMap<String, Vec<(String, f64)>
 
 fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use htn_core::blackboard::{FieldEntry, StepRecord, StepStatus};
+    use htn_core::escrow::EscrowEvent;
+    use htn_core::parser::{Sensitivity, StepCoord};
+
+    fn field(value: f64, author: &str) -> FieldEntry {
+        FieldEntry {
+            value: serde_json::json!(value),
+            label: "x".to_string(),
+            section: "outputs".to_string(),
+            sensitivity: Sensitivity::Public,
+            author: author.to_string(),
+            pinned: false,
+        }
+    }
+
+    fn step(coord: &str, writes: &[&str]) -> (StepCoord, StepRecord) {
+        let coord = StepCoord::parse(coord).expect("a coordinate");
+        (
+            coord.clone(),
+            StepRecord {
+                coord,
+                label: "spawn".to_string(),
+                status: StepStatus::Done {
+                    completed_at_ms: 1,
+                    actual_cost_inr: 0.0,
+                },
+                depends_on: Vec::new(),
+                reads: Vec::new(),
+                writes: writes.iter().map(|w| w.to_string()).collect(),
+                fallback_used: false,
+            },
+        )
+    }
+
+    /// A parent that kept ₹5 and a child that produced the fields the parent's step declares.
+    fn parent_and_child() -> (BlackboardDoc, BlackboardDoc) {
+        let mut parent = BlackboardDoc::new("run-parent", "Parent", "p", None);
+        parent.escrow_events.push(EscrowEvent::RunLocked {
+            total_inr: 10.0,
+            at_ms: 1,
+        });
+        parent.escrow_events.push(EscrowEvent::SubBudgetSliced {
+            parent_frame: "0".to_string(),
+            child_frame: "1".to_string(),
+            amount_inr: 5.0,
+        });
+        let (coord, record) = step("1", &["total", "tax"]);
+        parent.steps.insert(coord, record);
+
+        let mut child = BlackboardDoc::new("run-child", "Child", "c", None);
+        child.parent_run_id = Some("run-parent".to_string());
+        child.parent_budget_frame = Some("1".to_string());
+        child.fields.insert("total".to_string(), field(100.0, "alice"));
+        child.fields.insert("tax".to_string(), field(18.0, "alice"));
+        child
+            .fields
+            .insert("input_only".to_string(), field(1.0, "input"));
+        (parent, child)
+    }
+
+    #[test]
+    fn the_read_graph_is_the_edge_from_a_parent_step_to_the_child_fields_it_wrote() {
+        let (parent, child) = parent_and_child();
+        let weights = read_graph_weights(&[parent.clone(), child.clone()]);
+        let authors = weights.get("run-parent").expect("the parent has an edge");
+        assert_eq!(
+            authors,
+            &vec![("alice".to_string(), 2.0)],
+            "two fields read, one author, two units of weight"
+        );
+        assert!(
+            !weights.contains_key("run-child"),
+            "a child with no children of its own shares nothing: {weights:?}"
+        );
+    }
+
+    #[test]
+    fn royalties_follow_the_read_graph_and_never_exceed_the_parent_margin() {
+        let (parent, child) = parent_and_child();
+        let docs = vec![parent, child];
+        let nodes = tree(&docs);
+        let parent_node = nodes
+            .iter()
+            .find(|node| node.run_id == "run-parent")
+            .expect("the parent node");
+        // locked 10, sliced 5 out, nothing settled: the parent kept 5.
+        assert_eq!(parent_node.margin_inr, 5.0);
+
+        let shares = royalties(&nodes, &read_graph_weights(&docs));
+        let total: f64 = shares.iter().map(|share| share.amount_inr).sum();
+        assert_eq!(shares.len(), 1, "{shares:?}");
+        assert_eq!(shares[0].author, "alice");
+        assert_eq!(shares[0].amount_inr, 5.0, "the whole margin was earned on it");
+        assert!(
+            total <= parent_node.margin_inr + 1e-9,
+            "attribution is capped at the parent's own margin"
+        );
+    }
+
+    #[test]
+    fn two_children_split_the_parent_margin_by_fields_read() {
+        let (mut parent, child) = parent_and_child();
+        let (coord, record) = step("2", &["other"]);
+        parent.steps.insert(coord, record);
+
+        let mut second = BlackboardDoc::new("run-child-2", "Child two", "c2", None);
+        second.parent_run_id = Some("run-parent".to_string());
+        second.parent_budget_frame = Some("2".to_string());
+        second.fields.insert("other".to_string(), field(7.0, "bob"));
+
+        let docs = vec![parent, child, second];
+        let nodes = tree(&docs);
+        let shares = royalties(&nodes, &read_graph_weights(&docs));
+        let total: f64 = shares.iter().map(|share| share.amount_inr).sum();
+        // Two fields from alice, one from bob: 5 * 2/3 and 5 * 1/3.
+        assert_eq!(shares.len(), 2, "{shares:?}");
+        assert_eq!(total, 5.0, "the shares sum to the margin, never past it");
+        let alice = shares.iter().find(|s| s.author == "alice").unwrap();
+        let bob = shares.iter().find(|s| s.author == "bob").unwrap();
+        assert!((alice.amount_inr - 3.33).abs() < 0.01, "{alice:?}");
+        assert!((bob.amount_inr - 1.67).abs() < 0.01, "{bob:?}");
+    }
 }

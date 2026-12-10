@@ -226,6 +226,11 @@ pub struct Challenger {
     latencies_ms: Vec<u64>,
     #[serde(skip)]
     consecutive_failures: u32,
+    /// `stats.runs` when this stage was entered. A promotion window is measured from here, not from
+    /// the challenger's first run: a cumulative threshold promoted a ClusterRing challenger to
+    /// Global on its very next clean run, because `runs >= 25` was already true.
+    #[serde(skip)]
+    runs_at_stage: u32,
 }
 
 impl Challenger {
@@ -249,6 +254,20 @@ impl Challenger {
             quarantined_reason: None,
             latencies_ms: Vec::new(),
             consecutive_failures: 0,
+            runs_at_stage: 0,
+        }
+    }
+
+    /// How many runs this challenger has had *in its current stage*.
+    fn stage_runs(&self) -> u32 {
+        self.stats.runs.saturating_sub(self.runs_at_stage)
+    }
+
+    /// Move to `stage`, starting its window from now.
+    fn enter(&mut self, stage: Stage) {
+        if self.stage != stage {
+            self.stage = stage;
+            self.runs_at_stage = self.stats.runs;
         }
     }
 }
@@ -387,7 +406,7 @@ impl Clearinghouse {
             ));
         }
         challenger.shadow = Some(report);
-        challenger.stage = stage;
+        challenger.enter(stage);
         Some(stage)
     }
 
@@ -414,9 +433,12 @@ impl Clearinghouse {
         challenger.stats.record(outcome, cost_inr);
 
         let mut demotion: Option<String> = None;
+        // Every window below is measured *in the current stage*: a cumulative threshold let a
+        // ClusterRing challenger promote to Global on its very next clean run.
+        let stage_runs = challenger.stage_runs();
         match challenger.stage {
             Stage::MicroCanary => {
-                if challenger.stats.runs >= STAGE1_MIN_RUNS
+                if stage_runs >= STAGE1_MIN_RUNS
                     && challenger.stats.failure_rate() > BREAKER_FAILURE_RATE
                 {
                     demotion = Some(format!(
@@ -425,7 +447,7 @@ impl Clearinghouse {
                         challenger.stats.runs,
                         BREAKER_FAILURE_RATE
                     ));
-                } else if challenger.stats.runs >= STAGE1_MIN_RUNS
+                } else if stage_runs >= STAGE1_MIN_RUNS
                     && challenger.stats.human_overrides > 0
                     && challenger.stats.override_rate() > BREAKER_OVERRIDE_MULTIPLIER * incumbent.override_rate()
                 {
@@ -436,23 +458,23 @@ impl Clearinghouse {
                         BREAKER_OVERRIDE_MULTIPLIER,
                         incumbent.override_rate()
                     ));
-                } else if challenger.stats.runs >= STAGE2_MIN_RUNS
+                } else if stage_runs >= STAGE2_MIN_RUNS
                     && challenger.stats.verified == challenger.stats.runs
                 {
-                    challenger.stage = Stage::ClusterRing;
+                    challenger.enter(Stage::ClusterRing);
                 }
             }
             Stage::ClusterRing
-                if challenger.stats.runs >= STAGE2_MIN_RUNS
+                if stage_runs >= STAGE2_MIN_RUNS
                     && challenger.stats.verified == challenger.stats.runs =>
             {
-                challenger.stage = Stage::Global;
+                challenger.enter(Stage::Global);
             }
             _ => {}
         }
 
         if let Some(reason) = demotion {
-            challenger.stage = Stage::Quarantined;
+            challenger.enter(Stage::Quarantined);
             challenger.quarantined_reason = Some(reason);
         }
         Some(challenger.stage)
@@ -472,9 +494,15 @@ impl Clearinghouse {
         candidates.sort_by(|a, b| a.procedure_id.cmp(&b.procedure_id));
 
         let bucket = bucket_of(run_id);
+        // Shares are normalised to the traffic that is actually available. A `Global` challenger's
+        // share is 1.0 — it competes for everything — so summing raw shares made every candidate
+        // sorted after a Global unreachable (`cumulative` was already past 1.0). Two Globals now
+        // split the traffic instead of the first one taking all of it.
+        let total: f64 = candidates.iter().map(|candidate| candidate.stage.share()).sum();
+        let scale = if total > 1.0 { 1.0 / total } else { 1.0 };
         let mut cumulative = 0.0f64;
         for candidate in candidates {
-            cumulative += candidate.stage.share();
+            cumulative += candidate.stage.share() * scale;
             if bucket < cumulative {
                 return Some(candidate.procedure_id.clone());
             }
@@ -994,5 +1022,67 @@ mod tests {
         assert_eq!(percentile95(&[1, 2, 3, 4, 5]), 5);
         let sample: Vec<u64> = (1..=100).collect();
         assert_eq!(percentile95(&sample), 95);
+    }
+
+    fn challenger(id: &str, stage: Stage) -> Challenger {
+        let mut challenger = Challenger::new(id, "goal://g", format!("https://{id}.example/x"));
+        challenger.enter(stage);
+        challenger
+    }
+
+    #[test]
+    fn two_global_challengers_split_the_traffic_instead_of_one_taking_it_all() {
+        // `GLOBAL_SHARE` is 1.0 — "competes for everything". Summed raw, the first Global consumed
+        // every bucket and every later candidate was unreachable.
+        let registry = Clearinghouse::new();
+        registry.register_challenger(challenger("alpha", Stage::Global));
+        registry.register_challenger(challenger("beta", Stage::Global));
+
+        let mut alpha = 0;
+        let mut beta = 0;
+        for index in 0..2_000 {
+            match registry.select("goal://g", &format!("run-{index}")).as_deref() {
+                Some("alpha") => alpha += 1,
+                Some("beta") => beta += 1,
+                other => panic!("a global challenger was skipped: {other:?}"),
+            }
+        }
+        assert!(
+            (700..=1_300).contains(&alpha) && (700..=1_300).contains(&beta),
+            "two globals should split the traffic: alpha {alpha}, beta {beta}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_ring_challenger_needs_its_own_window_before_global() {
+        // The promotion windows are measured from when the stage was entered. A cumulative
+        // threshold promoted a ClusterRing challenger to Global on its very next clean run,
+        // because `runs >= 25` was already true when it got there.
+        let registry = Clearinghouse::new();
+        let mut candidate = challenger("c", Stage::MicroCanary);
+        for _ in 0..STAGE2_MIN_RUNS {
+            candidate.stats.record(Outcome::Verified, 1.0);
+        }
+        registry.register_challenger(candidate);
+
+        // Entering ClusterRing starts a fresh window.
+        let stage = registry.record_outcome("c", Outcome::Verified, 1.0);
+        assert_eq!(stage, Some(Stage::ClusterRing));
+
+        let stage = registry.record_outcome("c", Outcome::Verified, 1.0);
+        assert_eq!(
+            stage,
+            Some(Stage::ClusterRing),
+            "one clean run after entering the ring must not promote it"
+        );
+
+        for _ in 1..STAGE2_MIN_RUNS {
+            registry.record_outcome("c", Outcome::Verified, 1.0);
+        }
+        assert_eq!(
+            registry.stage("c"),
+            Some(Stage::Global),
+            "its own {STAGE2_MIN_RUNS}-run window promotes it"
+        );
     }
 }

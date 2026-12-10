@@ -26,6 +26,7 @@ pub mod clearinghouse;
 pub mod db;
 pub mod identity;
 pub mod knowledge;
+pub mod pg_bank;
 pub mod pg_rooms;
 pub mod problem_bank;
 pub mod repo;
@@ -186,6 +187,9 @@ pub struct AppState {
     pub draining: AtomicBool,
     /// A `[procedure]` step becomes a child room (`HTN_ENABLE_CHILD_ROOMS`, on by default).
     pub child_rooms: bool,
+    /// The product's `problem_bank`/`procedure_rollouts` (`db/258`) when Postgres is configured.
+    /// `None` keeps both in this server's SQLite file, which is what a standalone kernel does.
+    pub bank: Option<Arc<crate::pg_bank::PgBank>>,
 }
 
 impl AppState {
@@ -481,6 +485,22 @@ impl Server {
         }
         let hal = Arc::new(hal);
 
+        // `problem_bank` and `procedure_rollouts` live in the product's Postgres when there is one
+        // (`db/258`), so a container redeploy does not drop the fixtures and canary weights.
+        let bank = match config.database_url.as_deref() {
+            Some(url) if !url.trim().is_empty() => match crate::pg_bank::PgBank::connect(url).await {
+                Ok(bank) => Some(Arc::new(bank)),
+                Err(error) => {
+                    eprintln!(
+                        "problem bank: Postgres at HTN_DATABASE_URL is not reachable ({error}); \
+                         keeping the bank in this server's SQLite file"
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+
         let blob_key = config
             .blob_key
             .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
@@ -507,6 +527,7 @@ impl Server {
             ring: Mutex::new(EventRing::default()),
             draining: AtomicBool::new(false),
             child_rooms: config.child_rooms,
+            bank,
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the
