@@ -1130,16 +1130,24 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     if (resolved) setWayRoomName(resolved);
   }, [roomWayId, room, wantedRoomId, wayRoomName, info]);
 
+  /**
+   * Arriving from `/chat?room=<id>`: wait to render the chat pane until sync has resolved `wantedRoomId` to its
+   * room name, so an execution room never flashes the General chat window while loading.
+   */
+  const [wantedRoomResolved, setWantedRoomResolved] = useState(!wantedRoomId);
+  useEffect(() => { setWantedRoomResolved(!wantedRoomId); }, [wantedRoomId]);
+
   /** What the SERVER says this room is. Sync fills `info` a few seconds after a cold load. */
   const roomKindIsExecution = info[room]?.kind === "execution"
   /**
-   * Nothing has said what this room is yet: `info` has no row for it, and no `?way=` arrived. Until then the room must
-   * not be drawn as a chat -- that is what put the composer and "No messages yet" in front of an execution room for the
-   * length of a cold sync, before the steps replaced them (owner, 2026-11-30: "before that loads, even in execution
-   * rooms, chat loaders like options to chat appear"). The room shows a quiet placeholder instead; whichever pane it
-   * turns out to be replaces it without a flash of the other.
+   * Nothing has said what this room is yet: `info` has no row for it, OR we arrived with `?room=` / `?way=` and
+   * haven't switched into that target room yet. Until then the room must not be drawn as a chat -- that is what put
+   * the composer and "No messages yet" in front of an execution room on cold open.
    */
-  const roomKindUnknown = info[room] === undefined && !roomWayId
+  const awaitingWantedRoom = Boolean(wantedRoomId) && !wantedRoomResolved;
+  const roomKindUnknown = (info[room] === undefined && !roomWayId)
+    || awaitingWantedRoom
+    || (Boolean(roomWayId) && wayRoomName === null);
 
   /**
    * The server said this room has no Way. Stored per room so a later room is unaffected, and so it can never
@@ -1195,7 +1203,14 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     if (name !== roomRef.current) {
       setRoomList((l) => (l.rooms.includes(name) ? { ...l, current: name } : { rooms: [...l.rooms, name], current: name }));
     }
+    setWantedRoomResolved(true);
   }, [wantedRoomId, info]);
+  // Safety net: if a stale/deleted `?room=` id never appears after sync finishes, release the placeholder after 4s.
+  useEffect(() => {
+    if (!wantedRoomId || wantedRoomResolved) return;
+    const t = window.setTimeout(() => setWantedRoomResolved(true), 4000);
+    return () => window.clearTimeout(t);
+  }, [wantedRoomId, wantedRoomResolved]);
   // A room shows "no messages" only once its history could have arrived: saved on this device, or from the account.
   // Before, every room said "No messages in General yet" for about 3 s and then filled in (2026-11-05).
   //
@@ -2027,11 +2042,14 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             and steps button in the central pane, where we would have had a chat, remove that chat entirely if it is
             a task". `roomIsWay` flips back to false when the room turns out not to be a Way, so an ordinary room is
             never left staring at a blank pane. */}
-        {showWayPanel && (
+        {showWayPanel && (() => {
+          const activeWayRoomId = info[room]?.id || engineRef.current?.roomId(room) || wantedRoomId || undefined;
+          return (
           <WayRunPanel
-            // The engine already knows this room's server id (it maps names to ids for every sync call), and `info`
-            // fills a few seconds after a cold load. `wantedRoomId` is the last resort, for the arrival URL.
-            roomId={info[room]?.id || engineRef.current?.roomId(room) || wantedRoomId || undefined}
+            // Keyed on the room so switching from one execution room to another immediately clears the previous Way's
+            // steps instead of leaving them visible while the new room's snapshot fetches.
+            key={activeWayRoomId || room}
+            roomId={activeWayRoomId}
             wayId={roomWayId || undefined}
             title={shownName(room)}
             onNothing={markNotAWay}
@@ -2039,7 +2057,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onOpenFile={setRunFile}
             startOnInputs={startOnInputs}
           />
-        )}
+          );
+        })()}
 
         {/* An unknown room draws neither pane (see `roomKindUnknown`); this placeholder stands where one of them will. */}
         {roomKindUnknown && (
