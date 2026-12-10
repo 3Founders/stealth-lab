@@ -1091,8 +1091,8 @@ async fn a_human_pause_is_swept_only_after_its_own_ttl() {
 #[tokio::test]
 #[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
 async fn a_blob_is_readable_only_inside_its_tenant() {
-    // The row is keyed by the plaintext digest, so two rooms holding the same file share one row. That must be a
-    // miss for the other tenant, never a read of bytes it did not upload — and a knowledge blob is keyed by
+    // The row is keyed by `(room_key, digest)` (db/264), so two rooms that hold the same file get
+    // their own rows: each reads its own bytes and never the other's. A knowledge blob is keyed by
     // `knowledge:<tenant>`, not by a bare `knowledge` every tenant can reach.
     let rooms = connect().await;
     sweep(&rooms).await;
@@ -1128,7 +1128,7 @@ async fn a_blob_is_readable_only_inside_its_tenant() {
             .await
             .expect("get")
             .is_none(),
-        "a digest collision is a miss for the other room"
+        "a digest alone is not a capability: the other room has no row"
     );
     assert!(
         rooms
@@ -1146,7 +1146,25 @@ async fn a_blob_is_readable_only_inside_its_tenant() {
         "another tenant cannot read these bytes"
     );
 
-    // A second room uploading the same bytes must not overwrite the first writer's row.
+    // The same room uploading the same blob twice is idempotent: `ON CONFLICT (room_key, digest)`
+    // keeps the first ciphertext, so a retried upload neither fails nor rewrites what the room reads.
+    rooms
+        .put_blob(&digest, &alice.room_key, b"sealed for a, retried", "application/pdf", now)
+        .await
+        .expect("a duplicate (room_key, digest) succeeds");
+    assert_eq!(
+        rooms
+            .get_blob(&digest, &alice.room_key)
+            .await
+            .expect("get")
+            .expect("still there")
+            .0,
+        b"sealed for a",
+        "the first upload's ciphertext is kept"
+    );
+
+    // A second room uploading the same plaintext gets its own row: the two-column key is what makes
+    // that possible, and neither room can read the other's ciphertext.
     rooms
         .put_blob(&digest, &mallory.room_key, b"sealed for b", "application/pdf", now)
         .await
@@ -1160,6 +1178,26 @@ async fn a_blob_is_readable_only_inside_its_tenant() {
             .0,
         b"sealed for a",
         "the first writer's bytes are untouched"
+    );
+    assert_eq!(
+        rooms
+            .get_blob(&digest, &mallory.room_key)
+            .await
+            .expect("get")
+            .expect("its own row")
+            .0,
+        b"sealed for b",
+        "the second room stores the same plaintext under its own key"
+    );
+    assert_eq!(
+        rooms
+            .get_blob_for_tenant(&digest, &mallory.owner)
+            .await
+            .expect("get")
+            .expect("its own row")
+            .0,
+        b"sealed for b",
+        "and reads its own bytes, never alice's"
     );
 
     // A knowledge blob belongs to one tenant.

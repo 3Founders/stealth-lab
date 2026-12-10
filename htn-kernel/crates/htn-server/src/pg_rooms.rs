@@ -984,15 +984,16 @@ impl RoomStore for PgRooms {
         content_type: &str,
         now_ms: i64,
     ) -> Result<(), sqlx::Error> {
-        // `digest` is the primary key (`240_kernel_rooms.sql`), and it is the *plaintext* digest, so
-        // two rooms that hold the same file share a row. `DO NOTHING` is the only safe conflict
-        // action: the first writer's ciphertext stays, and the second room's `get_blob` (which is
-        // keyed by `room_key`) finds nothing — a missing blob, never another room's bytes. An
-        // `DO UPDATE` here would let anyone who knows a digest overwrite the bytes its owner reads.
+        // The primary key is `(room_key, digest)` (`264_way_run_blobs_tenant_pk.sql`), so the
+        // conflict target must be both columns: naming `digest` alone is a "no unique or exclusion
+        // constraint matching" error on every upload. Two rooms that hold the same bytes now get
+        // their own rows — each readable only by its own room — instead of the second upload being
+        // silently dropped. `DO NOTHING` keeps a re-upload of the *same* blob idempotent: the first
+        // ciphertext stays, so a retried upload never rewrites what the room already reads.
         sqlx::query(
             "INSERT INTO way_run_blobs (digest, room_key, ciphertext, content_type, created_at_ms)
              VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (digest) DO NOTHING",
+             ON CONFLICT (room_key, digest) DO NOTHING",
         )
         .bind(digest)
         .bind(room_id)
