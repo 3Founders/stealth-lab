@@ -1,23 +1,17 @@
 # Design System & Surface Language (`docs/design.md`)
 
-> Single source of truth for visual styling, elevation, buttons, and motion across `routing_kell_frontend/`.
+> Single source of truth for visual styling, elevation, **Buttons**, **File Upload Regions**, and motion across `routing_kell_frontend/`.
 > Motion physics & scroll rules live in [`docs/ios_animation.md`](./ios_animation.md).
+> Canonical implementation reference: [`routing_kell_frontend/components/chat/WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx), [`routing_kell_frontend/components/chat/FilePick.tsx`](../routing_kell_frontend/components/chat/FilePick.tsx), and [`routing_kell_frontend/app/chat/chat.css`](../routing_kell_frontend/app/chat/chat.css).
 
 ---
 
-## 1. Core Palette (`app/globals.css`)
+## 1. Core Palette & No-Stroke Soft-Elevation Rule (`app/globals.css`)
 
-* **Light (Warm Parchment):** `--paper: #F8F6EF`, `--surface: #FFFFFF`, `--ink: #171717`, `--text-2: #55554F`, `--grey: #777773`, `--yellow: #FFD21F` (reserved for primary actions, active focus, and "needs you" accents), `--soft: #FFF1A8`, `--cobalt: #193A70`.
+* **Light (Warm Parchment):** `--paper: #F8F6EF`, `--surface: #FFFFFF`, `--ink: #171717`, `--text-2: #55554F`, `--grey: #777773`, `--yellow: #FFD21F` (primary highlight / active / "needs you"), `--soft: #FFF1A8`, `--cobalt: #193A70`.
 * **Dark (Warm Obsidian):** `--paper: #15140F`, `--surface: #1E1D17`, `--ink: #F1EEE5`, `--text-2: #CFCBC0`, `--grey: #A9A69D`, `--yellow: #FFD21F`, `--soft: #3A3512`, `--cobalt: #9DBEF5`.
-* **Typography:** `Bahnschrift` / `Barlow` / `DIN Alternate` (`--font`) for UI and headlines; `Cascadia Mono` / `ui-monospace` (`.mono`) for URNs (`human:`, `goal:`, `tool:`), hashes, and metadata.
+* **No-Stroke Rule:** Remove `1px` borders/strokes from buttons, cards, and Creator Studio containers (`border: 0`). Separate surfaces with tonal layering (`--surface` on `--paper`) and soft drop shadows:
 
----
-
-## 2. No-Stroke / Soft-Elevation Surface Rule (Mandatory)
-
-**Stop boxing UI in `1px` strokes.** Buttons, cards, tabs, and Creator Studio containers must separate from `--paper` through **tonal contrast (`--surface` on `--paper`) and layered soft drop shadows**, never hard borders/strokes.
-
-### Elevation Tokens
 ```css
 :root {
   --shadow-btn: 0 1px 2px rgba(23, 23, 23, 0.08), 0 4px 12px rgba(23, 23, 23, 0.06);
@@ -36,26 +30,75 @@
 }
 ```
 
-### Rules by Component
-1. **Buttons (everywhere — primary, secondary, pill, icon, toolbar):**
-   * Remove `border: 1px solid ...` strokes (`border: 0`).
-   * Use `background: var(--surface)` (or `--yellow` / `--ink` for primary) + `box-shadow: var(--shadow-btn)`.
-   * Hover: `transform: translateY(-1px)` + `box-shadow: var(--shadow-btn-hover)` on `--dg-micro`.
-   * Active: `transform: scale(.97)` + `box-shadow: var(--shadow-btn-active)`.
-2. **Creator Studio (`/studio`) & Content Cards:**
-   * Remove nested box strokes (`border: 1px solid var(--rule)`) on `.st-nav`, `.st-rail-links`, `.st-canvas`, `.st-card`, `.st-way-row`, `.st-insp-box`, `.sw-step`.
-   * Use calm surface layering (`--surface` over `--paper`) + `box-shadow: var(--shadow-card)` + generous whitespace (`20–28px` padding) instead of outlines.
-3. **Where Hairlines Remain Allowed:**
-   * Structural page dividers (`border-bottom: 1px solid var(--rule)` on headers/tables).
-   * Accessible keyboard focus rings (`:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 3px; }`).
-   * Text inputs/textareas while focused or in error state (resting inputs may use soft inset/tonal fills with zero hard stroke).
+---
+
+## 2. Official Button Format (Modelled on `WayRunPanel.tsx`)
+
+All buttons across the application must converge onto the **four canonical roles** established in [`WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx) (`chat.css:212-228, 261-272, 2485-2492`), upgraded with **no strokes (`border: 0`) + soft drop shadows (`--shadow-btn`)** and `docs/ios_animation.md` micro-spring feedback:
+
+### 2.1 Canonical Button Roles
+
+| Role | Reference Class (`WayRunPanel.tsx` / `chat.css`) | Visual & Layout Contract | Motion Contract (`docs/ios_animation.md`) |
+| :--- | :--- | :--- | :--- |
+| **Primary CTA** | `.dg-way-start` (`WayRunPanel.tsx:1252,1423,1774,1830`) | Pill (`border-radius: 999px`), `padding: 11px 20px`, `font-size: 15px; font-weight: 500`, **`min-width: 190px; flex-shrink: 0`** (fixed footprint so `"Start"` $\to$ `"Starting…"` never shifts neighbors), `background: var(--ink); color: var(--paper)` (or `--yellow` / `--on-yellow`), **`border: 0; box-shadow: var(--shadow-btn)`**, `:disabled { opacity: .45 }`. | `--dg-micro` transition on `transform` & `box-shadow`; hover `translateY(-1px)` + `--shadow-btn-hover`; active `scale(.97)` + `--shadow-btn-active`. |
+| **Secondary / Action Pill** | `.dg-way-swap` (`WayRunPanel.tsx:255,334,1619,1747,1819`) | Pill (`border-radius: 999px`), `padding: 5px 13px`, `font-size: 13px`, `background: var(--surface); color: var(--text-2)`, **`border: 0; box-shadow: var(--shadow-btn)`**, hover `color: var(--ink)`. | `--dg-micro` transition; hover `translateY(-1px)` + `--shadow-btn-hover`; active `scale(.96)`. |
+| **Segmented / Triad Control** | `.dg-way-triad` + `.dg-way-triad-btn` (`WayRunPanel.tsx:1366-1375`) | Rounded pill track (`padding: 3px; border-radius: 999px; background: var(--surface); border: 0; box-shadow: var(--shadow-btn)`). Active indicator slides via `useSlideHighlight` (`.dg-slide::before`, `background: var(--soft)`). | Sliding pill `240ms var(--dg-apple)`; button hover `translateY(-1px)`, active `translateY(0)`. |
+| **Icon / Dismiss Chip Button** | `.dg-way-attached button` (`WayRunPanel.tsx:188`) | Circular (`22px–30px`, `border-radius: 999px`), `border: 0; background: none; color: var(--grey)`, hover `background: var(--soft); color: var(--ink)`. | `--dg-micro` `transform: scale(.94)` on `:active`. |
+
+### 2.2 Complete Inventory of Every Button Surface in `routing_kell_frontend/`
+
+Every file below renders `<button>` controls and must adopt the 4 canonical no-stroke shadow roles above (migrated in `S10`):
+
+* **Chat & Way Room (`components/chat/`):**
+  `WayRunPanel.tsx` *(canonical reference)*, `RoomView.tsx`, `RoomRail.tsx`, `RunFilePanel.tsx`, `RunName.tsx`, `Composer.tsx`, `DocPanel.tsx`, `CanvasPanel.tsx`, `DesktopPanel.tsx`, `MemoryPanel.tsx`, `SubmitPanel.tsx`, `SettingsDialog.tsx`, `AddAgentDialog.tsx`, `ManageRooms.tsx`, `HamburgerMenu.tsx`, `SearchPalette.tsx`, `NotificationBell.tsx`, `MessageActions.tsx`, `MessageText.tsx`, `FileCard.tsx`, `FilePick.tsx`, `HtmlViewer.tsx`, `Markdown.tsx`, `ModesIntro.tsx`, `OnboardButton.tsx`, `ProfileWidget.tsx`.
+* **Ways, Discovery & Trial (`components/way/`, `components/trial/`, `app/task/`, `app/way/`, `app/trial/`):**
+  `WayPage.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
+* **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
+  `CreatorStudio.tsx` (`studio.css`), `SubmitWay.tsx` (`submit.css`), `LocatorField.tsx`, `ThumbnailSuggestion.tsx`.
+* **Review & Moderation (`app/review/`, `components/review/`, `components/moderation/`):**
+  `app/review/page.tsx`, `app/review/[id]/page.tsx`, `HumanForm.tsx`, `ModerationQueue.tsx`, `MarginsBoard.tsx`.
+* **Account, Billing, Models & Tools (`app/account/`, `components/billing/`, `components/models/`):**
+  `app/account/page.tsx`, `app/account/profile/page.tsx`, `app/account/earnings/page.tsx`, `app/account/models/page.tsx`, `app/account/tools/page.tsx`, `app/account/connections/page.tsx`, `app/account/projects/[projectId]/page.tsx`, `CreditPacks.tsx`, `FreeCodeRedeem.tsx`, `PlanBuy.tsx`, `PlanSummary.tsx`, `ReferralCode.tsx`, `ReferralsPanel.tsx`, `SponsoredPlacements.tsx`, `ModelKeys.tsx`.
+* **Org, Auth, Console & Global Shell (`app/org/`, `app/`, `components/`):**
+  `app/org/page.tsx`, `app/org/activity/page.tsx`, `app/org/agents/page.tsx`, `app/org/approvals/page.tsx`, `app/org/keys/page.tsx`, `app/org/members/page.tsx`, `app/org/policy/page.tsx`, `OrgShell.tsx`, `SetupChecklist.tsx`, `useLoad.tsx`, `app/sign-in/page.tsx`, `app/onboarding/page.tsx`, `app/join/page.tsx`, `app/room/join/page.tsx`, `app/oauth/consent/page.tsx`, `app/contact/page.tsx`, `app/error.tsx`, `app/global-error.tsx`, `Header.tsx`, `AccountMenu.tsx`, `ThemeToggle.tsx`, `LoadMore.tsx`, `CopyField.tsx`, `DesktopInstall.tsx`, `FilmPlayer.tsx`, `ActionWalkthrough.tsx`, `MonthInRepo.tsx`, `PhotoCropper.tsx`, `PhotoPrompt.tsx`, `ActivityPanel.tsx`, `ConnectPanel.tsx`, `Console.tsx`, `CopyCommand.tsx`, `KeyField.tsx`, `ModelsPanel.tsx`, `PlaygroundPanel.tsx`.
 
 ---
 
-## 3. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+## 3. Official File Upload Format (Modelled on `WayRunPanel.tsx` + `FilePick.tsx`)
 
-Every new or updated surface must:
-1. Inject `springVars()` (`lib/chat/spring.ts`) so `--dg-micro`, `--dg-smooth`, `--dg-bouncy`, and `--dg-apple` (`cubic-bezier(.32, .72, 0, 1)`) drive transitions with `@supports not (transition-timing-function: linear(0, 1))` fallbacks.
-2. Use `useSmoothScroll` for scrollable rails/panes and `useSlideHighlight` (`.dg-slide::before`) for tabs/lists — keeping row entrances opacity-only so transformed rows never misplace the measured highlight.
+Never render raw browser `<input type="file" />` controls or ad-hoc hidden inputs. Every file upload surface across the app must use [`components/chat/FilePick.tsx`](../routing_kell_frontend/components/chat/FilePick.tsx) (and the `Attach` wrapper pattern in [`WayRunPanel.tsx:167-195, 1056`](../routing_kell_frontend/components/chat/WayRunPanel.tsx#L167-L195)):
+
+### 3.1 Canonical File Upload Contract
+1. **Hidden native input + styled click/drop surface (`.dg-filepick`):** Native `<input type="file">` is visually hidden (`position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none`); the whole surface accepts both click and drag-and-drop (`onDragOver` / `onDrop` with clear drag-over elevation tint).
+2. **Two size variants:**
+   * **Full dropzone (default):** Primary file inputs (`label` bold line + `hint` quiet line + filename with clear/replace controls).
+   * **Compact pill (`compact` prop):** Inline attachments beside forms/composers (`Attach` in `WayRunPanel.tsx:172-182`).
+3. **No-stroke soft-shadow surface:** Replace `1px dashed var(--rule-strong)` with tonal `--surface` fill + `box-shadow: var(--shadow-card)` (elevating to `--shadow-card-hover` + subtle `--soft` tint on drag-over/hover).
+4. **Zero memory bloat (`read={false}` by default for uploads):** Pass `read={false}` when uploading raw `File` bytes to `/v1/rooms/{id}/files` or object storage (never base64-read a 25 MB file into memory just to upload it); use `read={true}` (`as="url" | "text"`) only for client-side preview/crop/import.
+5. **Removable chip list (`.dg-way-attached`):** Multi-file selections render removable pill chips (`dg-pop` bouncy spring entrance, `text-overflow: ellipsis`, circular `×` button) right beside the trigger.
+
+### 3.2 Complete Inventory of Every File Upload Region in `routing_kell_frontend/`
+
+| File & Line | Current Implementation | Migration Action (`S10`) |
+| :--- | :--- | :--- |
+| [`components/chat/FilePick.tsx:72,137`](../routing_kell_frontend/components/chat/FilePick.tsx#L72) | **Canonical component** (`.dg-filepick`) | Upgrade surface to no-stroke `--shadow-card` + `--soft` drag tint |
+| [`components/chat/WayRunPanel.tsx:172,1056`](../routing_kell_frontend/components/chat/WayRunPanel.tsx#L172) | **Canonical consumer** (`Attach` + step `FilePick`) | Inherits updated `FilePick` + `.dg-way-attached` soft shadows |
+| [`app/account/profile/page.tsx:138,246`](../routing_kell_frontend/app/account/profile/page.tsx#L138) | Raw hidden `<input type="file">` (avatar picker) | Wrap with `FilePick` (`compact`, `accept={AVATAR_TYPES}`) |
+| [`app/onboarding/page.tsx:146`](../routing_kell_frontend/app/onboarding/page.tsx#L146) | Raw `<input type="file" style={{ display: "none" }}>` | Replace with `FilePick` (`compact`, image accept) |
+| [`components/PhotoPrompt.tsx:90`](../routing_kell_frontend/components/PhotoPrompt.tsx#L90) | Raw hidden `<input type="file">` | Replace with `FilePick` (`compact`, `accept={AVATAR_TYPES}`) |
+| [`components/chat/Composer.tsx:232`](../routing_kell_frontend/components/chat/Composer.tsx#L232) | Raw hidden `<input type="file" multiple>` | Align with `FilePick` / `Attach` chip & drop behavior |
+| [`components/way/ObjectionDialog.tsx:219`](../routing_kell_frontend/components/way/ObjectionDialog.tsx#L219) | Raw visible browser `<input type="file">` | Replace with `FilePick` (`read={false}`, `accept={SHOT_TYPES}`) |
+| [`components/submit/ThumbnailSuggestion.tsx:112`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx#L112) | Raw `<input type="file">` | Replace with `FilePick` (`read={false}`, image accept) |
+| [`components/way/WayThumbTools.tsx:144`](../routing_kell_frontend/components/way/WayThumbTools.tsx#L144) | Raw hidden `<input type="file">` (`thumb.css:38`) | Replace with `FilePick` (`compact`, image accept) |
+| [`components/chat/MemoryPanel.tsx:131`](../routing_kell_frontend/components/chat/MemoryPanel.tsx#L131) | Raw hidden `<input type="file" multiple>` | Replace with `FilePick` (`compact`, `multiple`, `read={false}`) |
+| [`components/chat/RoomView.tsx:2097-2098`](../routing_kell_frontend/components/chat/RoomView.tsx#L2097) | Two raw hidden `<input type="file">` (import/restore) | Keep programmatic trigger or wrap with `FilePick` in import dialog |
+
+---
+
+## 4. Motion, Scroll & Accessibility (`docs/ios_animation.md`)
+
+Every surface implementing Sections 2–3 must also satisfy:
+1. Inject `springVars()` (`lib/chat/spring.ts`) with `@supports not (transition-timing-function: linear(0, 1))` fallbacks.
+2. Use `useSmoothScroll` for scrollable panes and `useSlideHighlight` (`.dg-slide::before`) for tabs/lists (keeping row entrances opacity-only so transformed rows never misplace the highlight).
 3. Animate **only `transform` and `opacity`** (never `filter: blur(...)` or layout geometry).
 4. Include local `@media (prefers-reduced-motion: reduce)` and (for glass) `@media (prefers-reduced-transparency: reduce)` fallbacks.
