@@ -2151,7 +2151,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
       {/* The room's right rail: other Ways for this goal, and a labelled advertising slot (owner, 2026-11-23: the
           right-panel components belong in the room's sidebar, not on a separate page). The canvas takes that side of
           the room, so opening it closes the rail; closing the canvas brings the rail back. */}
-      {!canvasOpen && <RoomRail wayId={roomWayId || undefined} roomId={info[room]?.id} creator={info[room]?.creator ?? null} />}
+      {!canvasOpen && !runFile && <RoomRail wayId={roomWayId || undefined} roomId={info[room]?.id} creator={info[room]?.creator ?? null} />}
       <input ref={importFile} type="file" accept="application/json,.json" className="visually-hidden" aria-label="Choose a history file to import" onChange={(e) => void importHistory(e)} />
       <input ref={encFile} type="file" accept=".kellbackup,application/json" hidden onChange={(e) => void restoreEncrypted(e)} />
       {settings.open && (

@@ -52,6 +52,10 @@ export function artifactKind(file: Pick<ArtifactFile, "name" | "media_type" | "t
   // No media type worth trusting: the extension decides whether it is playable, before it falls back to a download.
   if (VIDEO_EXT.has(ext)) return "video"
   if (AUDIO_EXT.has(ext)) return "audio"
+  // Extensionless outputs (e.g. `brief`, `summary`, `report`) often arrive as `application/octet-stream` with no
+  // `text` flag even though they are plain Markdown/UTF-8 prose. Render them as Markdown unless explicitly marked
+  // non-text (`file.text === false`); ArtifactView falls back to Download if the fetched bytes contain NULs.
+  if (!ext && file.text !== false && (!type || type === "application/octet-stream")) return "markdown"
   return "binary"
 }
 

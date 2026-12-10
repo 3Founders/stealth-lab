@@ -35,6 +35,9 @@ _REFUSAL = re.compile(
 _PLACEHOLDER = re.compile(
     r"(\blorem ipsum\b|\b(?:TODO|TBD|FIXME|XXX)\b|\[insert [^\]]{0,40}\]|<insert [^>]{0,40}>|"
     r"\{\{[^}]{0,40}\}\}|\bplaceholder text\b)", re.I)
+# Models occasionally leak a raw XML tool-call block as plain text instead of invoking the tool; catching it here
+# triggers the step's automatic retry instead of saving `<tool_call>...</tool_call>` as the user's finished output.
+_RAW_TOOL_CALL = re.compile(r"<\s*tool_call\b|</\s*tool_call\s*>|<\s*function_call\b", re.I)
 _URL = re.compile(r"https?://[^\s)\]>'\"]+")
 _ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.M)
 _HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+|\*\*)(.+?)(?:\*\*)?\s*$", re.M)
@@ -135,6 +138,8 @@ def builtin_failures(step: dict, text: str, files: Optional[list] = None) -> lis
         return out
     if _REFUSAL.search(body[:300]):
         out.append("the output refuses or says it cannot do the step instead of doing it")
+    if _RAW_TOOL_CALL.search(body):
+        out.append("the output contains a raw <tool_call> tag instead of the finished result; run the tool and write the final answer")
     if m := _PLACEHOLDER.search(body):
         out.append(f"the output still has a placeholder ({m.group(0)[:40]})")
     wanted = step.get("produces")

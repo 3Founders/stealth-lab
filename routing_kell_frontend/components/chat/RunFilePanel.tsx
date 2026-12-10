@@ -23,6 +23,11 @@ export default function RunFilePanel({ file, onClose }: { file: ArtifactFile; on
   const [view, setView] = useState<"rendered" | "source">("rendered");
   const [source, setSource] = useState<{ text: string; error: string | null } | null>(null);
 
+  useEffect(() => {
+    setSource(null);
+    setError(null);
+  }, [file.url, file.name]);
+
   const download = () => {
     setError(null);
     void downloadArtifact(file.url, file.name).catch((e) => setError(String((e as Error)?.message || e)));
