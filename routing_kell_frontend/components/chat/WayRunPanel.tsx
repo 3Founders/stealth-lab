@@ -1761,18 +1761,38 @@ export default function WayRunPanel({
                 ) : null
               })()}
               {st === "review" && pauseCard}
-              {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
-              {wrote?.output
-                ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                : outputs.length > 0 || outputsError
-                  ? <p className="dg-way-note">
-                      {outputsError
-                        ? `This run's text could not be read: ${outputsError}`
-                        : "This step's text did not load. The run has it — press Run again, or reload the page."}
-                    </p>
-                  : st !== "review" && <p className="dg-way-note">
-                      {st === "running" ? "Working on this step now…" : "No output from this step yet."}
-                    </p>}
+              {(() => {
+                // On an auto-completed human intake step, the kernel echoes the buyer's supplied inputs back as
+                // `wrote.output`. If those exact values are already shown above (`gave` / `startedEntries`), don't
+                // repeat them a second time under "Your answer".
+                const shownGivenValues = new Set(
+                  [
+                    ...(!formOpen && startedEntries.length === 0 ? gave.map(([, v]) => shownAnswer(v).trim()) : []),
+                    ...(!formOpen ? startedEntries.map(([, v]) => (typeof v === "string" ? v : v?.name || "").trim()) : []),
+                  ].filter(Boolean),
+                )
+                const outTrim = (wrote?.output || "").trim()
+                const outLines = outTrim ? outTrim.split(/\n+/).map((l) => l.trim()).filter(Boolean) : []
+                const echoedIntake = asks && outLines.length > 0 && shownGivenValues.size > 0
+                  && outLines.every((l) => shownGivenValues.has(l))
+                if (echoedIntake) return null
+                return (
+                  <>
+                    {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
+                    {wrote?.output
+                      ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
+                      : outputs.length > 0 || outputsError
+                        ? <p className="dg-way-note">
+                            {outputsError
+                              ? `This run's text could not be read: ${outputsError}`
+                              : "This step's text did not load. The run has it — press Run again, or reload the page."}
+                          </p>
+                        : st !== "review" && <p className="dg-way-note">
+                            {st === "running" ? "Working on this step now…" : "No output from this step yet."}
+                          </p>}
+                  </>
+                )
+              })()}
               {(wrote?.files?.length ?? 0) > 0 && (
                 <section className="wr-files">
                   <h3>Files from this step</h3>
@@ -1823,12 +1843,30 @@ export default function WayRunPanel({
                 for (const [k, v] of Object.entries(info?.supplied || {})) {
                   if (!stored.some(([sk]) => sk === k)) stored.push([k, v] as const)
                 }
-                // By value, not by key: a blocked run draws its answers under the form's own label ("Venue") while the
-                // raw key is `venue`, and the same key on two Ways is two different answers to compare, not to drop.
-                const drawn = new Set(Object.entries(view?.resume?.steps?.find((r) => r.order === s.order)?.given || {})
-                  .map(([k, v]) => `${k}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                // Deduplicate against EVERY block above that already drew this step's answers:
+                // `resume.steps[].given`, `startedEntries`, and `gave` (when `!formOpen`).
                 const labelOf = (k: string) => info?.inputs?.find((d) => d.key === k)?.label || k
-                const left = stored.filter(([k, v]) => !drawn.has(`${labelOf(k)}\u0000${typeof v === "string" ? v : v?.name || ""}`))
+                const drawn = new Set<string>()
+                for (const [k, v] of Object.entries(view?.resume?.steps?.find((r) => r.order === s.order)?.given || {})) {
+                  drawn.add(`${k}\u0000${typeof v === "string" ? v : v?.name || ""}`)
+                }
+                if (!formOpen && startedEntries.length > 0) {
+                  for (const [k, v] of startedEntries) {
+                    const val = typeof v === "string" ? v : v?.name || ""
+                    drawn.add(`${k}\u0000${val}`)
+                    drawn.add(`${labelOf(k)}\u0000${val}`)
+                  }
+                } else if (!formOpen && gave.length > 0) {
+                  for (const [k, v] of gave) {
+                    const val = shownAnswer(v)
+                    drawn.add(`${k}\u0000${val}`)
+                    drawn.add(`${labelOf(k)}\u0000${val}`)
+                  }
+                }
+                const left = stored.filter(([k, v]) => {
+                  const val = typeof v === "string" ? v : v?.name || ""
+                  return !drawn.has(`${k}\u0000${val}`) && !drawn.has(`${labelOf(k)}\u0000${val}`)
+                })
                 return left.length > 0 ? (
                   <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
                     <h3>What this step was given</h3>
