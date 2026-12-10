@@ -33,7 +33,7 @@ describe("DocsSidebar (/docs)", () => {
     });
     const text = host.textContent || "";
     expect(text).toContain("Quickstart & Running");
-    expect(text).toContain("Authoring Ways & SKILL.md");
+    expect(text).toContain("Authoring Ways & Skills");
     expect(text).toContain("MCP & HTTPS Tools");
     expect(text).toContain("Models & BYO Keys");
     expect(text).toContain("Pricing, Quality & Payouts");
@@ -46,7 +46,7 @@ describe("DocsSidebar (/docs)", () => {
     await act(async () => {
       root.render(<DocsSidebar legalDocs={SAMPLE_LEGAL} />);
     });
-    expect(host.textContent).toContain("Authoring Ways, Goals & SKILL.md");
+    expect(host.textContent).toContain("Authoring Ways (procedure.md & goal.md)");
     expect(host.textContent).toContain("SKILL.md");
 
     const toolsLink = host.querySelector('a[href="#tools"]') as HTMLAnchorElement | null;

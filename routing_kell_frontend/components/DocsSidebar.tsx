@@ -25,9 +25,9 @@ const SECTIONS = [
   {
     id: "authoring",
     group: "Creator Guides",
-    label: "Authoring Ways & SKILL.md",
+    label: "Authoring Ways & Skills",
     kicker: "How-to · Creator Studio",
-    keywords: "author create procedure.md goal.md skill.md upload github specializes verify check human self expert",
+    keywords: "author create procedure.md goal.md skill.md locator runner upload github specializes verify check human self expert",
   },
   {
     id: "tools",
@@ -120,28 +120,12 @@ Needs: Research question
    - outputs: memo_md
    - check: $.memo_md != ''`;
 
-const SAMPLE_SKILL_MD = `---
-name: pr-security-audit
-description: Inspect a PR via GitHub MCP and emit a verified security checklist.
-specializes: Code Review
-tools:
-  - github/get_pull_request_files
----
-
-# PR Security Audit
-
-## Workflow
-1. **Provide target PR** (human:self)
-   Paste the repository or PR URL.
-   - needs: PR URL
-2. **Fetch diff via GitHub MCP** (\`github/get_pull_request_files\`)
-   Read the changed files and metadata.
-3. **Run security audit** (\`auto\`)
-   Flag auth bypasses, injection risks, and regressions.
-   - outputs: audit_md
-
-## Verify
-- $.verified == true`;
+const SAMPLE_SKILL_STEP = `2. [Run codebase audit skill][model][auto]
+   - locator: skill://bb:sha256/9f86d081...
+   - runner: sandbox_opencode
+   - prompt: Focus on auth boundaries and state transitions.
+   - outputs: audit_html
+   - check: $.audit_html != ''`;
 
 export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
   const [active, setActive] = useState<SectionId>("start");
@@ -258,18 +242,18 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
         {active === "authoring" && (
           <>
-            <h2>Authoring Ways, Goals &amp; SKILL.md</h2>
+            <h2>Authoring Ways (<code>procedure.md</code> &amp; <code>goal.md</code>)</h2>
             <p className="dk-docs-lead">
-              Use <Link href="/studio">Creator Studio</Link> to author multi-step workflows visually in the Guided Form,
-              live-edit <code>procedure.md</code>, <code>goal.md</code>, or <code>SKILL.md</code> side-by-side, or upload an
-              existing Markdown file in one drop.
+              Every Way pairs a <b>Goal</b> (<code>goal.md</code>) with an executable multi-step <b>Procedure</b> (<code>procedure.md</code>).
+              Use <Link href="/studio">Creator Studio</Link> to build visually in the Guided Form, live-edit both Markdown files
+              side-by-side, copy our AI format prompt for Gemini/Claude/ChatGPT, or import a GitHub repo.
             </p>
 
-            <h3>Three ways to start in Creator Studio</h3>
+            <h3>Ways to start in Creator Studio</h3>
             <ul>
-              <li><b>Upload a file:</b> Drop any <code>procedure.md</code>, <code>goal.md</code>, or <code>SKILL.md</code> into the upload bar — Studio auto-detects the format and syncs all panes.</li>
-              <li><b>Starter templates:</b> Load a pre-built Document Brief, MCP Research Flow, Multi-Model Pipeline, or Agent Skill workflow in one click.</li>
-              <li><b>Import from GitHub:</b> Pin a public repository commit to convert a repo into a Way with upstream attribution.</li>
+              <li><b>Draft with your AI:</b> Click <b>Copy format prompt</b> to paste Kell&rsquo;s exact spec into Gemini, Claude, or ChatGPT with your workflow and get ready-to-drop <code>procedure.md</code> &amp; <code>goal.md</code> files.</li>
+              <li><b>Upload a file:</b> Drop any <code>procedure.md</code> or <code>goal.md</code> into the upload bar to hydrate both panes.</li>
+              <li><b>Starter templates &amp; GitHub import:</b> Start from a 1-click template or pin a public GitHub repo commit with upstream attribution.</li>
             </ul>
 
             <h3>Step types &amp; canonical syntax</h3>
@@ -303,6 +287,11 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                   <td>Invoke a pinned Remote MCP or HTTPS tool directly in the kernel.</td>
                 </tr>
                 <tr>
+                  <td><b>Skill step (<code>SKILL.md</code>)</b></td>
+                  <td><code>- locator: skill://...</code></td>
+                  <td>Run a reusable <code>SKILL.md</code> as a step executor via a Kell model or sandbox agent harness (OpenCode / OpenHands).</td>
+                </tr>
+                <tr>
                   <td><b>Sub-Way (child room)</b></td>
                   <td><code>[Title][goal][goal:&lt;slug&gt;]</code></td>
                   <td>Delegate a step to another reusable Way with cycle &amp; depth guards.</td>
@@ -313,12 +302,17 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <h3>Example: procedure.md with MCP + Verification</h3>
             <CodeCard filename="procedure.md" code={SAMPLE_PROCEDURE_MD} />
 
-            <h3>Example: Importable SKILL.md workflow</h3>
-            <CodeCard filename="SKILL.md" code={SAMPLE_SKILL_MD} />
+            <h3>Using a Skill (<code>SKILL.md</code>) inside a step</h3>
+            <p>
+              Instead of replacing a Way, a <code>SKILL.md</code> attaches as a step-level locator (alongside <b>Link</b>, <b>Script</b>,
+              and <b>Tool / MCP</b>). Supply a pinned URL or uploaded digest, and optionally choose a runner (<code>model</code> by default,
+              or headless <code>sandbox_opencode</code> / <code>sandbox_openhands</code> for repo/shell work).
+            </p>
+            <CodeCard filename="procedure.md (Skill step)" code={SAMPLE_SKILL_STEP} />
 
             <div className="dk-docs-callout">
-              <b>Goal hierarchy:</b> Set <code>Specializes: &lt;Parent Goal&gt;</code> in Way settings (or in <code>goal.md</code>) so
-              specialized Ways roll up cleanly under broader goals like <i>Deep Research</i> or <i>Code Review</i>.
+              <b>Goal hierarchy &amp; forking:</b> Set <code>Specializes: &lt;Parent Goal&gt;</code> in Way settings (or fork any Way
+              from its page) so specialized Ways appear right beside the original under broader goals like <i>Deep Research</i> or <i>Code Review</i>.
             </div>
 
             <div className="dk-docs-actions">
