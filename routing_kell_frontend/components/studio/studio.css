@@ -473,6 +473,36 @@
   flex-direction: column;
 }
 
+/* Fork lineage banner in Create a new Way */
+.st-fork-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: inset 3px 0 0 var(--yellow), var(--shadow-card);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.st-fork-banner a {
+  color: var(--cobalt);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.st-fork-banner code {
+  background: var(--soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 0.9em;
+}
+
 /* Import & starter workflow templates row in Create a new Way */
 .st-import-row {
   display: flex;

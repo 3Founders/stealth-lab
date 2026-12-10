@@ -134,6 +134,7 @@ export default function CreatorStudio() {
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
   const [skillMd, setSkillMd] = useState<string>(() => draftToSkillMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
+  const [forkSource, setForkSource] = useState<{ id: string; goal: string } | null>(null);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -269,6 +270,7 @@ export default function CreatorStudio() {
     void getSession().then(setSession);
     const params = new URLSearchParams(window.location.search);
     const id = params.get("id");
+    const forkId = params.get("fork");
     const t = params.get("tab") as StudioTab | null;
     if (id) {
       setEditingId(id);
@@ -278,6 +280,56 @@ export default function CreatorStudio() {
     if (t && TAB_ORDER.includes(t)) {
       prevTab.current = t;
       setTab(t);
+    }
+    if (forkId) {
+      prevTab.current = "create";
+      setTab("create");
+      void (async () => {
+        try {
+          const token = await getAccessToken();
+          const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(forkId)}`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          });
+          if (!res.ok) return;
+          const orig = (await res.json()) as {
+            id?: string;
+            goal_name?: string;
+            description?: string;
+            steps?: Array<{
+              kind?: string;
+              title?: string;
+              description?: string;
+              prompt?: string;
+              locator?: string | { type: "url" | "file" | "script" | "tool"; value: string } | null;
+            }>;
+          };
+          const origGoal = (orig.goal_name || "").trim();
+          if (!origGoal) return;
+          const mappedSteps = Array.isArray(orig.steps) && orig.steps.length > 0
+            ? orig.steps.map((s) => ({
+                kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
+                title: s.title || "",
+                description: s.kind === "human" ? (s.description || "") : undefined,
+                prompt: s.kind === "human" ? undefined : (s.prompt || ""),
+                locator: s.locator ?? "",
+                inputs: [],
+              }))
+            : INITIAL_STUDIO_DRAFT.steps;
+          const nextDraft: WayDraft = {
+            ...INITIAL_STUDIO_DRAFT,
+            goal: `${origGoal} (Fork)`,
+            description: orig.description || "",
+            specializes: origGoal,
+            steps: mappedSteps,
+          };
+          setForkSource({ id: forkId, goal: origGoal });
+          setDraft(nextDraft);
+          setProcedureMd(draftToProcedureMd(nextDraft));
+          setGoalMd(draftToGoalMd(nextDraft));
+          setSkillMd(draftToSkillMd(nextDraft));
+          setMdStatus(`Forked "${origGoal}" — Specializes set so it appears beside the original.`);
+        } catch { /* ignore fork fetch errors */ }
+      })();
     }
     return onSessionChange(setSession);
   }, []);
@@ -514,6 +566,14 @@ export default function CreatorStudio() {
                 {isSplit ? (
                   <div className="st-split">
                     <div className="st-split-pane" ref={formPaneScroll.attach} data-lenis-prevent>
+                      {forkSource && (
+                        <div className="st-fork-banner" role="status">
+                          <span>
+                            Forking from <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · linked via <code>Specializes:</code> so it appears beside the original.
+                          </span>
+                          <button type="button" className="st-btn" onClick={() => setForkSource(null)}>Dismiss</button>
+                        </div>
+                      )}
                       <div className="st-import-row">
                         <FilePick
                           compact

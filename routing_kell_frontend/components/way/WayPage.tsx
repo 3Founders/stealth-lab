@@ -641,6 +641,9 @@ export function WayCard({ way }: { way: Submission }) {
           <p>{way.description || way.goal_name}</p>
           {!thumb.state && (
             <div className="wp-actions">
+              <Link className="wp-link" href={`/studio?fork=${encodeURIComponent(way.id)}`}>
+                Fork &amp; Remix in Studio
+              </Link>
               <ReportMenu hasThumbnail={!!thumb.url} onPick={(t) => setObjecting(t)} />
               <Suggest wayId={way.id} />
               {!way.can_edit_thumbnail && (
@@ -703,7 +706,7 @@ export function WayCard({ way }: { way: Submission }) {
 
       <Reviews submissionId={way.id} onSummary={setRating} />
 
-      <WayRail items={way.similar ?? []} />
+      <WayRail items={way.similar ?? []} wayId={way.id} />
 
       {way.message && <p className="kwm-small kwm-muted">Note from kell: {way.message}</p>}
     </section>
@@ -894,14 +897,17 @@ function CreatorSuggestions({ wayId, onThumb }: {
   );
 }
 
-/** More Ways, as a row of cards under the product (a store's "customers also viewed"). */
-function WayRail({ items }: { items: WaySibling[] }) {
+/** Forks & related Ways placed right beside the original so buyers can compare alternatives and specializations. */
+function WayRail({ items, wayId }: { items: WaySibling[]; wayId: string }) {
   if (items.length === 0) return null;
   return (
     <section className="kwm-card wp-more" aria-labelledby="kwm-similar-h">
       <div className="wp-more-head">
-        <h2 id="kwm-similar-h">More Ways</h2>
-        <Link href="/task">Browse all</Link>
+        <h2 id="kwm-similar-h">Forks &amp; Related Ways</h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <Link href={`/studio?fork=${encodeURIComponent(wayId)}`}>Fork this Way →</Link>
+          <Link href="/task">Browse all</Link>
+        </div>
       </div>
       <ul className="wp-more-list">
         {items.slice(0, 8).map((s) => {
