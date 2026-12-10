@@ -143,6 +143,10 @@ type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: 
   /** The artifact's content digest: the key `file_authors` uses (GET /v1/rooms/{id}/open). */
   sha256?: string; author?: FileAuthor }
 type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
+export type ChildRoom = { run_id: string; room_key: string; status: string; coord?: string | null; last_error?: string | null }
+export type Refutation = { id: number | string; run_id: string; coord: string; code: string; outcome: string;
+  violated: string; read_set?: string[]; values?: Record<string, unknown>; minimal?: boolean;
+  module_digest?: string | null; detail?: string; at?: string | null }
 type Refused = { name: string; why: string }
 /** A file the person picked, held until it is uploaded to the room with the action that sends it. */
 type Picked = { file: File; name: string }
@@ -199,6 +203,60 @@ function renderValue(value: unknown): string {
   if (value === null || value === undefined) return "—"
   if (typeof value === "string") return value
   try { return JSON.stringify(value) } catch { return String(value) }
+}
+
+
+/** S07 3.2-3.4: the child rooms one step spawned, as links into their own rooms. */
+export function SubWaysStrip({ children }: { children: ChildRoom[] }) {
+  return (
+    <div className="dg-subways">
+      <h2>Sub-Ways</h2>
+      <ul>
+        {children.map((c) => (
+          <li key={c.run_id}>
+            <a className="dg-subway" href={`/chat?room=${encodeURIComponent(c.run_id)}`}>
+              <span className="dg-subway-name">Sub-Way {c.coord || c.run_id.slice(0, 8)}</span>
+              <span className="dg-subway-status" data-status={c.status}>{c.status.replace(/_/g, " ")}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** One typed refutation: red for a false assertion, amber for one that could not be evaluated. */
+export function RefutationCard({ refutation, onJump }: { refutation: Refutation; onJump: (field: string) => void }) {
+  const failed = refutation.outcome === "failed" || refutation.code === "ASSERT_FAILED"
+  const keys = (refutation.read_set && refutation.read_set.length
+    ? refutation.read_set : Object.keys(refutation.values || {})).slice(0, 12)
+  return (
+    <article className="dg-refute" data-outcome={failed ? "failed" : "unknown"}>
+      <header>
+        <span className="dg-refute-code">{refutation.code}</span>
+        <span className="dg-refute-outcome">{failed ? "Failed" : "Could not evaluate"}</span>
+        {refutation.module_digest && (
+          <code className="dg-refute-digest" title={refutation.module_digest}>wasm {refutation.module_digest.slice(0, 12)}</code>
+        )}
+      </header>
+      <p className="dg-refute-expr"><code>{refutation.violated}</code></p>
+      {keys.length > 0 && (
+        <table className="dg-refute-table">
+          <thead><tr><th>field</th><th>value</th><th /></tr></thead>
+          <tbody>
+            {keys.map((k) => (
+              <tr key={k}>
+                <td><code>{k}</code></td>
+                <td>{renderValue((refutation.values || {})[k])}</td>
+                <td><button type="button" className="dg-refute-jump" onClick={() => onJump(k)}>Jump</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {refutation.detail && <p className="dg-refute-detail">{refutation.detail}</p>}
+    </article>
+  )
 }
 
 /**
@@ -314,7 +372,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
           </thead>
           <tbody>
             {fields.map(([key, f]) => (
-              <tr key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
+              <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                 <th scope="row">
                   <code>{key}</code>
                   <span className="dg-way-ws-label">{f.label}</span>
@@ -504,6 +562,8 @@ export default function WayRunPanel({
   const [files, setFiles] = useState<FileOut[]>([])
   // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
   const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
+  const [children, setChildren] = useState<ChildRoom[]>([])
+  const [refutations, setRefutations] = useState<Refutation[]>([])
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
   /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
@@ -555,6 +615,24 @@ export default function WayRunPanel({
       .catch(() => { if (live) setFileAuthors({}) })
     return () => { live = false }
   }, [roomId])
+  // Child rooms and refutations (S07 3.2-3.4). Fetched when the run changes state, never on a timer: the
+  // SSE stream wakes this component, and a parent that polls is a worker slot burnt per second.
+  useEffect(() => {
+    if (!roomId) { setChildren([]); setRefutations([]); return }
+    let live = true
+    void call<{ children?: ChildRoom[]; refutations?: Refutation[] }>(
+      `/v1/rooms/${encodeURIComponent(roomId)}/children`)
+      .then((body) => { if (live) { setChildren(body?.children || []); setRefutations(body?.refutations || []) } })
+      .catch(() => { if (live) { setChildren([]); setRefutations([]) } })
+    return () => { live = false }
+  }, [roomId, view?.state, view?.run?.status])
+  const jumpToField = (field: string) => {
+    setPane("workspace")
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-field-key="${field.replace(/"/g, '\\"')}"]`)
+      el?.scrollIntoView({ behavior: "smooth", block: "center" })
+    }, 0)
+  }
   /** The key a person pastes for a tool the run is paused on (S04 §3.5). Never shown back, never stored here. */
   const [credentialDraft, setCredentialDraft] = useState("")
   // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
@@ -1236,6 +1314,19 @@ export default function WayRunPanel({
           </button>
         ))}
       </div>
+      {(children.length > 0 || refutations.length > 0) && (
+        <section className="dg-way-children" aria-label="Sub-Ways and refutations">
+          {children.length > 0 && <SubWaysStrip children={children} />}
+          {refutations.length > 0 && (
+            <div className="dg-refutations">
+              <h2>Refutations</h2>
+              {refutations.map((r) => (
+                <RefutationCard key={String(r.id)} refutation={r} onJump={jumpToField} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       {/* A tool credential pause (S04 §3.5): a first-class interruption in the same place a human step asks, not an
           error banner. The key is posted to the vault; nothing about it is kept here. */}
       {view?.needs_credential && (
@@ -1361,22 +1452,23 @@ export default function WayRunPanel({
                 <h2>Waiting on you</h2>
                 <p className="dg-way-pause-title">{waiting.title}</p>
                 {waiting.description && <p className="dg-way-note">{waiting.description}</p>}
-                {/* Accept / Edit inline / Redo with note (§3.8 #2). A bare checkbox is how rubber-stamping
-                    happens: the person is asked to agree, not to look. Accept continues with what is in the box
-                    (a human step may need a line about what was done); Edit inline opens the proposed text with
-                    a red/green diff; Redo sends the box back as an instruction to run the step again. */}
-                <div className="dg-way-triad" role="group" aria-label="What to do with this step"
-                  ref={slideTriad}>
-                  <button type="button" className="dg-way-triad-btn"
-                    data-on={pauseMode === "accept" ? "true" : undefined}
-                    onClick={() => setPauseMode("accept")}>Accept</button>
-                  <button type="button" className="dg-way-triad-btn"
-                    data-on={pauseMode === "edit" ? "true" : undefined}
-                    onClick={() => { setPauseMode("edit"); if (proposed) setNote(proposed) }}>Edit inline</button>
-                  <button type="button" className="dg-way-triad-btn"
-                    data-on={pauseMode === "redo" ? "true" : undefined}
-                    onClick={() => { setPauseMode("redo"); setNote("") }}>Redo step with note</button>
-                </div>
+                {/* Accept / Edit inline / Redo with note (§3.8 #2). Only meaningful when there is a prior AI draft
+                    (`proposed`) to review; on a pure human intake/action step with nothing proposed yet, skip the triad
+                    so the person just sees one calm form + Continue. */}
+                {proposed.trim().length > 0 && (
+                  <div className="dg-way-triad" role="group" aria-label="What to do with this step"
+                    ref={slideTriad}>
+                    <button type="button" className="dg-way-triad-btn"
+                      data-on={pauseMode === "accept" ? "true" : undefined}
+                      onClick={() => setPauseMode("accept")}>Accept</button>
+                    <button type="button" className="dg-way-triad-btn"
+                      data-on={pauseMode === "edit" ? "true" : undefined}
+                      onClick={() => { setPauseMode("edit"); if (proposed) setNote(proposed) }}>Edit inline</button>
+                    <button type="button" className="dg-way-triad-btn"
+                      data-on={pauseMode === "redo" ? "true" : undefined}
+                      onClick={() => { setPauseMode("redo"); setNote("") }}>Redo step with note</button>
+                  </div>
+                )}
               </>
             )}
             {hasFields(waiting.form_schema as FormSchema) ? (

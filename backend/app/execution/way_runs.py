@@ -1263,6 +1263,32 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                               finder) == "spliced":
                 continue
         if step["kind"] == "human":
+            # If this is an opening human intake step (no prior outputs to review) and the buyer ALREADY supplied all
+            # of its required declared inputs when starting the run, auto-complete it and advance straight to step 2
+            # instead of popping a duplicate "Waiting on you" dialog asking for the exact same inputs again.
+            declared = [d for d in (step.get("inputs") or []) if isinstance(d, dict)]
+            req_keys = [str(d.get("key") or "") for d in declared if d.get("required", True) and d.get("key")]
+            all_supplied = bool(answers) and not run.get("outputs") and (
+                (bool(req_keys) and all(bool(answers.get(k)) for k in req_keys))
+                or (not req_keys and bool(declared))
+            )
+            if all_supplied:
+                summary_lines = [
+                    f"{k}: {v.get('name') if isinstance(v, dict) else v}"
+                    for k, v in answers.items()
+                ]
+                run["outputs"].append({
+                    "order": step["order"],
+                    "title": step["title"],
+                    "actor": "human",
+                    "output": "\n".join(summary_lines),
+                })
+                _record_step(run, step, state="produced")
+                run["next_step"] += 1
+                await _save(pool, run)
+                await _emit(on_progress, {"event": "step", "status": "done", "order": step["order"], "of": len(plan),
+                                          "title": step["title"], "kind": step["kind"]})
+                continue
             run["status"] = "waiting_human"
             try:
                 # The Human Review Queue (S06): a parked step is a job, or `/v1/review/jobs` is empty

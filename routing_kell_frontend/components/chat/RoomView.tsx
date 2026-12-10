@@ -1622,8 +1622,18 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
    * carries a human `display_name` from `room_runs.prepare`; that is what a person should read. Rooms without one
    * (an ordinary chat) keep the old behaviour exactly.
    */
+  const humanizeSlug = (raw: string): string => {
+    const cleaned = (raw || "").replace(/^#/, "").trim();
+    // Only de-hyphenate slug-like titles (all lowercase / hyphenated with no spaces, e.g. "brief-a-document-you-attach")
+    if (!cleaned || /\s/.test(cleaned) || !cleaned.includes("-")) return cleaned;
+    const m = cleaned.match(/^(.*?)-(\d+)$/);
+    const words = (m ? m[1] : cleaned).replace(/-+/g, " ").trim();
+    if (!words) return cleaned;
+    const titled = words[0].toUpperCase() + words.slice(1);
+    return m ? `${titled} (${m[2]})` : titled;
+  };
   const shownName = (r: string) =>
-    tempRef.current.has(r) ? "Temporary chat" : (info[r]?.display_name || roomName(r));
+    tempRef.current.has(r) ? "Temporary chat" : humanizeSlug(info[r]?.display_name || roomName(r));
 
   /** Saves this room as a Markdown file: who said what and when. It is made on this device from what is already here. */
   const exportRoom = () => {
@@ -1764,10 +1774,14 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         </button>
         <h2>Rooms</h2>
         <ul className="dg-rooms">
-          {roomList.rooms.map((r) => (
+          {roomList.rooms.map((r) => {
+            const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
+            return (
             <li key={r}>
-              <button type="button" className="dg-room" aria-current={r === room ? "page" : undefined} onClick={() => chooseRoom(r)}>
-                {tempRef.current.has(r) ? "Temporary" : shownName(r)}
+              <button type="button" className="dg-room" aria-current={r === room ? "page" : undefined} onClick={() => chooseRoom(r)} title={label}>
+                <span className="dg-room-label">
+                  <span className="dg-room-text" data-long={label.length > 22 ? "on" : undefined}>{label}</span>
+                </span>
                 {/* A room that runs a Way is an execution room: it opens on the step-by-step page, not the chat. Marked
                     in the list so the two kinds are told apart before opening one (owner, 2026-11-26). */}
                 {info[r]?.kind === "execution" && <span className="dg-room-kind" title="Runs a Way: steps, not a chat">steps</span>}
@@ -1775,7 +1789,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 {r !== room && (info[r]?.unread ?? 0) > 0 && <span className="dg-unread" aria-label={`${info[r]!.unread} unread`}>{info[r]!.unread > 99 ? "99+" : info[r]!.unread}</span>}
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
         {newRoom !== null && (
           <form className="dg-newroom-inline" onSubmit={(e) => {
