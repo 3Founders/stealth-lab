@@ -81,6 +81,14 @@ type RunState = {
   retries?: Record<string, number>
   /** A failed run can be carried on from the step that did not produce, a capped number of times. */
   resume?: ResumePlan
+  /** A run parked on a tool credential (S04 §3.5): the tool, the resource, and the scopes it needs. */
+  needs_credential?: {
+    registration?: string | null
+    tool: string
+    resource?: string | null
+    scopes?: string[]
+    reason?: string
+  } | null
 }
 /** One step attempt as the server recorded it: an output was produced, nothing came out, it failed, or it started. */
 type StepRecord = {
@@ -445,6 +453,8 @@ export default function WayRunPanel({
   /** Which of the three things a paused step offers is armed: Accept, Edit inline, or Redo with a note. */
   const [pauseMode, setPauseMode] = useState<"accept" | "edit" | "redo">("accept")
   useEffect(() => { setPauseMode("accept") }, [roomId, view?.waiting?.order])
+  /** The key a person pastes for a tool the run is paused on (S04 §3.5). Never shown back, never stored here. */
+  const [credentialDraft, setCredentialDraft] = useState("")
   // The room is reused per (owner, Way), so opening the Way again lands on the previous run. Arriving
   // from "Run it" means the person wants to start one, so reveal the inputs instead of the old files.
   useEffect(() => {
@@ -731,6 +741,23 @@ export default function WayRunPanel({
   async function downloadOne(f: FileOut) {
     setError(null)
     try { await downloadArtifact(f.url, f.name) } catch (e) { setError(String((e as Error)?.message || e)) }
+  }
+
+  /**
+   * Give the paused tool its credential (S04 §3.5). The key goes to the vault over the authenticated API and is
+   * never written to this component's storage; posting it is also what wakes the parked run.
+   */
+  async function connectTool() {
+    const registration = view?.needs_credential?.registration
+    if (!roomId || !registration || !credentialDraft.trim()) return
+    setBusy(true); setError(null)
+    try {
+      await call(`/v1/tools/${encodeURIComponent(registration)}/credentials`, {
+        method: "POST", body: { secret: credentialDraft.trim() },
+      })
+      setCredentialDraft("")
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
 
   async function downloadZip() {
@@ -1051,6 +1078,29 @@ export default function WayRunPanel({
           </button>
         ))}
       </div>
+      {/* A tool credential pause (S04 §3.5): a first-class interruption in the same place a human step asks, not an
+          error banner. The key is posted to the vault; nothing about it is kept here. */}
+      {view?.needs_credential && (
+        <section className="dg-way-consent" aria-label="Connect a tool">
+          <div className="dg-way-consent-head">
+            <h2>Connect {view.needs_credential.tool}</h2>
+            <span className="dg-way-consent-why">
+              {view.needs_credential.reason || "This step needs a credential before it can run."}
+            </span>
+          </div>
+          {(view.needs_credential.scopes ?? []).length > 0 && (
+            <p className="dg-way-note">Needs: {(view.needs_credential.scopes ?? []).join(", ")}</p>
+          )}
+          <form className="dg-way-consent-form" onSubmit={(e) => { e.preventDefault(); void connectTool() }}>
+            <input type="password" value={credentialDraft} autoComplete="off"
+              onChange={(e) => setCredentialDraft(e.target.value)}
+              placeholder="Paste the key for this tool" aria-label="Tool credential" />
+            <button type="submit" className="dg-way-start" disabled={busy || !credentialDraft.trim()}>
+              {busy ? "Connecting…" : "Connect"}
+            </button>
+          </form>
+        </section>
+      )}
       {/* Both views stay mounted: switching is a display change (S02 §3.5), and unmounting the workspace made every
           switch re-fetch workspace.html from the kernel (0e989810). `hidden` keeps the inactive view out of the
           layout and the accessibility tree while its loaded source and state survive. */}

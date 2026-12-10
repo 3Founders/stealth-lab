@@ -239,6 +239,18 @@
   border-radius: 6px; background: var(--paper); color: var(--ink); }
 .dg-way-pause-form .dg-way-start { justify-self: start; margin-top: 4px; }
 
+/* A tool credential pause (S04 §3.5): the same interruption slot a human step uses, marked with the caution colour
+   because it is an ask rather than an error. Enters with dg-glass-in (transform + opacity only). */
+.dg-way-consent { display: grid; gap: 10px; padding: 18px 20px; border: 1px solid var(--rule-strong);
+  border-left: 3px solid var(--yellow); border-radius: 8px; background: var(--surface);
+  animation: dg-glass-in .42s var(--dg-apple, cubic-bezier(.32,.72,0,1)) both; }
+.dg-way-consent-head { display: grid; gap: 3px; }
+.dg-way-consent-head h2 { margin: 0; font-size: 16px; font-weight: 500; }
+.dg-way-consent-why { font-size: 13px; color: var(--grey); line-height: 1.5; }
+.dg-way-consent-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dg-way-consent-form input { flex: 1 1 220px; min-width: 0; font: inherit; font-size: 14px; padding: 9px 12px;
+  border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
+
 /* Accept / Edit inline / Redo with note (slice02spec §3.8 #2). A bare checkbox is how rubber-stamping happens, so
    the choice itself is three named actions in one sliding row (useSlideHighlight, ios_animation.md §4.2). Colour
    says which is armed; it never moves anything, so the press is `--dg-micro` on transform only. */
@@ -392,6 +404,7 @@
   /* The intake's chips, the triad, and the diff are all motion: none of them is needed to understand the screen. */
   .dg-way-chip, .dg-way-triad-btn, .dg-way-diff { transition: none; animation: none; }
   .dg-way-chip:hover, .dg-way-triad-btn:hover { transform: none; }
+  .dg-way-consent { animation: none; }
   .dg-runname-edit, .dg-runname-edit:hover { transition: none; transform: none; }
   .dg-slide::before { transition: none !important; }
 }
