@@ -38,25 +38,21 @@ const SUPPLY_CARDS = [
   {
     href: "/account/models",
     title: "Models & BYO Keys",
-    badge: "S03",
     desc: "List specialized models (DeepInfra, Hinoki, Hugging Face, custom endpoints) or manage your own API keys.",
   },
   {
     href: "/account/tools",
     title: "Registered Tools & MCP",
-    badge: "S04",
     desc: "Register remote MCP or HTTPS tools with pinned manifests, host-bound credentials, and OAuth.",
   },
   {
     href: "/account/earnings",
     title: "Earnings & Settlements",
-    badge: "S05",
     desc: "Track estimated earnings, monthly reconciled statements, and scheduled payouts to your bank or UPI.",
   },
   {
     href: "/account/billing",
     title: "Billing & Sponsorships",
-    badge: "S09",
     desc: "Manage prepaid credits, plans, and privacy-safe contextual sponsorships on free runs.",
   },
 ];
@@ -597,7 +593,7 @@ export default function CreatorStudio() {
                     >
                       <div className="st-card-top">
                         <span className="st-card-title">{card.title}</span>
-                        <span className="st-tab-count mono">{card.badge}</span>
+                        <span className="dim" aria-hidden="true">→</span>
                       </div>
                       <p className="st-card-desc">{card.desc}</p>
                     </Link>

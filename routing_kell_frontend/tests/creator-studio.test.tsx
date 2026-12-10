@@ -258,5 +258,7 @@ describe("CreatorStudio", () => {
     expect(host.textContent).toContain("Earnings & Settlements");
     expect(host.textContent).not.toContain("Expert Review");
     expect(host.textContent).not.toContain("Razorpay");
+    expect(host.textContent).not.toContain("S03");
+    expect(host.textContent).not.toContain("S09");
   });
 });
