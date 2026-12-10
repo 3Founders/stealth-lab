@@ -553,7 +553,12 @@ async fn langserve_llm_verifier_and_boolean_assert_in_goal_verify() {
 // ======================================= 5. Streamable HTTP MCP and stdio
 
 #[tokio::test]
-async fn mcp_streamable_http_and_real_stdio_child_process() {
+async fn a_document_cannot_dial_an_mcp_host_and_a_local_stdio_server_still_runs() {
+    // S04 §3.6 changed this contract on purpose. Before it, a `mcp+http(s)://…` step made the kernel POST to whatever
+    // host the document named — a published `.procedure.md` was a way to make the kernel dial a stranger with the
+    // kernel's own network position. A tool step now names a registered handle (`tool://<registration>/<tool>`), and
+    // the bridge dials. The local stdio server is unaffected: it is named by an id the host registered, never by a
+    // command or a URL from the document.
     let mock = start_mock(Vec::new(), |_| String::new()).await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -569,33 +574,65 @@ print(json.dumps({"jsonrpc": "2.0", "id": request.get("id", 1), "result": {"echo
     )
     .unwrap();
 
-    let procedure = workflow(&format!(
-        "1. [HTTP MCP](mcp+{}/mcp#echo)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: {{ http_echo: $.echoed }}\n\n\
-         2. [Stdio MCP](mcp+stdio://local#echo)\n   - trust: SessionSandbox\n   - max_cost_inr: 1\n   - outputs: {{ stdio_echo: $.echoed }}\n",
-        mock.base
-    ));
-
     let server = start_server(&dir.path().join("runs.sqlite"), 3_600_000).await;
     server
         .state
         .hal
         .register_stdio("local", StdioServer::new("python", &[script.to_str().unwrap()]));
 
+    // ---- a raw MCP URL is refused, and the host is never contacted ----
+    let refused = workflow(&format!(
+        "1. [HTTP MCP](mcp+{}/mcp#echo)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: {{ http_echo: $.echoed }}\n",
+        mock.base
+    ));
     let created = post_json(
         &server.base_url(),
         "/api/runs",
-        json!({ "procedure": procedure, "inputs": { "x": 1 } }),
+        json!({ "procedure": refused, "inputs": { "x": 1 } }),
     )
     .await;
     let run_id = created["run_id"].as_str().unwrap().to_string();
+    let state = wait_until(&server.base_url(), &run_id, |state| {
+        state["status"] == "ROLLED_BACK"
+    }, Duration::from_secs(20))
+    .await;
+    assert_eq!(step_status(&state, "1"), "FAILED");
+    // The run JSON carries statuses; the reason is on the room's step record.
+    let room: serde_json::Value = client()
+        .get(format!("{}/api/rooms/{run_id}", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_string(&room).unwrap_or_default().contains("TOOL_UNREGISTERED"),
+        "the refusal names why: {room}"
+    );
+    assert_eq!(
+        mock.mcp.load(Ordering::SeqCst),
+        0,
+        "the kernel must not dial a host a document named"
+    );
 
+    // ---- the registered stdio server still runs ----
+    let stdio = workflow(
+        "1. [Stdio MCP](mcp+stdio://local#echo)\n   - trust: SessionSandbox\n   - max_cost_inr: 1\n   \
+         - outputs: { stdio_echo: $.echoed }\n",
+    );
+    let created = post_json(
+        &server.base_url(),
+        "/api/runs",
+        json!({ "procedure": stdio, "inputs": { "x": 1 } }),
+    )
+    .await;
+    let run_id = created["run_id"].as_str().unwrap().to_string();
     let state = wait_until(&server.base_url(), &run_id, |state| {
         state["status"] == "VERIFIED"
     }, Duration::from_secs(20))
     .await;
     assert_eq!(step_status(&state, "1"), "DONE");
-    assert_eq!(step_status(&state, "2"), "DONE");
-    assert_eq!(mock.mcp.load(Ordering::SeqCst), 1);
 
     // The child process really ran: its own `via` marker is in the document.
     let canvas = client()

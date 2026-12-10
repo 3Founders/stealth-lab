@@ -1072,6 +1072,37 @@ impl Engine {
         self.complete_step(doc, coord, payload, 0.0, now_ms)
     }
 
+    /// Clear a tool-credential suspension so the step runs again (S04 §3.5).
+    ///
+    /// The answer to a `cred:` pause is not data — it is permission to retry. `resume_human` would write the
+    /// (empty) payload as the step's output and mark it done, which is the bug this exists to avoid: the run
+    /// would report VERIFIED with `null` where the tool's result should be.
+    pub fn resume_tool(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        callback_id: &str,
+    ) -> Result<()> {
+        let record = doc
+            .steps
+            .get_mut(coord)
+            .ok_or_else(|| KernelError::UnknownStep(coord.raw_id.clone()))?;
+        match &record.status {
+            StepStatus::Suspended {
+                callback_id: expected,
+                ..
+            } if expected == callback_id => {}
+            other => {
+                return Err(KernelError::IllegalTransition {
+                    coord: coord.raw_id.clone(),
+                    detail: format!("cannot re-run from {} with that callback", other.tag()),
+                })
+            }
+        }
+        record.status = StepStatus::Pending;
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- helpers
 
     fn sanitizer_for(&self, url: &str) -> Option<&Sanitizer> {

@@ -446,9 +446,9 @@ impl RoomStore for PgRooms {
         // Only `cred:` callbacks are swept: a human pause keeps its existing behaviour.
         sqlx::query(
             "UPDATE way_runs w
-                SET status = 'failed', error = 'TOOL_CREDENTIAL_MISSING',
+                SET status = 'failed', last_error = 'TOOL_CREDENTIAL_MISSING',
                     lease_owner = NULL, lease_expires_at_ms = NULL
-              WHERE w.status = 'SUSPENDED' AND w.room_key IS NOT NULL
+              WHERE w.status = 'suspended' AND w.room_key IS NOT NULL
                 AND EXISTS (
                     SELECT 1 FROM way_run_callbacks c
                      WHERE c.run_id = 'run-' || w.id::text

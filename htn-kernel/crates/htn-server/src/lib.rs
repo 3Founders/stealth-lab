@@ -331,6 +331,11 @@ pub struct ServerConfig {
     /// `{base}/internal/blobs/{room}/{digest}` instead of the sealed `way_run_blobs` table, so the
     /// bytes live once, in object storage, and authorization is the product's `room_blobs`.
     pub blob_gateway: Option<String>,
+    /// The product's tool bridge (S04 §3.6). When set, a `tool://<registration>/<tool>` step is run by
+    /// `POST {base}/v1/internal/tools/{registration}/call`, which holds the credential and the manifest
+    /// pins. `None` means a tool step refuses: the kernel never dials a user-supplied host itself.
+    /// `HTN_TOOL_GATEWAY` is the deployment's way of setting it.
+    pub tool_gateway: Option<String>,
     /// Trust `X-HTN-Subject` with no `HTN_INTERNAL_TOKEN` configured. Off by default: see
     /// [`AppState::trust_subject_header`].
     pub trust_subject_header: bool,
@@ -356,6 +361,7 @@ impl ServerConfig {
             internal_token: std::env::var("HTN_INTERNAL_TOKEN").ok(),
             subject_signing_key: std::env::var("HTN_SUBJECT_SIGNING_KEY").ok(),
             blob_gateway: std::env::var("HTN_BLOB_GATEWAY").ok(),
+            tool_gateway: std::env::var("HTN_TOOL_GATEWAY").ok(),
             trust_subject_header: matches!(
                 std::env::var("HTN_TRUST_SUBJECT_HEADER").as_deref(),
                 Ok("1") | Ok("true") | Ok("yes")
@@ -405,8 +411,9 @@ impl Server {
         }
         }
         // A `tool://` step is executed by the product's bridge, which holds the credential and the pins (S04 §3.6).
-        if let Some(base) = std::env::var("HTN_TOOL_GATEWAY")
-            .ok()
+        if let Some(base) = config
+            .tool_gateway
+            .clone()
             .filter(|b| !b.trim().is_empty())
         {
             hal = hal.with_tool_gateway(base, config.internal_token.clone());

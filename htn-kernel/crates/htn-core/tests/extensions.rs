@@ -580,6 +580,8 @@ fn the_old_form_still_parses_by_inference() {
         ("1. [a](https://cdn/x.proce)", Executor::Procedure),
         ("1. [a](https://cdn/x.goal)", Executor::Goal),
         ("1. [a](https://api.example/extract)", Executor::Http),
+        // A registered tool (S04 §3.6) is an MCP step: the bridge runs it, and the kernel never dials the host.
+        ("1. [a](tool://reg-1/send_email)", Executor::Mcp),
     ] {
         let workflow = parse_procedure(&one_step(header)).unwrap_or_else(|e| panic!("{header}: {e}"));
         assert_eq!(workflow.steps[0].executor, want, "{header}");

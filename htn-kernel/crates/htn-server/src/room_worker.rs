@@ -210,7 +210,15 @@ pub async fn run_room(
             // Consumed either way. A callback that cannot be applied — a token that does not match
             // the step that is suspended — will never become applicable, and leaving it in the
             // table would re-wake the room on every claim.
-            let _ = engine.resume_human(&mut doc, &coord, &callback_id, value, state.now());
+            //
+            // A `cred:` answer is permission to re-run, not an output (S04 §3.5). Treating it as one
+            // marked the step done with the empty payload, so the run verified with `null` where the
+            // tool's result belonged.
+            if callback_id.starts_with("cred:") {
+                let _ = engine.resume_tool(&mut doc, &coord, &callback_id);
+            } else {
+                let _ = engine.resume_human(&mut doc, &coord, &callback_id, value, state.now());
+            }
             state.forget_callback(&run_id, &coord.raw_id);
             applied.push(coord.raw_id.clone());
         }

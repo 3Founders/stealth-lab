@@ -807,3 +807,104 @@ async fn a_step_suspended_a_second_time_gets_the_new_token_and_can_be_answered_a
 
     fixture.cleanup(&rooms).await;
 }
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_credential_pause_that_expires_fails_the_run_and_releases_its_lease() {
+    // S04 exit test 9. A room suspended on a tool credential is parked with `next_wake_at_ms` and an S01
+    // callback carrying a `cred:` id and a TTL. Nothing else moves it: `claim_due` only picks `queued` and
+    // `running`, so without the sweep an unanswered pause would sit forever holding no lease and doing nothing
+    // while the room still said "waiting on you".
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+    let fixture = Fixture::new("kernel-credential-expiry-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+
+    let claimed = rooms
+        .claim_due("worker-a", now_ms(), 30_000)
+        .await
+        .expect("claim")
+        .expect("the fixture room is due");
+    let lease = htn_server::db::Lease::new("worker-a", claimed.lease_epoch);
+    // The pause the kernel writes for a refused tool call: `cred:<registration>:<tool>`, already past its TTL.
+    rooms
+        .open_callback(
+            &fixture.run_id,
+            "2.1",
+            "cred:reg-1:send_email",
+            Some(now_ms() - 1_000),
+            now_ms(),
+        )
+        .await
+        .expect("open credential callback");
+    rooms
+        .park(&fixture.run_id, htn_server::db::SUSPENDED, Some(now_ms() + 60_000), now_ms(), &lease)
+        .await
+        .expect("park");
+
+    // The next claim is what runs the sweep; it must claim nothing and fail the expired pause instead.
+    assert!(
+        rooms
+            .claim_due("worker-b", now_ms(), 30_000)
+            .await
+            .expect("claim")
+            .is_none(),
+        "an expired credential pause is not claimable"
+    );
+    let after = rooms
+        .load(&fixture.run_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(after.status, "FAILED");
+    assert_eq!(after.last_error.as_deref(), Some("TOOL_CREDENTIAL_MISSING"));
+    assert_eq!(after.lease_owner, None, "the failed run holds no lease");
+
+    fixture.cleanup(&rooms).await;
+}
+
+#[tokio::test]
+#[ignore = "writes to a real Postgres; run with --ignored and HTN_TEST_DATABASE_URL"]
+async fn a_human_pause_is_not_swept_by_the_credential_ttl() {
+    // The sweep is scoped to `cred:` callbacks on purpose: a person taking an hour to answer must not have their
+    // run failed underneath them because the credential TTL elapsed.
+    let rooms = connect().await;
+    sweep(&rooms).await;
+    if table_is_busy(&rooms).await {
+        eprintln!("skipping: another kernel room is queued or running in this database");
+        return;
+    }
+    let fixture = Fixture::new("kernel-human-pause-test");
+    fixture.cleanup(&rooms).await;
+    rooms.insert(&fixture.row()).await.expect("insert");
+
+    let claimed = rooms
+        .claim_due("worker-a", now_ms(), 30_000)
+        .await
+        .expect("claim")
+        .expect("the fixture room is due");
+    let lease = htn_server::db::Lease::new("worker-a", claimed.lease_epoch);
+    rooms
+        .open_callback(&fixture.run_id, "2.1", "human-token", Some(now_ms() - 1_000), now_ms())
+        .await
+        .expect("open human callback");
+    rooms
+        .park(&fixture.run_id, htn_server::db::SUSPENDED, Some(now_ms() + 60_000), now_ms(), &lease)
+        .await
+        .expect("park");
+
+    let _ = rooms.claim_due("worker-b", now_ms(), 30_000).await.expect("claim");
+    let after = rooms
+        .load(&fixture.run_id)
+        .await
+        .expect("load")
+        .expect("exists");
+    assert_eq!(after.status, "SUSPENDED", "a human pause outlives the credential TTL");
+
+    fixture.cleanup(&rooms).await;
+}
