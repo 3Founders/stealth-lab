@@ -726,9 +726,53 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     return "\n".join(lines).rstrip() + "\n"
 
 
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
+
+
+def _apply_model_overrides(document: str, overrides: Mapping[int, str]) -> str:
+    """Replace (or insert) `- model_name:` on specified steps in a `.procedure.md` document."""
+    if not overrides:
+        return document
+    clean: dict[int, str] = {}
+    for k, v in overrides.items():
+        name = str(v or "").strip()
+        if _MODEL_NAME_RE.match(name):
+            clean[int(k)] = name
+    if not clean:
+        return document
+    lines = document.splitlines()
+    out: list[str] = []
+    cur_step: Optional[int] = None
+    replaced: set[int] = set()
+    step_header_re = re.compile(r"^\s*(\d+)\.\s+\[")
+    model_line_re = re.compile(r"^(\s*-\s*model_name\s*:\s*).*$")
+
+    def _flush_missing(step_num: Optional[int]) -> None:
+        if step_num is not None and step_num in clean and step_num not in replaced:
+            out.append(f"   - model_name: {clean[step_num]}")
+            replaced.add(step_num)
+
+    for line in lines:
+        m = step_header_re.match(line)
+        if m:
+            _flush_missing(cur_step)
+            cur_step = int(m.group(1))
+            out.append(line)
+            continue
+        if cur_step is not None and cur_step in clean:
+            mm = model_line_re.match(line)
+            if mm:
+                out.append(f"{mm.group(1)}{clean[cur_step]}")
+                replaced.add(cur_step)
+                continue
+        out.append(line)
+    _flush_missing(cur_step)
+    return "\n".join(out).rstrip() + "\n"
+
+
 async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, parent: str,
                            supplied: Mapping[str, Any], owner_id: str, summary: str,
-                           paid: bool) -> dict[str, Any]:
+                           paid: bool, document_override: Optional[str] = None) -> dict[str, Any]:
     """S10 adapter: create/start the room on `kell-kernel` and record `way_runs.room_key`.
 
     The kernel owns execution once the row carries a `room_key`; `kell-run-worker` filters those rows
@@ -754,7 +798,7 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
                     str(purchase_id))
             except Exception:  # noqa: BLE001
                 pass
-    document = await _kernel_document(pool, submission_id=submission_id, parent=parent)
+    document = document_override or await _kernel_document(pool, submission_id=submission_id, parent=parent)
     # Plan and step rules, in the same shape `way_runs.start` writes, so the Guided Deck has steps immediately.
     from app.execution import way_runs as _wr
 
@@ -848,6 +892,55 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     return {"room_id": room_id, "run_id": rid, "state": "running",
             "run": {"run_id": rid, "status": "running"}, "inputs": needed,
             "execution": "kernel", "purchase_id": purchase_id}
+
+
+async def retry_with_model(pool: Any, *, room_id: str, owner_id: str, step: int, model: str) -> dict[str, Any]:
+    """Retry a failed Way run in a fresh room with a different model on `step`, reusing saved inputs."""
+    model = str(model or "").strip()
+    if not _MODEL_NAME_RE.match(model):
+        raise RoomRunError("choose a valid model name", 400)
+    if int(step) < 1:
+        raise RoomRunError("step must be >= 1", 400)
+    room = await pool.fetchrow(
+        "SELECT id::text AS id, owner_sub, way_submission_id::text AS sub_id FROM rooms WHERE id = $1::uuid",
+        str(room_id))
+    if room is None:
+        raise RoomRunError("no such room", 404)
+    if str(room["owner_sub"]) != str(owner_id):
+        raise RoomRunError("this room is not yours", 403)
+    sub_id = room["sub_id"]
+    if not sub_id:
+        raise RoomRunError("this room is not a Way run", 400)
+    sub = await pool.fetchrow(
+        "SELECT parent_procedure_id::text AS parent FROM goal_submissions WHERE id = $1::uuid", str(sub_id))
+    if sub is None or not sub["parent"]:
+        raise RoomRunError("no published procedure for this Way", 404)
+    parent = str(sub["parent"])
+    price = await pool.fetchval("SELECT COALESCE(price_paise, 0) FROM procedures WHERE id = $1::uuid", parent)
+    live = await pool.fetchrow(
+        """SELECT id::text AS id, status, step_inputs, procedure_text, input
+             FROM way_runs WHERE room_id = $1::uuid ORDER BY started_at DESC LIMIT 1""",
+        str(room_id))
+    if live is None:
+        raise RoomRunError("there is no run in this room to retry", 404)
+    saved_inputs = live["step_inputs"]
+    if isinstance(saved_inputs, str):
+        try:
+            saved_inputs = json.loads(saved_inputs)
+        except ValueError:
+            saved_inputs = {}
+    if not isinstance(saved_inputs, Mapping):
+        saved_inputs = {}
+    base_doc = str(live["procedure_text"] or "").strip() or await _kernel_document(
+        pool, submission_id=str(sub_id), parent=parent)
+    patched_doc = _apply_model_overrides(base_doc, {int(step): model})
+    fresh = await prepare(pool, owner_sub=str(owner_id), submission_id=str(sub_id), new_room=True)
+    new_room_id = str(fresh["room_id"])
+    started = await _start_on_kernel(
+        pool, room_id=new_room_id, submission_id=str(sub_id), parent=parent,
+        supplied=saved_inputs, owner_id=str(owner_id), summary=str(live["input"] or ""),
+        paid=bool(int(price or 0) > 0), document_override=patched_doc)
+    return {**started, "room_id": new_room_id, "step": int(step), "model": model}
 
 
 async def readiness(pool: Any, *, room_id: str, submission_id: str,

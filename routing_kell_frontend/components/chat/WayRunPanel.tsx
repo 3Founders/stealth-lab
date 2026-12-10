@@ -625,6 +625,26 @@ export default function WayRunPanel({
   const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
   const [showAgain, setShowAgain] = useState(Boolean(startOnInputs))
+  /** Available models for retrying a failed model step with another model. */
+  const [availableModels, setAvailableModels] = useState<string[]>([
+    "glm-5.3-flash",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+  ])
+  const [retryModelByStep, setRetryModelByStep] = useState<Record<number, string>>({})
+  useEffect(() => {
+    let live = true
+    call<{ data?: { id?: string }[] }>("/v1/models")
+      .then((res) => {
+        if (!live) return
+        const ids = (res?.data || [])
+          .map((m) => String(m?.id || "").trim())
+          .filter(Boolean)
+        if (ids.length > 0) setAvailableModels(ids)
+      })
+      .catch(() => {})
+    return () => { live = false }
+  }, [])
   /** Which of the three things a paused step offers is armed: Accept, Edit inline, or Redo with a note. */
   const [pauseMode, setPauseMode] = useState<"accept" | "edit" | "redo">("accept")
   useEffect(() => { setPauseMode("accept") }, [roomId, view?.waiting?.order])
@@ -1309,6 +1329,29 @@ export default function WayRunPanel({
       setBusy(false)
     }
   }
+
+  /** Retry a failed model step in a fresh room using a different model, keeping the saved inputs. */
+  async function retryStepWithModel(stepOrder: number, model: string) {
+    if (!roomId || !model.trim() || busy) return
+    setBusy(true); setError(null)
+    try {
+      const res = await call<{ room_id?: string }>(`/v1/rooms/${encodeURIComponent(roomId)}/run/retry-model`, {
+        method: "POST",
+        body: { step: stepOrder, model: model.trim() },
+      })
+      if (res?.room_id && typeof window !== "undefined") {
+        window.location.assign(
+          `/chat?room=${encodeURIComponent(res.room_id)}${wayForRun ? `&way=${encodeURIComponent(wayForRun)}` : ""}`,
+        )
+        return
+      }
+      await load()
+    } catch (e) {
+      setError(String((e as Error)?.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
   // One stable ref for both jobs, so a poll (every 3 s) does not tear the highlight's listeners down and rewire them.
   const railRef = useCallback((el: HTMLOListElement | null) => {
     stripRef.current = el; slideRail(el); railScroll.attach(el)
@@ -1737,9 +1780,51 @@ export default function WayRunPanel({
                   This step {stepLabel(s.order)}
                   {recordOf(s.order)?.attempt && (recordOf(s.order)!.attempt ?? 1) > 1
                     ? ` · attempt ${recordOf(s.order)!.attempt}` : ""}
-                  {recordOf(s.order)?.error ? ` · ${recordOf(s.order)!.error}` : ""}
                 </p>
               )}
+              {!formOpen && (recordOf(s.order)?.state === "failed" || stageOf(s.order)?.stage === "failed") && (() => {
+                const stepErr = (recordOf(s.order)?.error || view?.run?.error || "").trim()
+                const isToolStep = Boolean(s.locator?.value && s.locator.value.startsWith("tool:"))
+                const isModelStep = !asks && !isToolStep
+                const chosen = retryModelByStep[s.order]
+                  || availableModels.find((m) => m !== s.model)
+                  || availableModels[0]
+                  || "glm-5.3-flash"
+                return (
+                  <section className="wr-step-error" role="alert" aria-label={`Step ${s.order} error`}>
+                    <p className="wr-step-error-title">Step {s.order} failed</p>
+                    {stepErr && <p className="wr-step-error-msg">{stepErr}</p>}
+                    {isModelStep && (
+                      <div className="wr-step-retry-model">
+                        <label htmlFor={`wr-model-${s.order}`} className="wr-meta">
+                          Try another model for this step
+                        </label>
+                        <div className="wr-step-retry-row">
+                          <select
+                            id={`wr-model-${s.order}`}
+                            className="wr-model-pick"
+                            value={chosen}
+                            disabled={busy}
+                            onChange={(e) => setRetryModelByStep((prev) => ({ ...prev, [s.order]: e.target.value }))}
+                          >
+                            {availableModels.map((m) => (
+                              <option key={m} value={m}>{m}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="dg-way-start"
+                            disabled={busy || !chosen}
+                            onClick={() => void retryStepWithModel(s.order, chosen)}
+                          >
+                            {busy ? "Starting…" : "Run with this model"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                )
+              })()}
               {/* What this step was STARTED with, shown once cleanly when the run is underway or finished. */}
               {!formOpen && startedEntries.length > 0 && (
                 <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>

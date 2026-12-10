@@ -250,6 +250,25 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
             raise
         return _json(request, out)
 
+    @server.custom_route("/v1/rooms/{room_id}/run/retry-model", methods=["POST", "OPTIONS"], include_in_schema=False)
+    @handler
+    async def room_run_retry_model(request: Request, pool: Any, subject: str) -> Response:
+        """Retry a failed model step in a fresh room with a user-selected model, keeping saved inputs."""
+        data = await body_of(request)
+        try:
+            step = int(data.get("step") or 0)
+        except (TypeError, ValueError):
+            return _error(request, "step must be a number", 400)
+        model = str(data.get("model") or "").strip()
+        if not model:
+            return _error(request, "choose a model to retry with", 400)
+        try:
+            out = await rr.retry_with_model(
+                pool, room_id=str(request.path_params["room_id"]), owner_id=subject, step=step, model=model)
+        except rr.RoomRunError as exc:
+            return _error(request, str(exc), exc.status_code)
+        return _json(request, out)
+
     @server.custom_route("/v1/rooms/{room_id}/run/restart", methods=["POST", "OPTIONS"], include_in_schema=False)
     @handler
     async def room_run_restart(request: Request, pool: Any, subject: str) -> Response:
