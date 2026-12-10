@@ -2733,33 +2733,37 @@ span.dg-replyq { cursor: default; }
   transform: scale(.96);
   box-shadow: var(--shadow-btn-active);
 }
-.dg-run-switch-bar {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  display: flex;
-  justify-content: center;
-  padding: 4px 22px 6px;
-  pointer-events: none;
-  animation: dg-note-in var(--dg-smooth-d, .36s) var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
-}
-.dg-run-switch {
-  pointer-events: auto;
+.wr-run-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 3px;
   border: 0;
-  background: var(--surface);
+  border-radius: 12px;
+  background: var(--paper);
   box-shadow: var(--shadow-btn);
+  box-sizing: border-box;
 }
-.dg-run-switch .dg-way-triad-btn {
+.wr-run-tabs.dg-slide::before { border-radius: 9px; background: var(--surface); box-shadow: var(--shadow-btn); }
+.wr-run-tabs .dg-way-triad-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 7px 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: 9px;
   transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease),
     color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
 }
-.dg-run-switch .dg-way-triad-btn:not(:disabled):hover { transform: translateY(-1px); color: var(--ink); }
-.dg-run-switch .dg-way-triad-btn:not(:disabled):active { transform: scale(.97); }
+.wr-run-tabs .dg-way-triad-btn:not(:disabled):hover { transform: translateY(-1px); color: var(--ink); }
+.wr-run-tabs .dg-way-triad-btn:not(:disabled):active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) {
-  .dg-way-swap, .dg-way-return button, .dg-run-switch-bar, .dg-run-switch .dg-way-triad-btn {
+  .dg-way-swap, .dg-way-return button, .wr-run-tabs .dg-way-triad-btn {
     transition: none; animation: none;
   }
-  .dg-way-swap:hover, .dg-way-return button:hover, .dg-run-switch .dg-way-triad-btn:hover { transform: none; }
+  .dg-way-swap:hover, .dg-way-return button:hover, .wr-run-tabs .dg-way-triad-btn:hover { transform: none; }
 }
 .dg-bell-list li button:hover { transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
 @media (prefers-reduced-motion: reduce) {

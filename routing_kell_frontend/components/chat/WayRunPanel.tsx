@@ -1405,25 +1405,6 @@ export default function WayRunPanel({
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
           from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
           waiting on you. */}
-      {finished && canRun && Boolean(view?.run?.run_id) && (
-        <div className="dg-run-switch-bar">
-          <div className="dg-way-triad dg-run-switch" role="tablist" aria-label="Switch between new run and previous run"
-            ref={slideRunSwitch}>
-            <button type="button" role="tab" aria-selected={showAgain} className="dg-way-triad-btn"
-              data-on={showAgain ? "true" : undefined}
-              disabled={busy}
-              onClick={() => { setShowAgain(true); mainScroll.scrollTo(0) }}>
-              New run
-            </button>
-            <button type="button" role="tab" aria-selected={!showAgain} className="dg-way-triad-btn"
-              data-on={!showAgain ? "true" : undefined}
-              disabled={busy}
-              onClick={() => { setShowAgain(false); mainScroll.scrollTo(0) }}>
-              Previous run
-            </button>
-          </div>
-        </div>
-      )}
       {(paused || running) && (
         <header className="dg-way-head">
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
@@ -1692,15 +1673,6 @@ export default function WayRunPanel({
                   )}
                   {s.order === formStep && (
                     <>
-                      {showAgain && finished && Boolean(view?.run?.run_id) && (
-                        <div className="dg-way-act-row">
-                          <span className="dg-way-note">Starting a new run — your previous run stays saved.</span>
-                          <button type="button" className="dg-way-swap" disabled={busy}
-                            onClick={() => setShowAgain(false)}>
-                            View previous run
-                          </button>
-                        </div>
-                      )}
                       <h3>Anything else you want to add?</h3>
                       <textarea
                         className="dg-way-task"
@@ -1916,6 +1888,21 @@ export default function WayRunPanel({
             )}
             <div className="wr-body">
               <nav className="wr-rail" aria-label="Steps">
+                {finished && canRun && Boolean(view?.run?.run_id) && (
+                  <div className="wr-run-tabs dg-way-triad dg-run-switch" role="tablist"
+                    aria-label="Run view" ref={slideRunSwitch}>
+                    <button type="button" role="tab" aria-selected={showAgain} className="dg-way-triad-btn"
+                      data-on={showAgain ? "true" : undefined} disabled={busy}
+                      onClick={() => { setShowAgain(true); mainScroll.scrollTo(0); paneScroll.scrollTo(0) }}>
+                      New run
+                    </button>
+                    <button type="button" role="tab" aria-selected={!showAgain} className="dg-way-triad-btn"
+                      data-on={!showAgain ? "true" : undefined} disabled={busy}
+                      onClick={() => { setShowAgain(false); mainScroll.scrollTo(0); paneScroll.scrollTo(0) }}>
+                      Previous run
+                    </button>
+                  </div>
+                )}
                 <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
@@ -1974,12 +1961,6 @@ export default function WayRunPanel({
             onClick={() => void start()}>
             {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
           </button>
-          {showAgain && finished && Boolean(view?.run?.run_id) && (
-            <button type="button" className="dg-way-swap" disabled={busy}
-              onClick={() => setShowAgain(false)}>
-              View previous run
-            </button>
-          )}
           {/* The live size meter (§3.8 #1): what has been typed, in the unit the Way is sold in, against the
               tier that was bought. A free Way shows the count alone. */}
           {view?.inputs?.length ? sizeMeter(view.inputs) : null}
