@@ -16,6 +16,7 @@ import {
   draftToProcedureMd,
   draftToSkillMd,
   INITIAL_STUDIO_DRAFT,
+  KELL_WAY_AUTHOR_PROMPT,
   parseGoalMd,
   parseProcedureMd,
   parseSkillMd,
@@ -135,6 +136,7 @@ export default function CreatorStudio() {
   const [skillMd, setSkillMd] = useState<string>(() => draftToSkillMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
   const [forkSource, setForkSource] = useState<{ id: string; goal: string } | null>(null);
+  const [promptCopied, setPromptCopied] = useState(false);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -416,6 +418,17 @@ export default function CreatorStudio() {
   const activeFilename = docKind === "procedure" ? "procedure.md" : docKind === "goal" ? "goal.md" : "SKILL.md";
   const isSplit = tab === "create" && authorMode === "split";
 
+  const copyAuthorPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(KELL_WAY_AUTHOR_PROMPT);
+      setPromptCopied(true);
+      setMdStatus("Copied AI prompt — paste it into any AI with your workflow to generate procedure.md & goal.md.");
+      window.setTimeout(() => setPromptCopied(false), 2400);
+    } catch {
+      setMdStatus("Could not copy automatically — clipboard permission was blocked.");
+    }
+  };
+
   const copyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(activeMd);
@@ -590,6 +603,14 @@ export default function CreatorStudio() {
                           }}
                         />
                         <GithubImportDialog defaultMode="publish_way" />
+                        <button
+                          type="button"
+                          className="st-btn"
+                          onClick={() => void copyAuthorPrompt()}
+                          title="Copy a short prompt you can paste into any AI with your workflow to generate procedure.md and goal.md"
+                        >
+                          {promptCopied ? "Copied AI prompt ✓" : "Copy AI prompt"}
+                        </button>
                       </div>
                       <div className="st-templates" aria-label="Starter workflow templates">
                         <span className="st-tpl-label">Start from a workflow:</span>
@@ -696,6 +717,14 @@ export default function CreatorStudio() {
                         }}
                       />
                       <GithubImportDialog defaultMode="publish_way" />
+                      <button
+                        type="button"
+                        className="st-btn"
+                        onClick={() => void copyAuthorPrompt()}
+                        title="Copy a short prompt you can paste into any AI with your workflow to generate procedure.md and goal.md"
+                      >
+                        {promptCopied ? "Copied AI prompt ✓" : "Copy AI prompt"}
+                      </button>
                     </div>
                     <div className="st-templates" aria-label="Starter workflow templates">
                       <span className="st-tpl-label">Start from a workflow:</span>

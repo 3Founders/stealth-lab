@@ -7,6 +7,7 @@ import {
   draftToGoalMd,
   draftToProcedureMd,
   draftToSkillMd,
+  KELL_WAY_AUTHOR_PROMPT,
   parseGoalMd,
   parseProcedureMd,
   parseSkillMd,
@@ -224,6 +225,10 @@ tools:
     const skillOut = draftToSkillMd(roundTripped);
     expect(skillOut).toContain("name: live-mcp-research");
     expect(skillOut).toContain("tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote");
+
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("procedure.md");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("goal.md");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool://<registration>/<tool_name>");
   });
 });
 

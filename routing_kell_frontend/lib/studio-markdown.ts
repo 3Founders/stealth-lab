@@ -771,6 +771,34 @@ export interface StudioTemplate {
   draft: WayDraft;
 }
 
+/**
+ * Compact copy-paste prompt that teaches any AI (ChatGPT, Claude, Gemini, Cursor)
+ * to turn a user's workflow description into exact Kell `procedure.md` + `goal.md` files.
+ */
+export const KELL_WAY_AUTHOR_PROMPT = `Convert my workflow below into two ready-to-paste Kell files: \`procedure.md\` and \`goal.md\`.
+
+Rules for \`procedure.md\`:
+- Start with \`# <Clear Goal Title>\`, then a 1-2 sentence description.
+- Optional header lines: \`Specializes: <Parent Goal>\`, \`Visibility: public | unlisted | private\`, \`Pricing: auto_paid | free\`, \`Data-Class: standard | strict_zdr\`, \`Needs: <comma-separated inputs>\`.
+- Add \`## Steps\` with numbered steps using these exact tags:
+  1. Human intake or checkpoint: \`1. [Step title][human][human:self]\` (or \`[human:expert]\` for specialist review)
+     - \`- assignee: buyer\` (or \`reviewer\`)
+     - \`- do: <what the person does>\`
+     - \`- needs: Label, File label (file:.pdf,.md,.csv)\` (NEVER put \`- prompt:\` on a human step)
+  2. Model step: \`2. [Step title][model][auto]\` (or a specific model id)
+     - \`- prompt: <clear instruction referencing prior outputs>\`
+     - Optional: \`- locator: <URL or script>\`, \`- group: <context group>\`, \`- outputs: <comma-separated field names>\`, \`- check: <assertion e.g. $.brief_md != ''>\`
+  3. MCP / HTTPS tool step: \`3. [Step title][tool][tool://<registration>/<tool_name>]\` with \`- outputs: <field>\`
+  4. Reusable sub-Way step: \`4. [Step title][goal][goal:<slug>]\`
+
+Rules for \`goal.md\`:
+- \`# <Same Goal Title>\`, optional \`Specializes: <Parent Goal>\`, 1-2 sentence outcome description, then \`## Verify\` with numbered checks:
+  \`1. [Verify final outcome][model][auto]\`
+  \`   - check: $.verified == true\`
+
+Output ONLY two fenced markdown blocks labelled \`procedure.md\` and \`goal.md\`. Here is my workflow:
+`;
+
 export const STUDIO_TEMPLATES: StudioTemplate[] = [
   {
     id: "doc-brief",
