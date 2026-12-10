@@ -70,6 +70,22 @@
 * **Studio & Authoring (`routing_kell_frontend/lib/studio-markdown.ts`, `components/submit/LocatorField.tsx`):**
   * Allow optional `- network: deny-all | github | public_only` and `- sandbox: agent37 | modal | e2b | daytona` on automated/script steps in `procedure.md` + `KELL_WAY_AUTHOR_PROMPT`.
 
+### 3.6 Symmetric 2-URL Self-Serve Tools & Models (`auth_url` + `destination_host` Reuse + `/v1/models/probe`)
+* **Schema (`backend/db/269_tool_and_model_auth_urls.sql`, additive & idempotent):**
+  * `ALTER TABLE tool_registrations ADD COLUMN IF NOT EXISTS auth_url text;`
+  * `ALTER TABLE user_provider_keys ADD COLUMN IF NOT EXISTS auth_url text, ADD COLUMN IF NOT EXISTS destination_host text, ADD COLUMN IF NOT EXISTS daily_spend_cap_paise bigint;`
+  * Add partial index on `tool_credentials (owner_id, destination_host) WHERE revoked_at IS NULL` (if `destination_host` column exists; else index on `tool_registrations (lower(url))`).
+* **Same-Registrable-Domain Guard (`backend/app/services/url_guard.py` or helper):**
+  * Helper `same_registrable_domain(usage_url, auth_url) -> bool`: both must be `https://`, pass `url_guard`, and share the same registrable domain (e.g. `mcp.exa.ai` and `dashboard.exa.ai` both end in `exa.ai`; `api.hinoki.ai` and `hinoki.ai` both end in `hinoki.ai`). Refuse cross-domain phishing URLs with `400 AUTH_URL_DOMAIN_MISMATCH`.
+* **Tools (`/account/tools` + `tool_registry.py` + `tool_credentials.py` + `room_runs.py`):**
+  * Accept optional `auth_url` on `POST /v1/tools/registrations` (validated via `same_registrable_domain`).
+  * In `tool_credentials` lookup: if no credential row exists for `(owner_id, registration_id)`, fall back to the latest active credential owned by `owner_id` bound to the same `destination_host` so buyers connect a provider (e.g. Exa, Parallel, Monid) once and reuse it across Ways.
+  * In `room_runs.py::_needs_credential()`: prefer the registration's stored `auth_url` (displaying its exact host, e.g. `Opens dashboard.exa.ai ↗`), falling back to `_provider_signup_info()`.
+* **Models (`/account/models` + `user_models.py` + `POST /v1/models/probe`):**
+  * Add `POST /v1/models/probe` (`{base_url}`) validated via `url_guard` (5 s timeout) that probes `GET {base_url}/models` and returns `{base_url, destination_host, models: [...], auth_required}`.
+  * Accept optional `auth_url` (same-registrable-domain validated) and `daily_spend_cap_paise` on `user_models` registration; default `zdr_safe = false` for unknown custom hosts; reuse buyer credentials by `destination_host` when resolving BYO model connections.
+  * Update `routing_kell_frontend/app/account/tools/page.tsx` and `app/account/models/page.tsx` to include the optional **Auth / API-keys URL** input (styled per `docs/design.md §4`) and **Detect** button on `/account/models`.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*
 * `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/procedure_billing.py`
