@@ -459,6 +459,15 @@ def normalize_simple_markdown(text: str) -> str:
             continue
         line = _LEGACY_URN.sub(lambda m: f"{m.group('bare') or m.group('legacy')}:", raw)
         low = stripped.lower()
+        # `### 3. Draft the report` is the Simple-Markdown shorthand for a step whose goal is that
+        # heading (S09 3.6). It becomes the canonical `N. [goal][model]` line; a following
+        # `- prompt:` / `- locator:` stays attached as that step's attributes.
+        heading = re.match(r"^###\s+(\d+)[.)]\s+(.+?)\s*$", stripped)
+        if heading:
+            if not any(existing.strip() == "## Steps" for existing in out):
+                out.extend(["## Steps", ""])
+            out.append(f"{heading.group(1)}. [{heading.group(2)}][model]")
+            continue
         if low.startswith("- check:"):
             out.append(f"   - assert: {stripped[8:].strip()}")
             continue

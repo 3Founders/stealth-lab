@@ -160,7 +160,7 @@ export default function PaidPage() {
             Keep the output and edit it on your device. With kell installed you can also submit Ways and
             procedures yourself.
           </p>
-          <a className="kwm-cta" href="/download">Download kell</a>
+          <a className="kwm-cta" href="/desktop">Download kell</a>
         </article>
       </div>
     </section>

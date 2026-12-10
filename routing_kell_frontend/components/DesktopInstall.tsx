@@ -7,12 +7,12 @@ type OS = "windows" | "linux";
 const OSES: Record<OS, { label: string; needs: string; prompt: string; command: string; file: string; fileLabel: string; note: string }> = {
   windows: {
     label: "Windows", needs: "Windows 10 or 11 · PowerShell", prompt: "PS> ", command: DESKTOP_INSTALL_COMMAND,
-    file: "/download", fileLabel: "Prefer a file? Download the installer",
+    file: "https://github.com/AnujB05/kell-desktop/releases/latest", fileLabel: "Prefer a file? Download the installer",
     note: "Downloads kell, installs it for you and opens it. Nothing else on your machine changes.",
   },
   linux: {
     label: "Linux", needs: "x86_64 · any terminal", prompt: "$ ", command: DESKTOP_INSTALL_COMMAND_LINUX,
-    file: "/download?os=linux&format=deb", fileLabel: "Debian or Ubuntu? Download the .deb",
+    file: "https://github.com/AnujB05/kell-desktop/releases/latest", fileLabel: "Debian or Ubuntu? Download the .deb",
     note: "Puts the kell AppImage in ~/.local/bin, adds it to your app menu and opens it. No root needed.",
   },
 };

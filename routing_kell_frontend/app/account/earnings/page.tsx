@@ -39,7 +39,7 @@ async function call(path: string, init?: RequestInit): Promise<{ ok: boolean; st
 /**
  * What you earn from your Ways (/account/earnings), from GET /v1/creator/earnings (backend creator_earnings.py).
  *
- * Every used-up purchase of your Way earns you 25% of what kell receives (the price minus GST and the payment fee). It
+ * Every used-up purchase of your Way earns you a share of what kell receives (the price minus GST and the payment fee). Your
  * is held for 7 days so a refund can come out first, then it is yours to be paid. Payouts go to your bank account or
  * UPI id once you are owed the minimum. Until payouts are switched on, this page shows the balance and says so: it
  * never offers a withdrawal that cannot happen.
@@ -97,7 +97,7 @@ function Balance({ data }: { data: Earnings }) {
     return (
       <p className="small" style={{ marginTop: 10 }}>
         Nothing yet. When someone buys a run of a Way you published and it passes kell&rsquo;s quality review, you
-        earn 25% of what kell receives for it. <Link href="/submit" style={link}>Publish a Way</Link>.
+        share of what kell receives for it appears here as runs complete. <Link href="/studio" style={link}>Open Creator Studio</Link>.
       </p>
     );
   }
@@ -126,7 +126,7 @@ function Balance({ data }: { data: Earnings }) {
       <details className="small">
         <summary style={{ cursor: "pointer" }}>How earnings work</summary>
         <ul style={{ margin: "8px 0 0", paddingLeft: 18, display: "grid", gap: 4 }}>
-          <li>You earn 25% of what kell receives for each run of your Way: the price minus GST and the payment fee.</li>
+          <li>You earn a share of what kell receives for each run of your Way, after GST and the payment fee.</li>
           <li>A run counts only once it passes kell&rsquo;s quality review. A run that fails it earns nothing.</li>
           <li>Each earning is held for {data.hold_days} days. If the buyer is refunded in that time, it is cancelled.</li>
           <li>A refund after you were paid is taken from your next payout.</li>
@@ -192,7 +192,7 @@ function AccountCard({ data, onSaved }: { data: Earnings; onSaved: () => void })
                 <input id="e-acct" type="text" inputMode="numeric" autoComplete="off" maxLength={18} value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, ""))} required /></div>
             </>
           )}
-          <span className="hint small dim">Checked by Razorpay, which makes kell&rsquo;s payouts. kell keeps only the last four digits.</span>
+          <span className="hint small dim">Checked when you add it. kell keeps only the last four digits.</span>
           <div className="cluster" style={{ marginTop: 10 }}>
             <button type="submit" className="btn-ink" disabled={busy}><span>{busy ? "Saving…" : "Save"}</span></button>
             {editing && <button type="button" className="btn-line" onClick={() => setEditing(false)}><span>Cancel</span></button>}

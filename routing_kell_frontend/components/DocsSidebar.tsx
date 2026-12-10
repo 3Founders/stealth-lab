@@ -55,7 +55,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <h3>Read its page</h3>
             <p>A Way&rsquo;s page says what it does in its creator&rsquo;s words, shows a sample output when there is one, its reviews and its price. The steps themselves are the creator&rsquo;s work and are not shown before you buy.</p>
             <h3>Buy one run</h3>
-            <p>Sign in, press <b>Buy now</b> and pay through Razorpay. One payment buys one run. If the Way is sold in sizes (for example &ldquo;up to 10 pages&rdquo;), pick the size that fits what you will give it.</p>
+            <p>Sign in, press <b>Buy now</b> and pay through our secure checkout. One payment buys one run. If the Way is sold in sizes (for example &ldquo;up to 10 pages&rdquo;), pick the size that fits what you will give it.</p>
             <h3>Run it</h3>
             <p>After paying you land in the Way&rsquo;s room on the website, or you can run it in the <Link href="/desktop" style={{ textDecoration: "underline" }}>desktop app</Link>. See <a href="#run" style={{ textDecoration: "underline" }}>Running a Way</a>.</p>
           </section>

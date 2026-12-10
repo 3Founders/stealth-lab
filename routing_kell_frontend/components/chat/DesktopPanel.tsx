@@ -109,7 +109,7 @@ function Overview({ ov, grants, api, onPick, reload }: {
             <p><b>No desktop yet.</b></p>
             <p className="small dim">Open the kell desktop app and sign in to the rooms there: its sessions show up here.</p>
             <p className="small dim">Use kell desktop 0.1.21 or newer. Older builds do not report sessions, so nothing can be called from a room.</p>
-            <a className="btn-line dg-mini-btn" href="/download">Get the desktop app</a>
+            <a className="btn-line dg-mini-btn" href="/desktop">Get the desktop app</a>
           </div>
         )}
         {ov.devices.length > 0 && !ov.devices.some((d) => d.online) && (

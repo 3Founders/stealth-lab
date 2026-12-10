@@ -53,6 +53,21 @@ def _uuid(value: Any) -> Optional[str]:
     return text or None
 
 
+def buyer_assigned(step: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a parked human step belongs to the BUYER, not an external reviewer (S09 3.6).
+
+    `human:self` / `human:quiz` / `human:practice`, or any step carrying `- assignee: buyer`, is
+    answered by the person who bought the run inside the room. It must never enter `/review` or pay
+    a reviewer reward.
+    """
+    if not isinstance(step, Mapping):
+        return False
+    if str(step.get("assignee") or "").strip().lower() == "buyer":
+        return True
+    url = str(step.get("url") or step.get("locator") or step.get("executor_url") or "").strip().lower()
+    return url.startswith(("human:self", "human:quiz", "human:practice"))
+
+
 async def open_job(
     pool: Any,
     *,
@@ -70,16 +85,18 @@ async def open_job(
     reward_paise: Optional[int] = None,
     due_at: Any = None,
     expires_at: Any = None,
+    step: Optional[Mapping[str, Any]] = None,
 ) -> Optional[str]:
     """Put a parked step in the queue, once (docs/blinkit/slice06spec.md).
 
     Idempotent on `(run_id, coord)`: a re-suspension updates the brief and the callback rather than
     queueing a twin, and it never re-opens a job that was already answered. Returns the job id, or None
-    when the caller gave something that is not a run id (a free-form session, a test).
+    when the caller gave something that is not a run id (a free-form session, a test) or when the step
+    is buyer-assigned (`human:self`, `assignee: buyer`): that answer happens in the room.
     """
     ident = _uuid(run_id)
     room = _uuid(room_id) or ident
-    if not ident or not coord:
+    if not ident or not coord or buyer_assigned(step):
         return None
     try:
         row = await pool.fetchrow(
@@ -129,7 +146,7 @@ async def sync_run(pool: Any, run_id: Any) -> int:
     try:
         rows = await pool.fetch(
             """SELECT c.coord, c.callback_id, c.expires_at_ms, w.procedure_row_id::text AS procedure_row_id,
-                      w.owner_id, w.room_id::text AS room_id
+                      w.owner_id, w.room_id::text AS room_id, w.plan
                  FROM way_run_callbacks c
                  -- The kernel writes `run-<uuid>` here and a uuid row id in way_runs: strip the
                  -- prefix rather than assume either spelling.
@@ -142,11 +159,20 @@ async def sync_run(pool: Any, run_id: Any) -> int:
         return 0
     opened = 0
     for row in rows or []:
+        plan = row.get("plan")
+        if isinstance(plan, str):
+            try:
+                plan = json.loads(plan)
+            except ValueError:
+                plan = []
+        order = str(row["coord"]).split(".")[0]
+        step = next((s for s in (plan or []) if isinstance(s, Mapping)
+                     and str(s.get("order")) == order), None)
         made = await open_job(
             pool, run_id=ident, coord=row["coord"], owner_id=str(row["owner_id"] or ""),
             room_id=row["room_id"], callback_id=row["callback_id"] or "",
             procedure_row_id=row["procedure_row_id"],
-            title=f"Step {row['coord']}", brief="A step is waiting for a person.")
+            title=f"Step {row['coord']}", brief="A step is waiting for a person.", step=step)
         opened += 1 if made else 0
     return opened
 

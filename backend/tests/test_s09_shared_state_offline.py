@@ -136,3 +136,24 @@ def test_dev_probes_refuse_production_without_an_explicit_flag(monkeypatch):
     monkeypatch.setenv("ALLOW_PRODUCTION_WRITES", "1")
     assert not production_writes_refused("probe", env="production")
     assert not production_writes_refused("probe", env="local")
+
+
+def test_buyer_assigned_human_steps_never_enter_the_review_queue():
+    from app.services import human_jobs
+
+    assert human_jobs.buyer_assigned({"assignee": "buyer"})
+    assert human_jobs.buyer_assigned({"url": "human:quiz/lesson-1"})
+    assert human_jobs.buyer_assigned({"locator": "human:self"})
+    assert not human_jobs.buyer_assigned({"url": "human:review"})
+    assert not human_jobs.buyer_assigned({"url": "https://example.com", "assignee": "expert"})
+
+
+def test_simple_markdown_step_headings_become_model_steps_and_keep_attributes():
+    from app.services import publication
+
+    out = publication.normalize_simple_markdown(
+        "# Study\n## Goal\nPass the quiz\n### 2. Answer the practice questions\n- prompt: Explain your answer\n- locator: bb:sha256/abc\n")
+    assert "2. [Answer the practice questions][model]" in out
+    assert "- prompt: Explain your answer" in out
+    assert "- locator: bb:sha256/abc" in out
+    assert "## Steps" in out

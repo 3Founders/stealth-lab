@@ -244,3 +244,80 @@
 .task-goal small { color: var(--grey); font-size: 12px; }
 @keyframes task-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
+
+/* ------------------------------------------------------------------ S09 3.8C: no-stroke YouTube cards
+   Every black rule on /task is gone: surfaces separate by tone + --shadow-card/--shadow-btn. The creator's
+   circular picture sits LEFT of the title; the title is bold and top-aligned, handle/metadata stack below. */
+.route-goal,
+.route-goal:first-child,
+.way-card,
+.way-card:first-child,
+.route-fallback {
+  border: 0;
+  border-top: 0;
+  border-bottom: 0;
+  background: var(--surface);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  padding: 18px 18px 20px;
+}
+.route-goal {
+  margin-bottom: 18px;
+  transition: box-shadow var(--dg-micro-d, .2s) var(--dg-micro, ease),
+              transform var(--dg-micro-d, .2s) var(--dg-micro, ease);
+}
+.route-goal:hover { box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
+.route-goal:first-child { border-top: 0; }
+
+.way-card { padding: 0 0 18px; overflow: hidden; }
+.way-card > header,
+.way-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  padding: 14px 16px 0;
+}
+.way-card-avatar { width: 36px; height: 36px; flex: none; border-radius: 999px; overflow: hidden; }
+.way-card-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.way-card-copy h2 { font-family: Inter, var(--font-sans, system-ui); font-weight: 600; text-align: left;
+  margin: 0; font-size: clamp(18px, 1.5vw, 22px); line-height: 1.22; letter-spacing: -0.01em; }
+.way-card-byline { margin: 0; font-size: 13px; color: var(--text-2); display: flex; gap: 8px; flex-wrap: wrap; }
+.way-card-handle { color: var(--grey); }
+.way-card .route-lead { padding: 8px 16px 0; margin: 0; }
+.way-card .route-tool-meta { padding: 14px 16px 0; margin-top: auto; }
+.way-card .way-card-thumb { border-radius: 0; box-shadow: none; }
+
+.route-fallback-note {
+  grid-column: 1 / -1;
+  margin-top: 18px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 14px;
+  box-shadow: var(--shadow-btn);
+}
+
+/* Search / chips / goals: no strokes, soft elevation, dark-mode-safe fields. */
+.task-search {
+  border: 0;
+  box-shadow: var(--shadow-btn);
+  background: var(--surface);
+}
+.task-search:focus-within { border: 0; box-shadow: var(--shadow-btn-hover); }
+.task-chips button { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); color: var(--text-2); }
+.task-chips button:hover, .task-chips button:focus-visible { border: 0; color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.task-goal { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); }
+.task-goal:hover, .task-goal:focus-visible { border: 0; box-shadow: var(--shadow-btn-hover); }
+
+.route-way, .route-tool { border: 0; box-shadow: var(--shadow-card); background: var(--surface); }
+.route-cards code, .route-tier { border: 0; box-shadow: var(--shadow-btn); background: var(--surface); }
+.route-tier[data-tier="approved"] { border: 0; box-shadow: var(--shadow-btn); }
+
+@media (prefers-reduced-motion: reduce) {
+  .route-goal, .task-goal, .task-chips button { transition: none; }
+  .route-goal:hover, .task-goal:hover, .task-chips button:hover { transform: none; }
+}

@@ -19,6 +19,7 @@ export function usePublicWays(pageSize = 12) {
   const [goals, setGoals] = useState<PublicGoal[]>([]);
   const [state, setState] = useState<WaysState>("idle");
   const [hasMore, setHasMore] = useState(false);
+  const [fallback, setFallback] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const cursor = useRef({ query: "", offset: 0, hasMore: false, busy: false, generation: 0 });
 
@@ -48,8 +49,24 @@ export function usePublicWays(pageSize = 12) {
     }
     c.offset = page.data.nextOffset;
     c.hasMore = page.data.hasMore;
+    if (term && page.data.ways.length === 0) {
+      // Never a bare empty grid: a miss shows the popular catalogue under a calm banner (S09 3.7).
+      const popular = await listPublicWaysPage("", pageSize, 0);
+      if (generation !== c.generation) return;
+      if (popular.kind === "ok") {
+        c.query = "";                       // `more()` continues the fallback list, not the dead term
+        c.offset = popular.data.nextOffset;
+        c.hasMore = popular.data.hasMore;
+        setWays(popular.data.ways);
+        setHasMore(popular.data.hasMore);
+        setFallback(true);
+        setState("ok");
+        return;
+      }
+    }
     setWays(page.data.ways);
     setHasMore(page.data.hasMore);
+    setFallback(false);
     setState("ok");
   }, [pageSize]);
 
@@ -77,5 +94,5 @@ export function usePublicWays(pageSize = 12) {
     setHasMore(page.data.hasMore);
   }, [pageSize]);
 
-  return { ways, goals, state, hasMore, loadingMore, load, more };
+  return { ways, goals, state, hasMore, loadingMore, fallback, load, more };
 }

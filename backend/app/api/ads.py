@@ -32,6 +32,14 @@ class CampaignBody(BaseModel):
     bid_cpm_paise: int = Field(default=0, ge=0)
     bid_cpc_paise: int = Field(default=0, ge=0)
     daily_cap_paise: Optional[int] = Field(default=None, ge=0)
+    pacing_mode: str = Field(default="even", pattern="^(even|asap)$")
+    hourly_cap_paise: Optional[int] = Field(default=None, ge=0)
+    frequency_cap_per_24h: int = Field(default=3, ge=1, le=50)
+    creative_headline: Optional[str] = None
+    creative_body: Optional[str] = None
+    creative_cta: Optional[str] = None
+    starts_at: Optional[str] = None
+    ends_at: Optional[str] = None
 
 
 class PatchBody(BaseModel):
@@ -43,6 +51,14 @@ class PatchBody(BaseModel):
     bid_cpm_paise: Optional[int] = Field(default=None, ge=0)
     bid_cpc_paise: Optional[int] = Field(default=None, ge=0)
     daily_cap_paise: Optional[int] = Field(default=None, ge=0)
+    pacing_mode: Optional[str] = Field(default=None, pattern="^(even|asap)$")
+    hourly_cap_paise: Optional[int] = Field(default=None, ge=0)
+    frequency_cap_per_24h: Optional[int] = Field(default=None, ge=1, le=50)
+    creative_headline: Optional[str] = None
+    creative_body: Optional[str] = None
+    creative_cta: Optional[str] = None
+    starts_at: Optional[str] = None
+    ends_at: Optional[str] = None
 
 
 class FundBody(BaseModel):
@@ -74,7 +90,10 @@ async def create_campaign(
             target_kind=body.target_kind, target_id=body.target_id, target_url=body.target_url,
             cta_label=body.cta_label, target_goal_ids=body.target_goal_ids,
             bid_cpm_paise=body.bid_cpm_paise, bid_cpc_paise=body.bid_cpc_paise,
-            daily_cap_paise=body.daily_cap_paise)
+            daily_cap_paise=body.daily_cap_paise, pacing_mode=body.pacing_mode,
+            hourly_cap_paise=body.hourly_cap_paise, frequency_cap_per_24h=body.frequency_cap_per_24h,
+            creative_headline=body.creative_headline, creative_body=body.creative_body,
+            creative_cta=body.creative_cta, starts_at=body.starts_at, ends_at=body.ends_at)
     except ads_service.AdError as exc:
         raise HTTPException(exc.status_code, str(exc))
 
@@ -84,6 +103,30 @@ async def my_campaigns(pool=Depends(get_pool),
                        principal: AuthenticatedPrincipal = Depends(require_authenticated_user)):
     _guard_feature()
     return {"campaigns": await ads_service.list_campaigns(pool, advertiser_sub=principal.subject)}
+
+
+@router.get("/wallet")
+async def advertiser_wallet(pool=Depends(get_pool),
+                            principal: AuthenticatedPrincipal = Depends(require_authenticated_user)):
+    _guard_feature()
+    return await ads_service.wallet_balance(pool, principal.subject)
+
+
+class TopupBody(BaseModel):
+    amount_paise: int = Field(gt=0)
+    payment_id: str
+
+
+@router.post("/wallet/topup")
+async def topup_wallet(body: TopupBody, pool=Depends(get_pool),
+                       principal: AuthenticatedPrincipal = Depends(require_authenticated_user)):
+    _guard_feature()
+    try:
+        return await ads_service.topup_wallet(
+            pool, advertiser_sub=principal.subject, amount_paise=body.amount_paise,
+            payment_id=body.payment_id)
+    except ads_service.AdError as exc:
+        raise HTTPException(exc.status_code, str(exc))
 
 
 @router.post("/campaigns/{campaign_id}/fund")

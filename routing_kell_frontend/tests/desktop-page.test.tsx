@@ -55,9 +55,9 @@ describe("/desktop", () => {
   it("keeps the installer file as a secondary link, not the main offer", async () => {
     await render();
     await pick("Windows");
-    expect(fileLink("/download")?.textContent).toContain("Download the installer");
+    expect(fileLink("https://github.com/AnujB05/kell-desktop/releases/latest")?.textContent).toContain("Download the installer");
     await pick("Linux");
-    expect(fileLink("/download?os=linux&format=deb")?.textContent).toContain("Download the .deb");
+    expect(fileLink("https://github.com/AnujB05/kell-desktop/releases/latest")?.textContent).toContain("Download the .deb");
   });
 
   it("opens on Linux for a Linux browser and on Windows otherwise", async () => {

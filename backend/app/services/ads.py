@@ -40,7 +40,12 @@ async def create_campaign(pool: Any, *, advertiser_sub: str, title: str, body: s
                           target_url: Optional[str] = None, cta_label: str = "Open",
                           target_goal_ids: Optional[list[str]] = None,
                           bid_cpm_paise: int = 0, bid_cpc_paise: int = 0,
-                          daily_cap_paise: Optional[int] = None) -> dict[str, Any]:
+                          daily_cap_paise: Optional[int] = None,
+                          pacing_mode: str = "even", hourly_cap_paise: Optional[int] = None,
+                          frequency_cap_per_24h: int = 3,
+                          creative_headline: Optional[str] = None, creative_body: Optional[str] = None,
+                          creative_cta: Optional[str] = None,
+                          starts_at: Optional[str] = None, ends_at: Optional[str] = None) -> dict[str, Any]:
     if target_kind not in ("procedure", "goal", "external"):
         raise AdError("target_kind must be procedure, goal or external")
     if target_kind == "external":
@@ -56,14 +61,21 @@ async def create_campaign(pool: Any, *, advertiser_sub: str, title: str, body: s
     row = await pool.fetchrow(
         """INSERT INTO ad_campaigns
              (advertiser_sub, target_kind, target_id, target_url, title, body, cta_label,
-              target_goal_ids, bid_cpm_paise, bid_cpc_paise, daily_cap_paise, status)
-           VALUES ($1, $2, $3::uuid, $4, $5, $6, $7, $8::uuid[], $9, $10, $11, 'draft')
+              target_goal_ids, bid_cpm_paise, bid_cpc_paise, daily_cap_paise, status,
+              pacing_mode, hourly_cap_paise, frequency_cap_per_24h,
+              creative_headline, creative_body, creative_cta, starts_at, ends_at)
+           VALUES ($1, $2, $3::uuid, $4, $5, $6, $7, $8::uuid[], $9, $10, $11, 'draft',
+                   $12, $13, $14, $15, $16, $17, $18::timestamptz, $19::timestamptz)
            RETURNING id::text AS id, advertiser_sub, target_kind, target_id::text AS target_id,
                      target_url, title, body, cta_label, bid_cpm_paise, bid_cpc_paise,
-                     budget_paise, spent_paise, daily_cap_paise, status, created_at""",
+                     budget_paise, spent_paise, daily_cap_paise, status, created_at,
+                     pacing_mode, hourly_cap_paise, frequency_cap_per_24h, starts_at, ends_at""",
         str(advertiser_sub), target_kind, target_id, target_url, title[:120], body[:600],
         (cta_label or "Open")[:40], [g for g in (target_goal_ids or []) if g],
-        max(0, int(bid_cpm_paise)), max(0, int(bid_cpc_paise)), daily_cap_paise)
+        max(0, int(bid_cpm_paise)), max(0, int(bid_cpc_paise)), daily_cap_paise,
+        pacing_mode if pacing_mode in ("even", "asap") else "even", hourly_cap_paise,
+        max(1, int(frequency_cap_per_24h)), creative_headline, creative_body, creative_cta,
+        starts_at, ends_at)
     return dict(row)
 
 
@@ -76,43 +88,102 @@ async def list_campaigns(pool: Any, *, advertiser_sub: str) -> list[dict[str, An
     return [dict(r) for r in rows or []]
 
 
+async def wallet_balance(pool: Any, advertiser_sub: str) -> dict[str, Any]:
+    """The advertiser's prepaid balance, or zeros before the first top-up."""
+    row = await pool.fetchrow(
+        "SELECT balance_paise, escrowed_paise FROM advertiser_wallets WHERE advertiser_sub = $1",
+        str(advertiser_sub))
+    return {"balance_paise": int(row["balance_paise"] if row else 0),
+            "escrowed_paise": int(row["escrowed_paise"] if row else 0)}
+
+
+async def _credit_wallet(conn: Any, advertiser_sub: str, amount_paise: int, *, key: str,
+                         reason: str) -> None:
+    """Idempotent CREDIT: the ledger key is what stops a retried top-up crediting twice."""
+    posted = await conn.fetchrow(
+        """INSERT INTO advertiser_wallet_ledger
+               (advertiser_sub, direction, amount_paise, reason, idempotency_key)
+           VALUES ($1, 'CREDIT', $2, $3, $4) ON CONFLICT (idempotency_key) DO NOTHING
+           RETURNING id""", str(advertiser_sub), int(amount_paise), reason[:200], key)
+    if posted is None:
+        return
+    await conn.execute(
+        """INSERT INTO advertiser_wallets (advertiser_sub, balance_paise)
+           VALUES ($1, $2)
+           ON CONFLICT (advertiser_sub) DO UPDATE
+             SET balance_paise = advertiser_wallets.balance_paise + EXCLUDED.balance_paise,
+                 updated_at = now()""", str(advertiser_sub), int(amount_paise))
+
+
+async def topup_wallet(pool: Any, *, advertiser_sub: str, amount_paise: int,
+                       payment_id: str, client: Any = None) -> dict[str, Any]:
+    """Credit a captured payment into the advertiser's balance (no campaign selected yet)."""
+    if int(amount_paise) <= 0:
+        raise AdError("a top-up amount must be positive")
+    if not payment_id:
+        raise AdError("a top-up needs the captured payment's id", 422)
+    if not await _payment_is_settled(str(payment_id), int(amount_paise), client=client):
+        raise AdError("that payment is not a captured INR payment for this amount", 402)
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await _credit_wallet(conn, str(advertiser_sub), int(amount_paise),
+                                 key=f"topup:{payment_id}", reason="prepaid top-up")
+    return await wallet_balance(pool, advertiser_sub)
+
+
 async def fund_campaign(pool: Any, *, campaign_id: str, advertiser_sub: str,
                         amount_paise: int, payment_id: Optional[str] = None,
                         client: Any = None) -> dict[str, Any]:
-    """Book a CAPTURED Razorpay payment against the campaign's budget.
+    """Fund a campaign from the prepaid advertiser wallet (S09 3.8A).
 
-    The amount used to be a client-supplied number, so a campaign could be funded for free (S08/S09
-    revision 3A.2). It is now checked against the gateway: a payment must exist, be captured (or
-    authorized), be in INR, and cover the amount. `payment_id` is also the idempotency key, so a
-    retried request funds once.
+    A captured payment, when given, tops the wallet up first; the campaign budget is then moved from the
+    wallet with a DEBIT ledger row. The ledger key makes a retried call a no-op, and the balance CHECK
+    makes an unfunded campaign impossible.
     """
     if int(amount_paise) <= 0:
         raise AdError("a funding amount must be positive")
-    if not payment_id:
-        raise AdError("funding needs the captured payment's id", 422)
-    if not await _payment_is_settled(str(payment_id), int(amount_paise), client=client):
-        raise AdError("that payment is not a captured INR payment for this amount", 402)
-    booked = await pool.fetchrow(
-        """INSERT INTO ad_fundings (payment_ref, campaign_id, amount_paise)
-           VALUES ($1, $2::uuid, $3) ON CONFLICT (payment_ref) DO NOTHING
-           RETURNING payment_ref""", str(payment_id), str(campaign_id), int(amount_paise))
-    if booked is None:                      # retried request: already funded, answer with the row
-        row = await pool.fetchrow(
-            """SELECT id::text AS id, budget_paise, spent_paise, status FROM ad_campaigns
-                WHERE id = $1::uuid AND advertiser_sub = $2""", str(campaign_id), str(advertiser_sub))
-        if row is None:
-            raise AdError("no such campaign", 404)
-        return dict(row)
-    row = await pool.fetchrow(
-        """UPDATE ad_campaigns
-              SET budget_paise = budget_paise + $3,
-                  status = CASE WHEN status IN ('draft', 'exhausted') THEN 'active' ELSE status END,
-                  updated_at = now()
-            WHERE id = $1::uuid AND advertiser_sub = $2
-            RETURNING id::text AS id, budget_paise, spent_paise, status""",
-        str(campaign_id), str(advertiser_sub), int(amount_paise))
-    if row is None:
-        raise AdError("no such campaign", 404)
+    key = f"fund:{campaign_id}:{int(amount_paise)}:{payment_id or 'wallet'}"
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if payment_id:
+                if not await _payment_is_settled(str(payment_id), int(amount_paise), client=client):
+                    raise AdError("that payment is not a captured INR payment for this amount", 402)
+                await _credit_wallet(conn, str(advertiser_sub), int(amount_paise),
+                                     key=f"topup:{payment_id}", reason="campaign top-up")
+            posted = await conn.fetchrow(
+                """INSERT INTO advertiser_wallet_ledger
+                       (advertiser_sub, direction, amount_paise, reason, idempotency_key)
+                   VALUES ($1, 'DEBIT', $2, 'campaign funding', $3)
+                   ON CONFLICT (idempotency_key) DO NOTHING RETURNING id""",
+                str(advertiser_sub), int(amount_paise), key)
+            if posted is None:                 # retried request: the money moved once already
+                row = await conn.fetchrow(
+                    """SELECT id::text AS id, budget_paise, spent_paise, status FROM ad_campaigns
+                        WHERE id = $1::uuid AND advertiser_sub = $2""",
+                    str(campaign_id), str(advertiser_sub))
+                if row is None:
+                    raise AdError("no such campaign", 404)
+                return dict(row)
+            moved = await conn.fetchrow(
+                """UPDATE advertiser_wallets
+                      SET balance_paise = balance_paise - $2,
+                          escrowed_paise = escrowed_paise + $2,
+                          updated_at = now()
+                    WHERE advertiser_sub = $1 AND balance_paise >= $2
+                    RETURNING balance_paise""",
+                str(advertiser_sub), int(amount_paise))
+            if moved is None:
+                raise AdError("top up your advertiser balance first", 402)
+            row = await conn.fetchrow(
+                """UPDATE ad_campaigns
+                      SET budget_paise = budget_paise + $3,
+                          status = CASE WHEN status IN ('draft', 'exhausted') THEN 'active' ELSE status END,
+                          updated_at = now()
+                    WHERE id = $1::uuid AND advertiser_sub = $2
+                    RETURNING id::text AS id, budget_paise, spent_paise, status""",
+                str(campaign_id), str(advertiser_sub), int(amount_paise))
+            if row is None:
+                raise AdError("no such campaign", 404)
     return dict(row)
 
 
@@ -148,7 +219,9 @@ async def _payment_is_settled(payment_id: str, amount_paise: int, *, client: Any
 async def update_campaign(pool: Any, *, campaign_id: str, advertiser_sub: str,
                           **fields: Any) -> dict[str, Any]:
     allowed = {"title", "body", "cta_label", "status", "target_url", "bid_cpm_paise",
-               "bid_cpc_paise", "daily_cap_paise"}
+               "bid_cpc_paise", "daily_cap_paise", "pacing_mode", "hourly_cap_paise",
+               "frequency_cap_per_24h", "starts_at", "ends_at", "creative_headline",
+               "creative_body", "creative_cta"}
     changes = {k: v for k, v in fields.items() if k in allowed and v is not None}
     if not changes:
         raise AdError("nothing to update")
@@ -165,7 +238,9 @@ async def update_campaign(pool: Any, *, campaign_id: str, advertiser_sub: str,
             await url_guard.check_endpoint(str(changes["target_url"]))
         except Exception as exc:  # noqa: BLE001
             raise AdError(f"that target_url is not allowed: {exc}", 422) from exc
-    sets = ", ".join(f"{name} = ${index + 3}" for index, name in enumerate(changes))
+    sets = ", ".join(
+        f"{name} = ${index + 3}" + ("::timestamptz" if name in ("starts_at", "ends_at") else "")
+        for index, name in enumerate(changes))
     row = await pool.fetchrow(
         f"""UPDATE ad_campaigns SET {sets}, updated_at = now()
              WHERE id = $1::uuid AND advertiser_sub = $2
@@ -242,16 +317,29 @@ async def served_card(pool: Any, *, room: dict[str, Any], viewer_sub: str) -> Op
         row = await pool.fetchrow(
             """SELECT c.id::text AS id, c.title, c.body, c.cta_label, c.target_kind,
                       c.target_id::text AS target_id, c.target_url, c.target_goal_ids,
-                      c.bid_cpm_paise, c.bid_cpc_paise
+                      c.bid_cpm_paise, c.bid_cpc_paise, c.pacing_mode, c.hourly_cap_paise,
+                      c.frequency_cap_per_24h
                  FROM ad_campaigns c
                 WHERE c.status = 'active' AND c.spent_paise < c.budget_paise
+                  AND (c.starts_at IS NULL OR c.starts_at <= now())
+                  AND (c.ends_at IS NULL OR c.ends_at > now())
+                  AND (c.hourly_cap_paise IS NULL OR COALESCE((
+                         SELECT SUM(e.charge_paise) FROM ad_events e
+                          WHERE e.campaign_id = c.id
+                            AND e.window_bucket = floor(extract(epoch FROM now()) / 3600)
+                       ), 0) < c.hourly_cap_paise)
                   AND (c.daily_cap_paise IS NULL OR COALESCE((
                          SELECT SUM(e.charge_paise) FROM ad_events e
                           WHERE e.campaign_id = c.id
                             AND e.window_bucket >= floor(
                                   extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC')) / 3600)
                        ), 0) < c.daily_cap_paise)
-                ORDER BY c.bid_cpm_paise DESC, c.created_at ASC LIMIT 1""")
+                  AND COALESCE((
+                        SELECT count(*) FROM ad_events e
+                         WHERE e.campaign_id = c.id AND e.viewer_sub = $1
+                           AND e.at >= now() - interval '24 hours'
+                      ), 0) < c.frequency_cap_per_24h
+                ORDER BY c.bid_cpm_paise DESC, c.created_at ASC LIMIT 1""", str(viewer_sub))
     except Exception:  # noqa: BLE001 -- no campaigns table: no ad
         return None
     return dict(row) if row is not None else None

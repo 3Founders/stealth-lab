@@ -507,19 +507,68 @@ async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[d
     raw = (query or "").strip()
     if not name or not raw:
         return []
-    like = f"%{raw}%"
-    params = (name, like, max(1, int(limit)))
+    low = raw.lower()                      # `$4` must be lower-cased: it is compared with lower(...) in SQL
+    limit_n = max(1, int(limit))
+    like = f"%{low}%"
 
-    base = """
-        WITH matches AS (
+    # Pure-SQL normalization (`lower(regexp_replace(trim(...), '\s+', ' ', 'g'))`) - no dependency on a
+    # `normalize_goal_name(...)` DB function that may not exist, which used to make the whole query fail
+    # and silently hide every Goal (S09 3.7).
+    indexed = """
+        WITH haystack AS (
             SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
-                   normalize_goal_name(g.canonical_name) = $1 AS exact,
-                   EXISTS (SELECT 1 FROM unnest(COALESCE(g.aliases, '{}'::text[])) a
-                            WHERE normalize_goal_name(a) = $1) AS alias,
-                   (g.canonical_name ILIKE $2 OR EXISTS (
-                        SELECT 1 FROM unnest(COALESCE(g.aliases, '{}'::text[])) a WHERE a ILIKE $2)) AS fuzzy
+                   lower(regexp_replace(
+                       trim(g.canonical_name || ' ' || array_to_string(COALESCE(g.aliases, '{}'::text[]), ' ')),
+                       '\\s+', ' ', 'g')) AS hay,
+                   lower(regexp_replace(trim(g.canonical_name), '\\s+', ' ', 'g')) AS norm_name
               FROM goals g
              WHERE g.merged_into_id IS NULL
+        ), matches AS (
+            SELECT h.*,
+                   h.norm_name = $1 AS exact,
+                   EXISTS (SELECT 1 FROM unnest(h.aliases) a
+                            WHERE lower(regexp_replace(trim(a), '\\s+', ' ', 'g')) = $1) AS alias,
+                   (COALESCE(to_tsvector('simple', h.hay) @@ to_tsquery('simple', NULLIF((
+                        SELECT array_to_string(array_agg(tok || ':*'), ' & ')
+                          FROM regexp_split_to_table(lower($4), '[^a-z0-9]+') AS tok
+                         WHERE tok <> ''), '')), false)
+                    OR word_similarity($4, h.hay) > 0.35
+                    OR EXISTS (SELECT 1 FROM regexp_split_to_table(lower($4), '[^a-z0-9]+') AS tok
+                                WHERE tok <> '' AND h.hay LIKE '%' || tok || '%')) AS fuzzy,
+                   word_similarity($4, h.hay) AS sim
+              FROM haystack h
+        )
+        SELECT m.id::text AS id, m.canonical_name, m.aliases, m.exact, m.alias, m.sim,
+               (SELECT count(*) FROM procedures p
+                 WHERE p.achieves_goal_id = m.id
+                   AND p.approval_status IN ('approved', 'ai_approved')
+                   AND p.visibility = 'public') AS procedure_count
+          FROM matches m
+         WHERE m.exact OR m.alias OR m.fuzzy
+         ORDER BY m.exact DESC, m.alias DESC, m.sim DESC NULLS LAST, m.canonical_name ASC
+         LIMIT $3
+    """
+
+    # The fallback is the same normalization and token ILIKE in plain SQL: no pg_trgm, no tsquery, still
+    # case-insensitive and word-order independent, so a database without the extensions does not go empty.
+    base = """
+        WITH haystack AS (
+            SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
+                   lower(regexp_replace(
+                       trim(g.canonical_name || ' ' || array_to_string(COALESCE(g.aliases, '{}'::text[]), ' ')),
+                       '\\s+', ' ', 'g')) AS hay,
+                   lower(regexp_replace(trim(g.canonical_name), '\\s+', ' ', 'g')) AS norm_name
+              FROM goals g
+             WHERE g.merged_into_id IS NULL
+        ), matches AS (
+            SELECT h.*,
+                   h.norm_name = $1 AS exact,
+                   EXISTS (SELECT 1 FROM unnest(h.aliases) a
+                            WHERE lower(regexp_replace(trim(a), '\\s+', ' ', 'g')) = $1) AS alias,
+                   (h.hay LIKE $2::text
+                    OR EXISTS (SELECT 1 FROM regexp_split_to_table(lower($4), '[^a-z0-9]+') AS tok
+                                WHERE tok <> '' AND h.hay LIKE '%' || tok || '%')) AS fuzzy
+              FROM haystack h
         )
         SELECT m.id::text AS id, m.canonical_name, m.aliases, m.exact, m.alias,
                (SELECT count(*) FROM procedures p
@@ -528,50 +577,17 @@ async def _search_goals(pool: asyncpg.Pool, query: str, *, limit: int) -> list[d
                    AND p.visibility = 'public') AS procedure_count
           FROM matches m
          WHERE m.exact OR m.alias OR m.fuzzy
-         ORDER BY m.exact DESC, m.alias DESC, m.fuzzy DESC, m.canonical_name ASC
-         LIMIT $3
-    """
-
-    # The indexed/spelled leg: a name match through the text-search configuration and a trigram
-    # similarity for typos, both of which scale where `%term%` does not.
-    indexed = """
-        WITH haystack AS (
-            SELECT g.id, g.canonical_name, COALESCE(g.aliases, '{}'::text[]) AS aliases,
-                   lower(g.canonical_name || ' ' || array_to_string(COALESCE(g.aliases, '{}'::text[]), ' '))
-                       AS hay
-              FROM goals g
-             WHERE g.merged_into_id IS NULL
-        ), matches AS (
-            SELECT h.*,
-                   normalize_goal_name(h.canonical_name) = $1 AS exact,
-                   EXISTS (SELECT 1 FROM unnest(h.aliases) a WHERE normalize_goal_name(a) = $1) AS alias,
-                   (to_tsvector('simple', h.hay) @@ websearch_to_tsquery('simple', $4)
-                    OR similarity(h.hay, $4) > 0.2) AS fuzzy,
-                   similarity(h.hay, $4) AS sim
-              FROM haystack h
-        )
-        SELECT m.id::text AS id, m.canonical_name, m.aliases, m.exact, m.alias,
-               (SELECT count(*) FROM procedures p
-                 WHERE p.achieves_goal_id = m.id
-                   AND p.approval_status IN ('approved', 'ai_approved')
-                   AND p.visibility = 'public') AS procedure_count,
-               m.sim
-          FROM matches m
-         WHERE m.exact OR m.alias OR m.fuzzy
-         ORDER BY m.exact DESC, m.alias DESC, m.sim DESC NULLS LAST, m.canonical_name ASC
+         ORDER BY m.exact DESC, m.alias DESC, m.canonical_name ASC
          LIMIT $3
     """
 
     rows = None
     try:
-        rows = await pool.fetch(indexed, name, like, params[2], raw)
-    except Exception:  # noqa: BLE001 -- no pg_trgm / an older schema: the ILIKE leg still answers
+        rows = await pool.fetch(indexed, name, like, limit_n, low)
+    except Exception:  # noqa: BLE001 -- no pg_trgm / an older schema: the token leg still answers
         rows = None
     if rows is None:
-        try:
-            rows = await pool.fetch(base, *params)
-        except Exception:  # noqa: BLE001 -- a fake pool in a unit test answers whatever it answers
-            raise
+        rows = await pool.fetch(base, name, like, limit_n, low)
 
     out: list[dict[str, Any]] = []
     for row in rows:

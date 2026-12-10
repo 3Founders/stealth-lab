@@ -16,7 +16,6 @@ const links = [
   { href: "/", label: "Ways" },
   { href: "/studio", label: "Creator" },
   { href: "/desktop", label: "Download" },
-  { href: "/connect", label: "Connect" },
   { href: "/docs", label: "Docs" },
   { href: "/pricing", label: "Pricing" },
   { href: "/about", label: "About" },

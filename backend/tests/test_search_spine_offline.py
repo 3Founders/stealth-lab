@@ -112,6 +112,7 @@ async def test_publishing_enqueues_its_projection(monkeypatch):
 @pytest.mark.asyncio
 async def test_goal_search_prefers_the_index_and_falls_back_to_ilike():
     calls: list[str] = []
+    seen_args: list[tuple] = []
 
     class _P:
         def __init__(self, fail_first):
@@ -119,16 +120,18 @@ async def test_goal_search_prefers_the_index_and_falls_back_to_ilike():
 
         async def fetch(self, sql, *args):
             calls.append(sql)
-            if self.fail_first and "similarity(" in sql:
-                raise RuntimeError("function similarity(text, unknown) does not exist")
+            seen_args.append(args)
+            if self.fail_first and "word_similarity(" in sql:
+                raise RuntimeError("function word_similarity(text, unknown) does not exist")
             return [{"id": "g1", "canonical_name": "Make a deck", "aliases": [], "exact": True,
                      "alias": False, "procedure_count": 1, "sim": None}]
 
     out = await domain_search._search_goals(_P(fail_first=False), "Make a deck", limit=5)
     assert out and out[0]["score"] == 1.0
-    assert "websearch_to_tsquery" in calls[0] and "similarity(" in calls[0]
+    assert "to_tsquery" in calls[0] and "word_similarity(" in calls[0]
+    assert seen_args[0][3] == "make a deck", "$4 is the lower-cased query"
 
     calls.clear()
     out = await domain_search._search_goals(_P(fail_first=True), "Make a deck", limit=5)
     assert out and out[0]["score"] == 1.0
-    assert len(calls) == 2 and "ILIKE" in calls[1], "no pg_trgm: the ILIKE leg still answers"
+    assert len(calls) == 2 and "LIKE $2::text" in calls[1], "no pg_trgm: the token leg still answers"

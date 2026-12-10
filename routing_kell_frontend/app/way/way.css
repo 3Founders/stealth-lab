@@ -245,3 +245,29 @@
 .kwm-link { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer;
   text-decoration: underline; text-underline-offset: 2px; }
 .kwm-link:hover, .kwm-link:focus-visible { color: var(--ink); }
+
+/* ------------------------------------------------------------------ S09 3.8C: no-stroke /way/[id]
+   No black outlines. Surfaces use tone + --shadow-card/--shadow-btn. The creator avatar (40px) sits
+   directly left of the bold, top-aligned title with the handle and metadata stacked underneath. */
+.wp-titlelock { display: flex; align-items: flex-start; gap: 12px; }
+.wp-avatar { width: 40px; height: 40px; flex: none; border-radius: 999px; overflow: hidden; }
+.wp-titlecopy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.wp-title { font-family: Inter, var(--font-sans, system-ui); font-weight: 600; text-align: left; margin: 0; }
+.wp-byline { margin: 0; color: var(--text-2); font-size: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.wp-handle { color: var(--grey); }
+
+.kwm-evidence, .kwm-price, .kwm-notice, .kwm-paid-card, .wp-pricebox, .wp-free,
+.kwm-review-form textarea, .wp-suggest textarea, .kwm-output-preview, .kwm-card {
+  border: 0;
+  box-shadow: var(--shadow-card);
+}
+.kwm-review-form textarea:focus, .wp-suggest textarea:focus { outline: 0; box-shadow: var(--shadow-btn-hover); }
+.kwm-review-form button, .kwm-card button, .wp-head button, .wp-pricebox button {
+  border: 0;
+  box-shadow: var(--shadow-btn);
+}
+.kwm-review-form button:hover, .kwm-card button:hover, .wp-pricebox button:hover { box-shadow: var(--shadow-btn-hover); }
+.wp-suggest { border: 0; box-shadow: var(--shadow-card); }
+@media (prefers-reduced-motion: reduce) {
+  .kwm-evidence, .kwm-price, .wp-pricebox, .wp-free { transition: none; }
+}

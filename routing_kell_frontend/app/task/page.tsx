@@ -5,8 +5,14 @@ import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
 import WayThumb from "@/components/way/WayThumb";
-import CreatorByline from "@/components/way/CreatorByline";
+import PersonAvatar from "@/components/chat/PersonAvatar";
 import "./route.css";
+
+function initials(name?: string | null, handle?: string | null): string {
+  const source = (name || handle || "k").trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  return (parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : source.slice(0, 2)).toUpperCase();
+}
 
 /** What people come here for, as a one-click search. */
 const EXAMPLES = [
@@ -99,7 +105,12 @@ export default function TaskPage() {
           </div>
           {publicWays.state === "loading" && <p className="route-note" role="status">Searching the published Ways…</p>}
           {publicWays.state === "error" && <p className="route-note">The catalogue could not be reached.</p>}
-          {publicWays.state === "ok" && publicWays.ways.length === 0 && (
+          {publicWays.state === "ok" && publicWays.fallback && asked && (
+            <p className="route-fallback-note" role="status">
+              No exact matches for “{asked}” — showing related Ways.
+            </p>
+          )}
+          {publicWays.state === "ok" && publicWays.ways.length === 0 && !publicWays.fallback && (
             <p className="route-note">
               No published Way matches {asked ? `“${asked}”` : "that"} yet. Try fewer words, or one of the suggestions above.
             </p>
@@ -115,10 +126,23 @@ export default function TaskPage() {
                     className="route-goal way-card"
                   >
                     <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
-                    <header>
-                      <h2>{way.goal_name}</h2>
-                      <CreatorByline creator={way.creator} />
-                      <span className="caption">{way.mode_label || way.mode}</span>
+                    <header className="way-card-head">
+                      <PersonAvatar
+                        sub={way.creator?.sub ?? undefined}
+                        selfSub=""
+                        initials={initials(way.creator?.display_name, way.creator?.username)}
+                        className="way-card-avatar"
+                      />
+                      <div className="way-card-copy">
+                        <h2>{way.goal_name}</h2>
+                        <p className="way-card-byline">
+                          {way.creator?.display_name || (way.creator?.username ? `@${way.creator.username}` : "kell creator")}
+                          {way.creator?.display_name && way.creator?.username && (
+                            <span className="way-card-handle">@{way.creator.username}</span>
+                          )}
+                        </p>
+                        <span className="caption">{way.mode_label || way.mode}</span>
+                      </div>
                     </header>
                     <p className="route-lead">
                       {way.description || "A published Way."}

@@ -239,39 +239,51 @@ def test_the_daily_cap_is_todays_spend_not_lifetime():
     assert "date_trunc('day'" in captured["sql"]
 
 
-def test_funding_needs_a_captured_payment():
-    with pytest.raises(ads_service.AdError):
-        asyncio.run(ads_service.fund_campaign(_Pool(), campaign_id="c1", advertiser_sub="a",
-                                              amount_paise=1000))
+def test_funding_moves_the_prepaid_wallet_and_needs_no_payment_id():
+    class _Tx:
+        async def __aenter__(self):
+            return None
 
-    class _Resp:
-        status_code = 200
+        async def __aexit__(self, *exc):
+            return False
 
-        @staticmethod
-        def json():
-            return {"status": "captured", "currency": "INR", "amount": 1000}
+    class _Conn:
+        def __init__(self, funded: bool):
+            self.funded = funded
 
-    class _Client:
-        async def get(self, *a, **kw):
-            return _Resp()
-
-    seen = {}
-
-    class _P:
         async def fetchrow(self, sql, *args):
-            if "INSERT INTO ad_fundings" in sql:
-                seen["booking"] = args
-                return {"payment_ref": args[0]}
-            return {"id": "c1", "budget_paise": 1000, "spent_paise": 0, "status": "active"}
+            if "INSERT INTO advertiser_wallet_ledger" in sql:
+                return {"id": 1}
+            if "UPDATE advertiser_wallets" in sql:
+                return {"balance_paise": 500} if self.funded else None
+            if "UPDATE ad_campaigns" in sql:
+                return {"id": "c1", "budget_paise": 1000, "spent_paise": 0, "status": "active"}
+            return None
 
-    monkey = pytest.MonkeyPatch()
-    monkey.setenv("RAZORPAY_KEY_ID", "rzp_test")
-    monkey.setenv("RAZORPAY_KEY_SECRET", "secret")
-    try:
-        out = asyncio.run(ads_service.fund_campaign(
-            _P(), campaign_id="c1", advertiser_sub="a", amount_paise=1000,
-            payment_id="pay_123", client=_Client()))
-    finally:
-        monkey.undo()
+        def transaction(self):
+            return _Tx()
+
+    class _Acquire:
+        def __init__(self, funded: bool):
+            self.funded = funded
+
+        async def __aenter__(self):
+            return _Conn(self.funded)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _WalletPool:
+        def __init__(self, funded: bool):
+            self.funded = funded
+
+        def acquire(self):
+            return _Acquire(self.funded)
+
+    with pytest.raises(ads_service.AdError):
+        asyncio.run(ads_service.fund_campaign(_WalletPool(False), campaign_id="c1",
+                                              advertiser_sub="a", amount_paise=1000))
+
+    out = asyncio.run(ads_service.fund_campaign(_WalletPool(True), campaign_id="c1",
+                                                advertiser_sub="a", amount_paise=1000))
     assert out["budget_paise"] == 1000
-    assert seen["booking"][0] == "pay_123"

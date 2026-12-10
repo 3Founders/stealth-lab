@@ -43,7 +43,16 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
            ) cr ON true
            {thumbs.ACTIVE_LATERAL}
            WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL
-             AND ($1 = '' OR g.goal_name ILIKE '%' || $1 || '%' OR g.description ILIKE '%' || $1 || '%')
+             AND ($1 = '' OR (
+                   lower(regexp_replace(trim(g.goal_name || ' ' || COALESCE(g.description, '')), '\\s+', ' ', 'g'))
+                       LIKE '%' || lower($1) || '%'
+                   OR word_similarity(lower($1), lower(regexp_replace(
+                          trim(g.goal_name || ' ' || COALESCE(g.description, '')), '\\s+', ' ', 'g'))) > 0.35
+                   OR to_tsvector('english', COALESCE(g.goal_name, '') || ' ' || COALESCE(g.description, ''))
+                       @@ websearch_to_tsquery('english', $1)
+                   OR EXISTS (SELECT 1 FROM regexp_split_to_table(lower($1), '[^a-z0-9]+') AS tok
+                               WHERE tok <> '' AND lower(g.goal_name) LIKE '%' || tok || '%')
+                 ))
            GROUP BY g.id, g.owner_id, p.price_paise, p.price_currency, th.thumb_sha, th.thumb_stored_in,
                     cr.display_name, cr.username
            ORDER BY g.created_at DESC, g.id DESC LIMIT $2 OFFSET $3""",
@@ -73,7 +82,19 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
             WHERE p.approval_status IN ('approved', 'ai_approved')
               AND p.visibility = 'public'
               AND p.body_md IS NOT NULL
-              AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.goal ILIKE '%' || $1 || '%')
+              AND ($1 = '' OR (
+                    lower(regexp_replace(trim(COALESCE(NULLIF(p.display_name, ''), p.name) || ' '
+                         || COALESCE(p.display_description, p.goal, '')), '\\s+', ' ', 'g'))
+                        LIKE '%' || lower($1) || '%'
+                    OR word_similarity(lower($1), lower(regexp_replace(trim(
+                         COALESCE(NULLIF(p.display_name, ''), p.name) || ' '
+                         || COALESCE(p.display_description, p.goal, '')), '\\s+', ' ', 'g'))) > 0.35
+                    OR to_tsvector('english', COALESCE(p.display_name, '') || ' ' || COALESCE(p.name, '') || ' '
+                         || COALESCE(p.display_description, '') || ' ' || COALESCE(p.goal, ''))
+                        @@ websearch_to_tsquery('english', $1)
+                    OR EXISTS (SELECT 1 FROM regexp_split_to_table(lower($1), '[^a-z0-9]+') AS tok
+                                WHERE tok <> '' AND lower(COALESCE(NULLIF(p.display_name, ''), p.name)) LIKE '%' || tok || '%')
+                  ))
               AND NOT EXISTS (SELECT 1 FROM goal_submissions g
                                WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL)
             ORDER BY p.created_at DESC, p.id DESC LIMIT $2 OFFSET $3""",
