@@ -83,7 +83,7 @@ fn a_step_outside_the_group_stays_one_isolated_prompt() {
     let one = engine.steps[0].coord.clone();
     engine.complete_step(&mut doc, &one, json!({"text": "first answer"}), 0.0, 1_200).expect("step 1");
     let _ = first;
-    let second = invocation(&mut engine, &mut doc);
+    let _second = invocation(&mut engine, &mut doc);
     let two = engine.steps[1].coord.clone();
     engine.complete_step(&mut doc, &two, json!({"text": "second answer"}), 0.0, 1_300).expect("step 2");
 

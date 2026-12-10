@@ -864,7 +864,7 @@ async fn a_document_that_is_not_a_document_is_a_422() {
 #[tokio::test]
 async fn a_human_pause_past_its_ttl_fails_the_step_and_refunds_the_run() {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = htn_server::ServerConfig::new(&dir.path().join("ttl.sqlite"));
+    let mut config = htn_server::ServerConfig::new(dir.path().join("ttl.sqlite"));
     config.store = Some(Arc::new(FixtureStore::new()));
     config.trust_subject_header = true;
     // The person has a tenth of a second. The pause is over almost immediately.

@@ -13,10 +13,13 @@ use htn_server::repo::FixtureStore;
 use htn_server::room_worker::WorkerConfig;
 use serde_json::{json, Value};
 
+/// One request's `(traceparent, x-request-id)`, as the mock saw them.
+type SeenHeaders = (Option<String>, Option<String>);
+
 #[derive(Clone, Default)]
 struct Seen {
     /// `(traceparent, x-request-id)` per request, in order.
-    headers: Arc<Mutex<Vec<(Option<String>, Option<String>)>>>,
+    headers: Arc<Mutex<Vec<SeenHeaders>>>,
     /// The JSON body of the last model call.
     bodies: Arc<Mutex<Vec<Value>>>,
 }

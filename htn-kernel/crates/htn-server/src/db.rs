@@ -255,6 +255,13 @@ pub const RUNNING: &str = "RUNNING";
 pub const SUSPENDED: &str = "SUSPENDED";
 /// A parent waiting on a child room. Neither running nor waiting on a person, and it holds no`r`n/// worker: the child wakes it when it finishes, with a slow re-check as the safety net.
 pub const WAITING_CHILD: &str = "WAITING_CHILD";
+/// A room parked on a product-side async tool job (S10 §3.2). The step holds its reservation and a
+/// `tool:<job_id>` callback row; the product's bridge posts the result back to the kernel.
+///
+/// The product's `way_runs_status_check` has no `waiting_tool_job`, so the *row* is written as
+/// `suspended` (parked, therefore not claimable) and the API derives `WAITING_TOOL_JOB` from the open
+/// callback. That keeps a schema this lane does not own frozen while the wire contract is exact.
+pub const WAITING_TOOL_JOB: &str = "WAITING_TOOL_JOB";
 pub const VERIFIED: &str = "VERIFIED";
 pub const ROLLED_BACK: &str = "ROLLED_BACK";
 pub const FAILED: &str = "FAILED";

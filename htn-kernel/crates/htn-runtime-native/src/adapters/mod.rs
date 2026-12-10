@@ -53,6 +53,18 @@ pub enum AdapterOutcome {
         callback_id: String,
         expires_at_ms: Option<u64>,
     },
+    /// The far side accepted a long job and will call the kernel back (S10 §3.2).
+    ///
+    /// Unlike [`AdapterOutcome::AsyncPending`], nobody polls: the product's bridge posts to
+    /// `POST /api/rooms/{id}/tool-callback` when the render finishes. The room parks with a durable
+    /// callback row so a restart never loses the job, and the step's escrow reservation stays held.
+    ToolJobPending {
+        job_id: String,
+        /// How long the room may sleep before its own safety-net wake.
+        poll_after_sec: u64,
+        /// The deadline: past it the step fails and the run refunds.
+        expires_at_ms: u64,
+    },
 }
 
 impl AdapterOutcome {

@@ -156,7 +156,7 @@ async fn day1_seed_pack_validates_and_runs_end_to_end() {
     let fast_text = fast_text.replace("https://cdn.kell.example", &base);
 
     let server =
-        htn_server::Server::start(htn_server::ServerConfig::new(&dir.path().join("day1.sqlite")))
+        htn_server::Server::start(htn_server::ServerConfig::new(dir.path().join("day1.sqlite")))
             .await
             .expect("the server starts");
 

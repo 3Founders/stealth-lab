@@ -33,7 +33,12 @@ use crate::HalError;
 /// One million fuel units costs ₹0.001. Fuel is deterministic, so this rate makes a step's price
 /// reproducible; wall time is recorded alongside it but does not enter the price.
 pub const INR_PER_MILLION_FUEL: f64 = 0.001;
-
+/// How long the room sleeps before its own safety-net re-check of an async tool job.
+pub const DEFAULT_TOOL_POLL_SEC: u64 = 2;
+/// The kernel's own deadline for an async tool job when the bridge names none. The bridge may send a
+/// shorter `timeout_sec` (a tool's `max_duration_s`); this is the ceiling that guarantees a parked
+/// room cannot wait forever.
+pub const DEFAULT_TOOL_JOB_TIMEOUT_SEC: u64 = 15 * 60;
 /// What the host measured for the last sandbox call.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MeterReading {
@@ -918,6 +923,40 @@ impl NativeHal {
         }
         let response = http::post_json(&self.client, &url, &body, &headers).await?;
         self.note(format!("tool:{registration}#{tool}"));
+        // A long render answers `202 Accepted` with the job it started (S10 §3.2). The room parks on
+        // that job instead of holding a socket: the product's bridge posts the result back to the
+        // kernel's own callback route when the render finishes.
+        if response.status == 202 {
+            let job_id = response
+                .body
+                .get("job_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    HalError::Protocol(
+                        "TOOL_JOB_UNNAMED: the tool bridge accepted the job but named no job_id"
+                            .to_string(),
+                    )
+                })?;
+            let poll_after_sec = response
+                .body
+                .get("poll_after_sec")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_TOOL_POLL_SEC)
+                .clamp(1, 60);
+            let timeout_sec = response
+                .body
+                .get("timeout_sec")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_TOOL_JOB_TIMEOUT_SEC)
+                .clamp(5, 3_600);
+            return Ok(AdapterOutcome::ToolJobPending {
+                job_id: job_id.to_string(),
+                poll_after_sec,
+                expires_at_ms: now_ms() + timeout_sec * 1_000,
+            });
+        }
         if response.status == 403 {
             let detail = response.body.get("detail");
             let code = detail.and_then(|d| d.get("code")).and_then(Value::as_str).unwrap_or("");

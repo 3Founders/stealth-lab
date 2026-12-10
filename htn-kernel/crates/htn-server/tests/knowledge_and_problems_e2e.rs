@@ -51,7 +51,7 @@ fn client() -> reqwest::Client {
 
 async fn start_server() -> (Server, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let mut config = htn_server::ServerConfig::new(&dir.path().join("m7.sqlite"));
+    let mut config = htn_server::ServerConfig::new(dir.path().join("m7.sqlite"));
     // The test is the gateway, with no token: the same explicit opt-in slice01spec §7 requires of a private network.
     config.trust_subject_header = true;
     config.workers = WorkerConfig {

@@ -26,14 +26,22 @@ const RAW: &str = "Invoice from Sharma Logistics Pvt Ltd, GSTIN 27AABCS1429B1Z5,
 
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    loop {
-        match future.as_mut().poll(&mut cx) {
-            Poll::Ready(value) => return value,
-            Poll::Pending => panic!("the native host's futures resolve on the first poll"),
-        }
+    let waker = noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("the native host's futures resolve on the first poll"),
     }
+}
+
+/// A waker that does nothing, built with `Wake` rather than `Waker::noop()`: the workspace MSRV is
+/// 1.80 and `Waker::noop` only became stable in 1.85.
+fn noop_waker() -> Waker {
+    struct Noop;
+    impl std::task::Wake for Noop {
+        fn wake(self: std::sync::Arc<Self>) {}
+    }
+    Waker::from(std::sync::Arc::new(Noop))
 }
 
 fn sandbox() -> WasmSandbox {

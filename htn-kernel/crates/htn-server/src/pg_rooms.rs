@@ -111,6 +111,10 @@ fn status_to_db(status: &str) -> &'static str {
         "RUNNING" => "running",
         "SUSPENDED" => "suspended",
         "WAITING_CHILD" => "waiting_child",
+        // `way_runs_status_check` (db/258) has no `waiting_tool_job`; `suspended` is the allowed
+        // value that means "parked, not claimable", and the API derives the precise kind from the
+        // open callback row.
+        "WAITING_TOOL_JOB" => "suspended",
         "VERIFIED" => "verified",
         "ROLLED_BACK" => "rolled_back",
         "FAILED" => "failed",

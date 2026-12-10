@@ -12,12 +12,15 @@ use htn_core::{StepCoord, StepInvocation, TrustLevel};
 use htn_runtime_native::NativeHal;
 use serde_json::{json, Value};
 
+/// One request's headers, as the mock recorded them.
+type RecordedHeaders = Vec<(String, String)>;
+
 /// A one-request-at-a-time HTTP/1.1 server. Enough for these tests, and no extra dependency.
 struct Server {
     /// The base URL a client should use. Two spellings of the same host are what make the
     /// "different host" case real: `127.0.0.1` and `localhost` are the same socket.
     url: String,
-    seen: Arc<Mutex<Vec<Vec<(String, String)>>>>,
+    seen: Arc<Mutex<Vec<RecordedHeaders>>>,
 }
 
 impl Server {

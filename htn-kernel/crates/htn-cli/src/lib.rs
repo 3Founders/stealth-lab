@@ -248,6 +248,13 @@ pub async fn run_local(
                             invocation.coord.raw_id
                         ))
                     }
+                    Ok(htn_runtime_native::AdapterOutcome::ToolJobPending { job_id, .. }) => {
+                        return Err(format!(
+                            "step {} started async tool job {job_id}; a CLI run has nowhere to \
+                             receive the callback, so run it as a room",
+                            invocation.coord.raw_id
+                        ))
+                    }
                     Err(error) => {
                         engine
                             .fail_step(

@@ -267,6 +267,13 @@ impl LocalSession {
                                 invocation.coord.raw_id
                             ))
                         }
+                        Ok(AdapterOutcome::ToolJobPending { job_id, .. }) => {
+                            return Err(format!(
+                                "step {} started async tool job {job_id}; a local session has \
+                                 nowhere to receive the callback, so run it as a room",
+                                invocation.coord.raw_id
+                            ))
+                        }
                         Err(error) => {
                             self.engine
                                 .fail_step(

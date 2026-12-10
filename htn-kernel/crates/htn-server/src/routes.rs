@@ -93,6 +93,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/children", get(room_children))
+        .route("/api/rooms/{room_id}/tool-callback", post(room_tool_callback))
         .route("/api/rooms/{room_id}/fields", patch(room_field))
         .route(
             "/api/rooms/{room_id}/steps/{coord}/human-callback",
@@ -1303,6 +1304,71 @@ async fn persist_stage(
     Ok(())
 }
 
+/// Seed buyer inputs onto a fresh blackboard before the first claim (S10 §2).
+///
+/// A key the document already declares keeps its declared sensitivity — a `PRIVATE` input stays
+/// `PRIVATE` even though the value arrived from the product rather than from the document's own
+/// default. Anything else arrives `INTERNAL`: it is the buyer's own data, and labelling it `PUBLIC`
+/// would let it leave the machine.
+fn seed_initial_fields(doc: &mut htn_core::BlackboardDoc, initial: &IndexMap<String, Value>) {
+    for (key, value) in initial {
+        match doc.fields.get_mut(key) {
+            Some(field) => field.value = value.clone(),
+            None => {
+                doc.fields.insert(
+                    key.clone(),
+                    htn_core::FieldEntry {
+                        value: value.clone(),
+                        label: htn_core::blackboard::humanise_key(key),
+                        section: "inputs".to_string(),
+                        sensitivity: htn_core::Sensitivity::Internal,
+                        author: "input".to_string(),
+                        pinned: false,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// Complete a buyer's intake step from inputs the product already collected (S10 §2).
+///
+/// Best effort by design: if the step's `outputs:` name a field the buyer did not supply, the
+/// projection fails and the room simply pauses as it normally would. Refusing the room instead
+/// would turn an optional convenience into a hard requirement.
+fn auto_complete_intake(
+    engine: &mut Engine,
+    doc: &mut htn_core::BlackboardDoc,
+    procedure: &htn_core::parser::Workflow,
+    now: u64,
+) {
+    let Some(step) = procedure.steps.first() else {
+        return;
+    };
+    if !step.is_human() || !crate::room_worker::buyer_step(step) {
+        return;
+    }
+    if !step.inputs.keys().all(|key| doc.fields.contains_key(key)) {
+        return;
+    }
+    let answer = Value::Object(
+        step.inputs
+            .keys()
+            .filter_map(|key| {
+                doc.fields
+                    .get(key)
+                    .map(|field| (key.clone(), field.value.clone()))
+            })
+            .collect(),
+    );
+    if let Err(error) = engine.complete_step(doc, &step.coord, answer, 0.0, now) {
+        eprintln!(
+            "auto_complete_intake: step {} stays open: {error}",
+            step.coord.raw_id
+        );
+    }
+}
+
 // ============================================================ execution rooms
 
 /// A room is created by a request that only enqueues it. The information-flow pass runs *here*,
@@ -1339,6 +1405,14 @@ struct CreateRoom {
     /// lands on the room that already exists instead of opening a second one.
     #[serde(default)]
     purchase_id: Option<String>,
+    /// Buyer inputs to seed onto the blackboard before the first claim (S10 §2). A field that the
+    /// document already declares keeps its declared sensitivity; anything else arrives `INTERNAL`.
+    #[serde(default)]
+    initial_fields: IndexMap<String, Value>,
+    /// When Step 1 is the buyer's own `human:` step and its declared inputs are already in
+    /// `initial_fields`, complete it now and advance to Step 2 with no `waiting_human` pause.
+    #[serde(default)]
+    auto_complete_intake: bool,
 }
 
 /// The body of `POST /api/rooms/preflight`: the documents, and the spellings the caller used for
@@ -1430,10 +1504,20 @@ async fn create_room(
 
     // `Engine::init` runs `ifc::validate_workflow`, so a privacy or budget violation is a refusal
     // here, not a failure halfway through a paid run.
-    let (_, doc) = Engine::init(&procedure, goal.as_ref(), body.inputs.clone(), &run_id, now)
+    let (mut engine, mut doc) = Engine::init(&procedure, goal.as_ref(), body.inputs.clone(), &run_id, now)
         .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    // Buyer inputs the product already has (S10 §2) are seeded before the first claim, so Step 1
+    // can be completed from them without a pause.
+    seed_initial_fields(&mut doc, &body.initial_fields);
+    if body.auto_complete_intake {
+        auto_complete_intake(&mut engine, &mut doc, &procedure, now);
+    }
 
-    let inputs_json = serde_json::to_string(&body.inputs).unwrap_or_else(|_| "{}".to_string());
+    let mut inputs_json = body.inputs.clone();
+    for (key, value) in &body.initial_fields {
+        inputs_json.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+    let inputs_json = serde_json::to_string(&inputs_json).unwrap_or_else(|_| "{}".to_string());
     let row = RoomRow {
         run_id: run_id.clone(),
         procedure_text: body.procedure.clone(),
@@ -1713,6 +1797,32 @@ async fn room_json(
                 })
                 .collect::<Vec<_>>()),
         );
+        // What the room is waiting on, in the vocabulary `room_runs.py` projects (S10 §2). The step
+        // status is `Suspended` for every pause; the *kind* is what a buyer needs to see, and a tool
+        // job is the one kind the row status cannot express (`way_runs_status_check` has no
+        // `waiting_tool_job`), so it is derived from the open callback.
+        let pause = doc.steps.iter().find_map(|(coord, record)| match &record.status {
+            StepStatus::Suspended { callback_id, .. } => {
+                let (kind, job_id) = if let Some(job) = callback_id.strip_prefix("tool:") {
+                    ("tool_job", Some(job))
+                } else if callback_id.starts_with("cred:") {
+                    ("tool_credential", None)
+                } else {
+                    ("human", None)
+                };
+                Some(json!({
+                    "kind": kind,
+                    "coord": coord.raw_id,
+                    "job_id": job_id,
+                    "callback_id": callback_id,
+                }))
+            }
+            _ => None,
+        });
+        if pause.as_ref().and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("tool_job") {
+            object.insert("room_status".to_string(), json!(crate::db::WAITING_TOOL_JOB));
+        }
+        object.insert("pause".to_string(), pause.unwrap_or(Value::Null));
     }
     Ok(Json(view))
 }
@@ -2080,6 +2190,134 @@ async fn room_callback(
         "status": crate::db::QUEUED,
         "room_url": format!("/rooms/{room_id}"),
     })))
+}
+
+/// The body of `POST /api/rooms/{id}/tool-callback` (S10 §3.2).
+#[derive(Deserialize)]
+struct ToolCallback {
+    coord: String,
+    job_id: String,
+    /// `done` | `failed`.
+    status: String,
+    #[serde(default)]
+    output: Value,
+    #[serde(default)]
+    artifacts: Value,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// The product's tool bridge reporting an async job (S10 §3.2).
+///
+/// The gateway is the caller, not a buyer, so the gate is the internal token rather than an ACL.
+/// The answer is stored exactly as a person's answer is stored, and the worker applies it on its next
+/// claim — which is what makes a callback that arrives while the room is parked durable, and a
+/// callback that arrives twice harmless.
+async fn room_tool_callback(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ToolCallback>,
+) -> ApiResult<Json<Value>> {
+    require_internal(&state, &headers)?;
+    let row = load_room(&state, &room_id).await?;
+    let status = body.status.trim().to_ascii_lowercase();
+    if status != "done" && status != "failed" {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "status must be `done` or `failed`".to_string(),
+        ));
+    }
+
+    // The job must be the one this step is waiting on. A stale job (the step was re-parked on a
+    // newer one) is a 409: its result is not an answer to the current question.
+    let doc = board_for(&row)?;
+    let coord = StepCoord::parse(&body.coord).map_err(bad)?;
+    let expected = suspended_token(&doc, &coord).ok_or_else(|| {
+        (
+            StatusCode::CONFLICT,
+            "no callback is outstanding".to_string(),
+        )
+    })?;
+    let job_callback = format!("tool:{}", body.job_id);
+    if !tokens_match(&expected, &job_callback) {
+        return Err((
+            StatusCode::CONFLICT,
+            "that job is not the one this step is waiting on".to_string(),
+        ));
+    }
+
+    let payload = if status == "failed" {
+        json!({
+            "status": "failed",
+            "error": body.error.unwrap_or_else(|| "the tool job failed".to_string()),
+        })
+    } else {
+        json!({
+            "status": "done",
+            "output": body.output,
+            "artifacts": body.artifacts,
+        })
+    };
+    let answered = state
+        .rooms
+        .answer_callback(
+            &row.run_id,
+            &body.coord,
+            &expected,
+            &payload.to_string(),
+            state.now() as i64,
+        )
+        .await
+        .map_err(bad)?;
+    if !answered {
+        // Already answered. A callback is at-least-once delivery, so a duplicate is a 200 that says
+        // so — never a second completion and never a second settlement.
+        return Ok(Json(json!({
+            "room_id": row.room_id(),
+            "coord": body.coord,
+            "job_id": body.job_id,
+            "duplicate": true,
+        })));
+    }
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+    Ok(Json(json!({
+        "room_id": row.room_id(),
+        "coord": body.coord,
+        "job_id": body.job_id,
+        "status": status,
+        "duplicate": false,
+    })))
+}
+
+/// The internal gate for a route the product's gateway calls (S10 §3.2).
+///
+/// A kernel with no `HTN_INTERNAL_TOKEN` cannot tell the gateway from a stranger, and this endpoint
+/// mutates a paid run, so it refuses — the same posture [`authorize`] documents. A test or a
+/// single-process deployment opts in with `HTN_TRUST_SUBJECT_HEADER=1`.
+fn require_internal(state: &AppState, headers: &axum::http::HeaderMap) -> ApiResult<()> {
+    match state.internal_token.as_deref() {
+        Some(expected) => {
+            let presented = headers
+                .get("x-htn-internal-token")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if !tokens_match(expected, presented) {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    "this endpoint requires X-HTN-Internal-Token".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        None if state.trust_subject_header => Ok(()),
+        None => Err((
+            StatusCode::UNAUTHORIZED,
+            "this kernel has no HTN_INTERNAL_TOKEN, so it cannot tell the tool bridge from a \
+             stranger; set it, or set HTN_TRUST_SUBJECT_HEADER=1 to trust an internal caller"
+                .to_string(),
+        )),
+    }
 }
 
 /// A hybrid device posted a result. Same mechanism as a person's answer: a stored value the worker

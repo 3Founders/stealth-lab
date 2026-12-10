@@ -546,6 +546,24 @@ fn settle_outcome(
             };
             Ok(Applied::Parked { kind, callback_id })
         }
+        Ok(AdapterOutcome::ToolJobPending { job_id, .. }) => {
+            // An inline run has no durable callback row to resume from, so parking it would hang.
+            // The room queue is the path that can hold a job across a restart; say so and fail the
+            // step rather than pretend the run is still going.
+            engine
+                .fail_step(
+                    doc,
+                    &invocation.coord,
+                    "TOOL_JOB_NEEDS_QUEUE",
+                    &format!(
+                        "tool job {job_id} is asynchronous; run this document as a room \
+                         (POST /api/rooms) so the kernel can resume it"
+                    ),
+                    now,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(Applied::Continue)
+        }
         Err(error) => {
             engine
                 .fail_step(

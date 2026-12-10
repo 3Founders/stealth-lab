@@ -284,6 +284,42 @@ pub async fn run_room(
             // tool's result belonged.
             if callback_id.starts_with("cred:") {
                 let _ = engine.resume_tool(&mut doc, &coord, &callback_id);
+            } else if callback_id.starts_with("tool:") {
+                // A tool job's callback carries the render (S10 §3.2). A `failed` one fails the step
+                // through the engine — release the hold, roll back, refund, broadcast `room_failed`
+                // — so the buyer is never charged for a render that did not happen.
+                let failed = value.get("status").and_then(Value::as_str) == Some("failed");
+                if failed {
+                    let error = value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("the tool job failed")
+                        .to_string();
+                    let outcome = failed_step(
+                        state,
+                        &mut engine,
+                        &mut doc,
+                        &room_id,
+                        &coord,
+                        "TOOL_JOB_FAILED",
+                        &error,
+                        state.now(),
+                        &lease,
+                    )
+                    .await;
+                    let _ = state
+                        .rooms
+                        .consume_callback(&run_id, &coord.raw_id, state.now() as i64)
+                        .await;
+                    match outcome {
+                        Ok(Some(outcome)) => return outcome,
+                        Ok(None) => {}
+                        Err(message) => return fail(state, &run_id, &message, &lease).await,
+                    }
+                    continue;
+                }
+                let output = tool_output(&value);
+                let _ = engine.resume_human(&mut doc, &coord, &callback_id, output, state.now());
             } else {
                 let _ = engine.resume_human(&mut doc, &coord, &callback_id, value, state.now());
             }
@@ -328,6 +364,11 @@ pub async fn run_room(
             (
                 "TOOL_CREDENTIAL_MISSING",
                 format!("step {raw_coord} waited for a tool credential past its deadline"),
+            )
+        } else if callback_id.starts_with("tool:") {
+            (
+                "TOOL_JOB_TIMEOUT",
+                format!("step {raw_coord} waited for an async tool job past its deadline"),
             )
         } else {
             (
@@ -683,6 +724,68 @@ async fn drive(
                         return RoomOutcome::Parked {
                             status: db::SUSPENDED.to_string(),
                             wake_at_ms: None,
+                        };
+                    }
+                    Ok(AdapterOutcome::ToolJobPending {
+                        job_id,
+                        poll_after_sec,
+                        expires_at_ms,
+                    }) => {
+                        // A long render (S10 §3.2). The step is suspended — which keeps its escrow
+                        // reservation — and the room parks; the product's bridge posts the result to
+                        // `POST /api/rooms/{id}/tool-callback`. Nothing polls, so no worker is held.
+                        let callback_id = format!("tool:{job_id}");
+                        if let Err(error) = engine.suspend_step(
+                            doc,
+                            &invocation.coord,
+                            callback_id.clone(),
+                            Some(expires_at_ms),
+                            now,
+                        ) {
+                            return fail(state, &run_id, &error.to_string(), lease).await;
+                        }
+                        state.remember_callback(&run_id, &invocation.coord.raw_id, &callback_id);
+                        // The row is what a restart reads: without it the job is lost and the room
+                        // would show "waiting" with a callback nothing can answer.
+                        if let Err(error) = state
+                            .rooms
+                            .open_callback(
+                                &run_id,
+                                &invocation.coord.raw_id,
+                                &callback_id,
+                                Some(expires_at_ms as i64),
+                                now as i64,
+                            )
+                            .await
+                        {
+                            let message =
+                                format!("could not record the tool job for this step: {error}");
+                            let _ = state
+                                .rooms
+                                .park(&run_id, db::FAILED, None, now as i64, lease)
+                                .await;
+                            return RoomOutcome::Failed(message);
+                        }
+                        if !persist(state, doc, db::SUSPENDED, None, lease).await {
+                            return RoomOutcome::LeaseLost;
+                        }
+                        emit_span(
+                            state,
+                            &run_id,
+                            "tool_job.park",
+                            vec![
+                                ("coord", invocation.coord.raw_id.clone()),
+                                ("job_id", job_id),
+                                ("expires_at_ms", expires_at_ms.to_string()),
+                            ],
+                            now,
+                            state.now(),
+                        );
+                        // The wake is a safety net, not the mechanism: the callback wakes the room,
+                        // and the expired-callback sweep fails the step if no callback ever comes.
+                        return RoomOutcome::Parked {
+                            status: db::SUSPENDED.to_string(),
+                            wake_at_ms: Some(now as i64 + (poll_after_sec as i64 * 1_000).max(1_000)),
                         };
                     }
                     Err(error) => {
@@ -1352,6 +1455,23 @@ fn emit_span(
     telemetry.record(span.finish(end_ms));
 }
 
+/// What a finished tool job produced: its `output`, with the render's `artifacts` folded in so they
+/// land on the blackboard (and therefore in the workspace and the canvas).
+fn tool_output(value: &Value) -> Value {
+    let output = value.get("output").cloned().unwrap_or(Value::Null);
+    let Some(artifacts) = value.get("artifacts").filter(|artifacts| !artifacts.is_null()) else {
+        return output;
+    };
+    match output {
+        Value::Object(mut map) => {
+            map.insert("artifacts".to_string(), artifacts.clone());
+            Value::Object(map)
+        }
+        Value::Null => json!({ "artifacts": artifacts.clone() }),
+        other => json!({ "result": other, "artifacts": artifacts.clone() }),
+    }
+}
+
 /// Write the counterexamples the engine produced, then let it forget them.
 ///
 /// A `.wasm` step's counterexample names the module that produced the value; without that, a proof
@@ -1856,9 +1976,15 @@ pub fn inherited_sensitivity(
 ///
 /// `- assignee: buyer` says it outright; the `human:self` / `human:quiz` / `human:practice` URL
 /// spellings are the older way a document says the same thing (S09 §3.6).
-pub fn buyer_answered(engine: &Engine, coord: &StepCoord) -> bool {    let Some(step) = engine.step_def(coord) else {
+pub fn buyer_answered(engine: &Engine, coord: &StepCoord) -> bool {
+    let Some(step) = engine.step_def(coord) else {
         return false;
     };
+    buyer_step(step)
+}
+
+/// The same rule against a parsed step, for a caller that has no engine yet (room creation).
+pub fn buyer_step(step: &htn_core::parser::Step) -> bool {
     let assigned = step
         .assignee
         .as_deref()
