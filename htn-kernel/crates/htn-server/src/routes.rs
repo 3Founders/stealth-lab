@@ -1694,6 +1694,14 @@ async fn room_events(
                 let oldest = held.iter().map(|e| e.revision).min();
                 complete = oldest == Some(revision.saturating_add(1));
             }
+            // "Nothing has happened since" is a fact about the document, not about the ring: an empty
+            // replay for a cursor the ring has already evicted past is a gap, but an empty replay while
+            // the document still sits at the cursor is simply no news. Without this check a client that
+            // reconnects between two events is handed a snapshot at the revision it already has, which
+            // is a duplicate for every reconnecting tab (S02 exit test 7).
+            if !complete && doc.revision <= revision {
+                complete = true;
+            }
             if complete {
                 (held, false)
             } else {
