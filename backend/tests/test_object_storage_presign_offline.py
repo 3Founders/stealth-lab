@@ -223,6 +223,13 @@ class _Request:
     url = "https://api.kell.example/v1/goals/runs/run-1/artifacts/report.md"
 
 
+class _DirectRequest:
+    """Non-browser / direct navigation request (no Origin header) that follows 302 presigned redirects."""
+
+    headers: dict[str, str] = {}
+    url = "https://api.kell.example/v1/goals/runs/run-1/artifacts/report.md"
+
+
 class _ViewRequest(_Request):
     """`?mode=view`: the canvas's reader, answered inline with the bytes rather than a signed redirect."""
 
@@ -235,7 +242,7 @@ JSON_IN_MD = b'{"research_question": "Does it survive?", "entries": [{"id": "E1"
 
 @pytest.mark.asyncio
 async def test_a_paid_artifact_download_redirects_to_a_signed_url_rather_than_proxying(monkeypatch):
-    """The licence check happens first; the bytes never pass through the API (`procedure_outputs.md` §4)."""
+    """The licence check happens first; non-browser downloads redirect to presigned storage (`procedure_outputs.md` §4)."""
     from app.submissions import api as sub_api
 
     async def licensed(*a, **k):
@@ -247,10 +254,37 @@ async def test_a_paid_artifact_download_redirects_to_a_signed_url_rather_than_pr
     set_store(store)
     files = [{"name": "report.md", "media_type": "text/markdown", "object_key": "s3://kell-artifacts/outputs/ab/x"}]
 
-    resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "report.md", _Request())
+    resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "report.md", _DirectRequest())
 
     assert resp.status_code == 302
     assert client.calls[0][1]["ResponseContentDisposition"].endswith('filename="report.md"')
+
+
+@pytest.mark.asyncio
+async def test_a_browser_origin_download_streams_bytes_with_cors_instead_of_redirecting(monkeypatch):
+    """Browser `fetch()` sends Origin; a 302 to S3/R2 fails CORS, so stream bytes directly with CORS headers."""
+    from app.submissions import api as sub_api
+
+    async def licensed(*a, **k):
+        return True
+
+    monkeypatch.setattr("app.services.procedure_billing.may_download", licensed)
+    monkeypatch.setattr("app.services.procedure_billing._uuid", lambda x: x == "u-1")
+    store, client = _s3()
+
+    async def _fake_get(locator: str) -> bytes:
+        return b"# downloaded report"
+
+    monkeypatch.setattr(store, "get", _fake_get)
+    set_store(store)
+    files = [{"name": "report.md", "media_type": "text/markdown", "object_key": "s3://kell-artifacts/outputs/ab/x"}]
+
+    resp = await sub_api.download_artifact(_Pool(files), "u-1", "run-1", "report.md", _Request())
+
+    assert resp.status_code == 200
+    assert resp.body == b"# downloaded report"
+    assert client.calls == []
+    assert resp.headers.get("content-disposition", "").endswith('filename="report.md"')
 
 
 @pytest.mark.asyncio
