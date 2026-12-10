@@ -512,6 +512,91 @@
   margin-bottom: 14px;
 }
 
+/* Draft with Gemini / Claude / ChatGPT helper card */
+.st-ai-helper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+}
+
+.st-ai-helper-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.st-ai-logos {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding-top: 2px;
+}
+
+.st-ai-logo {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+  margin-left: -6px;
+}
+
+.st-ai-logo:first-child {
+  margin-left: 0;
+}
+
+.st-ai-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.st-ai-text b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.st-ai-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-2);
+}
+
+.st-ai-desc code {
+  background: var(--soft);
+  color: var(--ink);
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 0.9em;
+}
+
+.st-ai-copy-btn {
+  flex: none;
+  min-width: 162px;
+}
+
+.st-ai-copy-btn[data-copied] {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+
 .st-templates {
   display: flex;
   flex-direction: column;

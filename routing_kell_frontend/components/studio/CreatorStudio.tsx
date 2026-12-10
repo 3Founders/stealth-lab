@@ -99,6 +99,67 @@ function formatPrice(row: SubmissionRow): string {
   return "Unpriced";
 }
 
+function AiHelperCard({
+  copied,
+  onCopy,
+}: {
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <div className="st-ai-helper" role="region" aria-label="Generate procedure.md and goal.md with your AI">
+      <div className="st-ai-helper-copy">
+        <div className="st-ai-logos" aria-hidden="true">
+          {/* Gemini 4-point star */}
+          <span className="st-ai-logo" title="Gemini">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" />
+            </svg>
+          </span>
+          {/* Claude sunburst */}
+          <span className="st-ai-logo" title="Claude">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+              <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
+            </svg>
+          </span>
+          {/* ChatGPT hexagonal blossom */}
+          <span className="st-ai-logo" title="ChatGPT">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3.2a4.3 4.3 0 0 1 4.1 2.9 4.3 4.3 0 0 1 3.7 6.3 4.3 4.3 0 0 1-1.9 5.7 4.3 4.3 0 0 1-5.9 2.7 4.3 4.3 0 0 1-6.1-2.5 4.3 4.3 0 0 1-1.8-6 4.3 4.3 0 0 1 3.8-6.2A4.3 4.3 0 0 1 12 3.2Z" />
+              <circle cx="12" cy="12" r="2.2" />
+            </svg>
+          </span>
+        </div>
+        <div className="st-ai-text">
+          <b>Draft with Gemini, Claude, or ChatGPT</b>
+          <p className="st-ai-desc">
+            Copy our format prompt, paste it into your AI along with your workflow, and drop the generated{" "}
+            <code>procedure.md</code> &amp; <code>goal.md</code> right back here.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        className="st-btn st-ai-copy-btn"
+        data-copied={copied || undefined}
+        onClick={onCopy}
+      >
+        {copied ? (
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 6 9 17l-5-5" />
+          </svg>
+        ) : (
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        )}
+        <span>{copied ? "Prompt copied" : "Copy format prompt"}</span>
+      </button>
+    </div>
+  );
+}
+
 /** S07 3.5: view and adjust the rollout stage/canary, and read the shadow-replay verdict. */
 export function RolloutControls({ rollout, disabled = false, onSave }: {
   rollout: RolloutState | null;
@@ -603,15 +664,8 @@ export default function CreatorStudio() {
                           }}
                         />
                         <GithubImportDialog defaultMode="publish_way" />
-                        <button
-                          type="button"
-                          className="st-btn"
-                          onClick={() => void copyAuthorPrompt()}
-                          title="Copy a short prompt you can paste into any AI with your workflow to generate procedure.md and goal.md"
-                        >
-                          {promptCopied ? "Copied AI prompt ✓" : "Copy AI prompt"}
-                        </button>
                       </div>
+                      <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
                       <div className="st-templates" aria-label="Starter workflow templates">
                         <span className="st-tpl-label">Start from a workflow:</span>
                         <div className="st-tpl-list">
@@ -717,15 +771,8 @@ export default function CreatorStudio() {
                         }}
                       />
                       <GithubImportDialog defaultMode="publish_way" />
-                      <button
-                        type="button"
-                        className="st-btn"
-                        onClick={() => void copyAuthorPrompt()}
-                        title="Copy a short prompt you can paste into any AI with your workflow to generate procedure.md and goal.md"
-                      >
-                        {promptCopied ? "Copied AI prompt ✓" : "Copy AI prompt"}
-                      </button>
                     </div>
+                    <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
                     <div className="st-templates" aria-label="Starter workflow templates">
                       <span className="st-tpl-label">Start from a workflow:</span>
                       <div className="st-tpl-list">
