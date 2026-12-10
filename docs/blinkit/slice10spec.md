@@ -100,6 +100,14 @@
   3. **Input Draft Persistence & 1-Click Sample Prefill:** Persist typed room inputs in `localStorage` (`kell:room-draft:<roomId>`) across sign-in/OAuth redirects, and allow Ways to expose optional 1-click example input chips so first-time users can try a Way in 1 click.
   4. **Pre-Start Pace Option (`Auto | Step by step`):** Right beside the **Start** button (zero extra screens, defaulting to `Auto`), offer a compact segmented toggle (`Auto` vs `Step by step`). When `Step by step` is selected (`step_by_step: true` passed to `POST /api/rooms` and stored on the room), `room_worker.rs` parks the room cleanly (`SUSPENDED`) after each automated step finishes so the user can read, edit, or pin that step's output before clicking **Continue to Step N →** (or **Run rest automatically** to switch back to `Auto` mid-run) — with zero fake review steps added to the step list.
 
+### 3.8 Public Problem Bank Page (`/problems`) & Auto-Linked `goal.md` for Mined Edge Cases
+* **Auto-link mined edge cases to `goal.md` (`htn-server/src/problem_bank.rs`, `backend/app/api/problems.py`):**
+  * When `mine_regression` records a new `problem_bank` entry (`difficulty_tier = 'REGRESSION'`), ensure it links to the parent `goals.id` (creating a `goals` row + generated `goal.md` if the Way's Goal does not yet have one) so every Goal's `goal.md` and detail view automatically surfaces its mined edge cases.
+* **Backend (`GET /v1/problems`, `GET /v1/problems/{problem_id}`):**
+  * Expose a public read endpoint over `problem_bank` joined with `goals` and `goal_submissions`, sortable by **Biggest / Hardest** (`attempt_count - pass_count` / lowest pass rate), **Most Demanded**, or **Newest**, returning `{problem_id, goal_id, goal_name, title, summary, difficulty_tier, attempt_count, pass_count, goal_md, created_at}` (with `PRIVATE` fields already redacted at mine time).
+* **Frontend (`routing_kell_frontend/app/problems/page.tsx` + nav link on `/task`):**
+  * Dedicated **Problem Bank (`/problems`)** page ("Biggest problems to solve") styled per `docs/design.md` (zero-stroke `--surface` cards, pass-rate / failure-count pills, Goal filter chips) with a 1-click **"Solve in Studio →"** button opening `/studio?goal=<goal_id>&problem=<problem_id>` pre-filled with the Goal's `goal.md` and mined edge cases.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*, `backend/db/269_tool_and_model_auth_urls.sql` *(new)*
 * `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/tool_credentials.py`, `backend/app/services/user_models.py`, `backend/app/services/procedure_billing.py`, `backend/app/services/room_runs.py`
