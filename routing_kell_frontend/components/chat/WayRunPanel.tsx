@@ -1488,10 +1488,19 @@ export default function WayRunPanel({
           // carries the person's name for what the run is doing, read through `runInput`. It is not a declared input,
           // so it is kept out of the write rows and asked once, under its own heading.
           const mine = inputsForStep(s.order)
-          // Human steps render their inputs inside "What this step asks you"; automated steps render ALL of their
-          // declared inputs (both required and optional) inside "What this step needs" so required fields never vanish.
-          const readRows = asks ? mine : []
-          const writeRows = asks ? [] : mine
+          // Human steps render their editable inputs inside "What this step asks you"; automated steps render ALL of
+          // their editable inputs inside "What this step needs". Editable inputs only appear while `formOpen` is true
+          // (before start or on "Run again"); once the run is underway, the frozen "What this step was given" block
+          // is the single read-only display so inputs never appear three times on the same slide.
+          const readRows = formOpen && asks ? mine : []
+          const writeRows = formOpen && !asks ? mine : []
+          const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
+          const startedEntries = Object.entries(startedWith || {})
+          const hasStepGiven = !formOpen && (startedEntries.length > 0 || gave.length > 0)
+          const runInputDuplicate = hasStepGiven && [
+            ...startedEntries.map(([, v]) => (typeof v === "string" ? v : v?.name || "")),
+            ...gave.map(([, v]) => shownAnswer(v)),
+          ].some((v) => v.trim() === runInput.trim())
           return (
             <article key={`s${s.order}`} className="wr-page" data-dir={dir} data-state={st} aria-label={`Step ${i + 1} of ${total}: ${s.title}`}>
               <div className="dg-way-slide-top">
@@ -1505,7 +1514,7 @@ export default function WayRunPanel({
                   first, then the chance to add anything else, then what the step actually runs, then how the run
                   fits together. "What do you want it to do?" came first and read as "describe a task" — but the
                   procedure already knows the task; the box is only for what it does not ask. */}
-              {asks && (question || gave.length > 0 || readRows.length > 0) && (
+              {asks && (question || readRows.length > 0 || (!formOpen && gave.length > 0 && startedEntries.length === 0)) && (
                 <section className="dg-way-used dg-way-asked" aria-label="What this step asks you">
                   {question && (
                     <>
@@ -1517,24 +1526,23 @@ export default function WayRunPanel({
                   {/* What was given, shown once: here for this step's own answers, and left to the step's "What this
                       step was given" block when the run holds it in `resume` (that block reads the frozen value,
                       which survives a reload; this one is drawn from what was supplied). */}
-                  {gave.length > 0 && !(view?.resume?.steps?.some((r) => r.order === s.order && (r.givenKeys?.length ?? 0) > 0)) && (
+                  {!formOpen && gave.length > 0 && startedEntries.length === 0 && (
                     <dl className="dg-way-given">
                       {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
                     </dl>
                   )}
                 </section>
               )}
-              {/* The run-wide box is the start of a run, so it lives on the start page. Declared inputs stay on their
-                  step's page after the run begins, showing what was given and what can be changed for a re-run. */}
-              {((formOpen && (s.order === formStep || writeRows.length > 0)) || (!formOpen && writeRows.length > 0)) && (
+              {/* Editable inputs only while `formOpen` is true (before start or on "Run again"). */}
+              {formOpen && (s.order === formStep || writeRows.length > 0) && (
                 <section className="dg-way-block" aria-label="What this step needs">
                   {writeRows.length > 0 && (
                     <>
                       <h3>{writeRows.some((i) => i.required) ? "Tell it what to work on" : "What you give it"}</h3>
-                      {inputsForStep(s.order).length > 0 && inputRows(writeRows)}
+                      {inputRows(writeRows)}
                     </>
                   )}
-                  {formOpen && s.order === formStep && (
+                  {s.order === formStep && (
                     <>
                       {showAgain && finished && (
                         <p className="dg-way-note">
@@ -1556,7 +1564,7 @@ export default function WayRunPanel({
                   )}
                 </section>
               )}
-              {s.order === steps[0]?.order && runInput.trim() && !runInputIsPerStep && (
+              {!formOpen && s.order === steps[0]?.order && runInput.trim() && !runInputIsPerStep && !runInputDuplicate && (
                 <section className="dg-way-used" aria-label="What this run was given">
                   <h3>What this run was given</h3>
                   <div className="dg-way-slide-out"><Markdown text={runInput} /></div>
@@ -1588,25 +1596,20 @@ export default function WayRunPanel({
                   {recordOf(s.order)?.error ? ` · ${recordOf(s.order)!.error}` : ""}
                 </p>
               )}
-              {/* What this step was STARTED with, when it has not produced: the answers are already in the run, so
-                  trying it again asks nothing of the person (owner, 2026-12-08). */}
-              {(() => {
-                const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
-                const entries = Object.entries(startedWith || {})
-                return entries.length > 0 ? (
-                  <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
-                    <h3>What this step was given</h3>
-                    <dl className="dg-way-given">
-                      {entries.map(([key, value]) => (
-                        <div key={key}>
-                          <dt>{key}</dt>
-                          <dd>{typeof value === "string" ? value : value?.name || "file"}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </section>
-                ) : null
-              })()}
+              {/* What this step was STARTED with, shown once cleanly when the run is underway or finished. */}
+              {!formOpen && startedEntries.length > 0 && (
+                <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
+                  <h3>What this step was given</h3>
+                  <dl className="dg-way-given">
+                    {startedEntries.map(([key, value]) => (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd>{typeof value === "string" ? value : value?.name || "file"}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              )}
               {/* The fields this run is holding fixed (S02 §3.6). A pin is the person's decision, and it belongs on the
                   step's own page — this is where they read what the step used. Unpin hands the field back to the run. */}
               {(() => {
