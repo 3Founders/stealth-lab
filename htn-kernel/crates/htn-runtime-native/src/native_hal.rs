@@ -1387,6 +1387,8 @@ pub fn parse_workflow_text(text: &str) -> Result<Workflow, HalError> {
 /// A raw `https://` step is refused here rather than dialled: a `.procedure.md` from a stranger must not be able to
 /// make the kernel contact a host the person never registered (S04 §3.6, exit test 7).
 pub fn tool_handle(url: &str) -> Result<(String, String), HalError> {
+    let url = htn_core::urn::legacy(url);
+    let url = url.as_ref();
     let parsed = url::Url::parse(url)
         .map_err(|e| HalError::Url(format!("`{url}` is not a tool handle: {e}")))?;
     if parsed.scheme() != "tool" {

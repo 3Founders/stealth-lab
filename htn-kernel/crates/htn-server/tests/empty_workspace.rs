@@ -60,6 +60,7 @@ fn row(run_id: &str, workspace_html: &str) -> RoomRow {
         tenant_id: None,
         parent_room_id: None,
         goal_id: None,
+        purchase_id: None,
     }
 }
 

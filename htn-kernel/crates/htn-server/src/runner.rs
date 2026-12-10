@@ -462,8 +462,9 @@ async fn dispatch(
     run_id: &str,
     hybrid: bool,
 ) -> Result<AdapterOutcome, htn_runtime_native::HalError> {
+    let url = htn_core::urn::legacy(&invocation.url);
     let delegated = hybrid
-        && (invocation.url.starts_with("mcp+stdio://") || invocation.url.starts_with("webmcp://"));
+        && (url.starts_with("mcp+stdio://") || url.starts_with("webmcp://"));
     if delegated {
         state.hal.delegate_hybrid(invocation, run_id)
     } else {

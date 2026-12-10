@@ -19,6 +19,8 @@ pub const PREFIX: &str = "webmcp://";
 
 /// `webmcp://shop.example/apply_coupon` -> (`shop.example`, `apply_coupon`).
 pub fn parse(url: &str) -> Result<(String, String), HalError> {
+    let url = htn_core::urn::legacy(url);
+    let url = url.as_ref();
     let rest = url
         .strip_prefix(PREFIX)
         .ok_or_else(|| HalError::Url(format!("`{url}` is not a webmcp:// URL")))?;

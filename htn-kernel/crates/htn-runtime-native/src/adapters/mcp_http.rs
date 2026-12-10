@@ -17,6 +17,8 @@ pub const PROTOCOL_VERSION: &str = "2026-07-28";
 
 /// `mcp+https://host/mcp#tool` -> (`https://host/mcp`, `tool`).
 pub fn parse(url: &str) -> Result<(String, String), HalError> {
+    let url = htn_core::urn::legacy(url);
+    let url = url.as_ref();
     let rest = url
         .strip_prefix("mcp+")
         .ok_or_else(|| HalError::Url(format!("`{url}` is not an mcp+ URL")))?;

@@ -36,9 +36,13 @@ pub fn uri_for(bytes: &[u8]) -> String {
     format!("{PREFIX}{}", digest_of(bytes))
 }
 
-/// Split a `bb://` URI into its digest.
+/// Split a `bb://` URI into its digest. Both spellings are accepted: `bb://sha256/<hex>` is what the kernel
+/// emits, and `bb:sha256/<hex>` is the form a published document stores (S05 3.4).
 pub fn digest_from_uri(uri: &str) -> Option<&str> {
-    let digest = uri.trim().strip_prefix(PREFIX)?;
+    let trimmed = uri.trim();
+    let digest = trimmed
+        .strip_prefix(PREFIX)
+        .or_else(|| trimmed.strip_prefix("bb:sha256/"))?;
     if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(digest)
     } else {
@@ -105,6 +109,10 @@ mod tests {
         assert!(is_blob_uri(&uri));
         assert!(!is_blob_uri("bb://sha256/not-hex"));
         assert!(!is_blob_uri("https://example.com/x"));
+        // The single-colon spelling a published document stores names the same bytes (S05 3.4).
+        let modern = format!("bb:sha256/{}", digest_of(plaintext));
+        assert_eq!(digest_from_uri(&modern).unwrap(), digest_of(plaintext));
+        assert!(is_blob_uri(&modern));
     }
 
     #[test]

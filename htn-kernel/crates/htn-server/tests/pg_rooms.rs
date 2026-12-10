@@ -122,6 +122,7 @@ impl Fixture {
             tenant_id: Some(self.owner.clone()),
             parent_room_id: None,
             goal_id: None,
+            purchase_id: None,
         }
     }
 

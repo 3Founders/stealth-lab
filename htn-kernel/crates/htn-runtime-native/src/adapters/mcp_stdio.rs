@@ -41,6 +41,8 @@ impl StdioServer {
 
 /// `mcp+stdio://server#tool`, or a bare `server#tool` when the document declared `[stdio]`.
 pub fn parse(url: &str) -> Result<(String, String), HalError> {
+    let url = htn_core::urn::legacy(url);
+    let url = url.as_ref();
     let rest = url
         .strip_prefix("mcp+stdio://")
         .unwrap_or(url);

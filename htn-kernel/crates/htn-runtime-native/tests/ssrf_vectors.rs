@@ -45,6 +45,11 @@ fn a_tool_step_may_only_name_a_registered_tool() {
         tool_handle("tool://reg-1/send_email").expect("a tool handle parses"),
         ("reg-1".to_string(), "send_email".to_string())
     );
+    // The single-colon spelling a published document stores means the same handle.
+    assert_eq!(
+        tool_handle("tool:reg-1/send_email").expect("the modern spelling parses"),
+        ("reg-1".to_string(), "send_email".to_string())
+    );
     assert!(tool_handle("https://evil.example.com/mcp").is_err());
     assert!(tool_handle("mcp+https://evil.example.com#tool").is_err());
     assert!(tool_handle("tool://reg-1/").is_err());

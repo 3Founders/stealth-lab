@@ -81,7 +81,8 @@ const ROOM_COLUMNS: &str = "
     owner_id,
     tenant_key,
     parent_room_key,
-    goal_id";
+    goal_id,
+    purchase_id::text                               AS purchase_id";
 
 fn select_room(where_clause: &str) -> String {
     format!("SELECT {ROOM_COLUMNS} FROM way_runs WHERE {where_clause}")
@@ -183,15 +184,16 @@ fn room_from(row: &PgRow) -> RoomRow {
         tenant_id: row.get("tenant_key"),
         parent_room_id: row.get("parent_room_key"),
         goal_id: row.get("goal_id"),
+        purchase_id: row.get("purchase_id"),
     }
 }
 
 #[async_trait]
 impl RoomStore for PgRooms {
-    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error> {
+    async fn insert(&self, row: &RoomRow) -> Result<bool, sqlx::Error> {
         let id = run_uuid(&row.run_id)?;
         let room_key = row.room_id();
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO way_runs (
                 id, owner_id, mode, status, started_at, updated_at,
                 room_key, room_id, room_workspace_html, current_revision,
@@ -199,7 +201,7 @@ impl RoomStore for PgRooms {
                 lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
                 last_error, webhook_url,
                 procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
-                tenant_key, tenant_id, parent_room_key, goal_id
+                tenant_key, tenant_id, parent_room_key, goal_id, purchase_id
              ) VALUES (
                 $1::uuid, $2, 'headless', $3,
                 to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
@@ -208,8 +210,9 @@ impl RoomStore for PgRooms {
                 $13, $14, $15, $16,
                 $17, $18,
                 $19, $20, $21, $22, $23,
-                $24, $25::uuid, $26, $27
-             )",
+                $24, $25::uuid, $26, $27, $28::uuid
+             )
+             ON CONFLICT (purchase_id) WHERE purchase_id IS NOT NULL DO NOTHING",
         )
         .bind(id)
         .bind(row.owner_id.clone().unwrap_or_default())
@@ -238,9 +241,20 @@ impl RoomStore for PgRooms {
         .bind(row.tenant_id.as_deref().and_then(uuid_text))
         .bind(&row.parent_room_id)
         .bind(&row.goal_id)
+        .bind(&row.purchase_id)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        // A conflict writes nothing: the purchase already has a room, and the caller answers with it.
+        Ok(result.rows_affected() > 0)
+    }
+
+    async fn load_by_purchase(&self, purchase_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
+        let sql = select_room("purchase_id = $1::uuid AND room_key IS NOT NULL");
+        let row = sqlx::query(&sql)
+            .bind(uuid_text(purchase_id))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.as_ref().map(room_from))
     }
 
     async fn save_room_state(

@@ -872,7 +872,7 @@ async fn replay_step(
     run_id: &str,
     commit: bool,
 ) -> Result<Option<(Value, f64)>, String> {
-    if invocation.url.starts_with("htn://human") {
+    if htn_core::urn::legacy(&invocation.url).starts_with("htn://human") {
         return Ok(Some((serde_json::json!({ "approved": true }), 0.0)));
     }
 
@@ -912,6 +912,11 @@ async fn replay_step(
 /// a `HEAD`, falling back to `GET` when the server does not implement `HEAD`.
 pub async fn probe(client: &reqwest::Client, url: &str) -> (bool, u64) {
     use std::time::Instant;
+
+    // Both spellings mean the same endpoint (see `htn_core::urn`); the checks below are written against the
+    // legacy one, so translate once here rather than at every `starts_with`.
+    let url = htn_core::urn::legacy(url);
+    let url = url.as_ref();
 
     if url.starts_with("mcp+stdio://") || url.starts_with("webmcp://") || url.starts_with("htn://")
     {

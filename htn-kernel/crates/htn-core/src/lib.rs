@@ -43,6 +43,7 @@ pub mod parser;
 pub mod preflight;
 pub mod pricing;
 pub mod projection;
+pub mod urn;
 
 pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};
 pub use engine::{Engine, KernelAction, ParentLink, StepInvocation};

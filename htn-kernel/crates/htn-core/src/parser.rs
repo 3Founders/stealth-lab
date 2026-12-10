@@ -390,6 +390,10 @@ impl Executor {
     /// The executor a URL implies. Used only for the old `[label](url)` form, so a document
     /// written before the executor existed keeps the meaning it had.
     pub fn infer(url: &str) -> Self {
+        // Both spellings mean the same step: `human:approve` is what a published document holds, and
+        // `htn://human/approve` is what a hand-written one (and the kernel itself) still says.
+        let url = crate::urn::legacy(url);
+        let url = url.as_ref();
         if url.starts_with("htn://human") {
             return Executor::Human;
         }
@@ -398,6 +402,12 @@ impl Executor {
         }
         if url.starts_with("db://") {
             return Executor::Db;
+        }
+        if url.starts_with("goal://") {
+            return Executor::Goal;
+        }
+        if url.starts_with("procedure://") {
+            return Executor::Procedure;
         }
         match classify_path(url) {
             Some(HypertextKind::Procedure) => return Executor::Procedure,
@@ -490,7 +500,8 @@ impl HypertextKind {
 /// segment: `db://procedures/<id>` is a procedure, `db://goals/<id>` is a goal. That is the same
 /// rule the extension carries, expressed where a database has no filename.
 pub fn classify_path(path: &str) -> Option<HypertextKind> {
-    let trimmed = path.trim();
+    let legacy = crate::urn::legacy(path);
+    let trimmed = legacy.trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -503,6 +514,15 @@ pub fn classify_path(path: &str) -> Option<HypertextKind> {
             Some("goals") | Some("goal") => Some(HypertextKind::Goal),
             _ => None,
         };
+    }
+
+    // A `goal:`/`procedure:` address names the document by id, so the id itself carries the kind: there is no
+    // filename to read it from.
+    if lower.starts_with("goal://") {
+        return Some(HypertextKind::Goal);
+    }
+    if lower.starts_with("procedure://") {
+        return Some(HypertextKind::Procedure);
     }
 
     let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());

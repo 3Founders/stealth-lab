@@ -226,6 +226,7 @@ const ROOM_COLUMNS: &[(&str, &str)] = &[
     ("tenant_id", "TEXT"),
     ("parent_room_id", "TEXT"),
     ("goal_id", "TEXT"),
+    ("purchase_id", "TEXT"),
 ];
 
 /// A room's status. Stored as text so a SQL query can filter on it.
@@ -390,6 +391,9 @@ pub struct RoomRow {
     pub tenant_id: Option<String>,
     pub parent_room_id: Option<String>,
     pub goal_id: Option<String>,
+    /// The product's purchase this room was opened for. One room per purchase: a retried or concurrent start
+    /// must land on the room that already exists, not mint a second one.
+    pub purchase_id: Option<String>,
 }
 
 impl RoomRow {
@@ -506,19 +510,22 @@ impl Db {
         &self.pool
     }
 
-    pub async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    /// Insert a room, unless its purchase already has one. `Ok(false)` means the purchase was already spent on a
+    /// room, which the caller answers with that room instead of minting a second.
+    pub async fn insert(&self, row: &RoomRow) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
             "INSERT INTO runs (
                 run_id, procedure_text, goal_text, workspace_html, status, hybrid,
                 procedure_id, goal_uri, created_at_ms, updated_at_ms,
                 room_id, current_revision, inputs_json, outputs_json,
                 escrow_locked_inr, escrow_spent_inr, lease_owner, lease_expires_at_ms,
                 next_wake_at_ms, attempt_count, last_error, webhook_url,
-                owner_id, tenant_id, parent_room_id, goal_id
+                owner_id, tenant_id, parent_room_id, goal_id, purchase_id
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
-             )",
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
+             )
+             ON CONFLICT (purchase_id) DO NOTHING",
         )
         .bind(&row.run_id)
         .bind(&row.procedure_text)
@@ -546,9 +553,22 @@ impl Db {
         .bind(&row.tenant_id)
         .bind(&row.parent_room_id)
         .bind(&row.goal_id)
+        .bind(&row.purchase_id)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// The room a purchase already opened, if any.
+    pub async fn load_by_purchase(
+        &self,
+        purchase_id: &str,
+    ) -> Result<Option<RoomRow>, sqlx::Error> {
+        let row = sqlx::query("SELECT * FROM runs WHERE purchase_id = ?1")
+            .bind(purchase_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(room_from))
     }
 
     /// Persist the document and the room's own view of it.
@@ -1590,7 +1610,12 @@ impl Db {
 /// nothing else a caller needs to distinguish.
 #[async_trait::async_trait]
 pub trait RoomStore: Send + Sync {
-    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error>;
+    /// Insert a room. `Ok(false)` means a room for the same `purchase_id` already exists, so nothing was written;
+    /// the caller answers with the existing room. A row with no purchase always inserts.
+    async fn insert(&self, row: &RoomRow) -> Result<bool, sqlx::Error>;
+
+    /// The room a purchase already opened, if any.
+    async fn load_by_purchase(&self, purchase_id: &str) -> Result<Option<RoomRow>, sqlx::Error>;
 
     /// Persist the document and the room's own view of it. Fenced.
     #[allow(clippy::too_many_arguments)]
@@ -1774,8 +1799,12 @@ pub trait RoomStore: Send + Sync {
 /// only the plumbing that lets `AppState` hold a `dyn RoomStore` without the call sites caring.
 #[async_trait::async_trait]
 impl RoomStore for Db {
-    async fn insert(&self, row: &RoomRow) -> Result<(), sqlx::Error> {
+    async fn insert(&self, row: &RoomRow) -> Result<bool, sqlx::Error> {
         Db::insert(self, row).await
+    }
+
+    async fn load_by_purchase(&self, purchase_id: &str) -> Result<Option<RoomRow>, sqlx::Error> {
+        Db::load_by_purchase(self, purchase_id).await
     }
 
     async fn save_room_state(
@@ -2075,6 +2104,11 @@ async fn ensure_room_columns(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE INDEX IF NOT EXISTS runs_due ON runs (status, next_wake_at_ms)")
         .execute(pool)
         .await?;
+    // One room per purchase (S05 §3.3). A full unique index, not a partial one: SQLite treats NULLs as distinct,
+    // so a room with no purchase is unaffected, and the conflict target below can name the column plainly.
+    sqlx::query("CREATE UNIQUE INDEX IF NOT EXISTS runs_purchase ON runs (purchase_id)")
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -2177,5 +2211,6 @@ fn room_from(row: sqlx::sqlite::SqliteRow) -> RoomRow {
         tenant_id: row.get("tenant_id"),
         parent_room_id: row.get("parent_room_id"),
         goal_id: row.get("goal_id"),
+        purchase_id: row.try_get("purchase_id").unwrap_or(None),
     }
 }

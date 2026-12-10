@@ -90,6 +90,7 @@ pub trait HypertextStore: Send + Sync {
 /// The id is everything after the first slash, so a slug with a path in it still works. Query and
 /// fragment are dropped: a stored document has no bytes to address.
 pub fn parse(url: &str) -> Option<(DbKind, String)> {
+    let url = htn_core::urn::legacy(url);
     let rest = url.trim().strip_prefix(PREFIX)?;
     let (segment, tail) = rest.split_once('/')?;
     let kind = DbKind::parse(segment)?;
@@ -112,7 +113,7 @@ pub fn url_for(kind: DbKind, id: &str) -> String {
 
 /// True when a URL names a stored document.
 pub fn is_db_url(url: &str) -> bool {
-    url.trim_start().starts_with(PREFIX)
+    htn_core::urn::legacy(url).trim_start().starts_with(PREFIX)
 }
 
 /// A store that holds nothing. The default for a host with no database, and what makes `db://` a

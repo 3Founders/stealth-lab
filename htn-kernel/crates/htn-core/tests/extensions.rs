@@ -582,6 +582,12 @@ fn the_old_form_still_parses_by_inference() {
         ("1. [a](https://api.example/extract)", Executor::Http),
         // A registered tool (S04 §3.6) is an MCP step: the bridge runs it, and the kernel never dials the host.
         ("1. [a](tool://reg-1/send_email)", Executor::Mcp),
+        // The single-colon spellings a published document stores (S05 3.4). Both mean the same step.
+        ("1. [a](tool:reg-1/send_email)", Executor::Mcp),
+        ("1. [a](human:approve)", Executor::Human),
+        ("1. [a](goal:goal-1)", Executor::Goal),
+        ("1. [a](db:goals/goal-1)", Executor::Db),
+        ("1. [a](webmcp:https://shop.example/cart)", Executor::Webmcp),
     ] {
         let workflow = parse_procedure(&one_step(header)).unwrap_or_else(|e| panic!("{header}: {e}"));
         assert_eq!(workflow.steps[0].executor, want, "{header}");

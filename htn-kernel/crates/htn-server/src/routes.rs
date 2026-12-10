@@ -240,6 +240,7 @@ async fn create_run(
         tenant_id: None,
         parent_room_id: None,
         goal_id: None,
+        purchase_id: None,
     };
     state.rooms.insert(&row).await.map_err(bad)?;
     if hybrid {
@@ -1329,6 +1330,10 @@ struct CreateRoom {
     parent_room_id: Option<String>,
     #[serde(default)]
     goal_id: Option<String>,
+    /// The product's purchase this room is for (S05 §3.3). One room per purchase: a retried or concurrent start
+    /// lands on the room that already exists instead of opening a second one.
+    #[serde(default)]
+    purchase_id: Option<String>,
 }
 
 /// The body of `POST /api/rooms/preflight`: the documents, and the spellings the caller used for
@@ -1401,6 +1406,22 @@ async fn create_room(
     let room_id = body.room_id.clone().unwrap_or_else(|| run_id.clone());
     let now = state.now();
 
+    // A purchase id has to be a uuid: the column is one, and a malformed one must be refused here rather than by
+    // the database after a room has been built.
+    let purchase_id = match body.purchase_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => Some(
+            uuid::Uuid::parse_str(id)
+                .map_err(|_| {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "purchase_id is not a uuid".to_string(),
+                    )
+                })?
+                .to_string(),
+        ),
+        None => None,
+    };
+
     // `Engine::init` runs `ifc::validate_workflow`, so a privacy or budget violation is a refusal
     // here, not a failure halfway through a paid run.
     let (_, doc) = Engine::init(&procedure, goal.as_ref(), body.inputs.clone(), &run_id, now)
@@ -1435,8 +1456,35 @@ async fn create_room(
         tenant_id: body.tenant_id.clone(),
         parent_room_id: body.parent_room_id.clone(),
         goal_id: body.goal_id.clone(),
+        purchase_id,
     };
-    state.rooms.insert(&row).await.map_err(bad)?;
+    // A retried or concurrent start for the same purchase finds the room that already exists and is answered with
+    // it (200), not with a second room (202). The insert is the arbiter: two callers racing both reach it, and the
+    // unique index lets exactly one through.
+    if !state.rooms.insert(&row).await.map_err(bad)? {
+        let existing = state
+            .rooms
+            .load_by_purchase(row.purchase_id.as_deref().unwrap_or_default())
+            .await
+            .map_err(bad)?;
+        if let Some(existing) = existing {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "room_id": existing.room_id(),
+                    "run_id": existing.run_id,
+                    "status": existing.status,
+                    "room_url": format!("/rooms/{}", existing.room_id()),
+                    "idempotent": true,
+                })),
+            ));
+        }
+        // The conflict was real but the row is gone: say so rather than mint a duplicate.
+        return Err((
+            StatusCode::CONFLICT,
+            "this purchase already has a room that is no longer readable".to_string(),
+        ));
+    }
     if let Some(owner) = &body.owner_id {
         state
             .rooms
@@ -2638,6 +2686,7 @@ async fn problem_attempt(
         parent_room_id: None,
         // The worker finds the problem from this, so a finished attempt settles its own scoreboard.
         goal_id: Some(problem.goal_id.clone()),
+        purchase_id: None,
     };
     state.rooms.insert(&row).await.map_err(bad)?;
     if let Some(owner) = &subject {
