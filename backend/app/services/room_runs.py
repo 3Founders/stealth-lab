@@ -987,22 +987,26 @@ def _resume_plan(run: Mapping[str, Any], needed: Optional[list[dict[str, Any]]] 
                 if started_with:
                     step["given"] = started_with
         steps.append(step)
-    resumable = continues < MAX_CONTINUES and next_step <= len(plan)
+    is_kernel = bool(run.get("room_key"))
+    resumable = (not is_kernel) and continues < MAX_CONTINUES and next_step <= len(plan)
+    why = (
+        "this run was rolled back and refunded — start a new run instead" if is_kernel
+        else f"this run has already been continued {continues} times, which is the limit"
+        if next_step <= len(plan) else "every step of this run has run"
+    )
     return {
         "from_step": next_step,
-        "continues": continues, "continues_left": max(0, MAX_CONTINUES - continues),
-        "step_retries_left": MAX_STEP_RETRIES,
+        "continues": continues, "continues_left": 0 if is_kernel else max(0, MAX_CONTINUES - continues),
+        "step_retries_left": 0 if is_kernel else MAX_STEP_RETRIES,
         "can_continue": resumable,
         # A step that produced and is under the cap is offered by name, not inferred by the page.
-        "retryable": [s["order"] for s in steps if s.get("retryable")],
+        "retryable": [] if is_kernel else [s["order"] for s in steps if s.get("retryable")],
         # A step that never ran (or ran and nothing came out) because of the environment — the sandbox was not there,
         # the provider failed — may be run again with the SAME answers: the person's inputs are already in the run
         # (owner, 2026-12-08: "if the step didn't run but I gave inputs, I should have the option to rerun using the
         # same inputs, and as the fields haven't changed this should be trivial").
-        "keeps": [s["order"] for s in steps if s.get("keeps")],
-        **({} if resumable else {"why": (
-            f"this run has already been continued {continues} times, which is the limit"
-            if next_step <= len(plan) else "every step of this run has run")}),
+        "keeps": [] if is_kernel else [s["order"] for s in steps if s.get("keeps")],
+        **({} if resumable else {"why": why}),
         "steps": steps,
     }
 
