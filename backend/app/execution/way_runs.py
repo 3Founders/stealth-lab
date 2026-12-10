@@ -2048,7 +2048,7 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
                     if val is None or val == "":
                         raw_val = entry.get("value")
                         val = json.dumps(raw_val, ensure_ascii=False) if isinstance(raw_val, (dict, list)) else ("" if raw_val is None else str(raw_val))
-                    if val:
+                    if val and not str(val).startswith("bb:sha256/"):
                         parts.append(str(val))
             text = "\n\n".join(parts)
         if text:

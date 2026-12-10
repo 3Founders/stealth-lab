@@ -579,6 +579,38 @@ def _use_kernel() -> bool:
     return (os.environ.get("ROOM_RUNS_USE_KERNEL") or "").strip().lower() in ("1", "on", "true", "yes")
 
 
+def _extract_file_text(name: str, data: bytes, *, limit: int = 24_000) -> str:
+    """Readable text from an uploaded document (PDF, Markdown, LaTeX, plain text) for kernel model steps."""
+    if not data:
+        return ""
+    lower = (name or "").lower()
+    if lower.endswith(".pdf") or data[:5] == b"%PDF-":
+        try:
+            import io
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(data))
+            parts: list[str] = []
+            total = 0
+            for page in reader.pages:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    parts.append(txt)
+                    total += len(txt)
+                    if total >= limit:
+                        break
+            text = "\n\n".join(parts)
+            return text[:limit] if text else f"[PDF attachment: {name} ({len(data)} bytes, no extractable text)]"
+        except Exception:  # noqa: BLE001
+            return f"[PDF attachment: {name} ({len(data)} bytes)]"
+    if b"\x00" not in data[:4096]:
+        try:
+            return data.decode("utf-8", errors="replace")[:limit]
+        except Exception:  # noqa: BLE001
+            pass
+    return f"[binary attachment: {name} ({len(data)} bytes)]"
+
+
 async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str:
     """The canonical `.procedure.md` a Way runs: its published body, else its approved steps."""
     body = await pool.fetchval("SELECT body_md FROM procedures WHERE id = $1::uuid", str(parent))
@@ -603,6 +635,10 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         "## Steps",
         "",
     ]
+    # Track declared buyer inputs (key, is_file) and prior step outputs so downstream model steps
+    # receive the actual document text and user answers rather than running blind.
+    buyer_inputs: list[tuple[str, bool]] = []
+    prior_outputs: list[str] = []
     for step in steps or []:
         order = int(step["step_order"])
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
@@ -615,11 +651,12 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 raw_inputs = json.loads(raw_inputs)
             except ValueError:
                 raw_inputs = []
-        input_keys = [
-            str(it.get("key") or "").strip()
+        parsed_inputs = [
+            (str(it.get("key") or "").strip(), str(it.get("kind") or "text").lower() == "file")
             for it in (raw_inputs or [])
             if isinstance(it, Mapping) and str(it.get("key") or "").strip()
         ]
+        input_keys = [k for k, _ in parsed_inputs]
         if kind == "human":
             lines.append(f"{order}. [{title}][human][human:self]")
             lines.append("   - assignee: buyer")
@@ -627,8 +664,12 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 kv = ", ".join(f"{k}: $.{k}" for k in input_keys)
                 lines.append(f"   - inputs: {{ {kv} }}")
                 lines.append(f"   - outputs: {{ {kv} }}")
+                for k, is_file in parsed_inputs:
+                    if not any(existing == k for existing, _ in buyer_inputs):
+                        buyer_inputs.append((k, is_file))
             else:
                 lines.append(f"   - outputs: {{ step_{order}: $.text }}")
+                prior_outputs.append(f"step_{order}")
         elif kind == "tool" and loc_val:
             if loc_val.startswith("tool://"):
                 tool_url = loc_val
@@ -642,17 +683,33 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             lines.append("   - trust: PinnedDomain")
             lines.append("   - max_cost_inr: 5")
             lines.append(f"   - outputs: {{ step_{order}: $.body }}")
+            prior_outputs.append(f"step_{order}")
         else:
             lines.append(f"{order}. [{title}][model][{model_url}]")
             lines.append("   - trust: PinnedDomain")
             lines.append("   - max_cost_inr: 10")
             lines.append("   - model_name: glm-5.3-flash")
-            instr = str(step.get("prompt") or step.get("description") or "").strip()
+            model_inputs: dict[str, str] = {}
+            ctx_lines: list[str] = []
+            for k, is_file in buyer_inputs:
+                var = f"{k}_text" if is_file else k
+                model_inputs[var] = f"$.{var}"
+                ctx_lines.append(f"{k}:\n{{{{{var}}}}}")
+            for out_key in prior_outputs:
+                model_inputs[out_key] = f"$.{out_key}"
+                ctx_lines.append(f"{out_key}:\n{{{{{out_key}}}}}")
+            instr = str(step.get("prompt") or step.get("description") or title).strip()
+            if ctx_lines:
+                instr = f"{instr}\n\nProvided context:\n" + "\n\n".join(ctx_lines)
             if instr:
                 lines.append(f"   - prompt: {json.dumps(instr)}")
+            if model_inputs:
+                kv = ", ".join(f"{k}: {v}" for k, v in model_inputs.items())
+                lines.append(f"   - inputs: {{ {kv} }}")
             if loc_val:
                 lines.append(f"   - locator: {json.dumps(loc_val)}")
             lines.append(f"   - outputs: {{ step_{order}: $.text }}")
+            prior_outputs.append(f"step_{order}")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -674,6 +731,16 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
                 pool, procedure_row_id=parent, buyer_user_id=owner_id)
         except Exception:  # noqa: BLE001 -- an older schema: the kernel can still start the room
             purchase_id = None
+        if purchase_id:
+            # A rolled-back / failed run did not consume the purchase. Release its unique purchase_id slot
+            # so `kell-kernel` creates a fresh room instead of returning the old rolled-back row on conflict.
+            try:
+                await pool.execute(
+                    "UPDATE way_runs SET purchase_id = NULL "
+                    "WHERE purchase_id = $1::uuid AND status IN ('rolled_back', 'failed', 'cancelled')",
+                    str(purchase_id))
+            except Exception:  # noqa: BLE001
+                pass
     document = await _kernel_document(pool, submission_id=submission_id, parent=parent)
     # Plan and step rules, in the same shape `way_runs.start` writes, so the Guided Deck has steps immediately.
     from app.execution import way_runs as _wr
@@ -693,20 +760,24 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     initial: dict[str, Any] = {}
     files: dict[str, dict[str, Any]] = {}
     for key, value in dict(supplied).items():
+        bare = key.split(".", 1)[1].strip() if "." in key else key
         if isinstance(value, Mapping) and value.get("b64"):
             data = base64.b64decode(str(value.get("b64") or ""))
             digest = hashlib.sha256(data).hexdigest()
+            fname = str(value.get("name") or "upload.bin")
             files[key] = {**dict(value), "_data": data}
             mapped: Any = f"bb:sha256/{digest}"
+            extracted = _extract_file_text(fname, data)
+            if bare:
+                initial[f"{bare}_text"] = extracted
+                initial[f"{bare}_name"] = fname
         else:
             mapped = value
         initial[key] = mapped
         # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
         # declare bare input names (`topic`). Seed the bare name too so `auto_complete_intake` matches.
-        if "." in key:
-            bare = key.split(".", 1)[1].strip()
-            if bare and bare not in initial:
-                initial[bare] = mapped
+        if bare and bare not in initial:
+            initial[bare] = mapped
 
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
