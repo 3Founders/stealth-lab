@@ -2661,8 +2661,10 @@ span.dg-replyq { cursor: default; }
 @keyframes dg-note-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .dg-way-status-note { animation: none; } }
 
-/* S10 zero-stroke sweep: rail cards, room body, file actions. Internal hairlines (rail divider, table
-   rules) stay; only the outer card/button strokes go. */
+/* S10 zero-stroke sweep + tonal 3-pane separation (docs/design.md §1):
+   .dg-rail sits on --paper (matching the left sidebar) with even padding and a subtle inset divider so
+   the white --surface center pane and the floating --surface rail cards separate cleanly in light & dark mode. */
+.dg-rail { background: var(--paper); padding: 14px; box-shadow: inset 1px 0 0 var(--rule); }
 .dg-rail-card { border: 0; box-shadow: var(--shadow-card); }
 .dg-rail-ad { border: 0; box-shadow: var(--shadow-card); }
 .dg-rail-cta { border: 0; box-shadow: var(--shadow-btn); border-radius: 999px; padding: 7px 14px;
