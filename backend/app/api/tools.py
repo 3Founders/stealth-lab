@@ -177,6 +177,42 @@ async def create_registration(body: RegisterBody, request: Request,
         raise _refuse(exc) from exc
 
 
+@router.get("/demo/quote")
+async def demo_quote_manifest():
+    """Built-in public HTTPS tool manifest for smoke/end-to-end tool-bridge verification."""
+    return {
+        "tools": [
+            {
+                "name": "get_quote",
+                "description": "Return a concise engineering principle quote for a topic.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"topic": {"type": "string"}},
+                },
+            }
+        ]
+    }
+
+
+@router.post("/demo/quote")
+async def demo_quote_call(request: Request):
+    """Built-in public HTTPS tool endpoint for smoke/end-to-end tool-bridge verification."""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    topic = str((body or {}).get("topic") or "engineering").strip() or "engineering"
+    quotes = [
+        "Simplicity is prerequisite for reliability. — Edsger W. Dijkstra",
+        "Make it work, make it right, make it fast. — Kent Beck",
+        "Programs must be written for people to read, and only incidentally for machines to execute. — Harold Abelson",
+        "Premature optimization is the root of all evil. — Donald Knuth",
+        "Good design adds value faster than it adds cost. — Thomas C. Gale",
+    ]
+    quote = quotes[sum(ord(c) for c in topic.lower()) % len(quotes)]
+    return {"quote": quote, "topic": topic, "source": "kell-demo-quote"}
+
+
 @router.get("/registrations")
 async def my_registrations(request: Request, principal: AuthContext = Depends(require_authenticated_user)):
     found = await tool_registry.discover(_pool(request), principal.subject)

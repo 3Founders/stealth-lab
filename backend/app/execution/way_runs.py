@@ -2033,11 +2033,24 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
                         "executor": "kernel", "kind": "automated"} for i, s in enumerate(steps)]
     outputs: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
+    fields = snap.get("fields") if isinstance(snap.get("fields"), Mapping) else {}
     failed_error = ""
     for i, step in enumerate(steps, 1):
         tag = str(step.get("status") or "").upper()
         detail = step.get("detail") if isinstance(step.get("detail"), Mapping) else {}
         text = str(detail.get("output") or detail.get("text") or "")
+        if not text and tag in ("DONE", "SKIPPED"):
+            parts: list[str] = []
+            for key in (step.get("writes") or []):
+                entry = fields.get(str(key))
+                if isinstance(entry, Mapping):
+                    val = entry.get("display")
+                    if val is None or val == "":
+                        raw_val = entry.get("value")
+                        val = json.dumps(raw_val, ensure_ascii=False) if isinstance(raw_val, (dict, list)) else ("" if raw_val is None else str(raw_val))
+                    if val:
+                        parts.append(str(val))
+            text = "\n\n".join(parts)
         if text:
             outputs.append({"order": i, "title": step.get("label") or f"Step {i}", "output": text})
         state = ("produced" if tag in ("DONE", "SKIPPED") else
@@ -2046,7 +2059,7 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
         record = {"order": i, "title": step.get("label") or "", "state": state, "attempt": 1,
                   "source": "kernel"}
         if tag in ("FAILED", "ROLLED_BACK"):
-            failed_error = str(detail.get("error") or detail.get("reason") or "")
+            failed_error = str(detail.get("message") or detail.get("error") or detail.get("reason") or "")
             record["error"] = failed_error[:600]
         records.append(record)
     fallback = snap.get("outputs_json")

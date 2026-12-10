@@ -118,7 +118,9 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
     without it), and `owner_id` is what `resume` checks before letting anyone continue it.
     """
     row = await pool.fetchrow(
-        """SELECT id::text AS id, status, next_step, owner_id, waiting, error, step_records, retries, continues,
+        """SELECT id::text AS id, status, next_step, owner_id, waiting,
+                  COALESCE(NULLIF(error, ''), last_error, '') AS error,
+                  step_records, retries, continues,
                   addition_seq, plan, outputs, step_inputs, room_key
            FROM way_runs WHERE room_id = $1::uuid ORDER BY started_at DESC LIMIT 1""", str(room_id))
     if row is None:
@@ -628,7 +630,14 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             else:
                 lines.append(f"   - outputs: {{ step_{order}: $.text }}")
         elif kind == "tool" and loc_val:
-            tool_url = loc_val if loc_val.startswith("tool:") else f"tool:{loc_val}"
+            if loc_val.startswith("tool://"):
+                tool_url = loc_val
+            elif loc_val.startswith("tool:"):
+                tool_url = "tool://" + loc_val[len("tool:"):].lstrip("/")
+            else:
+                tool_url = f"tool://{loc_val.lstrip('/')}"
+            if "/" not in tool_url[len("tool://"):]:
+                tool_url = f"{tool_url}/run"
             lines.append(f"{order}. [{title}]({tool_url})")
             lines.append("   - trust: PinnedDomain")
             lines.append("   - max_cost_inr: 5")
@@ -724,8 +733,9 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
 
     updated = await pool.fetchval(
         "UPDATE way_runs SET room_key = $2, room_id = $3, owner_id = $4, plan = $5::jsonb, "
-        "  step_inputs = $6::jsonb WHERE id = $1::uuid RETURNING 1",
-        rid, raw, room_id, owner_id, json.dumps(plan), json.dumps(dict(supplied)))
+        "  step_inputs = $6::jsonb, procedure_row_id = COALESCE(procedure_row_id, $7::uuid) "
+        "WHERE id = $1::uuid RETURNING 1",
+        rid, raw, room_id, owner_id, json.dumps(plan), json.dumps(dict(supplied)), parent)
     if not updated:
         await pool.execute(
             """INSERT INTO way_runs
