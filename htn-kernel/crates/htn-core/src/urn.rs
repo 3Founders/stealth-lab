@@ -43,6 +43,11 @@ const LEGACY_ALIASES: &[(&str, &str)] = &[("a2a://", "a2a:")];
 /// unchanged, borrowed, so a legacy document costs nothing.
 pub fn legacy(url: &str) -> Cow<'_, str> {
     let trimmed = url.trim();
+    // A single-colon `htn:human` is a spelling hand-edited documents use; it is the same human step as
+    // `htn://human/…`, so it normalizes to the form every parser below already understands.
+    if let Some(rest) = trimmed.strip_prefix("htn:human") {
+        return Cow::Owned(format!("htn://human/{}", rest.trim_start_matches('/')));
+    }
     for (modern, old) in SPELLINGS {
         if let Some(rest) = trimmed.strip_prefix(modern) {
             // `tool://x` also starts with `tool:`. The legacy spelling is never the modern one followed by a
@@ -159,6 +164,10 @@ mod tests {
         assert_eq!(modern("htn:human"), "human:");
         assert_eq!(modern("htn:human/approve"), "human:approve");
         assert_eq!(modern("human:approve"), "human:approve");
+        // And `legacy` maps the same single-colon form onto the spelling the parsers strip.
+        assert_eq!(legacy("htn:human"), "htn://human/");
+        assert_eq!(legacy("htn:human/approve"), "htn://human/approve");
+        assert!(legacy("htn:human/approve").starts_with("htn://human"));
 
         assert_eq!(modern("a2a://agent.example/card"), "a2a:agent.example/card");
         assert_eq!(legacy("a2a:agent.example/card"), "a2a+agent.example/card");

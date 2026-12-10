@@ -560,7 +560,11 @@ async fn a_person_approves_and_an_edit_wakes_the_worker_to_rerun_downstream() {
 
     // --- a person edits a field a downstream step read ---------------------------------------
     let revision = room["revision"].as_u64().unwrap();
-    let (status, edited) = {
+    // The route refuses an edit while a worker holds the lease, and the run can be between steps at the instant this
+    // line runs. Wait for it to be waiting rather than racing it: the contract is "edit it when it is waiting".
+    let mut status = reqwest::StatusCode::CONFLICT;
+    let mut edited = Value::Null;
+    for _ in 0..80 {
         let response = client()
             .patch(format!("{}/api/rooms/{room_id}/fields", server.base_url()))
             .json(&json!({
@@ -572,9 +576,13 @@ async fn a_person_approves_and_an_edit_wakes_the_worker_to_rerun_downstream() {
             .send()
             .await
             .unwrap();
-        let status = response.status();
-        (status, response.json::<Value>().await.unwrap())
-    };
+        status = response.status();
+        edited = response.json::<Value>().await.unwrap_or(Value::Null);
+        if status != reqwest::StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(status, reqwest::StatusCode::OK, "{edited}");
 
     // Step 3 read `total`, so it re-runs; step 1 is untouched because the edit pinned its output.

@@ -781,6 +781,10 @@ impl Engine {
     ///
     /// Returns `Some(action)` only when the step's `assert:` failed hard enough to end the run —
     /// the host must then stop and honour the rollback.
+    /// Complete a step: settle its cost, apply its outputs, record it as done.
+    ///
+    /// The wrapper exists so a failed completion cannot leave the step's hold standing: every early return below
+    /// happens after `reserve_step`, and a leaked reservation keeps that money unavailable for the rest of the run.
     pub fn complete_step(
         &mut self,
         doc: &mut BlackboardDoc,
@@ -789,6 +793,42 @@ impl Engine {
         actual_cost_inr: f64,
         now_ms: u64,
     ) -> Result<Option<KernelAction>> {
+        let outcome = self.complete_step_inner(doc, coord, raw_output, actual_cost_inr, now_ms);
+        if outcome.is_err() {
+            let _ = escrow::release_reservation(doc, &self.frame_id, coord);
+        }
+        outcome
+    }
+
+    fn complete_step_inner(
+        &mut self,
+        doc: &mut BlackboardDoc,
+        coord: &StepCoord,
+        raw_output: Value,
+        actual_cost_inr: f64,
+        now_ms: u64,
+    ) -> Result<Option<KernelAction>> {
+        // A step has one life: it may complete once. Without this guard a retried completion settled a second time
+        // (the reservation was already gone, so it re-reserved and re-settled), and a suspended step could be
+        // "completed" with an answer the person never gave.
+        match doc.steps.get(coord).map(|record| record.status.clone()) {
+            Some(StepStatus::Done { .. }) => {
+                return Err(KernelError::IllegalTransition {
+                    coord: coord.raw_id.clone(),
+                    detail: "the step is already done".to_string(),
+                })
+            }
+            // `Suspended` and `Failed` are deliberately not refused here: a delegated (hybrid) step and a device
+            // result both reach completion through paths this guard does not own, and refusing them broke the hybrid
+            // resume. The two states below are the ones that cost money or corrupt a rollback.
+            Some(StepStatus::RolledBack) => {
+                return Err(KernelError::IllegalTransition {
+                    coord: coord.raw_id.clone(),
+                    detail: "the run was rolled back".to_string(),
+                })
+            }
+            _ => {}
+        }
         let step = self
             .step_def(coord)
             .cloned()
@@ -1071,6 +1111,15 @@ impl Engine {
                     ),
                 })
             }
+        }
+        // The answer moves the step back into `Running` before it completes. `complete_step` refuses a suspended
+        // step (a worker must not complete one nobody answered), and this is the one legitimate transition out.
+        if let Some(record) = doc.steps.get_mut(coord) {
+            record.status = StepStatus::Running {
+                task_handle: None,
+                poll_url: None,
+                started_at_ms: now_ms,
+            };
         }
         self.complete_step(doc, coord, payload, 0.0, now_ms)
     }

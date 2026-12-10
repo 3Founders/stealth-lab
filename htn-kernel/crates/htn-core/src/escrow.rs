@@ -276,6 +276,14 @@ pub fn reserve_step(
     step: &StepCoord,
     max_inr: f64,
 ) -> Result<()> {
+    // A `NaN` compares false against every bound, so it slipped past the availability check and poisoned the
+    // frame's arithmetic; a negative amount would *credit* the budget. Neither is a cost.
+    if !max_inr.is_finite() || max_inr < 0.0 {
+        return Err(KernelError::Pricing(format!(
+            "step {}: a reservation must be a finite, non-negative amount, got {max_inr}",
+            step.raw_id
+        )));
+    }
     if active_reservation(doc, frame, step).is_some() {
         return Ok(());
     }
@@ -307,6 +315,14 @@ pub fn settle_step(
         frame: frame.to_string(),
         coord: step.raw_id.clone(),
     })?;
+    // The same rule as a reservation: `NaN` defeats `>` and a negative settlement would refund money that was
+    // never held. A settle is a cost, and a cost is finite and non-negative.
+    if !actual_inr.is_finite() || actual_inr < 0.0 {
+        return Err(KernelError::Pricing(format!(
+            "step {}: a settlement must be a finite, non-negative amount, got {actual_inr}",
+            step.raw_id
+        )));
+    }
     if actual_inr > reserved + 1e-9 {
         return Err(KernelError::SettlementExceedsReservation {
             coord: step.raw_id.clone(),
@@ -390,8 +406,18 @@ pub fn release_run(
     Ok((net, dispute_window_hours))
 }
 
-/// Refund everything that was not spent. Returns the amount refunded.
+/// Refund everything that was not spent. Returns the amount refunded, or `0.0` when this run was already refunded.
+///
+/// Idempotent on purpose: a rollback can be reached from the worker, from a route, and from a retried claim, and two
+/// refunds for one run is money leaving twice.
 pub fn rollback_and_refund(doc: &mut BlackboardDoc, reason: &str, now_ms: u64) -> Result<f64> {
+    if doc
+        .escrow_events
+        .iter()
+        .any(|event| matches!(event, EscrowEvent::RunRefunded { .. }))
+    {
+        return Ok(0.0);
+    }
     let amount = round2(locked_inr(doc) - settled_inr(doc));
     doc.escrow_events.push(EscrowEvent::RunRefunded {
         amount_inr: amount,
