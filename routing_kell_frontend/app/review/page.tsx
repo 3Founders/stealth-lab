@@ -15,6 +15,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AnimatedHeading from "@/components/AnimatedHeading";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
+import { springVars } from "@/lib/chat/spring";
 import { getSession, onSessionChange, type Session } from "@/lib/session";
 import {
   claimLeft, reviewApi, rupees, ReviewError, type ReviewJob, type VerificationWay,
@@ -28,6 +29,7 @@ const TIER_LABEL: Record<string, string> = { high: "High risk", normal: "Normal"
 export default function ReviewQueuePage() {
   const router = useRouter();
   const slide = useSlideHighlight();
+  const motionVars = useMemo(() => springVars(), []);
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [tab, setTab] = useState<Tab>("jobs");
   const [jobs, setJobs] = useState<ReviewJob[] | null>(null);
@@ -116,7 +118,7 @@ export default function ReviewQueuePage() {
   const rows = useMemo(() => (tab === "jobs" ? jobs : ways), [tab, jobs, ways]);
 
   return (
-    <section className="rv-page frame grid">
+    <section className="rv-page frame grid" style={motionVars}>
       <header className="rv-head">
         <div className="marker caption"><b>REVIEW</b></div>
         <h1 className="display"><AnimatedHeading>Work waiting for a person</AnimatedHeading></h1>

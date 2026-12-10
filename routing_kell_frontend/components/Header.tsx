@@ -14,7 +14,7 @@ import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 const links = [
   // The front door is the Ways catalogue (owner, 2026-12-05); what kell is, and its other products, are on /about.
   { href: "/", label: "Ways" },
-  { href: "/submit", label: "Publish" },
+  { href: "/studio", label: "Creator" },
   { href: "/desktop", label: "Download" },
   { href: "/connect", label: "Connect" },
   { href: "/docs", label: "Docs" },

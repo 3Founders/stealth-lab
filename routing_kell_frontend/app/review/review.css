@@ -3,7 +3,17 @@
    variables, so there is no second palette. Motion is transform/opacity, and the global prefers-reduced-motion rule
    in globals.css switches it off. */
 
-.rv-page { padding-top: clamp(96px, 9vw, 124px); padding-bottom: 120px; }
+.rv-page {
+  --dg-apple: cubic-bezier(.32, .72, 0, 1);
+  padding-top: clamp(96px, 9vw, 124px);
+  padding-bottom: 120px;
+}
+@supports not (transition-timing-function: linear(0, 1)) {
+  .rv-page {
+    --dg-micro: cubic-bezier(.22, 1, .36, 1);
+    --dg-smooth: cubic-bezier(.32, .72, 0, 1);
+  }
+}
 .rv-head { grid-column: 1 / -1; display: grid; gap: 8px; max-width: 860px; }
 .rv-head .lead { margin: 0; }
 
@@ -15,10 +25,28 @@
 .rv-tab[aria-selected="true"] { color: var(--ink); background: var(--yellow); }
 .rv-tab:active { transform: scale(.97); }
 
-.rv-list { grid-column: 1 / -1; list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
-.rv-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 18px;
+.rv-list { position: relative; grid-column: 1 / -1; list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.rv-list.dg-slide::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--hl-w, 0px);
+  height: var(--hl-h, 0px);
+  border-radius: 10px;
+  background: var(--soft);
+  opacity: calc(var(--hl-on, 0) * .55);
+  pointer-events: none;
+  transform: translate3d(var(--hl-x, 0px), var(--hl-y, 0px), 0);
+  transition: transform 240ms var(--dg-apple), width 240ms var(--dg-apple), height 240ms var(--dg-apple), opacity 140ms ease;
+}
+.rv-list.dg-slide[data-snap]::before { transition: none; }
+/* Opacity-only row entrance so a transformed row never misplaces the measured useSlideHighlight pill (docs/ios_animation.md §10). */
+.rv-row { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px 18px;
   border: 1px solid var(--rule); border-radius: 10px; background: var(--surface);
-  animation: rv-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
+  animation: rv-fade var(--dg-smooth-d, .36s) var(--dg-apple) backwards;
+  transition: border-color var(--dg-micro-d, .2s) var(--dg-micro, ease); }
+.rv-row:hover { border-color: var(--rule-strong); }
 .rv-row[data-tier="high"] { border-left: 3px solid var(--yellow); }
 .rv-row-main { display: grid; gap: 4px; min-width: 0; }
 .rv-row-main h2 { margin: 0; font-size: 16px; font-weight: 500; }
@@ -33,6 +61,7 @@
   background: var(--ink); color: var(--paper); cursor: pointer; white-space: nowrap;
   transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease); }
 .rv-primary:hover:not(:disabled) { transform: translateY(-1px); }
+.rv-primary:active:not(:disabled) { transform: scale(.96); }
 .rv-primary:disabled { opacity: .55; cursor: progress; }
 
 .rv-link { font: inherit; font-size: 13px; border: 0; background: none; color: var(--grey); cursor: pointer;
@@ -79,8 +108,17 @@
 .rv-timeline-by, .rv-timeline time { color: var(--grey); font-size: 12.5px; }
 .rv-timeline p { margin: 2px 0 0; width: 100%; color: var(--grey); font-size: 13px; line-height: 1.5; }
 
-@keyframes rv-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes rv-glass-in { from { opacity: 0; transform: translateY(6px) scale(.995); } to { opacity: 1; transform: none; } }
+@keyframes rv-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes rv-rise { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: none; } }
+@keyframes rv-glass-in { from { opacity: 0; transform: translate3d(0, 6px, 0) scale(.995); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .rv-page *, .rv-page *::before, .rv-page *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 
 @media (max-width: 860px) {
   .rv-grid { grid-template-columns: minmax(0, 1fr); }

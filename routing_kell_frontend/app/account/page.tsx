@@ -16,8 +16,10 @@ export default function AccountPage() {
 // The account landing page while project sync is off (lib/features.ts).
 function AccountIndex() {
   const items: [string, string, string][] = [
+    ["/studio", "Creator Studio", "Build, import, test, and manage your Ways, models, tools, and rollouts."],
     ["/account/connections", "Connected apps", "Apps and agents you have allowed to act for you."],
     ["/account/models", "Models", "kell's models, your own keys, and the models you have brought."],
+    ["/account/tools", "Tools & MCP", "External MCP and HTTPS tools with pinned manifests and credentials."],
     ["/account/profile", "Profile", "Your photo, username and a line about you."],
     ["/account/billing", "Billing", "Your plan, prepaid credit and what you have paid."],
     ["/account/earnings", "Earnings", "What your published Ways have earned, and payouts to you."],

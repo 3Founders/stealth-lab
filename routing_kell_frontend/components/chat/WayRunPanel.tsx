@@ -1223,9 +1223,9 @@ export default function WayRunPanel({
         <header className="dg-way-head">
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
         </header>
-      )}      {/* If the step list has not arrived (or the Way has none), the form still has to be reachable. It is
-          not a page of the deck: this is the fallback for a deck with nothing to page through. */}
-      {formOpen && steps.length === 0 && (
+      )}      {/* Only render the zero-step fallback once the server snapshot (`view`) has actually arrived, so the
+          "Anything else you want to add?" fields never flash before the Guided deck opens (S09 §3A.3). */}
+      {view !== null && formOpen && steps.length === 0 && (
         <section className="dg-way-block" aria-label="What this Way needs">
           <h3>Anything else you want to add?</h3>
           <textarea

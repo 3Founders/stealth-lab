@@ -9,11 +9,12 @@
  * A reviewer is not the buyer: the claim grants a `way_run_acl` reviewer row, which is enough to answer this step and
  * not enough to edit the run. That is the kernel's rule, and this page does not offer anything the kernel would refuse.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import AnimatedHeading from "@/components/AnimatedHeading";
 import HumanForm, { hasFields, type FormSchema } from "@/components/review/HumanForm";
+import { springVars } from "@/lib/chat/spring";
 import { getSession, onSessionChange, type Session } from "@/lib/session";
 import { claimLeft, reviewApi, rupees, ReviewError, type Decision, type ReviewJob } from "@/lib/review-api";
 import "@/app/review/review.css";
@@ -148,9 +149,10 @@ export default function ReviewConsolePage() {
   };
 
   const mine = job?.status === "claimed" && job?.claimed_by && session?.subject === job.claimed_by;
+  const motionVars = useMemo(() => springVars(), []);
 
   return (
-    <section className="rv-page rv-console frame grid">
+    <section className="rv-page rv-console frame grid" style={motionVars}>
       <header className="rv-head">
         <p className="marker caption"><Link href="/review">← Review queue</Link></p>
         <h1 className="display"><AnimatedHeading>{job?.title || "Review"}</AnimatedHeading></h1>

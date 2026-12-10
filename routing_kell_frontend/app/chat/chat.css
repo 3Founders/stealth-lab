@@ -2369,6 +2369,7 @@ span.dg-replyq { cursor: default; }
   color: var(--grey); cursor: pointer; }
 .dg-way-pane-tab[data-on] { background: var(--ink); color: var(--paper); }
 .dg-way-pane-tab:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.dg-way-pane[hidden] { display: none !important; }
 .dg-way-workspace { display: flex; flex-direction: column; gap: 18px; overflow-y: auto; min-height: 0; flex: 1 1 auto;
   padding-block: 2px 8px; }
 .dg-way-ws-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
