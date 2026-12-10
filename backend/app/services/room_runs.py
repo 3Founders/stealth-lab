@@ -77,20 +77,32 @@ async def prepare(pool: Any, *, owner_sub: str, submission_id: str, new_room: bo
         raise RoomRunError(f"this Way is {str(row['status']).replace('_', ' ')}; only an approved Way runs", 409)
 
     existing = None
+    run = None
     if not new_room:
         existing = await pool.fetchrow(
             """SELECT id::text AS id, title, display_name FROM rooms
-               WHERE owner_sub = $1 AND way_submission_id = $2::uuid AND deleted_at IS NULL""",
+               WHERE owner_sub = $1 AND way_submission_id = $2::uuid AND deleted_at IS NULL
+               ORDER BY created_at DESC LIMIT 1""",
             str(owner_sub), str(submission_id))
+        if existing is not None:
+            run = await _live_run(pool, str(existing["id"]))
+            # If the latest room for this Way already finished, open a brand-new room so the
+            # finished run stays preserved in the leftmost sidebar as its own entry.
+            if run is not None and str(run.get("status") or "").lower() in (
+                    "done", "failed", "cancelled", "verified", "rolled_back"):
+                existing = None
+                run = None
     if existing is None:
         title = _slug(row.get("goal_name") or "")
-        # The slug is unique per owner; a second Way with the same name gets a numeric suffix rather than failing.
+        # The slug is unique per owner; each new run of the same Way gets a numeric suffix (#2, #3, ...).
         taken = {r["title"] for r in await pool.fetch(
             "SELECT title FROM rooms WHERE owner_sub = $1 AND deleted_at IS NULL", str(owner_sub))}
         candidate, n = title, 2
         while candidate in taken:
             candidate = f"{title}-{n}"
             n += 1
+        base_name = str(row.get("goal_name") or candidate).strip()
+        display_name = f"{base_name} #{n - 1}" if candidate != title else base_name
         from app.services import rooms as rooms_service
         from app.utils.ids import uuid7
 
@@ -98,10 +110,11 @@ async def prepare(pool: Any, *, owner_sub: str, submission_id: str, new_room: bo
         room_id = created["id"] if isinstance(created, dict) else created
         await pool.execute(
             "UPDATE rooms SET display_name = $2, way_submission_id = $3::uuid WHERE id = $1::uuid",
-            str(room_id), row.get("goal_name") or candidate, str(submission_id))
-        existing = {"id": str(room_id), "title": candidate, "display_name": row.get("goal_name") or candidate}
-
-    run = await _live_run(pool, str(existing["id"]))
+            str(room_id), display_name, str(submission_id))
+        existing = {"id": str(room_id), "title": candidate, "display_name": display_name}
+        run = None
+    elif run is None:
+        run = await _live_run(pool, str(existing["id"]))
     return {"room_id": str(existing["id"]), "title": existing["title"],
             "display_name": existing["display_name"] or existing["title"],
             "run": run}

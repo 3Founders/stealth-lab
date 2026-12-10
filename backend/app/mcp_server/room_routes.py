@@ -190,10 +190,11 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         """Create (or find) the room for a Way the person has paid for. Does NOT start the run."""
         data = await body_of(request)
         submission_id = str(data.get("submission_id") or "").strip()
+        new_room = bool(data.get("new_room"))
         if not submission_id:
             return _error(request, "give the Way's submission id", 400)
         try:
-            out = await rr.prepare(pool, owner_sub=subject, submission_id=submission_id)
+            out = await rr.prepare(pool, owner_sub=subject, submission_id=submission_id, new_room=new_room)
         except rr.RoomRunError as exc:
             return _error(request, str(exc), exc.status_code)
         return _json(request, out)

@@ -1282,12 +1282,33 @@ export default function WayRunPanel({
   const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
   // The triad is a three-way selector, so it gets the same sliding shape the step rail has (ios_animation.md §4.2).
   const slideTriad = highlight(".dg-way-triad-btn", '[data-on="true"]')
-  // New run / Previous run segmented switcher uses the same iOS sliding pill (docs/design.md §2.1, ios_animation.md §4.2).
-  const slideRunSwitch = highlight(".dg-way-triad-btn", '[data-on="true"]')
   // Spring scrolling (docs/ios_animation.md 4.1) for the panel and deck boxes: the wheel glides instead of jumping by lines.
   const mainScroll = useSmoothScroll()
   const railScroll = useSmoothScroll()
   const paneScroll = useSmoothScroll()
+
+  /** Open a brand-new room for another run of this Way so the finished run stays in the leftmost sidebar. */
+  async function openNewRoom() {
+    if (!wayForRun || busy) return
+    setBusy(true); setError(null)
+    try {
+      const created = await call<{ room_id?: string }>("/v1/rooms/from-way", {
+        method: "POST",
+        body: { submission_id: wayForRun, new_room: true },
+      })
+      if (created?.room_id && typeof window !== "undefined") {
+        window.location.assign(
+          `/chat?room=${encodeURIComponent(created.room_id)}&way=${encodeURIComponent(wayForRun)}`,
+        )
+        return
+      }
+      setShowAgain(true)
+    } catch (e) {
+      setError(String((e as Error)?.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
   // One stable ref for both jobs, so a poll (every 3 s) does not tear the highlight's listeners down and rewire them.
   const railRef = useCallback((el: HTMLOListElement | null) => {
     stripRef.current = el; slideRail(el); railScroll.attach(el)
@@ -1888,21 +1909,6 @@ export default function WayRunPanel({
             )}
             <div className="wr-body">
               <nav className="wr-rail" aria-label="Steps">
-                {finished && canRun && Boolean(view?.run?.run_id) && (
-                  <div className="wr-run-tabs dg-way-triad dg-run-switch" role="tablist"
-                    aria-label="Run view" ref={slideRunSwitch}>
-                    <button type="button" role="tab" aria-selected={showAgain} className="dg-way-triad-btn"
-                      data-on={showAgain ? "true" : undefined} disabled={busy}
-                      onClick={() => { setShowAgain(true); mainScroll.scrollTo(0); paneScroll.scrollTo(0) }}>
-                      New run
-                    </button>
-                    <button type="button" role="tab" aria-selected={!showAgain} className="dg-way-triad-btn"
-                      data-on={!showAgain ? "true" : undefined} disabled={busy}
-                      onClick={() => { setShowAgain(false); mainScroll.scrollTo(0); paneScroll.scrollTo(0) }}>
-                      Previous run
-                    </button>
-                  </div>
-                )}
                 <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
@@ -2019,8 +2025,8 @@ export default function WayRunPanel({
             /* A finished room could never run again from the UI, and its declared inputs were never shown: the form
                is rendered for needs_inputs only, while readiness returns them whatever the state. */
             <button type="button" className={canContinue ? "dg-way-swap" : "dg-way-start"} disabled={busy}
-              onClick={() => { setShowAgain(true); }}>
-              {canContinue ? "Start a new run instead" : "Run again"}
+              onClick={() => { void openNewRoom(); }}>
+              {busy ? "Opening…" : canContinue ? "Start a new run instead" : "Run again"}
             </button>
           ) : (
             /* A one-run Way produces one output per purchase (db/217). Once it is spent, "Run again" would call the
