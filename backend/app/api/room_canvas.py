@@ -78,18 +78,21 @@ async def aclose_kernel_client() -> None:
 #: re-read at the same revision is the same bytes: re-fetching it is pure latency, especially for a
 #: terminal room that will never change again. Bounded, and the revision is the key, so a write that
 #: bumps it simply misses.
-_CANVAS_CACHE: "OrderedDict[tuple[str, str], tuple[bytes, str]]" = OrderedDict()
+# The key starts with the ccept it was fetched for: /canvas is text/html and
+# /canvas/document is application/json, and they share a run and a revision. Keying without it
+# served whichever arrived first to both callers.
+_CANVAS_CACHE: "OrderedDict[tuple[str, str, str], tuple[bytes, str]]" = OrderedDict()
 _CANVAS_CACHE_MAX = 128
 
 
-def _cache_get(key: tuple[str, str]) -> Optional[tuple[bytes, str]]:
+def _cache_get(key: tuple[str, str, str]) -> Optional[tuple[bytes, str]]:
     hit = _CANVAS_CACHE.get(key)
     if hit is not None:
         _CANVAS_CACHE.move_to_end(key)
     return hit
 
 
-def _cache_put(key: tuple[str, str], body: bytes, content_type: str) -> None:
+def _cache_put(key: tuple[str, str, str], body: bytes, content_type: str) -> None:
     _CANVAS_CACHE[key] = (body, content_type)
     _CANVAS_CACHE.move_to_end(key)
     while len(_CANVAS_CACHE) > _CANVAS_CACHE_MAX:
@@ -109,7 +112,15 @@ async def _revision(pool: Any, run_id: str) -> str:
 async def _cached_document(pool: Any, run_id: str, path: str, *, subject: str,
                            tenant: Optional[str], accept: str = "application/json") -> Response:
     revision = await _revision(pool, run_id)
-    key = (str(run_id), revision)
+    try:
+        # The kernel records a human pause in `way_run_callbacks`; the product owns the queue. Bridging
+        # it here means a room somebody opens shows its review job without a separate sweeper.
+        from app.services import human_jobs
+
+        await human_jobs.sync_run(pool, run_id)
+    except Exception:  # noqa: BLE001 -- a queue that cannot sync must not fail the room read
+        pass
+    key = (accept, str(run_id), revision)
     if revision:
         hit = _cache_get(key)
         if hit is not None:
@@ -263,6 +274,60 @@ def _forward(response: httpx.Response) -> Response:
         raise HTTPException(status_code=502, detail=response.text[:400] or "the kernel failed")
     content_type = response.headers.get("content-type", "application/json")
     return Response(content=response.content, status_code=response.status_code, media_type=content_type)
+
+
+@router.get("/{room_id}/open")
+async def room_open(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Everything the room page needs to draw its first frame, in one call.
+
+    The page used to make four: the room, the Way card, the run and the canvas. This does the
+    independent reads at the same time and returns them together; the kernel snapshot is best-effort,
+    so a room whose run has not started still opens.
+    """
+    import asyncio
+
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    run_id = room.get("way_run_id")
+
+    async def _way_card() -> Optional[dict[str, Any]]:
+        try:
+            from app.submissions import api as subs_api
+
+            submission = room.get("way_submission_id")
+            if not submission:
+                return None
+            return await subs_api.get_public(pool, principal.subject, str(submission))
+        except Exception:  # noqa: BLE001 -- a missing card must not block the room
+            return None
+
+    async def _snapshot() -> Optional[dict[str, Any]]:
+        if not run_id:
+            return None
+        try:
+            response = await _kernel_call(
+                "GET", f"/api/rooms/{quote(str(run_id))}", subject=principal.subject,
+                tenant=principal.tenant_id or principal.subject)
+        except Exception:  # noqa: BLE001
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            return response.json()
+        except Exception:  # noqa: BLE001
+            return None
+
+    card, snapshot = await asyncio.gather(_way_card(), _snapshot())
+    return {
+        "room": {k: v for k, v in room.items() if k != "way_run_id"} | {"room_id": str(room.get("id"))},
+        "way": card,
+        "way_run_id": str(run_id) if run_id else None,
+        "canvas": snapshot,
+    }
 
 
 @router.get("/{room_id}/canvas")

@@ -30,7 +30,8 @@ class _Pool:
 
     async def fetch(self, sql, *args):
         self.sql, self.args = sql, args
-        return self.rows
+        # The S05 published-document query is a second source; the fake answers it separately.
+        return [] if "FROM procedures p" in sql else self.rows
 
 
 @pytest.mark.asyncio

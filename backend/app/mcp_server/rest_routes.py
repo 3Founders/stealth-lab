@@ -50,7 +50,8 @@ from app.services.authn import install_actor_middleware
 #: prefixes; the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
 USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/tools",
-                 "/v1/search")
+                 "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
+                 "/v1/contributors")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -74,7 +75,8 @@ def _new_app(title: str) -> FastAPI:
 
 
 def _build_user_app() -> FastAPI:
-    from app.api import account_models, github_import, room_canvas, search, tools, trials
+    from app.api import (account_models, contributors as contributors_api, github_import, procedures,
+                         review, room_canvas, search, tools, trials)
 
     app = _new_app("kell REST (mounted on the MCP server)")
     # Added first so CORS ends up outermost; see the module docstring.
@@ -97,17 +99,28 @@ def _build_user_app() -> FastAPI:
     # second, different search shape. Same router, same response: `{query, object_types, results,
     # counts}`.
     app.include_router(search.router)
+    # S05's publish route and S06's review queue live on the deployed MCP service too: a router mounted
+    # only in pp/main 404s in production, which is exactly how POST /v1/procedures/{id}/publish
+    # shipped without a reachable endpoint. Same routers, mounted, not re-implemented.
+    app.include_router(procedures.router)
+    app.include_router(review.router)
+    app.include_router(review.admin)
+    # The creator avatar the Way card and /task draw (S05 byline).
+    app.include_router(contributors_api.router)
     return app
 
 
 def _build_internal_app() -> FastAPI:
-    from app.api import internal_sandbox, internal_tools
+    from app.api import internal_blobs, internal_sandbox, internal_tools
 
     app = _new_app("kell internal (mounted on the MCP server)")
     app.include_router(internal_sandbox.router)
     # The kernel's tool bridge (S04 §3.6). It carries the credential, so it must not sit behind the actor
     # middleware: the caller is the kernel with `X-HTN-Internal-Token`, not a person with a bearer.
     app.include_router(internal_tools.router)
+    # The kernel's blob gateway path (/internal/blobs/{room}/{digest}): the kernel fetches b://
+    # bytes from the product, and in production the product is this service.
+    app.include_router(internal_blobs.router)
     return app
 
 

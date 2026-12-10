@@ -112,11 +112,17 @@ async def lifespan(app: FastAPI):
     ingestion_scheduler.start(app)
     from app.services import search_projection as _sp
     _drain_task = _sp.start_background_drain(app.state.pool)   # keeps the global search projections fresh
+    # The review queue's clock (S06): release claims nobody answered, escalate SLA overruns. A task, not a
+    # request, so the queue keeps moving even when nobody has the page open.
+    from app.services import human_jobs as _human_jobs
+
+    _review_task = asyncio.create_task(_human_jobs.maintenance_loop(app.state.pool))
     try:
         yield
     finally:
         if _drain_task is not None:
             _drain_task.cancel()
+        _review_task.cancel()
         _rank_task = getattr(app.state, "goal_rankings_task", None)
         if _rank_task is not None:
             _rank_task.cancel()

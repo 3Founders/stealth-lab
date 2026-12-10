@@ -1249,6 +1249,18 @@ async def advance(pool: Any, run: dict, finder: Optional[_lk.Lookup] = None,
                 continue
         if step["kind"] == "human":
             run["status"] = "waiting_human"
+            try:
+                # The Human Review Queue (S06): a parked step is a job, or `/v1/review/jobs` is empty
+                # forever. Best-effort: a queue that cannot be written must not fail the run.
+                from app.services import human_jobs
+
+                await human_jobs.open_job(
+                    pool, run_id=run.get("id") or run.get("run_id"), coord=str(step["order"]),
+                    owner_id=str(run.get("owner_id") or ""), room_id=run.get("room_id"),
+                    title=str(step.get("title") or ""), brief=str(step.get("description") or ""),
+                    procedure_row_id=run.get("procedure_row_id") or run.get("way_id"))
+            except Exception:  # noqa: BLE001
+                log.warning("run %s: could not queue the human step", run.get("id"), exc_info=True)
             run["waiting"] = {"kind": "step", "order": step["order"], "title": step["title"],
                               "description": step["description"],
                               # What they were asked for, so a person doing a manual step sees the answers and files the

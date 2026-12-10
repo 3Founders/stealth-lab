@@ -48,6 +48,41 @@ async def list_public(pool: Any, *, q: str = "", limit: int = 12, offset: int = 
                     cr.display_name, cr.username
            ORDER BY g.created_at DESC, g.id DESC LIMIT $2 OFFSET $3""",
         term, int(limit), max(0, int(offset)))
+    # S05 publishes a DOCUMENT: a `procedures` row with `body_md`, approved, public, and no
+    # `goal_submissions` row at all. Without this the /task page never shows a Way published that way.
+    # `NOT EXISTS` is the dedupe: a procedure that a submission already points at is that submission's
+    # card, not a second one.
+    extra = await pool.fetch(
+        """SELECT 'proc-' || p.id::text AS id, p.owner_id AS owner_sub,
+                  COALESCE(NULLIF(p.display_name, ''), p.name) AS goal_name,
+                  COALESCE(p.display_description, p.goal) AS description,
+                  'publish_way' AS mode, 'approved' AS status, p.created_at,
+                  p.id::text AS parent_procedure_id,
+                  p.price_paise, p.price_currency,
+                  cr.display_name AS creator_name, cr.username AS creator_username,
+                  NULL AS thumb_sha, NULL AS thumb_stored_in,
+                  0 AS steps
+             FROM procedures p
+             LEFT JOIN LATERAL (
+                 SELECT u.display_name, cp.username
+                   FROM users u
+                   LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                  WHERE u.id::text = p.owner_id OR u.external_subject = p.owner_id
+                  LIMIT 1
+             ) cr ON true
+            WHERE p.approval_status IN ('approved', 'ai_approved')
+              AND p.visibility = 'public'
+              AND p.body_md IS NOT NULL
+              AND ($1 = '' OR p.name ILIKE '%' || $1 || '%' OR p.goal ILIKE '%' || $1 || '%')
+              AND NOT EXISTS (SELECT 1 FROM goal_submissions g
+                               WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL)
+            ORDER BY p.created_at DESC, p.id DESC LIMIT $2 OFFSET $3""",
+        term, int(limit), max(0, int(offset)))
+    if extra:
+        rows = list(rows) + [dict(r) for r in extra]
+        rows.sort(key=lambda r: (r.get("created_at") or 0, str(r.get("id"))), reverse=True)
+        rows = rows[: int(limit)]
+
     out = []
     missing = []
     for r in rows:

@@ -167,6 +167,9 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
     _warm_task = asyncio.get_running_loop().create_task(_warm_up(), name="mcp-warm-up")
     from app.services import creator_earnings as _ce
     _ledger_task = _ce.start(pool)                      # creators' earnings, holds and payouts (db/235)
+    # S06's queue clock: release stale claims, escalate SLA overruns, every minute.
+    from app.services import human_jobs as _human_jobs
+    _review_task = asyncio.create_task(_human_jobs.maintenance_loop(pool))
     try:
         yield {"pool": pool}
     finally:
@@ -174,12 +177,18 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
         _warm_task.cancel()
         if _ledger_task is not None:
             _ledger_task.cancel()
+        _review_task.cancel()
         if _drain_task is not None:
             _drain_task.cancel()
         # The chat rooms' LISTEN connection (room_routes.RoomHub) is opened lazily on the first stream; close it
         # before the pool so a reload does not leave a listener holding a connection to a pool that is gone.
         from app.mcp_server import room_routes as _room_routes
         await _room_routes.shutdown_hub()
+        # The room canvas keeps one pooled kernel client (S06). `app.main` closes it in its own
+        # lifespan; the deployed service runs THIS one, so it must close it here or a reload leaks it.
+        from app.api import room_canvas as _room_canvas
+
+        await _room_canvas.aclose_kernel_client()
         _LIFESPAN_STATE.pop("pool", None)
         _rest_routes.set_pool(None)
         await pool.close()

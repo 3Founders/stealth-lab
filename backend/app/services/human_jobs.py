@@ -38,6 +38,136 @@ def _rank_sql(column: str = "tier") -> str:
     return (f"CASE {column} WHEN 'high' THEN 2 WHEN 'normal' THEN 1 ELSE 0 END")
 
 
+# ------------------------------------------------------------------ producing jobs
+
+def _uuid(value: Any) -> Optional[str]:
+    """A bare uuid, whatever spelling the caller has.
+
+    Two ids meet here: `human_jobs.run_id` is a uuid column, while the Rust kernel formats a room as
+    `run-<uuid>` and `rooms.way_run_id` carries the kernel's own string. Normalising in one place means
+    a producer can pass either and the row still lands.
+    """
+    text = str(value or "").strip()
+    if text.startswith("run-"):
+        text = text[4:]
+    return text or None
+
+
+async def open_job(
+    pool: Any,
+    *,
+    run_id: Any,
+    coord: str,
+    owner_id: str,
+    room_id: Any = None,
+    title: str = "",
+    brief: str = "",
+    callback_id: str = "",
+    procedure_row_id: Optional[str] = None,
+    form_schema: Optional[dict[str, Any]] = None,
+    evidence: Optional[dict[str, Any]] = None,
+    tier: str = "normal",
+    reward_paise: Optional[int] = None,
+    due_at: Any = None,
+    expires_at: Any = None,
+) -> Optional[str]:
+    """Put a parked step in the queue, once (docs/blinkit/slice06spec.md).
+
+    Idempotent on `(run_id, coord)`: a re-suspension updates the brief and the callback rather than
+    queueing a twin, and it never re-opens a job that was already answered. Returns the job id, or None
+    when the caller gave something that is not a run id (a free-form session, a test).
+    """
+    ident = _uuid(run_id)
+    room = _uuid(room_id) or ident
+    if not ident or not coord:
+        return None
+    try:
+        row = await pool.fetchrow(
+            """INSERT INTO human_jobs
+                 (room_id, run_id, coord, callback_id, procedure_row_id, owner_id, title, brief,
+                  form_schema, evidence, tier, reward_paise, due_at, expires_at, status)
+               VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid, $6, $7, $8, $9::jsonb, $10::jsonb,
+                       $11, $12, $13, $14, 'open')
+               ON CONFLICT (run_id, coord) DO UPDATE
+                 SET callback_id = EXCLUDED.callback_id,
+                     title = EXCLUDED.title,
+                     brief = EXCLUDED.brief,
+                     form_schema = EXCLUDED.form_schema,
+                     evidence = EXCLUDED.evidence,
+                     tier = EXCLUDED.tier,
+                     reward_paise = EXCLUDED.reward_paise,
+                     due_at = COALESCE(EXCLUDED.due_at, human_jobs.due_at),
+                     expires_at = COALESCE(EXCLUDED.expires_at, human_jobs.expires_at),
+                     status = CASE WHEN human_jobs.status = 'answered' THEN 'answered' ELSE 'open' END,
+                     claimed_by = CASE WHEN human_jobs.status = 'answered' THEN human_jobs.claimed_by ELSE NULL END,
+                     claimed_at = CASE WHEN human_jobs.status = 'answered' THEN human_jobs.claimed_at ELSE NULL END,
+                     claim_expires_at = CASE WHEN human_jobs.status = 'answered'
+                                             THEN human_jobs.claim_expires_at ELSE NULL END,
+                     updated_at = now()
+               RETURNING id::text AS id""",
+            room, ident, str(coord), callback_id or "", procedure_row_id or None, str(owner_id),
+            (title or "")[:200], (brief or "")[:4000], json.dumps(form_schema or {}),
+            json.dumps(evidence or {}), tier if tier in TIERS else "normal",
+            int(reward_paise if reward_paise is not None else DEFAULT_REWARD_PAISE.get(tier, 5000)),
+            due_at, expires_at)
+    except Exception as exc:  # noqa: BLE001 -- a queue that cannot be written must not fail the run
+        log.warning("could not open a review job for %s/%s (%s)", ident, coord, type(exc).__name__)
+        return None
+    return row["id"] if row is not None else None
+
+
+async def sync_run(pool: Any, run_id: Any) -> int:
+    """Create jobs for human pauses the kernel has recorded but nobody has queued -> how many.
+
+    The Rust worker writes `way_run_callbacks`; the product owns `human_jobs`. This is the bridge: for
+    every unconsumed callback on this run that has no job, open one. Idempotent, so any read path may
+    call it.
+    """
+    ident = _uuid(run_id)
+    if not ident:
+        return 0
+    try:
+        rows = await pool.fetch(
+            """SELECT c.coord, c.callback_id, c.expires_at_ms, w.procedure_row_id::text AS procedure_row_id,
+                      w.owner_id, w.room_id::text AS room_id
+                 FROM way_run_callbacks c
+                 -- The kernel writes `run-<uuid>` here and a uuid row id in way_runs: strip the
+                 -- prefix rather than assume either spelling.
+                 JOIN way_runs w ON w.id = regexp_replace(c.run_id::text, '^run-', '')::uuid
+                WHERE regexp_replace(c.run_id::text, '^run-', '') = $1 AND c.consumed_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM human_jobs j
+                                   WHERE j.run_id = w.id AND j.coord = c.coord)""",
+            ident)
+    except Exception:  # noqa: BLE001 -- a database without kb/rushes tables simply has nothing to sync
+        return 0
+    opened = 0
+    for row in rows or []:
+        made = await open_job(
+            pool, run_id=ident, coord=row["coord"], owner_id=str(row["owner_id"] or ""),
+            room_id=row["room_id"], callback_id=row["callback_id"] or "",
+            procedure_row_id=row["procedure_row_id"],
+            title=f"Step {row['coord']}", brief="A step is waiting for a person.")
+        opened += 1 if made else 0
+    return opened
+
+
+async def maintenance_loop(pool: Any, *, every_seconds: float = 60.0) -> None:
+    """Release stale claims and escalate SLA overruns on a timer (cancelled at shutdown)."""
+    import asyncio
+
+    while True:
+        try:
+            released = await release(pool)
+            escalated = await escalate(pool)
+            if released or escalated:
+                log.info("review queue: released %d claim(s), escalated %d job(s)", released, escalated)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- one bad sweep must not stop the loop
+            log.warning("review queue maintenance failed", exc_info=True)
+        await asyncio.sleep(max(5.0, float(every_seconds)))
+
+
 # ------------------------------------------------------------------ queue
 
 async def list_open(pool: Any, *, limit: int = 25, max_tier: str = "low") -> list[dict[str, Any]]:

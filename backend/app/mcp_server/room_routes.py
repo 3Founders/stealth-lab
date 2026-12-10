@@ -373,7 +373,9 @@ class RoomHub:
         return len(self._subs.get(room_id, ()))
 
     def subscribe(self, room_id: str) -> asyncio.Queue[int]:
-        q: asyncio.Queue[int] = asyncio.Queue(maxsize=256)
+        # Bounded: a browser that stops reading must not grow this queue without limit and OOM the
+        # worker. A dropped wake-up costs one poll interval, never a message.
+        q: asyncio.Queue[int] = asyncio.Queue(maxsize=100)
         self._subs.setdefault(room_id, set()).add(q)
         return q
 
@@ -464,7 +466,7 @@ def _listen_dsn() -> Optional[str]:
     listener holding another. `DATABASE_URL_DIRECT` is the session URL; when it is absent the pooled one
     is tried anyway, and the stream falls back to polling if the listener cannot be established.
     """
-    for key in ("ROOM_LISTEN_DSN", "DATABASE_URL_DIRECT", "DATABASE_URL"):
+    for key in ("ROOM_LISTEN_DSN", "DIRECT_DATABASE_URL", "DATABASE_URL_DIRECT", "DATABASE_URL"):
         value = (os.environ.get(key) or "").strip()
         if value:
             return value
