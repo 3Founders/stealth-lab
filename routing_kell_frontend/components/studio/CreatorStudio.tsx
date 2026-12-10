@@ -49,12 +49,6 @@ const SUPPLY_CARDS = [
     desc: "Claim parked human: steps or verify unverified Ways to earn verifier shares.",
   },
   {
-    href: "/moderation/margins",
-    title: "Unit Economics & Alerts",
-    badge: "S08",
-    desc: "Track GMV, inference gross margin, settlement drift, and 80% COGS alarms (admin).",
-  },
-  {
     href: "/account/billing",
     title: "Billing & Sponsorships",
     badge: "S09",
@@ -87,6 +81,7 @@ export default function CreatorStudio() {
   const slide = useSlideHighlight();
   const railScroll = useSmoothScroll();
   const canvasScroll = useSmoothScroll();
+  const inspectorScroll = useSmoothScroll();
   const vars = useMemo(() => springVars(), []);
   const prevTab = useRef<StudioTab>("create");
 
@@ -339,7 +334,7 @@ export default function CreatorStudio() {
             )}
           </main>
 
-          <aside className="st-inspector" aria-label="Studio inspector">
+          <aside className="st-inspector" ref={inspectorScroll.attach} aria-label="Studio inspector">
             <div className="st-insp-box">
               <h3>Simple Markdown Shorthand</h3>
               <p className="st-card-desc">

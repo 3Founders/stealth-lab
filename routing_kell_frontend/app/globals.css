@@ -1009,11 +1009,12 @@ main section > .install + p { margin-top: 14px; }
 
 /* A Way's creator, under its title (S05 3.7). Shared: the task cards and the Way page show the same person the same
    way. The avatar is `PersonAvatar`, so it is the photo a room would show, with initials when there is none. */
-.way-byline { display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0; font-size: 12.5px; color: var(--grey); min-width: 0; }
+.way-byline { display: inline-flex; align-items: center; gap: 10px; margin: 8px 0 0; font-size: 13.5px; color: var(--grey); min-width: 0; }
 .way-byline .dg-avatar {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
-  width: 20px; height: 20px; border-radius: 50%; overflow: hidden;
-  background: var(--soft); color: var(--ink); font-size: 10px; font-weight: 500;
+  width: 34px; height: 34px; border-radius: 50%; overflow: hidden;
+  background: var(--soft); color: var(--ink); font-size: 13px; font-weight: 500;
+  box-shadow: 0 1px 4px rgba(23, 23, 23, 0.14);
 }
 .way-byline .dg-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .way-byline-name { color: var(--ink); }

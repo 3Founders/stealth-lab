@@ -16,9 +16,21 @@
   --st-lift: 0 1px 2px rgba(23, 23, 23, .05), 0 8px 24px rgba(23, 23, 23, .05);
   --st-lift-hover: 0 2px 6px rgba(23, 23, 23, .08), 0 14px 32px rgba(23, 23, 23, .08);
 
-  padding-top: 28px;
-  padding-bottom: 96px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 64px);
+  overflow: hidden;
+  padding-top: 20px;
+  padding-bottom: 16px;
   color: var(--ink);
+}
+
+@media (max-width: 780px) {
+  .st-page {
+    height: auto;
+    overflow: visible;
+    padding-bottom: 96px;
+  }
 }
 
 @supports not (transition-timing-function: linear(0, 1)) {
@@ -68,10 +80,13 @@
 }
 
 .st-shell {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr) 296px;
   gap: 24px;
-  align-items: start;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 @media (max-width: 1120px) {
@@ -79,24 +94,27 @@
     grid-template-columns: 200px minmax(0, 1fr);
   }
   .st-inspector {
-    grid-column: 1 / -1;
+    display: none;
   }
 }
 
 @media (max-width: 780px) {
   .st-shell {
     grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+  }
+  .st-inspector {
+    display: flex;
   }
 }
 
 /* Left Studio Rail with useSlideHighlight (.dg-slide::before) */
 .st-rail {
-  position: sticky;
-  top: 84px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  max-height: calc(100vh - 110px);
+  min-height: 0;
+  height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 4px;
@@ -214,7 +232,8 @@
 /* Center Editorial Canvas */
 .st-canvas {
   min-width: 0;
-  max-height: calc(100vh - 160px);
+  min-height: 0;
+  height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 24px 28px 36px;
@@ -226,7 +245,7 @@
 
 @media (max-width: 780px) {
   .st-canvas {
-    max-height: none;
+    height: auto;
     overflow: visible;
     padding: 18px;
   }
@@ -402,11 +421,14 @@
 
 /* Right Contextual Inspector */
 .st-inspector {
-  position: sticky;
-  top: 84px;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .st-insp-box {
