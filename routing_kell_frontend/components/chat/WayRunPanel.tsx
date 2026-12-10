@@ -64,6 +64,8 @@ type RunState = {
     | "no_way"
     | "cancelled"
   execution?: "kernel" | "python"
+  /** S10: why a kernel-backed run is parked (`waiting_tool_job`, `waiting_child`, ...). */
+  status_note?: string | null
   run: { run_id: string; status: string; error?: string | null } | null
   inputs: InputDef[]
   submission_id?: string
@@ -1382,6 +1384,13 @@ export default function WayRunPanel({
       {(paused || running) && (
         <header className="dg-way-head">
           <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
+          {running && view?.status_note && (
+            <p className="dg-way-note dg-way-status-note" role="status">
+              {view.status_note === "waiting_tool_job" ? "Waiting for the external tool render…"
+                : view.status_note === "waiting_child" ? "Waiting for a sub-Way to finish…"
+                  : view.status_note}
+            </p>
+          )}
         </header>
       )}      {/* Only render the zero-step fallback once the server snapshot (`view`) has actually arrived, so the
           "Anything else you want to add?" fields never flash before the Guided deck opens (S09 §3A.3). */}
