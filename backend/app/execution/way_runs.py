@@ -443,7 +443,7 @@ async def _load(pool: Any, run_id: str, owner_id: Optional[str]) -> dict:
     row = None if not _is_uuid(run_id) else await pool.fetchrow(
         """SELECT id::text AS id, procedure_row_id::text AS way_id, owner_id, input, mode, plan, status, next_step,
                   outputs, error, waiting, step_inputs, sandbox, additions, started_at, finished_at, step_records,
-                  retries, room_id::text AS room_id, lease_owner, lease_epoch FROM way_runs
+                  retries, room_id::text AS room_id, lease_owner, lease_epoch, room_key FROM way_runs
            WHERE id = $1::uuid AND ($2::text IS NULL OR owner_id = $2)""", run_id, owner_id)
     if row is None:
         raise LookupError("no run of yours with that id")
@@ -752,6 +752,9 @@ def view(run: dict) -> dict:
            "retries": dict(run.get("retries") or {}),
            # What the person started it with, shown on the run's first page (their own words, never a secret).
            "input": run.get("input") or "",
+           # S10: a room with a `room_key` is executed by the Rust kernel, not by the Python worker. The
+           # panel uses this to decide whether `/canvas/document` (a kernel document) exists at all.
+           "execution": "kernel" if run.get("room_key") else "python",
            # Every answer the run was frozen with, `"{step}.{key}": value`, files by NAME only (a document's bytes
            # never leave the row for the page). The room's `resume` carries them only for a failed run; this is what
            # a finished run shows, so inputs the system stored are always inputs the person can see.

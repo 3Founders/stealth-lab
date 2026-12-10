@@ -2565,6 +2565,12 @@ from app.middleware.rate_guard import SharedRateLimitMiddleware  # noqa: E402
 app = SharedRateLimitMiddleware(
     app, pool_getter=lambda _request: _LIFESPAN_STATE.get("pool"))
 
+# Outermost: a browser preflight has no Authorization and must never hit auth or a missing route.
+from app.mcp_server.preflight import PreflightMiddleware  # noqa: E402
+from app.mcp_server.delegate_routes import allowed_origins as _allowed_origins  # noqa: E402
+
+app = PreflightMiddleware(app, origins=_allowed_origins)
+
 
 def _resolve_caller_identity(fallback: str) -> str:
     """Real caller-identity resolution for write-path attribution

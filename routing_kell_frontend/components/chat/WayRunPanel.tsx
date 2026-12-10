@@ -63,6 +63,7 @@ type RunState = {
     | "failed"
     | "no_way"
     | "cancelled"
+  execution?: "kernel" | "python"
   run: { run_id: string; status: string; error?: string | null } | null
   inputs: InputDef[]
   submission_id?: string
@@ -657,7 +658,10 @@ export default function WayRunPanel({
       if (r.run?.run_id) {
         // The blackboard is independent of the run's outputs, so it starts now and is applied when it lands: the
         // panel used to fetch them one after the other, which put a whole round trip between the two.
-        const boardPromise = getDocument(roomId).catch(() => null)
+        // Legacy Python runs have no kernel document: asking for one answered 409 on every open. The backend now
+        // marks them `execution: "python"`, so those skip `/canvas/document`; an older response without the marker
+        // still fetches, keeping pre-S10 clients working.
+        const boardPromise = r.execution === "python" ? Promise.resolve(null) : getDocument(roomId).catch(() => null)
         // Loaded separately from the state, so a failure here cannot hide the run's state too: before, one throw
         // left `outputs` empty and every slide said "No output from this step yet" over a run that had all of them.
         try {
