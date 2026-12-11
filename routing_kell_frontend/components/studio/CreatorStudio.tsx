@@ -701,10 +701,10 @@ export default function CreatorStudio() {
                       )}
                       <div className="st-import-row">
                         <FilePick
-                          compact
                           as="text"
                           accept=".md,.markdown,.txt"
-                          label="Upload procedure.md / goal.md"
+                          label="Drop procedure.md / goal.md here"
+                          hint="or click to upload"
                           value={uploadedName || undefined}
                           onClear={() => setUploadedName("")}
                           onChange={(_ev, results) => {
@@ -776,10 +776,10 @@ export default function CreatorStudio() {
                   <>
                     <div className="st-import-row">
                       <FilePick
-                        compact
                         as="text"
                         accept=".md,.markdown,.txt"
-                        label="Upload procedure.md / goal.md"
+                        label="Drop procedure.md / goal.md here"
+                        hint="or click to upload"
                         value={uploadedName || undefined}
                         onClear={() => setUploadedName("")}
                         onChange={(_ev, results) => {
@@ -804,6 +804,22 @@ export default function CreatorStudio() {
                   </>
                 ) : (
                   <div className="st-md-wrap">
+                    <div className="st-import-row">
+                      <FilePick
+                        as="text"
+                        accept=".md,.markdown,.txt"
+                        label="Drop procedure.md / goal.md here"
+                        hint="or click to upload"
+                        value={uploadedName || undefined}
+                        onClear={() => setUploadedName("")}
+                        onChange={(_ev, results) => {
+                          const first = results[0];
+                          if (first && typeof first.result === "string") {
+                            handleUploadFile(first.file.name, first.result);
+                          }
+                        }}
+                      />
+                    </div>
                     <div className="st-md-bar">
                       <div
                         className="st-seg"
