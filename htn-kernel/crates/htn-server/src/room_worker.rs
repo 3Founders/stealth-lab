@@ -1800,7 +1800,7 @@ async fn spawn_child_room(
         Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => indexmap::IndexMap::new(),
     };
-    let (_, child_doc) = Engine::init_child_with_slice(
+    let (mut child_engine, mut child_doc) = Engine::init_child_with_slice(
         &child_procedure,
         child_goal.as_ref(),
         inputs_map,
@@ -1814,12 +1814,15 @@ async fn spawn_child_room(
         now,
     )
     .map_err(|e| spawn_err("CHILD_DOCUMENT", e.to_string()))?;
+    // A nested Way whose first step is the buyer's own intake runs without pausing when the parent
+    // forwarded every required input (S10 §3.10): the child would otherwise wait for a form the
+    // person already filled in the parent room. A checkpoint that declares nothing still pauses.
+    crate::routes::auto_complete_intake(&mut child_engine, &mut child_doc, &child_procedure, now);
     // IFC across the spawn: a child's document is fresh, so its inputs would be `INTERNAL` by
     // default — and a `PRIVATE` value handed to a child would be laundered into a level that may
     // leave the machine. The child inherits the highest sensitivity the spawning step read, so the
     // taint follows the data instead of stopping at the room boundary.
     let inherited = inherited_sensitivity(doc, coord);
-    let mut child_doc = child_doc;
     for field in child_doc.fields.values_mut() {
         if field.author == "input" {
             field.sensitivity = field.sensitivity.max(inherited);

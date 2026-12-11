@@ -74,9 +74,21 @@ def test_shape_is_still_checked():
     ("ai.exa/exa", "tool"),
     ("web_search", "tool"),
     ({"type": "file", "value": "notes"}, "file"),
+    # S10 §3.10: a nested Way/goal is a document address, not a file or a tool.
+    ("db://procedures/6f1c2a3e-0000-4000-8000-000000000001", "procedure"),
+    ("db://goals/6f1c2a3e-0000-4000-8000-000000000002", "goal"),
+    ({"type": "procedure", "value": "db://procedures/x"}, "procedure"),
+    ({"type": "goal", "value": "db://goals/x"}, "goal"),
 ])
 def test_locators_are_classified(raw, kind):
     assert intake.classify_locator(raw, "loc")["type"] == kind
+
+
+def test_a_nested_locator_must_be_a_document_address():
+    with pytest.raises(intake.SubmissionError, match="db://procedures"):
+        intake.classify_locator({"type": "procedure", "value": "https://example.org/way"}, "loc")
+    with pytest.raises(intake.SubmissionError, match="db://goals"):
+        intake.classify_locator({"type": "goal", "value": "https://example.org/goal"}, "loc")
 
 
 def test_a_website_locator_must_be_http():
@@ -133,6 +145,44 @@ async def test_checks_reject_injection_secrets_and_unknown_tools():
     assert not tool["ok"] and "knows no tool" in tool["problems"][0]
     local = await review.check_step(Pool(), {"title": "t", "locator": {"type": "url", "value": "http://127.0.0.1/x"}})
     assert not local["ok"] and "not a public address" in local["problems"][0]
+
+
+@pytest.mark.asyncio
+async def test_a_nested_way_step_must_name_an_approved_way_and_not_itself():
+    """S10 §3.10: a step that runs another Way is checked at review time, not after a paid run."""
+    class Pool:
+        async def fetchrow(self, sql, *args):
+            target = args[0] if args else ""
+            if "FROM procedures" in sql:
+                return {"found": 1} if target == "known-way" else None
+            if "FROM goal_submissions" in sql:
+                return {"found": 1} if target == "known-sub" else None
+            return None
+
+    ok = await review.check_step(
+        Pool(), {"title": "t", "locator": {"type": "procedure", "value": "db://procedures/known-way"}})
+    assert ok["ok"], ok
+    via_submission = await review.check_step(
+        Pool(), {"title": "t", "locator": {"type": "procedure", "value": "db://procedures/known-sub"}})
+    assert via_submission["ok"], via_submission
+
+    missing = await review.check_step(
+        Pool(), {"title": "t", "locator": {"type": "procedure", "value": "db://procedures/nope"}})
+    assert not missing["ok"] and "no approved Way" in missing["problems"][0]
+
+    itself = await review.check_step(
+        Pool(), {"title": "t", "locator": {"type": "procedure", "value": "db://procedures/self"}},
+        submission_id="self")
+    assert not itself["ok"] and "cannot call itself" in itself["problems"][0]
+
+    own_step = await review.check_step(
+        Pool(), {"title": "t", "procedure_row_id": "own",
+                 "locator": {"type": "procedure", "value": "db://procedures/own"}})
+    assert not own_step["ok"] and "own steps" in own_step["problems"][0]
+
+    unknown_goal = await review.check_step(
+        Pool(), {"title": "t", "locator": {"type": "goal", "value": "db://goals/nope"}})
+    assert not unknown_goal["ok"] and "no goal" in unknown_goal["problems"][0]
 
 
 def test_a_locator_only_step_needs_a_title():

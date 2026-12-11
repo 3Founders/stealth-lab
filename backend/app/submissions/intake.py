@@ -30,7 +30,7 @@ from typing import Any, Optional
 MAX_STEPS = None
 MAX_TEXT = None
 MAX_NAME = None
-LOCATOR_TYPES = ("url", "file", "script", "tool")
+LOCATOR_TYPES = ("url", "file", "script", "tool", "procedure", "goal")
 SCRIPT_EXT = (".py", ".sh", ".bash", ".ps1", ".js", ".mjs", ".ts", ".rb", ".pl", ".bat", ".cmd", ".ipynb")
 MODE_LABEL = {"fully_human": "Fully Human", "human_ai": "Human+AI", "fully_ai": "Fully AI"}
 
@@ -121,7 +121,7 @@ def classify_produces(raw: Any, where: str) -> Optional[list[str]]:
 
 
 def classify_locator(raw: Any, where: str) -> Optional[dict]:
-    """A locator as {type, value}: a website, a file, a script, or a tool."""
+    """A locator as {type, value}: a website, a file, a script, a tool, or another Way/goal (S10 §3.10)."""
     if raw is None or raw == "":
         return None
     if isinstance(raw, dict):
@@ -133,10 +133,20 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
             raise SubmissionError(f"{where}.value is empty")
         if kind == "url" and not re.match(r"^https?://", value, re.I):
             raise SubmissionError(f"{where}: a website locator starts with http:// or https://")
+        if kind == "procedure" and not re.match(r"^db://procedures?/", value, re.I):
+            raise SubmissionError(f"{where}: a Way locator is db://procedures/<id>")
+        if kind == "goal" and not re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
+            raise SubmissionError(f"{where}: a goal locator is db://goals/<id>")
         return {"type": kind, "value": value}
     value = _text(raw, where, 2000)
     if not value:
         return None
+    # A nested Way or goal is a document address, not a path on this machine: classify it before the
+    # `^[a-z]:` drive-letter rule below turns `db://...` into a file.
+    if re.match(r"^db://procedures?/", value, re.I):
+        return {"type": "procedure", "value": value}
+    if re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
+        return {"type": "goal", "value": value}
     path = value.split("?", 1)[0].split("#", 1)[0].lower()
     if re.match(r"^https?://", value, re.I):
         return {"type": "script" if path.endswith(SCRIPT_EXT) else "url", "value": value}

@@ -19,6 +19,7 @@ struct Mock {
     base: String,
     renders: Arc<AtomicU64>,
     journal: Arc<AtomicU64>,
+    last_body: Arc<std::sync::Mutex<Option<Value>>>,
 }
 
 async fn start_mock() -> Mock {
@@ -28,6 +29,7 @@ async fn start_mock() -> Mock {
         base,
         renders: Arc::new(AtomicU64::new(0)),
         journal: Arc::new(AtomicU64::new(0)),
+        last_body: Arc::new(std::sync::Mutex::new(None)),
     };
     let router = Router::new()
         .route("/v1/internal/tools/explee/call", post(render))
@@ -47,8 +49,14 @@ async fn render(axum::extract::State(mock): axum::extract::State<Mock>) -> (axum
     )
 }
 
-async fn journal(axum::extract::State(mock): axum::extract::State<Mock>) -> Json<Value> {
+async fn journal(
+    axum::extract::State(mock): axum::extract::State<Mock>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
     mock.journal.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut last) = mock.last_body.lock() {
+        *last = Some(body);
+    }
     Json(json!({ "posted": true }))
 }
 
@@ -406,4 +414,137 @@ async fn without_auto_complete_the_intake_step_still_pauses() {
     assert_eq!(room["pause"]["kind"], json!("human"));
     assert_eq!(room["steps"][0]["status"], json!("SUSPENDED"));
     assert_eq!(mock.journal.load(Ordering::SeqCst), 0);
+}
+
+/// S10 §3.9 / Exit Test #7: an optional file input the buyer skipped.
+///
+/// The document is the shape `_kernel_document` emits for `seed_doc (optional)`: the intake step
+/// declares `$.seed_doc?`, and every downstream step reads `$.seed_doc_text?`. Before the optional
+/// path existed, the model step's `prepare` failed with `no such path: $.seed_doc_text`, so the room
+/// died after the buyer had already been charged.
+#[tokio::test]
+async fn an_omitted_optional_input_auto_completes_intake_and_writes_no_empty_rows() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("optional.sqlite"), &mock.base, 1).await;
+    let document = procedure(&format!(
+        "1. [Your goal](human:self)\n   - trust: SessionSandbox\n   - max_cost_inr: 0\n   \
+         - inputs: {{ goal: $.goal, seed_doc: $.seed_doc? }}\n   \
+         - outputs: {{ goal: $.goal, seed_doc: $.seed_doc?, seed_doc_text: $.seed_doc_text? }}\n\n\
+         2. [Journal]({base}/journal)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - inputs: {{ goal: $.goal, seed_doc_text: $.seed_doc_text? }}\n   \
+         - outputs: {{ posted: $.posted }}\n",
+        base = mock.base
+    ));
+
+    let (status, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({
+            "procedure": document,
+            "owner_id": "alice",
+            "initial_fields": { "goal": "pass JEE Advanced" },
+            "auto_complete_intake": true,
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{created}");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    // Step 1 is done at creation even though its optional input is absent.
+    let immediate = get_json(&server.base_url(), &format!("/api/rooms/{room_id}")).await;
+    assert_eq!(immediate["steps"][0]["status"], json!("DONE"), "{immediate}");
+    assert_eq!(immediate["pause"], Value::Null);
+
+    // The downstream step's `$.seed_doc_text?` is null rather than a crash, so the run verifies.
+    let room = wait_room(&server.base_url(), &room_id, "VERIFIED", Duration::from_secs(10)).await;
+    assert_eq!(room["fields"]["goal"]["value"], json!("pass JEE Advanced"));
+    assert!(
+        room["fields"].get("seed_doc").is_none(),
+        "an omitted optional input leaves no blackboard row: {room}"
+    );
+    assert!(
+        room["fields"].get("seed_doc_text").is_none(),
+        "nor an empty extracted-text row: {room}"
+    );
+    assert_eq!(mock.journal.load(Ordering::SeqCst), 1);
+    let sent = mock
+        .last_body
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .expect("the tool step ran");
+    assert!(
+        sent.get("seed_doc_text").is_none(),
+        "an absent optional input is not sent as null: {sent}"
+    );
+    assert_eq!(sent["goal"], json!("pass JEE Advanced"));
+}
+
+/// S10 §3.9 / Exit Test #7: a mid-run HITL checkpoint answered with an optional field left blank.
+///
+/// The product omits the optional key from the callback payload (never backfills it), and the
+/// kernel must complete the step without writing an empty row or failing the projection.
+#[tokio::test]
+async fn a_mid_run_checkpoint_left_optional_blank_completes_the_run() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_server(&dir.path().join("optional-checkpoint.sqlite"), &mock.base, 1).await;
+    let document = procedure(&format!(
+        "1. [Journal]({base}/journal)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - outputs: {{ posted: $.posted }}\n\n\
+         2. [Adjust](human:self)\n   - trust: SessionSandbox\n   - max_cost_inr: 0\n   \
+         - inputs: {{ adjustments: $.adjustments? }}\n   \
+         - outputs: {{ adjustments: $.adjustments? }}\n\n\
+         3. [Journal again]({base}/journal)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - inputs: {{ posted: $.posted, adjustments: $.adjustments? }}\n   \
+         - outputs: {{ posted_again: $.posted }}\n",
+        base = mock.base
+    ));
+
+    let (_, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": document, "owner_id": "alice" }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let suspended =
+        wait_room(&server.base_url(), &room_id, "SUSPENDED", Duration::from_secs(20)).await;
+    let token = suspended["suspended"][0]["callback_id"]
+        .as_str()
+        .expect("the checkpoint names its callback")
+        .to_string();
+    assert_eq!(mock.journal.load(Ordering::SeqCst), 1, "step 3 has not run");
+
+    // The person left `adjustments` blank: the payload carries no key for it at all.
+    let answered = client()
+        .post(format!(
+            "{}/api/rooms/{room_id}/steps/2/human-callback",
+            server.base_url()
+        ))
+        .json(&json!({ "callback_id": token, "payload": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), reqwest::StatusCode::OK);
+
+    let room = wait_room(&server.base_url(), &room_id, "VERIFIED", Duration::from_secs(20)).await;
+    assert!(
+        room["fields"].get("adjustments").is_none(),
+        "a blank optional answer writes no row: {room}"
+    );
+    assert_eq!(room["fields"]["posted_again"]["value"], json!(true));
+    assert_eq!(mock.journal.load(Ordering::SeqCst), 2);
+    let sent = mock
+        .last_body
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .expect("the last tool step ran");
+    assert!(
+        sent.get("adjustments").is_none(),
+        "the blank optional is not backfilled into the next step: {sent}"
+    );
 }

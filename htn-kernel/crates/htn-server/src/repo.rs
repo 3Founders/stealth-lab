@@ -80,7 +80,15 @@ impl PgStore {
                 AND availability = 'active'
                 AND (id::text = $1
                      OR name = $1
-                     OR lower(replace(name, ' ', '-')) = lower($1))
+                     OR lower(replace(name, ' ', '-')) = lower($1)
+                     -- A published Way is also addressed by the submission it was approved from (S10
+                     -- §3.10): `db://procedures/<goal_submissions.id>` resolves to the Way's parent row,
+                     -- and that row's own visibility still decides who may run it.
+                     OR id = (SELECT parent_procedure_id
+                                FROM goal_submissions
+                               WHERE id::text = $1
+                                 AND status IN ('approved', 'ai_approved')
+                                 AND parent_procedure_id IS NOT NULL))
                 AND (visibility = 'public'
                      OR owner_id = $2
                      OR tenant_id = NULLIF($3, '')::uuid)
@@ -325,6 +333,17 @@ fn step_label(step: &Value, n: usize) -> String {
 }
 
 fn step_url(step: &Value) -> Option<String> {
+    // A published Way's steps point at the child Ways (`subprocedure_ref`), not at a URL (S10 §3.10).
+    // Rendering them as `db://procedures/<id>` is what makes a parent Way runnable as a document: the
+    // parser classifies it as a `[procedure]` step and the worker spawns a child room.
+    if let Some(id) = step
+        .pointer("/subprocedure_ref/procedure_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return Some(format!("db://procedures/{id}"));
+    }
     if let Some(url) = step.get("url").and_then(Value::as_str) {
         if !url.trim().is_empty() {
             return Some(url.trim().to_string());

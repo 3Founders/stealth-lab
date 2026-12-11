@@ -172,6 +172,18 @@ export function draftToProcedureMd(draft: WayDraft): string {
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
+    } else if (/^db:\/\/procedures?\//i.test(locatorValue(step.locator).trim())) {
+      // A nested published Way (S10 §3.10): its document address is the locator, and the kernel
+      // runs it as a `[procedure]` child room rather than as a link to read.
+      lines.push(`${n}. [${heading}][procedure][${locatorValue(step.locator).trim()}]`);
+      if (step.prompt?.trim()) {
+        lines.push(`   - prompt: ${step.prompt.trim()}`);
+      }
+    } else if (/^(db:\/\/goals?\/|goal:\/\/|goal:)/i.test(locatorValue(step.locator).trim())) {
+      lines.push(`${n}. [${heading}][goal][${locatorValue(step.locator).trim()}]`);
+      if (step.prompt?.trim()) {
+        lines.push(`   - prompt: ${step.prompt.trim()}`);
+      }
     } else if (/^tool:\/\//i.test(locatorValue(step.locator).trim())) {
       const toolUri = locatorValue(step.locator).trim();
       lines.push(`${n}. [${heading}][tool][${toolUri}]`);
@@ -337,7 +349,8 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         const kindTok = (bracketMatch[2] || "").trim().toLowerCase();
         const targetTok = (bracketMatch[3] || "").trim();
         const isHuman = kindTok === "human" || /^human:/i.test(targetTok);
-        const isSubGoal = kindTok === "goal" || /^goal:|^procedure:/i.test(targetTok);
+        const isSubGoal = kindTok === "goal" || kindTok === "procedure"
+          || /^(goal:|procedure:|db:\/\/(goals?|procedures?)\/)/i.test(targetTok);
         const isTool = kindTok === "tool" || /^tool:\/\//i.test(targetTok);
         const title = /^Step\s+\d+$/i.test(rawTitle) ? "" : rawTitle;
         if (isHuman) {
@@ -871,6 +884,10 @@ C) MCP or HTTPS tool step:
 D) Reusable sub-Way (child workflow) step:
    \`4. [Run sub-workflow][goal][goal:<slug>]\`
    - Optional: \`- budget_pct: 30\`, \`- outputs: <field>\`
+   To run another **published Way** as a nested room, use its document address instead:
+   \`5. [Run the approved Way][procedure][db://procedures/<way_id>]\`
+   - The child room gets the inputs this step forwards and returns its outputs to this run.
+   - Never point a Way at itself; the reviewer refuses a self-cycle.
 
 === 2. \`goal.md\` SYNTAX ===
 - \`# <Exact same goal title as procedure.md>\`

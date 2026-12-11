@@ -183,7 +183,14 @@ describe("typed intake controls", () => {
     expect(restored[0].getAttribute("aria-checked")).toBe("true");
 
     await act(async () => (host!.querySelector("button.dg-way-start") as HTMLButtonElement).click());
-    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    // The draft is cleared once the start request resolves; under a loaded runner that is not always
+    // within a fixed tick, so wait for the effect rather than for a guessed delay.
+    await act(async () => {
+      const begun = Date.now();
+      while (window.localStorage.getItem("kell:way-draft:room-1") !== null && Date.now() - begun < 2000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
     expect(again.seen.some((r) => r.url.includes("/run/start"))).toBe(true);
     expect(window.localStorage.getItem("kell:way-draft:room-1")).toBeNull();
   });

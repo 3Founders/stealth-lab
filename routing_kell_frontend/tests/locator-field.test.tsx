@@ -12,6 +12,16 @@ describe("a step's locator", () => {
     expect(kindOf("https://example.com/tool.sh?v=2")).toBe("script");       // a query string does not hide the extension
     expect(kindOf("linear/create-issue")).toBe("tool");
     expect(kindOf("")).toBe("url");                                         // empty starts on the ordinary one
+    // S10 §3.10: a nested Way is a document address, not a page to read.
+    expect(kindOf("db://procedures/6f1c2a3e-0000-4000-8000-000000000001")).toBe("procedure");
+    expect(kindOf("db://goals/6f1c2a3e-0000-4000-8000-000000000002")).toBe("procedure");
+  });
+
+  it("only accepts a db:// address on the Way tab", () => {
+    expect(locatorProblem("procedure", "db://procedures/abc")).toBe("");
+    expect(locatorProblem("procedure", "db://goals/abc")).toBe("");
+    expect(locatorProblem("procedure", "https://example.com/way")).toMatch(/Pick a Way/);
+    expect(locatorProblem("procedure", "")).toBe("");
   });
 
   it("says why a script locator cannot work, in the reviewer's own words", () => {

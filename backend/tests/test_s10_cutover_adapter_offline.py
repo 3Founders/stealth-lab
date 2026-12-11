@@ -113,6 +113,62 @@ def test_kernel_start_sets_room_pointer_seeds_plan_and_passes_blob_refs(monkeypa
     assert room_update == ("room-1", "run-abc")
 
 
+def test_kernel_start_does_not_fake_seed_an_omitted_optional_input(monkeypatch):
+    """S10 §3.9: an optional input the buyer skipped is absent from `initial_fields`, not `""`.
+
+    The kernel reads `$.seed_doc?` as null, so Step 1 still auto-completes; seeding `""` only put
+    dead rows on the blackboard (and into every prompt) that the Workspace Inspector showed.
+    """
+    from app.api import room_canvas
+    from app.services import procedure_billing
+
+    client = _Client()
+    monkeypatch.setattr(room_canvas, "_client", lambda: client)
+    monkeypatch.setattr(room_canvas, "subject_token", lambda *a, **k: "signed")
+    monkeypatch.setattr(room_canvas, "_internal_token", lambda: "internal")
+
+    async def doc(_pool, **kw):
+        return "# Way\n## Steps\n1. [Do it][human][human:self]\n"
+
+    async def needed(_pool, **kw):
+        return [
+            {"step": 1, "key": "topic", "kind": "text", "required": True},
+            {"step": 1, "key": "seed_doc", "kind": "file", "required": False},
+        ]
+
+    async def purchase(_pool, **kw):
+        return None
+
+    async def way(_pool, _id, _owner):
+        return {"id": "33333333-3333-3333-3333-333333333333"}
+
+    async def expand(_pool, _way, _owner):
+        return []
+
+    async def attach(_pool, _plan):
+        return None
+
+    monkeypatch.setattr(room_runs, "_kernel_document", doc)
+    monkeypatch.setattr(room_runs, "inputs_needed", needed)
+    monkeypatch.setattr(procedure_billing, "paid_purchase_id", purchase)
+    monkeypatch.setattr(way_runs, "_way", way)
+    monkeypatch.setattr(way_runs, "expand", expand)
+    monkeypatch.setattr(way_runs.step_checks, "attach", attach)
+
+    # A client that still sends the blank optional: the adapter must not turn it into a row either.
+    asyncio.run(room_runs._start_on_kernel(
+        _Pool(), room_id="room-1", submission_id="sub-1",
+        parent="33333333-3333-3333-3333-333333333333",
+        supplied={"1.topic": "make it", "1.seed_doc": ""},
+        owner_id="owner-1", summary="make it", paid=False))
+
+    created = next(c for c in client.calls if c["url"].endswith("/api/rooms"))
+    initial = created["json"]["initial_fields"]
+    assert initial["topic"] == "make it"
+    assert "seed_doc" not in initial, initial
+    assert "seed_doc_text" not in initial, initial
+
+
 def _run():
     return {"id": "r1", "room_key": "run-abc", "status": "running", "plan": [], "outputs": [],
             "step_records": [], "waiting": None, "error": "", "owner_id": "owner-1",
@@ -224,6 +280,74 @@ async def test_kernel_document_compiles_tool_steps_and_sanitizes_undeclared_vars
 
 
 @pytest.mark.asyncio
+async def test_kernel_document_marks_optional_inputs_with_a_trailing_question_mark():
+    """S10 §3.9: `required: false` is emitted as `$.key?` everywhere the key is read or written."""
+    class _OptionalPool:
+        async def fetchval(self, *_args):
+            return None
+
+        async def fetchrow(self, *_args):
+            return {"goal_name": "Optional inputs"}
+
+        async def fetch(self, *_args):
+            return [
+                {"step_order": 1, "kind": "human", "title": "Your goal", "description": "", "prompt": "",
+                 "locator": None,
+                 "inputs": [{"key": "topic", "kind": "text", "required": True},
+                            {"key": "seed_doc", "kind": "file", "required": False}]},
+                {"step_order": 2, "kind": "automated", "title": "Draft", "description": "",
+                 "prompt": "Draft {{topic}} from {{seed_doc_text}}.", "locator": None, "inputs": []},
+                {"step_order": 3, "kind": "automated", "title": "Send", "description": "", "prompt": "Send",
+                 "locator": '{"type": "tool", "value": "tool://11111111-1111-1111-1111-111111111111/send"}',
+                 "inputs": []},
+            ]
+
+    doc = await room_runs._kernel_document(_OptionalPool(), submission_id="sub-1", parent="proc-1")
+    # The buyer's own step reads and writes both keys; only the optional one carries `?`.
+    assert "inputs: { topic: $.topic, seed_doc: $.seed_doc? }" in doc
+    assert "outputs: { topic: $.topic, seed_doc: $.seed_doc? }" in doc
+    # A required key stays strict, so a typo still fails loudly.
+    assert "topic: $.topic?" not in doc
+    # Downstream model and tool steps read the optional file's extracted text optionally too.
+    assert "seed_doc_text: $.seed_doc_text?" in doc
+    assert doc.count("seed_doc_text: $.seed_doc_text?") == 2
+
+
+@pytest.mark.asyncio
+async def test_kernel_document_compiles_a_nested_way_step():
+    """S10 §3.10: a step whose locator is another Way compiles to `[procedure][db://procedures/<id>]`."""
+    class _NestedPool:
+        async def fetchval(self, *_args):
+            return None
+
+        async def fetchrow(self, *_args):
+            return {"goal_name": "Outer Way"}
+
+        async def fetch(self, *_args):
+            return [
+                {"step_order": 1, "kind": "human", "title": "Topic", "description": "", "prompt": "",
+                 "locator": None,
+                 "inputs": [{"key": "topic", "kind": "text", "required": True},
+                            {"key": "seed_doc", "kind": "file", "required": False}]},
+                {"step_order": 2, "kind": "automated", "title": "Run the inner Way", "description": "",
+                 "prompt": "",
+                 "locator": '{"type": "procedure", "value": "db://procedures/11111111-1111-1111-1111-111111111111"}',
+                 "inputs": []},
+                {"step_order": 3, "kind": "automated", "title": "Summarise", "description": "",
+                 "prompt": "Summarise", "locator": None, "inputs": []},
+            ]
+
+    doc = await room_runs._kernel_document(_NestedPool(), submission_id="sub-1", parent="proc-1")
+    assert "2. [Run the inner Way][procedure][db://procedures/11111111-1111-1111-1111-111111111111]" in doc
+    # The child's whole output object comes back to the parent (not a single key it may not have).
+    assert "outputs: { step_2: $ }" in doc
+    # The child sees the buyer's answers; the optional file's text stays optional.
+    assert "topic: $.topic, seed_doc_text: $.seed_doc_text?" in doc
+    # And the next step can read what the child returned.
+    assert "step_2: $.step_2" in doc
+
+
+@pytest.mark.asyncio
 async def test_live_run_preserves_room_key_and_resume_hits_kernel_callback(monkeypatch):
     class _ResumePool:
         async def fetchrow(self, sql, *args):
@@ -247,7 +371,8 @@ async def test_live_run_preserves_room_key_and_resume_hits_kernel_callback(monke
             if "FROM way_run_callbacks" in sql:
                 return {"coord": "1", "callback_id": "cb-123"}
             if "FROM goal_submission_steps" in sql:
-                return {"inputs": [{"key": "topic", "kind": "text"}, {"key": "seed_doc", "kind": "file"}]}
+                return {"inputs": [{"key": "topic", "kind": "text"},
+                                   {"key": "seed_doc", "kind": "file", "required": False}]}
             return None
 
         async def fetchval(self, sql, *args):
@@ -274,4 +399,5 @@ async def test_live_run_preserves_room_key_and_resume_hits_kernel_callback(monke
     assert calls[0]["path"] == "/api/rooms/run-3ee9e31e-51ec-417d-a117-09d754335318/steps/1/human-callback"
     assert calls[0]["json"]["callback_id"] == "cb-123"
     assert calls[0]["json"]["payload"]["topic"] == "workflows"
-    assert calls[0]["json"]["payload"]["seed_doc"] == ""
+    assert "seed_doc" not in calls[0]["json"]["payload"], \
+        "an optional field the person left blank is not backfilled into the answer"

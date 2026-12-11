@@ -355,3 +355,61 @@ async fn a_goal_step_resolves_a_stored_goal_as_a_child_room() {
     assert_eq!(children[0]["status"], json!("VERIFIED"));
     assert_eq!(children[0]["locked_inr"], json!(4.0));
 }
+
+/// S10 §3.10 / Exit Test #8: a step that names a stored Way by `db://procedures/<id>`.
+///
+/// The child Way is a buyer intake followed by work. Its intake must not pause a second time — the
+/// parent already collected the answer and forwarded it — and the child's outputs must come back to
+/// the parent under the step's key.
+#[tokio::test]
+async fn a_stored_way_runs_as_a_child_room_and_its_intake_does_not_pause_again() {
+    let mock = start_mock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = format!(
+        "---\nhtn_type: procedure\ntrust_ceiling: PINNED_DOMAIN\nmax_cost_inr: 10\n---\n\
+         # Inner Way\n\n## Steps\n\n\
+         1. [Your goal](human:self)\n   - trust: SessionSandbox\n   - max_cost_inr: 0\n   \
+         - assignee: buyer\n   - inputs: {{ topic: $.topic }}\n   - outputs: {{ topic: $.topic }}\n\n\
+         2. [Work]({base}/work)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   \
+         - inputs: {{ topic: $.topic }}\n   - outputs: {{ child_total: $.total }}\n",
+        base = mock.base
+    );
+    let store = FixtureStore::new().add(DbKind::Procedure, "inner-way", "alice", "public", inner);
+    let server = start_server(&dir.path().join("stored-way.sqlite"), store, 3, true).await;
+
+    let parent = procedure(
+        "1. [Run the approved Way][procedure][db://procedures/inner-way]\n   - trust: PinnedDomain\n   \
+         - max_cost_inr: 4\n   - inputs: { topic: $.topic }\n   - outputs: { inner: $ }\n",
+    );
+    let (status, created) = post_json(
+        &server.base_url(),
+        "/api/rooms",
+        json!({ "procedure": parent, "owner_id": "alice", "inputs": { "topic": "climate risk" } }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::ACCEPTED, "{created}");
+    let room_id = created["room_id"].as_str().unwrap().to_string();
+
+    let room = wait_room(&server.base_url(), &room_id, "VERIFIED", Duration::from_secs(20)).await;
+    // The child's whole output object is the step's output, so the parent reads `child_total` under it.
+    assert_eq!(
+        room["fields"]["inner"]["value"]["child_total"],
+        json!(42),
+        "the parent read the child's outputs: {room}"
+    );
+
+    let children = get_json(&server.base_url(), &format!("/api/rooms/{room_id}/children")).await;
+    let children = children["children"].as_array().expect("a list of children");
+    assert_eq!(children.len(), 1, "{children:?}");
+    let child_room = children[0]["room_id"].as_str().expect("the child names its room").to_string();
+    assert_eq!(children[0]["status"], json!("VERIFIED"), "{children:?}");
+
+    let child = get_json(&server.base_url(), &format!("/api/rooms/{child_room}")).await;
+    assert_eq!(
+        child["steps"][0]["status"],
+        json!("DONE"),
+        "the child's intake was completed from the forwarded answer, not paused again: {child}"
+    );
+    assert_eq!(child["fields"]["topic"]["value"], json!("climate risk"));
+    assert_eq!(mock.work.load(Ordering::SeqCst), 1, "the child's work ran once");
+}

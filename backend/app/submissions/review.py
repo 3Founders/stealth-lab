@@ -142,6 +142,49 @@ async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
     return None
 
 
+async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id: str = "",
+                              owner_id: str = "", procedure_row_id: str = "") -> Optional[str]:
+    """None when this step can run the Way/goal it names; else why not (S10 §3.10).
+
+    A nested Way must already be approved and either public or the submitter's own. A Way that calls
+    itself is refused here, where the author is looking at it; the kernel also refuses a cycle at run
+    time (`RECURSION_CYCLE`), but a submission that can never run should not reach the reviewer.
+    """
+    raw = str(value or "").strip()
+    if kind == "goal":
+        target = re.sub(r"^(db://goals?/|goal://|goal:)", "", raw, flags=re.I).strip("/ ")
+        if not target:
+            return "a goal step names no goal id"
+        if submission_id and target == str(submission_id):
+            return "a Way cannot verify against itself; pick another goal"
+        found = await pool.fetchrow(
+            "SELECT 1 FROM goals WHERE id::text = $1 AND t_invalid IS NULL AND merged_into_id IS NULL "
+            "AND (visibility = 'public' OR owner_id = $2)", target, owner_id or None)
+        if found is None:
+            return f"kell knows no goal with id {target}"
+        return None
+
+    target = re.sub(r"^db://procedures?/", "", raw, flags=re.I).strip("/ ")
+    if not target:
+        return "a Way step names no Way id"
+    if submission_id and target == str(submission_id):
+        return "a Way cannot call itself; pick another Way for this step"
+    if procedure_row_id and target == str(procedure_row_id):
+        return "a Way cannot call one of its own steps as a child; pick another Way"
+    found = await pool.fetchrow(
+        "SELECT 1 FROM procedures WHERE id::text = $1 AND t_invalid IS NULL AND availability = 'active' "
+        "AND approval_status IN ('approved', 'ai_approved') AND (visibility = 'public' OR owner_id = $2)",
+        target, owner_id or None)
+    if found is None:
+        # A Way is also addressed by its submission id: the published Way is the submission's parent row.
+        found = await pool.fetchrow(
+            "SELECT 1 FROM goal_submissions WHERE id::text = $1 AND status IN ('approved', 'ai_approved') "
+            "AND parent_procedure_id IS NOT NULL", target)
+    if found is None:
+        return f"kell knows no approved Way with id {target}"
+    return None
+
+
 def _locator(raw: Any) -> dict:
     """A stored locator as {type, value}, or {} for none. Rows written while store.submit JSON-encoded the locator itself
     (on top of the pool's jsonb codec) hold it as a string, the string "null" for none; reading that as a dict made
@@ -156,7 +199,8 @@ def _locator(raw: Any) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClient] = None) -> dict:
+async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClient] = None,
+                     submission_id: str = "", owner_id: str = "") -> dict:
     """-> {"ok": bool, "problems": [...], "notes": [...]} for one step."""
     from app.services.screening import redact_document_text
     from app.services.untrusted import scan_for_injection
@@ -184,6 +228,12 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
             problems.append(why)
     elif kind == "tool":
         why = await _tool_runnable(pool, value)
+        if why:
+            problems.append(why)
+    elif kind in ("procedure", "goal"):
+        why = await _procedure_runnable(
+            pool, kind, value, submission_id=submission_id, owner_id=owner_id,
+            procedure_row_id=str(step.get("procedure_row_id") or ""))
         if why:
             problems.append(why)
     elif kind == "script":
@@ -542,7 +592,8 @@ async def review_submission(pool: Any, submission_id: str, *, client: Optional[h
     pending = [s for s in await _steps(pool, submission_id) if s["status"] == "reviewing"]
     checked: dict[int, dict] = {}
     for s in pending:
-        checked[s["order"]] = await check_step(pool, s, client=client)
+        checked[s["order"]] = await check_step(pool, s, client=client, submission_id=str(sub["id"]),
+                                               owner_id=str(sub.get("owner_id") or ""))
     for s in pending:                             # a failed check decides the step without the model
         c = checked[s["order"]]
         if not c["ok"]:

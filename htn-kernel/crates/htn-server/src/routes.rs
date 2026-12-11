@@ -1336,7 +1336,11 @@ fn seed_initial_fields(doc: &mut htn_core::BlackboardDoc, initial: &IndexMap<Str
 /// Best effort by design: if the step's `outputs:` name a field the buyer did not supply, the
 /// projection fails and the room simply pauses as it normally would. Refusing the room instead
 /// would turn an optional convenience into a hard requirement.
-fn auto_complete_intake(
+///
+/// Optional inputs (`$.seed_doc?`) are not required to exist (S10 §3.9): the buyer skipping an
+/// optional field must not leave Step 1 suspended, and the absent key is left out of the answer
+/// rather than answered with an empty string — `complete_step` then skips it as an absent output.
+pub(crate) fn auto_complete_intake(
     engine: &mut Engine,
     doc: &mut htn_core::BlackboardDoc,
     procedure: &htn_core::parser::Workflow,
@@ -1348,7 +1352,17 @@ fn auto_complete_intake(
     if !step.is_human() || !crate::room_worker::buyer_step(step) {
         return;
     }
-    if !step.inputs.keys().all(|key| doc.fields.contains_key(key)) {
+    // A human step that declares nothing to collect is a real checkpoint, not a form to auto-fill:
+    // completing it with an empty answer would silently skip the person. (A nested Way rendered from
+    // `procedures.steps` is exactly this shape — see `render_procedure`.)
+    if step.inputs.is_empty() {
+        return;
+    }
+    let all_required_present = step
+        .inputs
+        .iter()
+        .all(|(key, expr)| htn_core::projection::is_optional(expr) || doc.fields.contains_key(key));
+    if !all_required_present {
         return;
     }
     let answer = Value::Object(

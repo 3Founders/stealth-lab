@@ -37,3 +37,25 @@ describe("script step network + sandbox round trip", () => {
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("fetch_github_repo");
   });
 });
+
+describe("a nested Way step (S10 §3.10)", () => {
+  const id = "6f1c2a3e-0000-4000-8000-000000000001";
+
+  it("serialises a db:// procedures locator as [procedure][...] and reads it back", () => {
+    const md = draftToProcedureMd(draftWith({ locator: `db://procedures/${id}`, prompt: "Run the approved Way" }));
+    expect(md).toContain(`1. [Clone and count][procedure][db://procedures/${id}]`);
+    const back = parseProcedureMd(md);
+    expect(back.steps[0].kind).toBe("automated");
+    expect(back.steps[0].sub_goal).toBe(`db://procedures/${id}`);
+  });
+
+  it("keeps a goal locator as a [goal] step", () => {
+    const md = draftToProcedureMd(draftWith({ locator: `db://goals/${id}` }));
+    expect(md).toContain(`1. [Clone and count][goal][db://goals/${id}]`);
+    expect(parseProcedureMd(md).steps[0].sub_goal).toBe(`db://goals/${id}`);
+  });
+
+  it("tells the author how to nest a Way", () => {
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[procedure][db://procedures/");
+  });
+});

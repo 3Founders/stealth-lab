@@ -694,6 +694,111 @@ fn projection_nested_paths_casts_and_arithmetic() {
     assert_eq!(reads, vec!["items".to_string()]);
 }
 
+#[test]
+fn an_optional_path_is_null_when_absent_and_a_strict_one_still_fails() {
+    // S10 §3.9: `seed_doc (optional)` is omitted by the buyer, and `$.seed_doc_text?` must be a
+    // value (null) rather than the crash that made every Way with an optional file input unusable.
+    let mut doc = BlackboardDoc::new("run-optional", "Optional", "p.md", None);
+    let ctx = EvalCtx::from_doc(&doc, None);
+
+    let absent = projection::eval("$.seed_doc_text?", &ctx).expect("an absent optional is null");
+    assert_eq!(absent.value, Value::Null);
+    assert!(
+        absent.reads.is_empty(),
+        "nothing was read, so nothing can taint the output"
+    );
+
+    // The same name without `?` stays strict: a typo in a required input must still fail loudly.
+    assert!(
+        matches!(
+            projection::eval("$.seed_doc_text", &ctx),
+            Err(KernelError::UnknownPath(_))
+        ),
+        "a bare path still reports the missing field"
+    );
+
+    // `reads_of` names the key even for the optional spelling, so IFC sees the sensitivity once the
+    // field IS present (an absent field is not in `declared`, so the read contributes nothing).
+    assert_eq!(
+        projection::reads_of("$.seed_doc_text?").unwrap(),
+        vec!["seed_doc_text".to_string()]
+    );
+    assert!(projection::is_optional("$.seed_doc_text?"));
+    assert!(!projection::is_optional("$.seed_doc_text"));
+
+    // When the buyer did supply it, the optional spelling reads it like any other path.
+    doc.fields.insert(
+        "seed_doc_text".into(),
+        field(json!("the brief"), Sensitivity::Internal, "input", false),
+    );
+    let ctx = EvalCtx::from_doc(&doc, None);
+    let present = projection::eval("$.seed_doc_text?", &ctx).unwrap();
+    assert_eq!(present.value, json!("the brief"));
+    assert!(present.reads.contains("seed_doc_text"));
+}
+
+#[test]
+fn an_absent_optional_output_writes_no_blackboard_row() {
+    let procedure = parse_procedure(
+        r#"---
+htn_type: procedure
+trust_ceiling: SESSION_SANDBOX
+max_cost_inr: 10
+---
+# Intake
+
+## Steps
+
+1. [Your goal](human:self)
+   - trust: SessionSandbox
+   - max_cost_inr: 0
+   - inputs: { goal: $.goal, seed_doc: $.seed_doc? }
+   - outputs: { goal: $.goal, seed_doc: $.seed_doc?, seed_doc_text: $.seed_doc_text? }
+"#,
+    )
+    .unwrap();
+
+    let (mut engine, mut doc) = Engine::init(
+        &procedure,
+        None,
+        inputs(&[("goal", json!("ship it"))]),
+        "run-optional-out",
+        1_000,
+    )
+    .unwrap();
+    // The buyer answered the one required field and skipped both optional ones.
+    engine
+        .complete_step(&mut doc, &coord("1"), json!({"goal": "ship it"}), 0.0, 1_000)
+        .expect("an absent optional output is not an error");
+    assert_eq!(doc.fields["goal"].value, json!("ship it"));
+    assert!(
+        !doc.fields.contains_key("seed_doc"),
+        "an absent optional output leaves no row behind"
+    );
+    assert!(!doc.fields.contains_key("seed_doc_text"));
+
+    // And when the optional value IS supplied, it is written like any other output.
+    let (mut engine, mut doc) = Engine::init(
+        &procedure,
+        None,
+        inputs(&[("goal", json!("ship it"))]),
+        "run-optional-supplied",
+        1_000,
+    )
+    .unwrap();
+    engine
+        .complete_step(
+            &mut doc,
+            &coord("1"),
+            json!({"goal": "ship it", "seed_doc": "bb:sha256/abc"}),
+            0.0,
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(doc.fields["seed_doc"].value, json!("bb:sha256/abc"));
+    assert!(!doc.fields.contains_key("seed_doc_text"));
+}
+
 // ==================================================== 12. division by zero
 
 #[test]

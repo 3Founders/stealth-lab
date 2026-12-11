@@ -727,6 +727,12 @@ impl Engine {
         for (param, expr) in &step.inputs {
             let ctx = EvalCtx::from_doc(doc, None);
             let outcome = projection::eval(expr, &ctx)?;
+            // `$.seed_doc_text?` with nothing uploaded is absent, not `null`: sending the key would
+            // hand a model or a tool a null it has no instruction for, and `{{seed_doc_text}}` in a
+            // prompt already renders as empty (`interpolate`).
+            if projection::is_optional(expr) && absent(&outcome.value) {
+                continue;
+            }
             map.insert(param.clone(), outcome.value);
         }
         let inputs = Value::Object(map);
@@ -961,6 +967,13 @@ impl Engine {
         for (key, expr) in &step.outputs {
             let ctx = EvalCtx::from_doc(doc, Some(&raw_output));
             let outcome = projection::eval(expr, &ctx)?;
+            // An optional output the answer did not carry is *absent*, not empty (S10 §3.9): writing
+            // a `null` row would put a field on the blackboard that nobody supplied, and the
+            // Workspace Inspector would show it. A strict output still writes whatever it projected,
+            // null included — the document asked for it.
+            if projection::is_optional(expr) && absent(&outcome.value) {
+                continue;
+            }
             outputs.insert(key.clone(), outcome.value);
         }
         let mut out_json = serde_json::Map::new();
@@ -1419,6 +1432,19 @@ fn render(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
         other => other.to_string(),
+    }
+}
+
+/// True when a projected value means "nothing was supplied": absent (`null`) or blank text.
+///
+/// Only optional expressions consult this. A required field that projects to `null` keeps its
+/// existing behaviour — it is written, so a broken document stays visible instead of quietly
+/// dropping a field the author promised.
+fn absent(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        _ => false,
     }
 }
 

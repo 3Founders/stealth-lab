@@ -32,6 +32,14 @@ const NEEDS_INPUTS = {
   ],
 };
 
+const OPTIONAL_INPUTS = {
+  ...NEEDS_INPUTS,
+  inputs: [
+    { step: 1, step_title: "Pick the talk", key: "topic", label: "Which talk is this for?", required: true, help: "", kind: "text" },
+    { step: 1, step_title: "Pick the talk", key: "notes", label: "Anything else?", required: false, help: "", kind: "text" },
+  ],
+};
+
 /** Records every request in order, so a test can assert the upload came before the start. */
 function spyFetch(overrides: (url: string) => unknown = () => undefined) {
   const seen: { url: string; body?: unknown; method?: string }[] = [];
@@ -110,5 +118,26 @@ describe("a Way's inputs: answers and files", () => {
 
     expect(spy.seen.some((r) => r.url.includes("/run/start"))).toBe(false);
     expect(host!.textContent).toContain("25 MB");                        // the room's own refusal, said as-is
+  });
+
+  it("labels an optional input and leaves it out of the start payload when blank", async () => {
+    // S10 §3.9: an optional field is drawn as optional, never blocks, and an untouched one is absent
+    // from the request rather than sent as "" (which wrote an empty row on the blackboard).
+    const spy = await mountPanel((u) => (u.endsWith("/run") ? OPTIONAL_INPUTS : undefined));
+    const rows = [...host!.querySelectorAll(".dg-way-inputs li")];
+    const optionalRow = rows.find((r) => r.textContent?.includes("Anything else?"))!;
+    const requiredRow = rows.find((r) => r.textContent?.includes("Which talk is this for?"))!;
+    expect(optionalRow.textContent).toContain("Optional");
+    expect(requiredRow.textContent).not.toContain("Optional");
+
+    type(host!.querySelector(".dg-way-inputs input:not([type=file]):not([type=checkbox])") as HTMLInputElement, "the ledger");
+    await act(async () => startButton().click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+
+    const startAt = spy.seen.findIndex((r) => r.url.includes("/run/start"));
+    expect(startAt).toBeGreaterThanOrEqual(0);
+    const started = JSON.parse(String(spy.seen[startAt].body)) as { values: Record<string, unknown> };
+    expect(started.values["1.topic"]).toBe("the ledger");
+    expect("1.notes" in started.values).toBe(false);
   });
 });

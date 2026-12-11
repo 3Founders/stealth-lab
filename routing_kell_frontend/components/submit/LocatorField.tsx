@@ -20,7 +20,7 @@ import { getAccessToken } from "@/lib/session";
 const SCRIPT_EXT = [".py", ".sh", ".bash", ".js", ".mjs"];
 const LOCAL_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|~(?:[\\/]|$)|\/(?:Users|home|root|tmp|var|opt|mnt)\b)/;
 
-export type LocatorKind = "url" | "script" | "tool";
+export type LocatorKind = "url" | "script" | "tool" | "procedure";
 
 interface DiscoveredToolReg {
   id: string;
@@ -30,7 +30,60 @@ interface DiscoveredToolReg {
   tools: { name: string; definition_sha256?: string }[];
 }
 
+/** One Way a step can call as a child (S10 §3.10). */
+interface WayOption {
+  /** The id the locator names: the published Way's procedure row, else the submission. */
+  target: string;
+  label: string;
+  detail: string;
+}
+
+const DB_WAY = /^db:\/\/procedures?\//i;
+const DB_GOAL = /^(db:\/\/goals?\/|goal:\/\/|goal:)/i;
+
 let cachedToolsPromise: Promise<DiscoveredToolReg[]> | null = null;
+let cachedWaysPromise: Promise<WayOption[]> | null = null;
+
+/** Approved Ways a step can nest (S10 §3.10): the public catalogue plus the creator's own approved Ways. */
+function loadWays(): Promise<WayOption[]> {
+  if (cachedWaysPromise) return cachedWaysPromise;
+  cachedWaysPromise = (async () => {
+    const seen = new Set<string>();
+    const out: WayOption[] = [];
+    const add = (row: { id?: string; goal_name?: string; parent_procedure_id?: string | null; description?: string }) => {
+      // `proc-<uuid>` is how the public catalogue ids a Way published as a document; the bare id is a
+      // submission. Either way the locator names the Way's own procedure row when there is one.
+      const bare = String(row.id || "").replace(/^proc-/, "");
+      const target = String(row.parent_procedure_id || bare || "").trim();
+      if (!target || seen.has(target)) return;
+      seen.add(target);
+      out.push({ target, label: String(row.goal_name || "Way"), detail: String(row.description || "").slice(0, 90) });
+    };
+    try {
+      const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/public?limit=50`);
+      if (res.ok) {
+        const data = (await res.json()) as { ways?: { id?: string; goal_name?: string; parent_procedure_id?: string | null; description?: string }[] };
+        for (const row of data.ways || []) add(row);
+      }
+    } catch { /* the catalogue may be unreachable; the person can still paste an id */ }
+    try {
+      const token = await getAccessToken();
+      if (token) {
+        const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { submissions?: { id?: string; goal_name?: string; status?: string; parent_procedure_id?: string | null; description?: string }[] };
+          for (const row of data.submissions || []) {
+            if (row.status === "approved" || row.status === "ai_approved") add(row);
+          }
+        }
+      }
+    } catch { /* not signed in: the public list is enough */ }
+    return out;
+  })();
+  return cachedWaysPromise;
+}
 
 function loadDiscoveredTools(force = false): Promise<DiscoveredToolReg[]> {
   if (!force && cachedToolsPromise) return cachedToolsPromise;
@@ -56,6 +109,8 @@ export function kindOf(value: string): LocatorKind {
   const v = value.trim();
   if (!v) return "url";
   if (/^tool:\/\//i.test(v)) return "tool";
+  // A nested Way or goal is a document address (S10 §3.10), not a link to a page.
+  if (DB_WAY.test(v) || DB_GOAL.test(v)) return "procedure";
   const path = v.split("?")[0].split("#")[0].toLowerCase();
   if (SCRIPT_EXT.some((e) => path.endsWith(e))) return "script";
   if (!/^https?:\/\//i.test(v) && !LOCAL_PATH.test(v)) return "tool";
@@ -66,6 +121,8 @@ export function kindOf(value: string): LocatorKind {
 export function locatorProblem(kind: LocatorKind, value: string): string {
   const v = value.trim();
   if (!v) return "";
+  if (kind === "procedure" && !DB_WAY.test(v) && !DB_GOAL.test(v))
+    return "Pick a Way below (or paste db://procedures/<id>) — a nested step runs another approved Way.";
   if (kind === "script") {
     if (LOCAL_PATH.test(v)) return "kell cannot open a file on your computer: link the script (a GitHub raw link works).";
     if (!/^https?:\/\//i.test(v)) return "a script locator must be a link, e.g. https://raw.githubusercontent.com/…/tool.py";
@@ -80,12 +137,14 @@ const PLACEHOLDER: Record<LocatorKind, string> = {
   url: "https://example.com/page-to-read",
   script: "https://raw.githubusercontent.com/you/repo/main/tool.py",
   tool: "Paste https://… MCP/OpenAPI URL or pick a registered tool below",
+  procedure: "Pick another approved Way below (db://procedures/<id>)",
 };
 
 const HINT: Record<LocatorKind, string> = {
   url: "A page kell reads for this step.",
   script: "kell fetches this file and runs it. Python, shell or JavaScript, and public — a GitHub raw link works.",
   tool: "Paste any https:// MCP or OpenAPI URL to probe & register inline, or pick a registered tool below.",
+  procedure: "This step runs another approved Way in its own room; its outputs come back to this run.",
 };
 
 export default function LocatorField({ n, value, onChange, disabled }: {
@@ -101,6 +160,8 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   const [regs, setRegs] = useState<DiscoveredToolReg[]>([]);
   const [regBusy, setRegBusy] = useState(false);
   const [regMsg, setRegMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
+  const [ways, setWays] = useState<WayOption[]>([]);
+  const [wayQuery, setWayQuery] = useState("");
   const kind = chosen ?? kindOf(value);
   const problem = locatorProblem(kind, value);
   const trimmed = value.trim();
@@ -111,6 +172,15 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     let alive = true;
     void loadDiscoveredTools().then((list) => {
       if (alive) setRegs(list);
+    });
+    return () => { alive = false; };
+  }, [kind]);
+
+  useEffect(() => {
+    if (kind !== "procedure") return;
+    let alive = true;
+    void loadWays().then((list) => {
+      if (alive) setWays(list);
     });
     return () => { alive = false; };
   }, [kind]);
@@ -188,6 +258,8 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     // person wrote stay where they can see them until they type over them.
     if (k === "script" && value.trim() && !SCRIPT_EXT.some((e) => value.split("?")[0].toLowerCase().endsWith(e))
         && /^https?:\/\//i.test(value.trim())) onChange("");
+    // A Way tab holding a website is the same mistake: the locator must be a `db://` document address.
+    if (k === "procedure" && value.trim() && !DB_WAY.test(value.trim()) && !DB_GOAL.test(value.trim())) onChange("");
   };
 
   const toolChips = kind === "tool"
@@ -200,12 +272,17 @@ export default function LocatorField({ n, value, onChange, disabled }: {
       )
     : [];
 
+  const needle = wayQuery.trim().toLowerCase();
+  const wayChips = kind === "procedure"
+    ? ways.filter((w) => !needle || w.label.toLowerCase().includes(needle) || w.detail.toLowerCase().includes(needle))
+    : [];
+
   return (
     <div className="sw-loc-field">
       <span className="sw-seg sw-loc-kind" role="radiogroup" aria-label={`What this step needs for step ${n}`}>
-        {(["url", "script", "tool"] as const).map((k) => (
+        {(["url", "script", "tool", "procedure"] as const).map((k) => (
           <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={disabled} onClick={() => pick(k)}>
-            {k === "url" ? "Link" : k === "script" ? "Script" : "Tool / MCP"}
+            {k === "url" ? "Link" : k === "script" ? "Script" : k === "tool" ? "Tool / MCP" : "Way"}
           </button>
         ))}
       </span>
@@ -254,6 +331,42 @@ export default function LocatorField({ n, value, onChange, disabled }: {
                 ? "+ Connect Exa, Parallel, Monid or another MCP server →"
                 : "Connect Exa, Parallel, Monid or a custom MCP server in Tools →"}
             </Link>
+          </div>
+        </div>
+      )}
+      {kind === "procedure" && (
+        <div className="sw-tool-picker">
+          <input aria-label={`Search approved Ways for step ${n}`} value={wayQuery} disabled={disabled}
+            placeholder="Search approved Ways by name" onChange={(e) => setWayQuery(e.target.value)} />
+          {wayChips.length > 0 ? (
+            <div className="sw-tool-chips" role="list" aria-label="Approved Ways">
+              {wayChips.slice(0, 12).map((w) => {
+                const uri = `db://procedures/${w.target}`;
+                return (
+                  <button
+                    key={w.target}
+                    type="button"
+                    className="sw-tool-chip"
+                    data-active={value.trim() === uri || undefined}
+                    disabled={disabled}
+                    onClick={() => onChange(uri)}
+                    title={w.detail ? `${w.label} — ${w.detail}` : uri}
+                  >
+                    <span className="sw-tool-badge">Way</span>
+                    <span>{w.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="sw-dim">
+              {ways.length
+                ? "No Way matches that name."
+                : "No approved Ways to nest yet — publish one first."}
+            </p>
+          )}
+          <div className="sw-tool-foot">
+            <Link href="/studio" className="sw-tool-link">+ Create a new Way in Studio →</Link>
           </div>
         </div>
       )}

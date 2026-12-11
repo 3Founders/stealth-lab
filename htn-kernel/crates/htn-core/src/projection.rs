@@ -73,6 +73,16 @@ pub fn reads_of(expr: &str) -> Result<Vec<String>, KernelError> {
     Ok(out)
 }
 
+/// True when `expr` is a single optional path (`$.key?`), i.e. one whose absence is not an error.
+///
+/// Callers use it to tell "the value is null because it was absent" from "the value is null because
+/// that is what the document produced": only the first should be left off the blackboard and out of
+/// a request payload. An expression that is not a bare path (`$.a? + 1`, `[$.a?]`) is not optional
+/// as a whole, and reports `false`.
+pub fn is_optional(expr: &str) -> bool {
+    matches!(parse(expr), Ok(Node::Path { optional: true, .. }))
+}
+
 /// JSON truthiness for `when:` and `assert:`: false, null, 0, "" and empty containers are false.
 pub fn truthy(value: &Value) -> bool {
     match value {
@@ -90,7 +100,12 @@ pub fn truthy(value: &Value) -> bool {
 #[derive(Clone, Debug)]
 enum Node {
     Lit(Value),
-    Path(String),
+    /// A path, and whether it was written with a trailing `?` (`$.seed_doc_text?`).
+    ///
+    /// `optional` is the difference between "the buyer skipped this" and "the document names a
+    /// field nobody wrote". A missing *required* key must still be a loud `UnknownPath`: a typo in
+    /// an input name otherwise becomes a silently empty model prompt.
+    Path { path: String, optional: bool },
     List(Vec<Node>),
     Call(String, Vec<Node>),
     Binary(&'static str, Box<Node>, Box<Node>),
@@ -99,7 +114,7 @@ enum Node {
 
 fn collect_reads(node: &Node, out: &mut HashSet<String>) {
     match node {
-        Node::Path(path) => {
+        Node::Path { path, .. } => {
             if let Some(key) = field_head(path) {
                 out.insert(key);
             }
@@ -154,7 +169,7 @@ enum Tok {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '[' | ']')
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '[' | ']' | '?')
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, KernelError> {
@@ -470,7 +485,21 @@ impl Parser<'_> {
                     }
                     Node::Call(word, args)
                 } else {
-                    Node::Path(word)
+                    // `$.seed_doc_text?` is the optional spelling. The `?` is lexed as part of the
+                    // word so a path stays one token; a `?` anywhere but the end is a typo and is
+                    // refused below rather than resolved as part of a key.
+                    let optional = word.ends_with('?');
+                    if !optional && word.contains('?') {
+                        return Err(syntax(&self.src, self.pos));
+                    }
+                    let path = word.trim_end_matches('?');
+                    if path.is_empty() {
+                        return Err(syntax(&self.src, self.pos));
+                    }
+                    Node::Path {
+                        path: path.to_string(),
+                        optional,
+                    }
                 }
             }
             Tok::LParen => {
@@ -516,7 +545,7 @@ fn eval_node(
 ) -> Result<Value, KernelError> {
     match node {
         Node::Lit(value) => Ok(value.clone()),
-        Node::Path(path) => resolve(path, ctx, reads),
+        Node::Path { path, optional } => resolve(path, *optional, ctx, reads),
         Node::List(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -671,6 +700,7 @@ fn eval_call(
 
 fn resolve(
     path: &str,
+    optional: bool,
     ctx: &EvalCtx<'_>,
     reads: &mut HashSet<String>,
 ) -> Result<Value, KernelError> {
@@ -680,10 +710,11 @@ fn resolve(
             .ok_or_else(|| KernelError::UnknownPath(path.to_string()))?;
         let coord = StepCoord::parse(&rest[..dot])?;
         let attr = &rest[dot + 1..];
-        let record = ctx
-            .steps
-            .get(&coord)
-            .ok_or_else(|| KernelError::UnknownPath(path.to_string()))?;
+        let record = match ctx.steps.get(&coord) {
+            Some(record) => record,
+            None if optional => return Ok(Value::Null),
+            None => return Err(KernelError::UnknownPath(path.to_string())),
+        };
         return Ok(match attr {
             "status" => Value::String(record.status.tag().to_string()),
             "label" => Value::String(record.label.clone()),
@@ -718,15 +749,19 @@ fn resolve(
             }
             None => {
                 let (head, tail) = split_head(rest);
-                let field = ctx
-                    .fields
-                    .get(head)
-                    .ok_or_else(|| KernelError::UnknownPath(path.to_string()))?;
-                reads.insert(head.to_string());
-                if tail.is_empty() {
-                    Ok(field.value.clone())
-                } else {
-                    walk(&field.value, tail)
+                match ctx.fields.get(head) {
+                    Some(field) => {
+                        reads.insert(head.to_string());
+                        if tail.is_empty() {
+                            Ok(field.value.clone())
+                        } else {
+                            walk(&field.value, tail)
+                        }
+                    }
+                    // `$.key?`: the buyer skipped it. Absent is not an error, and it is not a
+                    // read either -- nothing was read, so nothing can taint the output.
+                    None if optional => Ok(Value::Null),
+                    None => Err(KernelError::UnknownPath(path.to_string())),
                 }
             }
         };
@@ -734,15 +769,17 @@ fn resolve(
 
     // A bare identifier is a field key, which keeps `when: ready == true` readable.
     let (head, tail) = split_head(path);
-    let field = ctx
-        .fields
-        .get(head)
-        .ok_or_else(|| KernelError::UnknownPath(path.to_string()))?;
-    reads.insert(head.to_string());
-    if tail.is_empty() {
-        Ok(field.value.clone())
-    } else {
-        walk(&field.value, tail)
+    match ctx.fields.get(head) {
+        Some(field) => {
+            reads.insert(head.to_string());
+            if tail.is_empty() {
+                Ok(field.value.clone())
+            } else {
+                walk(&field.value, tail)
+            }
+        }
+        None if optional => Ok(Value::Null),
+        None => Err(KernelError::UnknownPath(path.to_string())),
     }
 }
 
