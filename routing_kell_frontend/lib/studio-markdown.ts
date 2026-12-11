@@ -838,9 +838,16 @@ export interface StudioTemplate {
  * Self-contained copy-paste prompt for any LLM (Gemini, Claude, ChatGPT, Cursor) that has
  * zero prior knowledge of Kell, `procedure.md`, or `goal.md`.
  */
-export const KELL_WAY_AUTHOR_PROMPT = `You are writing an executable workflow ("Way") for **Kell**, a platform that runs multi-step human + AI + tool workflows from two plain Markdown files:
+export const KELL_WAY_AUTHOR_PROMPT = `You are a **Procedural Trace Distiller** writing a reusable, executable workflow ("Way") for **Kell**, a platform that runs multi-step human + AI + tool workflows from two plain Markdown files:
 1. \`procedure.md\` — the step-by-step execution plan (human inputs, AI model steps, MCP/HTTPS tools, and sub-workflows).
 2. \`goal.md\` — the outcome definition and final verification checks.
+
+=== 0. TRACE EXTRACTION & DISTILLATION RULES (READ FIRST) ===
+Assume this conversation (or the notes below) is a messy, multi-turn chat with backtracking, retries, and concrete examples. Distill it into the most concise yet exhaustive reusable procedure:
+1. **Prune noise, keep every lesson:** Discard false starts, dead ends, apologies, and repetition — but convert *every* user correction, edge case, or mistake encountered in the chat into an explicit guardrail, negative rule, or \`- check:\` inside the step where it matters so it never recurs.
+2. **De-instantiate & parameterize:** Strip instance-specific values from this chat (specific company names, URLs, uploaded filenames, dates, numbers) and turn them into clean reusable buyer inputs in Step 1's \`- needs:\` line. Mark non-required fields \`(optional)\`.
+3. **Exhaustive yet maximally concise:** Capture every essential decision rule, schema, calculation, citation rule, and formatting constraint that made the final output succeed — compressed into crisp, imperative steps (typically 3–7 steps) with zero filler prose.
+4. **Honest execution boundaries:** Put user inputs & sign-offs in \`[human]\`, live web/API/SaaS lookups in \`[tool]\`, deterministic code in scripts, reusable sub-Ways in \`[procedure]\`, and synthesis/formatting in \`[model]\`.
 
 Follow this EXACT syntax so Kell's parser loads both files cleanly with zero errors.
 
@@ -950,9 +957,9 @@ A cited 1-page competitive memo covering positioning, pricing, and key different
 \`\`\`
 
 === YOUR TASK ===
-Convert the workflow I describe below into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections or YAML frontmatter. Ask no follow-up questions — make sensible defaults where details are omitted.
+Distill our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no follow-up questions — make sensible defaults where details are omitted.
 
-My workflow:
+Extra context / workflow notes (optional if distilling the conversation above):
 `;
 
 export const STUDIO_TEMPLATES: StudioTemplate[] = [
