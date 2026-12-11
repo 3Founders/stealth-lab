@@ -478,6 +478,8 @@ export default function CreatorStudio() {
         steps?: Array<{
           coord?: string | null;
           sweep?: string | null;
+          model?: string | null;
+          harness?: string | null;
           kind?: string;
           title?: string;
           description?: string;
@@ -499,6 +501,8 @@ export default function CreatorStudio() {
         ? orig.steps!.map((s) => ({
             ...(s.coord ? { coord: s.coord } : {}),
             ...(s.sweep ? { sweep: s.sweep } : {}),
+            ...(s.model ? { model: s.model } : {}),
+            ...(s.harness ? { harness: s.harness } : {}),
             kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
             title: s.title || "",
             description: s.kind === "human" ? (s.description || "") : undefined,

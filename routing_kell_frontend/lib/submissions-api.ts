@@ -56,7 +56,8 @@ export interface RefineResult {
   goal: string; description: string; mode: RefineMode; mode_label: string; mode_note: string; steps: StepIn[]; model?: string;
 }
 export interface Step {
-  order: number; coord?: string | null; sweep?: string | null; kind: StepKind; title: string; description: string; prompt: string;
+  order: number; coord?: string | null; sweep?: string | null; model?: string | null; harness?: string | null;
+  kind: StepKind; title: string; description: string; prompt: string;
   locator: { type: LocatorType; value: string } | null; status: "reviewing" | "ai_approved" | "approved" | "rejected";
   reason: string; reviewer: string | null; revision: number;
   goal_match?: { decision?: string; goal?: string | null } | null;
@@ -161,7 +162,7 @@ export function cleanInputs(list: StepInput[] | undefined): StepInput[] | undefi
 
 export function cleanStep(s: StepIn): StepIn {
   const out: StepIn = { kind: s.kind };
-  for (const k of ["title", "description", "prompt", "coord", "sweep"] as const) { const v = (s[k] || "").trim(); if (v) out[k] = v; }
+  for (const k of ["title", "description", "prompt", "coord", "sweep", "model", "harness"] as const) { const v = (s[k] || "").trim(); if (v) out[k] = v; }
   if (s.kind === "automated") {
     const loc = typeof s.locator === "string" ? s.locator.trim() : s.locator?.value.trim() ? s.locator : undefined;
     if (loc) out.locator = typeof loc === "string" ? loc : { type: loc.type, value: loc.value.trim() };

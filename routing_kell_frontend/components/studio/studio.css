@@ -1649,12 +1649,23 @@
   padding: 20px;
   border: 0;
   border-radius: 18px;
-  background: var(--liquid-glass-bg-strong, color-mix(in srgb, var(--surface) 88%, transparent));
+  background: var(--liquid-glass-sheen, linear-gradient(180deg, rgba(255, 255, 255, .14), transparent)),
+    var(--liquid-glass-bg-strong, color-mix(in srgb, var(--surface) 88%, transparent));
   -webkit-backdrop-filter: var(--liquid-glass-blur, blur(22px) saturate(1.4));
   backdrop-filter: var(--liquid-glass-blur, blur(22px) saturate(1.4));
   box-shadow: var(--liquid-glass-shadow, var(--shadow-card));
   overflow: hidden;
   animation: st-catalog-in 320ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.st-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.st-preset-row .sw-tool-chip[data-active="true"] {
+  background: var(--soft);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn-hover);
 }
 .st-inspect-head {
   display: flex;
@@ -1721,8 +1732,45 @@
   color: #991b1b;
 }
 .st-btn-primary {
+  padding: 9px 18px;
+  border: 0;
+  border-radius: 999px;
   background: var(--ink);
   color: var(--paper);
+  font-weight: 500;
+  box-shadow: var(--shadow-btn);
+  transition: transform 160ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)), box-shadow 160ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
+}
+.st-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.st-btn-primary:active:not(:disabled) {
+  transform: scale(.97);
+  box-shadow: var(--shadow-btn-active);
+}
+:root[data-theme="dark"] .st-trust-badge[data-tier="platform"],
+:root[data-theme="dark"] .st-trust-badge[data-tier="verified"] {
+  background: rgba(34, 197, 94, 0.18);
+  color: #86efac;
+}
+:root[data-theme="dark"] .st-trust-badge[data-tier="creator_attested"] {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+:root[data-theme="dark"] .st-trust-badge[data-tier="zdr"] {
+  background: rgba(20, 184, 166, 0.2);
+  color: #5eead4;
+}
+:root[data-theme="dark"] .st-trust-badge[data-tier="drift_pending"],
+:root[data-theme="dark"] .st-trust-badge[data-tier="unreviewed"] {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+}
+:root[data-theme="dark"] .st-trust-badge[data-tier="quarantined"],
+:root[data-theme="dark"] .st-verify-alert[data-tone="error"] {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
 }
 .st-link {
   color: var(--ink);

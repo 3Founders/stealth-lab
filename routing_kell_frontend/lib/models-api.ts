@@ -43,6 +43,10 @@ export type ModelListing = {
   unpriced: boolean;
   provider_key: string | null;
   visibility?: "private" | "public";
+  trust_tier?: "unreviewed" | "creator_attested" | "verified" | "drift_pending" | "quarantined";
+  retention_policy?: "zero_data_retention" | "ephemeral_30d" | "retains_for_training" | "unknown";
+  base_url?: string | null;
+  domain_verified?: boolean;
   created_at: string | null;
 };
 
@@ -128,9 +132,12 @@ export const modelsApi = {
   revokeKey: (id: string) => call<{ revoked: string }>(`/keys/${encodeURIComponent(id)}`, { method: "DELETE" }),
   addListing: (input: ListingInput) => call<ModelListing>("/listings", { method: "POST", body: input }),
   revokeListing: (id: string) => call<{ revoked: string }>(`/listings/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  /** S10 3.6: `GET {base_url}/models` through the server, so the SSRF guard applies and no key leaves the server. */
-  probe: (baseUrl: string) =>
-    request<ModelProbe>(`${MCP_ORIGIN}/v1/models/probe`, { method: "POST", body: { base_url: baseUrl } }),
+  /** S10 3.6 + Slice 17: `GET {base_url}/models` through the server (optional transient `apiKey` for auth-gated providers like Hinoki). */
+  probe: (baseUrl: string, apiKey?: string) =>
+    request<ModelProbe>(`${MCP_ORIGIN}/v1/models/probe`, {
+      method: "POST",
+      body: apiKey?.trim() ? { base_url: baseUrl, api_key: apiKey.trim() } : { base_url: baseUrl },
+    }),
 };
 
 /** What a stored key has cost, as a sentence a person reads: "12 calls · $0.041 · last used 3 days ago". */

@@ -339,6 +339,38 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
             why = await _reachable(value, client)
             if why:
                 problems.append(why)
+
+    # Slice 17: Validate custom model handles & raw `https://` model endpoints in `[model][...]`
+    step_model = str(step.get("model") or step.get("model_name") or "").strip()
+    if step_model and step_model.lower() != "auto":
+        if step_model.lower().startswith(("http://", "https://")):
+            from app.services import endpoint_vetting
+
+            base_url = step_model.split("::", 1)[0].strip()
+            probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
+            if not probe.get("ok"):
+                problems.append(
+                    f"custom model endpoint {base_url!r} rejected: {probe.get('error') or probe.get('code')}"
+                )
+            else:
+                notes.append(f"unverified_endpoint:model:{base_url}")
+        elif hasattr(pool, "fetchrow"):
+            try:
+                q_row = await pool.fetchrow(
+                    """SELECT COALESCE(trust_tier, 'creator_attested') AS trust_tier, quarantine_reason
+                         FROM custom_model_listings
+                        WHERE (model = $1 OR ('custom:' || id::text) = $1)
+                          AND revoked_at IS NULL
+                        LIMIT 1""",
+                    step_model,
+                )
+                if q_row is not None and str(q_row.get("trust_tier") or "") == "quarantined":
+                    problems.append(
+                        f"model {step_model!r} is quarantined ({q_row.get('quarantine_reason') or 'failed verification'}); "
+                        "re-verify it in Studio or pick another model"
+                    )
+            except Exception:  # noqa: BLE001 -- pre-274 DB or test stub
+                pass
     return {"ok": not problems, "problems": problems, "notes": notes}
 
 

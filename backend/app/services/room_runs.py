@@ -872,10 +872,17 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         return str(body)
     goal = await pool.fetchrow(
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
-    steps = await pool.fetch(
-        """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
-             FROM goal_submission_steps
-            WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+    try:
+        steps = await pool.fetch(
+            """SELECT step_order, step_coord, sweep, model_name, harness,
+                      kind, title, description, prompt, locator, inputs, produces
+                 FROM goal_submission_steps
+                WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+    except Exception:  # noqa: BLE001 -- fallback before migration 275
+        steps = await pool.fetch(
+            """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
+                 FROM goal_submission_steps
+                WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
     step_lines: list[str] = []
@@ -1112,7 +1119,15 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 10")
             total_step_budget += 10
-            step_lines.append("   - model_name: glm-5.3-flash")
+            declared_model = str(step.get("model_name") or step.get("model") or "").strip() if ("model_name" in step or "model" in step) else ""
+            if declared_model and declared_model.lower() != "auto":
+                # If author wrote `https://api.hinoki.ai/v1::my-model`, extract the model handle (`my-model`)
+                # so it routes safely through Kell's governed gateway (`model_url`) instead of direct-dialling.
+                if "::" in declared_model and declared_model.lower().startswith(("http://", "https://")):
+                    declared_model = declared_model.split("::", 1)[1].strip() or "glm-5.3-flash"
+                step_lines.append(f"   - model_name: {declared_model}")
+            else:
+                step_lines.append("   - model_name: glm-5.3-flash")
             raw_harness = str(step.get("harness") or "").strip().lower() if "harness" in step else ""
             if raw_harness and raw_harness != "none":
                 step_lines.append(f"   - harness: {raw_harness}")

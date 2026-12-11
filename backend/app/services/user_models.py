@@ -195,12 +195,12 @@ async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api
     return public(row)
 
 
-async def probe_models(base_url: str) -> dict[str, Any]:
-    """S10 3.6: `GET {base_url}/models` for the Models page's Detect button.
+async def probe_models(base_url: str, *, api_key: Optional[str] = None) -> dict[str, Any]:
+    """S10 3.6 + Slice 17: `GET {base_url}/models` for the Models page & Studio Verification Modal.
 
-    Unauthenticated on purpose: the probe answers "does this endpoint speak the OpenAI model list, and does it need
-    a key?", before a person has one stored. A 401/403 is therefore a useful answer (`auth_required: true`), not a
-    failure. Every dialled URL passes the SSRF guard, redirects are refused, and the whole call is capped at 5 s.
+    Accepts an optional transient `api_key` (never logged or stored here) so auth-gated OpenAI-compatible
+    providers like Hinoki (`https://api.hinoki.ai/v1`) can immediately list their models during onboarding.
+    Every dialled URL passes the SSRF guard, redirects are refused, and the call is capped at 5 s.
     """
     raw = str(base_url or "").strip().rstrip("/")
     if not raw:
@@ -213,9 +213,12 @@ async def probe_models(base_url: str) -> dict[str, Any]:
     if not host:
         raise UserModelError("that base URL has no host")
     target = f"{raw}/models"
+    headers = {"accept": "application/json"}
+    if api_key and str(api_key).strip():
+        headers["authorization"] = f"Bearer {str(api_key).strip()}"
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-            response = await client.get(target, headers={"accept": "application/json"})
+            response = await client.get(target, headers=headers)
     except httpx.HTTPError as exc:
         raise UserModelError(f"the model server is unreachable: {exc.__class__.__name__}", 502) from exc
     if response.status_code in (401, 403):
@@ -389,6 +392,11 @@ def public_model(row: Mapping[str, Any]) -> dict[str, Any]:
         # A listing without a price is usable and marked, and a Way may not be priced from it (§3.6).
         "unpriced": unpriced,
         "provider_key": str(row["provider_key"]) if row.get("provider_key") else None,
+        "visibility": str(row.get("visibility") or "private"),
+        "trust_tier": str(row.get("trust_tier") or "unreviewed"),
+        "retention_policy": str(row.get("retention_policy") or "unknown"),
+        "base_url": row.get("base_url") or None,
+        "domain_verified": row.get("domain_verified_at") is not None,
         "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
         "revoked_at": row["revoked_at"].isoformat() if row.get("revoked_at") else None,
     }
@@ -470,17 +478,25 @@ async def run_row(pool: Any, run_id: str) -> Optional[RunRow]:
 
 
 async def listing_for_model(pool: Any, *, model: str, owner_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """The listing that names this model: the caller's own first, then a public one (zero buyer keys).
-
-    A public listing is how a creator lets a buyer run their model without the buyer owning a key
-    (docs/blinkit/slice03spec.md 3.2); a private listing is usable only by the person who made it.
-    """
+    """The listing that names this model (by model ID or `custom:<uuid>`): the caller's own first, then public."""
+    raw = (model or "").strip()
+    if raw.startswith("custom:"):
+        cid = raw[7:].strip()
+        rows = await pool.fetch(
+            """SELECT * FROM custom_model_listings
+                WHERE id::text = $1 AND revoked_at IS NULL
+                  AND (visibility = 'public' OR owner_id = $2)
+                LIMIT 1""",
+            cid,
+            owner_id,
+        )
+        return dict(rows[0]) if rows else None
     rows = await pool.fetch(
         """SELECT * FROM custom_model_listings
             WHERE model = $1 AND revoked_at IS NULL
               AND (visibility = 'public' OR owner_id = $2)
             ORDER BY (owner_id = $2) DESC, created_at DESC
-            LIMIT 1""", (model or "").strip(), owner_id)
+            LIMIT 1""", raw, owner_id)
     return dict(rows[0]) if rows else None
 
 
@@ -546,14 +562,25 @@ async def resolve_for_run(pool: Any, *, run_id: str, model: str,
     """
     row = await run_row(pool, run_id)
     listing = await listing_for_model(pool, model=model, owner_id=row.owner_id if row else None)
+    if listing and str(listing.get("trust_tier") or "") == "quarantined":
+        reason = listing.get("quarantine_reason") or "custom model endpoint quarantined"
+        raise UserModelError(f"ENDPOINT_QUARANTINED: {reason}", 403)
     if listing and listing.get("provider_key"):
         key = await key_row(pool, str(listing["provider_key"]))
         if key is not None:
+            is_public_verified = (
+                str(listing.get("visibility") or "private") == "public"
+                and str(listing.get("trust_tier") or "creator_attested") in ("verified", "creator_attested", "drift_pending")
+            )
             if key.scope == "way":
                 if not row or not row.way_row_id or str(key.way_row_id) != row.way_row_id:
                     raise UserModelError(
                         "this model is served by a creator key for a different Way; a key is used only by the "
                         "Way that owns it", 403)
+                tier = "creator"
+            elif is_public_verified:
+                # Slice 17: a public creator-attested/verified model (e.g. Hinoki) is callable across Ways
+                # using its publisher's bound key with Slice 14 `model_host` attribution.
                 tier = "creator"
             else:
                 if not row or not row.owner_id or key.owner_id != row.owner_id:

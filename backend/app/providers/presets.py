@@ -16,13 +16,13 @@ from typing import Any
 from app.providers.model_catalog import SEED
 
 PRESETS: tuple[dict[str, Any], ...] = (
-    {"provider": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "verified": True,
-     "notes": "Zero data retention is a per-request setting (request_extras provider.zdr), not a property of the account."},
-    {"provider": "general-compute", "name": "General Compute", "base_url": "https://api.generalcompute.com/v1",
-     "verified": True, "notes": "Request a data processing agreement."},
     {"provider": "deepinfra", "name": "DeepInfra", "base_url": "https://api.deepinfra.com/v1/openai", "verified": True,
      "notes": "Docs say memory-only inference with limited debug storage; no explicit zero-retention promise. US "
               "datacenters, no region pinning on serverless."},
+    {"provider": "hinoki", "name": "Hinoki", "base_url": "https://api.hinoki.ai/v1", "verified": True,
+     "notes": "OpenAI-compatible inference and routing endpoint. Confirm retention terms on Hinoki's documentation."},
+    {"provider": "general-compute", "name": "General Compute", "base_url": "https://api.generalcompute.com/v1",
+     "verified": True, "notes": "Request a data processing agreement."},
     {"provider": "novita", "name": "Novita", "base_url": "https://api.novita.ai/openai/v1", "verified": True,
      "notes": "Its docs also show an older /v3/openai base. Datacenter countries are not disclosed."},
     {"provider": "together", "name": "Together AI", "base_url": "https://api.together.xyz/v1", "verified": False,

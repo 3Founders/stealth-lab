@@ -51,6 +51,7 @@ class Step:
     coord: Optional[str] = None                 # optional hierarchical/parallel coordinate e.g. "2a", "2b", "2a.1"
     sweep: Optional[str] = None                 # optional fan-out expression e.g. "$.queries" or "$.step_2"
     harness: Optional[str] = None               # optional headless agent harness e.g. "auto", "pi", "opencode", "dsh"
+    model: Optional[str] = None                 # optional model handle e.g. "auto", "hinoki/hinoki-1", "custom:<id>", or "https://api.hinoki.ai/v1::model"
 
     def as_dict(self) -> dict:
         out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
@@ -61,6 +62,8 @@ class Step:
             out["sweep"] = self.sweep
         if self.harness:
             out["harness"] = self.harness
+        if self.model:
+            out["model"] = self.model
         return out
 
 
@@ -290,9 +293,12 @@ def parse(payload: Any) -> Submission:
         coord = classify_coord(raw.get("coord"), f"{where} coord")
         sweep = classify_sweep(raw.get("sweep"), f"{where} sweep")
         harness = classify_harness(raw.get("harness"), f"{where} harness")
+        raw_model = str(raw.get("model") or raw.get("model_name") or "").strip()[:240] or None
+        if raw_model and raw_model.lower() == "auto":
+            raw_model = None
         steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
                                                                                            f"{where} produces"),
-                          coord=coord, sweep=sweep, harness=harness))
+                          coord=coord, sweep=sweep, harness=harness, model=raw_model))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

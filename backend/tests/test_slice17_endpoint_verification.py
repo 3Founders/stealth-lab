@@ -286,3 +286,30 @@ def test_catalog_scrape_guard_blocks_burst_and_high_fanout():
     ok2, reason2 = guard.check("key:u1", authenticated=True, query="e", now=205.0)
     assert not ok2
     assert "enumeration" in reason2
+
+
+def test_hinoki_preset_no_openrouter_and_step_model_intake():
+    from app.providers import presets
+    from app.submissions import intake
+
+    prov_ids = [p["provider"] for p in presets.PRESETS]
+    assert "hinoki" in prov_ids
+    assert "openrouter" not in prov_ids
+
+    sub = intake.parse({
+        "goal": "Hinoki research brief",
+        "description": "Test custom model step",
+        "steps": [
+            {
+                "kind": "automated",
+                "title": "Synthesise with Hinoki",
+                "prompt": "Summarise the input findings clearly.",
+                "model": "hinoki/hinoki-1",
+                "harness": "pi",
+            }
+        ],
+    })
+    assert sub.steps[0].model == "hinoki/hinoki-1"
+    assert sub.steps[0].harness == "pi"
+    assert sub.steps[0].as_dict()["model"] == "hinoki/hinoki-1"
+

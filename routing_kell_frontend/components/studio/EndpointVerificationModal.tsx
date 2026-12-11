@@ -8,6 +8,14 @@ import { getAccessToken } from "@/lib/session";
 type EndpointKind = "tool" | "model";
 type RetentionPolicy = "zero_data_retention" | "ephemeral_30d" | "retains_for_training" | "unknown";
 
+const MODEL_PRESETS: ReadonlyArray<{ provider: string; name: string; base_url: string }> = [
+  { provider: "hinoki", name: "Hinoki", base_url: "https://api.hinoki.ai/v1" },
+  { provider: "deepinfra", name: "DeepInfra", base_url: "https://api.deepinfra.com/v1/openai" },
+  { provider: "together", name: "Together AI", base_url: "https://api.together.xyz/v1" },
+  { provider: "groq", name: "Groq", base_url: "https://api.groq.com/openai/v1" },
+  { provider: "fireworks", name: "Fireworks AI", base_url: "https://api.fireworks.ai/inference/v1" },
+];
+
 interface ProbeResult {
   ok: boolean;
   code?: string | null;
@@ -33,31 +41,38 @@ interface DomainChallenge {
 
 /**
  * Unified 3-step Creator Verification Screen (Slice 17 §§4.1–4.2):
- *   Step 1: Paste https:// URL -> live 6-shape Auto-Probe & semantic security vet
- *   Step 2: Register, Access & Price (zero-stroke progressive disclosure)
+ *   Step 1: Preset (Hinoki, DeepInfra, …) or Paste https:// URL (+ optional key) -> live 6-shape Auto-Probe
+ *   Step 2: Register, Access & Price (binds key + model/tool atomically)
  *   Step 3: Verification Passport (ZDR, live Canary Smoke Test, Attest & Publish, optional Domain Proof)
  */
 export default function EndpointVerificationModal({
   open,
   initialKind = "tool",
   initialUrl = "",
+  initialEndpointId = null,
+  initialStep = 1,
+  initialLabel = "",
   onClose,
   onPublished,
 }: {
   open: boolean;
   initialKind?: EndpointKind;
   initialUrl?: string;
+  initialEndpointId?: string | null;
+  initialStep?: 1 | 2 | 3;
+  initialLabel?: string;
   onClose: () => void;
   onPublished?: () => void;
 }) {
   const [kind, setKind] = useState<EndpointKind>(initialKind);
-  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(initialStep);
+  const [providerSlug, setProviderSlug] = useState("");
   const [url, setUrl] = useState(initialUrl);
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
 
   // Step 2: Register, Access & Price
-  const [label, setLabel] = useState("");
+  const [label, setLabel] = useState(initialLabel);
   const [modelId, setModelId] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [pricingModel, setPricingModel] = useState<"free" | "per_call" | "byo_only">("free");
@@ -67,7 +82,7 @@ export default function EndpointVerificationModal({
   const [visibility, setVisibility] = useState<"private" | "public">("public");
   const [manualToolName, setManualToolName] = useState("run");
   const [registering, setRegistering] = useState(false);
-  const [registeredId, setRegisteredId] = useState<string | null>(null);
+  const [registeredId, setRegisteredId] = useState<string | null>(initialEndpointId);
 
   // Step 3: Passport, Smoke Test & Domain Proof
   const [description, setDescription] = useState("");
@@ -90,8 +105,14 @@ export default function EndpointVerificationModal({
   useEffect(() => {
     if (!open) return;
     setKind(initialKind);
+    setStep(initialStep);
+    setRegisteredId(initialEndpointId);
     if (initialUrl) setUrl(initialUrl);
-  }, [open, initialKind, initialUrl]);
+    if (initialLabel) setLabel(initialLabel);
+    setError(null);
+    setSmokeStatus(null);
+    setChallenge(null);
+  }, [open, initialKind, initialUrl, initialEndpointId, initialStep, initialLabel]);
 
   useEffect(() => {
     if (!open) return;
@@ -114,6 +135,15 @@ export default function EndpointVerificationModal({
     return fetch(`${MCP_ORIGIN}${path}`, { ...init, headers });
   };
 
+  const applyModelPreset = (preset: { provider: string; name: string; base_url: string }) => {
+    setKind("model");
+    setProviderSlug(preset.provider);
+    setLabel(preset.name);
+    setUrl(preset.base_url);
+    setProbe(null);
+    setError(null);
+  };
+
   const runProbe = async () => {
     const clean = url.trim();
     if (!clean) return;
@@ -122,7 +152,11 @@ export default function EndpointVerificationModal({
     try {
       const res = await authedFetch("/v1/endpoints/probe", {
         method: "POST",
-        body: JSON.stringify({ url: clean, kind_hint: kind }),
+        body: JSON.stringify({
+          url: clean,
+          kind_hint: kind,
+          ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
+        }),
       });
       const body = (await res.json()) as ProbeResult & { detail?: string };
       if (!res.ok) {
@@ -141,7 +175,9 @@ export default function EndpointVerificationModal({
         if (body.models && body.models.length > 0 && !modelId) {
           setModelId(body.models[0]);
         }
-        if (body.auth_required) setPricingModel("byo_only");
+        if (body.auth_required && !apiKey.trim() && body.endpoint_kind === "tool") {
+          setPricingModel("byo_only");
+        }
       } else {
         setError(body.error || "Endpoint rejected by security probe.");
       }
@@ -195,13 +231,15 @@ export default function EndpointVerificationModal({
       } else {
         let providerKeyId: string | null = null;
         if (apiKey.trim()) {
+          const derivedProvider =
+            providerSlug || (label.trim() || "custom").toLowerCase().replace(/[^a-z0-9_-]+/g, "") || "custom";
           const keyRes = await authedFetch("/v1/account/models/keys", {
             method: "POST",
             body: JSON.stringify({
-              provider: (label.trim() || "custom").toLowerCase().replace(/[^a-z0-9_-]+/g, ""),
+              provider: derivedProvider,
               base_url: url.trim().replace(/\/+$/, ""),
               api_key: apiKey.trim(),
-              label: label.trim() || "Custom Endpoint",
+              label: label.trim() || derivedProvider,
               scope: "runs",
             }),
           });
@@ -282,7 +320,7 @@ export default function EndpointVerificationModal({
           pricing_model: kind === "tool" ? pricingModel : undefined,
           unit_price_paise:
             kind === "tool" && pricingModel === "per_call" ? Math.round(Number(unitPriceRupees || 0) * 100) : undefined,
-          base_url: kind === "model" ? url.trim() : undefined,
+          base_url: kind === "model" ? url.trim() || undefined : undefined,
           attested_accurate: attestedAccurate,
         }),
       });
@@ -347,13 +385,15 @@ export default function EndpointVerificationModal({
       <div className="st-verify-sheet" data-lenis-prevent="">
         <div className="st-inspect-head">
           <div>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>Register &amp; Verify Endpoint</h3>
+            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>
+              {initialEndpointId ? `Verify ${label || kind}` : "Register & Verify Endpoint"}
+            </h3>
             <p className="small dim" style={{ margin: "4px 0 0" }}>
-              Step {step} of 3 · {step === 1 ? "Paste URL & Auto-Probe" : step === 2 ? "Access & Pricing" : "Passport & Verification"}
+              Step {step} of 3 · {step === 1 ? "Connect & Auto-Probe" : step === 2 ? "Access & Pricing" : "Passport & Verification"}
             </p>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            {step === 1 && (
+            {step === 1 && !initialEndpointId && (
               <div className="st-seg" role="tablist" aria-label="Endpoint kind" ref={slideKind}>
                 <button type="button" role="tab" className="st-seg-btn" aria-selected={kind === "tool"} onClick={() => setKind("tool")}>
                   Tool / MCP
@@ -378,20 +418,56 @@ export default function EndpointVerificationModal({
 
           {step === 1 && (
             <div style={{ display: "grid", gap: 14 }}>
+              {kind === "model" && (
+                <div style={{ display: "grid", gap: 6 }}>
+                  <span className="st-passport-label">Quick Presets (OpenAI-Compatible)</span>
+                  <div className="st-preset-row">
+                    {MODEL_PRESETS.map((p) => (
+                      <button
+                        key={p.provider}
+                        type="button"
+                        className="sw-tool-chip"
+                        data-active={providerSlug === p.provider ? "true" : undefined}
+                        onClick={() => applyModelPreset(p)}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <label className="st-field-label">
                 <span>{kind === "tool" ? "MCP, OpenAPI, or HTTPS Tool URL" : "OpenAI-Compatible Model Base URL"}</span>
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     className="st-catalog-search"
                     value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://api.example.com/v1"}
+                    onChange={(e) => {
+                      setUrl(e.target.value);
+                      setProviderSlug("");
+                    }}
+                    placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://api.hinoki.ai/v1"}
                   />
                   <button type="button" className="st-btn st-btn-primary" disabled={probing || !url.trim()} onClick={() => void runProbe()}>
                     {probing ? "Probing…" : "Probe"}
                   </button>
                 </div>
               </label>
+
+              {(kind === "model" || probe?.auth_required) && (
+                <label className="st-field-label">
+                  <span>API Key (optional — pass now to fetch live models from auth-gated endpoints like Hinoki)</span>
+                  <input
+                    className="st-catalog-search"
+                    type="password"
+                    autoComplete="off"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Paste API key, then click Probe to list models"
+                  />
+                </label>
+              )}
 
               {probe && (
                 <div className="st-verify-alert" data-tone={probe.ok ? "ok" : "error"}>
@@ -407,9 +483,18 @@ export default function EndpointVerificationModal({
                     </p>
                   )}
                   {probe.models && probe.models.length > 0 && (
-                    <p className="small dim" style={{ margin: "6px 0 0" }}>
-                      Discovered {probe.models.length} model(s): {probe.models.slice(0, 5).join(", ")}
-                    </p>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                      {probe.models.slice(0, 10).map((mid) => (
+                        <button
+                          key={mid}
+                          type="button"
+                          className="sw-tool-chip"
+                          onClick={() => setModelId(mid)}
+                        >
+                          {modelId === mid ? `✓ ${mid}` : mid}
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}
@@ -432,12 +517,12 @@ export default function EndpointVerificationModal({
               <div className="st-passport-grid">
                 <label className="st-field-label">
                   <span>Display Name</span>
-                  <input className="st-catalog-search" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Acme Search MCP" />
+                  <input className="st-catalog-search" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. Hinoki" />
                 </label>
                 {kind === "model" ? (
                   <label className="st-field-label">
-                    <span>Model ID</span>
-                    <input className="st-catalog-search" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder="e.g. acme/fin-llm-70b" />
+                    <span>Model ID (used as [model][&lt;id&gt;] in procedure.md)</span>
+                    <input className="st-catalog-search" value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder="e.g. hinoki/auto" />
                   </label>
                 ) : (
                   probe?.kind === "https" && (!probe.tools || probe.tools.length === 0) && (
@@ -448,6 +533,16 @@ export default function EndpointVerificationModal({
                   )
                 )}
               </div>
+
+              {kind === "model" && probe?.models && probe.models.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {probe.models.slice(0, 12).map((mid) => (
+                    <button key={mid} type="button" className="sw-tool-chip" onClick={() => setModelId(mid)}>
+                      {modelId === mid ? `✓ ${mid}` : mid}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="st-passport-grid">
                 <label className="st-field-label">
@@ -488,13 +583,14 @@ export default function EndpointVerificationModal({
               )}
 
               <label className="st-field-label">
-                <span>Provider API Key (optional — stored encrypted in keळ vault, never sent to sandboxes)</span>
+                <span>Provider API Key (stored AES-256-GCM encrypted in keळ vault, never sent to sandboxes)</span>
                 <input
                   className="st-catalog-search"
                   type="password"
+                  autoComplete="off"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={probe?.auth_required ? "Paste API key or leave blank for user OAuth" : "Leave blank for keyless endpoint"}
+                  placeholder={probe?.auth_required ? "Paste API key" : "Leave blank if keyless"}
                 />
               </label>
 
@@ -502,7 +598,12 @@ export default function EndpointVerificationModal({
                 <button type="button" className="st-btn" onClick={() => setStep(1)}>
                   ← Back
                 </button>
-                <button type="button" className="st-btn st-btn-primary" disabled={registering} onClick={() => void registerEndpoint()}>
+                <button
+                  type="button"
+                  className="st-btn st-btn-primary"
+                  disabled={registering || (kind === "model" && !modelId.trim())}
+                  onClick={() => void registerEndpoint()}
+                >
                   {registering ? "Registering…" : "Save & Open Passport →"}
                 </button>
               </div>
@@ -556,7 +657,7 @@ export default function EndpointVerificationModal({
               <div className="st-passport-grid">
                 <label className="st-field-label">
                   <span>Privacy Policy URL</span>
-                  <input className="st-catalog-search" value={privacyUrl} onChange={(e) => setPrivacyUrl(e.target.value)} placeholder="https://example.com/privacy" />
+                  <input className="st-catalog-search" value={privacyUrl} onChange={(e) => setPrivacyUrl(e.target.value)} placeholder="https://hinoki.ai/privacy" />
                 </label>
                 <label className="st-field-label">
                   <span>Maintainer Contact</span>

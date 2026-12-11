@@ -44,6 +44,7 @@ class KeyIn(BaseModel):
 
 class ProbeIn(BaseModel):
     base_url: str = Field(min_length=8, max_length=300)
+    api_key: Optional[str] = Field(default=None, max_length=4000)
 
 
 class ModelIn(BaseModel):
@@ -362,14 +363,13 @@ async def inspect_catalog_model(model_id: str, request: Request):
 
 @probe_router.post("/probe")
 async def probe_models(body: ProbeIn, principal: AuthContext = Depends(require_authenticated_user)):
-    """`{base_url}` -> `{base_url, destination_host, models, auth_required}` (S10 3.6).
+    """`{base_url, api_key?}` -> `{base_url, destination_host, models, auth_required}` (S10 3.6 + Slice 17).
 
-    Unauthenticated upstream: the probe's job is to tell a person whether the endpoint speaks the OpenAI model
-    list and whether it will need a key, before they paste one. The SSRF guard, redirect refusal, and 5 s deadline
-    are in `user_models.probe_models`.
+    Supports optional transient `api_key` so auth-gated endpoints like Hinoki (`https://api.hinoki.ai/v1`)
+    can immediately return their live model list during onboarding without storing anything yet.
     """
     try:
-        return await user_models.probe_models(body.base_url)
+        return await user_models.probe_models(body.base_url, api_key=body.api_key)
     except user_models.UserModelError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

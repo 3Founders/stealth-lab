@@ -541,6 +541,7 @@ async def auto_probe_endpoint(
     url: str,
     *,
     kind_hint: Optional[str] = None,
+    api_key: Optional[str] = None,
     use_llm_vet: bool = False,
     client: Optional[httpx.AsyncClient] = None,
 ) -> dict[str, Any]:
@@ -567,8 +568,11 @@ async def auto_probe_endpoint(
         # 1) Model shape check if explicitly hinted or path ends with /v1 or /models
         if kind_hint == "model" or raw.rstrip("/").endswith(("/v1", "/v1/openai")):
             target = raw.rstrip("/") + "/models"
+            hdrs = {"accept": "application/json"}
+            if api_key and str(api_key).strip():
+                hdrs["authorization"] = f"Bearer {str(api_key).strip()}"
             try:
-                r = await http.get(target, headers={"accept": "application/json"})
+                r = await http.get(target, headers=hdrs)
                 if r.status_code in (401, 403):
                     return {
                         "ok": True,
@@ -577,19 +581,21 @@ async def auto_probe_endpoint(
                         "url": raw.rstrip("/"),
                         "auth_required": True,
                         "models": [],
-                        "hint": "Model server requires an API key; paste your key in Step 1 to list models.",
+                        "hint": "Model server requires an API key; paste your key below to fetch available models.",
                     }
                 if r.status_code == 200:
                     body = r.json()
                     items = body.get("data") if isinstance(body, dict) else None
+                    if not isinstance(items, list) and isinstance(body, dict):
+                        items = body.get("models")
                     if isinstance(items, list):
-                        mids = [str(x.get("id") or "") for x in items if isinstance(x, dict) and x.get("id")]
+                        mids = [str(x.get("id") or x.get("name") or "") for x in items if isinstance(x, dict) and (x.get("id") or x.get("name"))]
                         return {
                             "ok": True,
                             "endpoint_kind": "model",
                             "shape": "openai_compatible_model",
                             "url": raw.rstrip("/"),
-                            "auth_required": False,
+                            "auth_required": bool(api_key),
                             "models": mids[:200],
                         }
             except Exception:  # noqa: BLE001

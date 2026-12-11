@@ -38,6 +38,7 @@ def _pool(request: Request) -> Any:
 class AutoProbeIn(BaseModel):
     url: str = Field(min_length=8, max_length=2000)
     kind_hint: Optional[Literal["tool", "model"]] = None
+    api_key: Optional[str] = Field(default=None, max_length=4000)
 
 
 class AttestIn(BaseModel):
@@ -127,7 +128,9 @@ async def probe_any_endpoint(
 ):
     """Stage 1 6-shape auto-probe for Studio & Creator Verification Screen."""
     _ = principal
-    return await endpoint_vetting.auto_probe_endpoint(body.url, kind_hint=body.kind_hint, use_llm_vet=False)
+    return await endpoint_vetting.auto_probe_endpoint(
+        body.url, kind_hint=body.kind_hint, api_key=body.api_key, use_llm_vet=False
+    )
 
 
 @router.post("/{kind}/{endpoint_id}/attest")
