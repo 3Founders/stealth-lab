@@ -227,8 +227,9 @@ tools:
     expect(skillOut).toContain("tool://77f80ff0-fb1c-48f8-af92-134ed6c89dce/get_quote");
 
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("procedure.md");
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("goal.md");
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool:<server>/<tool>");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("https://www.kell.org.in/syntax.md");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("Do NOT write `goal.md`");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("- locator:");
   });
 });
 
