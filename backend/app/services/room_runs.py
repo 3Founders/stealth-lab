@@ -775,8 +775,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                     target = f"db://goals/{target.lstrip('/')}"
             step_lines.append(f"{order}. [{title}][{executor}][{target}]")
             step_lines.append("   - trust: PinnedDomain")
-            step_lines.append("   - max_cost_inr: 5")
-            total_step_budget += 5
+            step_lines.append("   - max_cost_inr: 50")
+            total_step_budget += 50
             # The child room is a fresh document: the only way it can see the buyer's answers is the
             # inputs this step forwards. Optional ones stay optional (`$.key?`), so a child whose first
             # step reads `$.seed_doc_text?` still runs when the buyer skipped it.

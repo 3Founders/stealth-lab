@@ -250,8 +250,18 @@ async def _service_caller(pool: Any, request: Request) -> tuple[Optional[tuple[s
     run_id = (request.headers.get("x-htn-run-id") or "").strip()
     if not run_id:
         return None, ("a service model call must name the run it is for (X-HTN-Run-Id)", 400)
-    row = await pool.fetchrow("SELECT owner_id FROM way_runs WHERE id = $1::uuid",
-                              run_id[4:] if run_id.startswith("run-") else run_id)
+    row = await pool.fetchrow(
+        """SELECT COALESCE(
+                      NULLIF(w.owner_id, ''),
+                      NULLIF(w.tenant_key, ''),
+                      NULLIF(p.owner_id, ''),
+                      NULLIF(p.tenant_key, '')
+                  ) AS owner_id
+             FROM way_runs w
+             LEFT JOIN way_runs p ON p.room_key = w.parent_room_key
+            WHERE w.id = $1::uuid""",
+        run_id[4:] if run_id.startswith("run-") else run_id,
+    )
     if row is None or not row["owner_id"]:
         return None, ("no such run", 404)
     return (run_id, str(row["owner_id"])), None
