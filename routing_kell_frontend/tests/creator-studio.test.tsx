@@ -228,7 +228,7 @@ tools:
 
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("procedure.md");
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("goal.md");
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool:<registration>/<tool_name>");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool:<server>/<tool>");
   });
 });
 
@@ -295,9 +295,12 @@ describe("CreatorStudio", () => {
     await act(async () => { setNativeValue(goalMdArea, "# Board Pack Readiness\n\n## Verify\n"); });
     expect(goalInput.value).toBe("Board Pack Readiness");
 
-    // Switch Studio tabs: My Ways, Catalog & Supply
+    // Switch Studio tabs: My Ways, Models, tools, & MCP, and Supply & Revenue
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>('nav.st-nav button[role="tab"]')];
     expect(navTabs.length).toBe(4);
+    expect(navTabs[2].textContent).toContain("Models, tools, & MCP");
+    expect(host.textContent).not.toContain("Quick Surfaces");
+    expect(host.querySelector('a[href="/account/billing"]')).toBeNull();
 
     await act(async () => { navTabs[1].click(); });
     expect(host.textContent).toContain("Series A Readiness for Biotech");
@@ -306,12 +309,13 @@ describe("CreatorStudio", () => {
     await act(async () => { navTabs[2].click(); });
     expect(host.querySelector(".st-catalog-page")).not.toBeNull();
     expect(host.querySelector('input[aria-label="Search tools catalog"]')).not.toBeNull();
-    expect(host.textContent).toContain("Tools & MCP");
+    expect(host.textContent).toContain("Models, tools, & MCP");
 
     await act(async () => { navTabs[3].click(); });
     expect(host.textContent).toContain("Models & BYO Keys");
     expect(host.textContent).toContain("Registered Tools & MCP");
     expect(host.textContent).toContain("Earnings & Settlements");
+    expect(host.textContent).not.toContain("Billing & Plans");
     expect(host.textContent).not.toContain("Expert Review");
     expect(host.textContent).not.toContain("Razorpay");
     expect(host.textContent).not.toContain("S03");

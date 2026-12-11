@@ -90,11 +90,6 @@ const SUPPLY_CARDS = [
     title: "Earnings & Settlements",
     desc: "Track estimated earnings, monthly reconciled statements, and scheduled payouts to your bank or UPI.",
   },
-  {
-    href: "/account/billing",
-    title: "Billing & Plans",
-    desc: "Manage your plan and billing details.",
-  },
 ];
 
 function formatPrice(row: SubmissionRow): string {
@@ -836,7 +831,7 @@ export default function CreatorStudio() {
               className="st-nav"
               role="tablist"
               aria-label="Studio sections"
-              ref={slide('button.st-tab', '[aria-selected="true"]')}
+              ref={slide('.st-tab', '[aria-selected="true"]')}
             >
               <button
                 type="button"
@@ -863,7 +858,7 @@ export default function CreatorStudio() {
                 aria-selected={tab === "catalog"}
                 onClick={() => switchTab("catalog")}
               >
-                <span>Catalog</span>
+                <span>Models, tools, &amp; MCP</span>
               </button>
               <button
                 type="button"
@@ -872,22 +867,18 @@ export default function CreatorStudio() {
                 aria-selected={tab === "supply"}
                 onClick={() => switchTab("supply")}
               >
-                <span>Supply & Revenue</span>
+                <span>Supply &amp; Revenue</span>
                 <span className="st-tab-count mono">03</span>
               </button>
-            </nav>
-
-            <div className="st-rail-links">
-              <span className="st-rail-title mono">Quick Surfaces</span>
-              <Link href="/account/models" className="st-rail-link"><span>Models</span><span aria-hidden="true">→</span></Link>
-              <Link href="/account/tools" className="st-rail-link"><span>Tools & MCP</span><span aria-hidden="true">→</span></Link>
-              <Link href="/account/earnings" className="st-rail-link"><span>Earnings</span><span aria-hidden="true">→</span></Link>
-              <Link href="/account/billing" className="st-rail-link"><span>Billing</span><span aria-hidden="true">→</span></Link>
-              <button type="button" className="st-rail-link st-rail-guide-btn" onClick={() => setGuideOpen(true)}>
+              <Link href="/account/earnings" className="st-tab">
+                <span>Earnings</span>
+                <span aria-hidden="true">→</span>
+              </Link>
+              <button type="button" className="st-tab" onClick={() => setGuideOpen(true)}>
                 <span>Studio Guide &amp; Docs</span>
                 <span aria-hidden="true">?</span>
               </button>
-            </div>
+            </nav>
           </aside>
 
           <main

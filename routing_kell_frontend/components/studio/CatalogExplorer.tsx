@@ -193,7 +193,7 @@ export default function CatalogExplorer({
       <div className="st-catalog-page">
         <div className="st-section-head">
           <div>
-            <h2>Catalog</h2>
+            <h2>Models, tools, &amp; MCP</h2>
             <p className="small dim" style={{ margin: "4px 0 0" }}>
               Browse verified MCP tools and models, click any handle to copy it into your <code>procedure.md</code>.
             </p>
@@ -218,7 +218,7 @@ export default function CatalogExplorer({
       <div className="st-catalog-sheet" data-lenis-prevent="">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>Catalog</h3>
+            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>Models, tools, &amp; MCP</h3>
             <div className="st-seg" role="tablist" aria-label="Catalog kind" ref={slideTabs}>
               <button type="button" role="tab" className="st-seg-btn" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>
                 Tools &amp; MCP
