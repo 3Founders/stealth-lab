@@ -1621,11 +1621,6 @@ export default function WayRunPanel({
                   Running automated steps…
                 </span>
               )}
-              {paused && (
-                <span className="dg-human-pill" data-tone="review" role="status">
-                  Waiting on you
-                </span>
-              )}
             </header>
 
             {humanSteps.length === 0 ? (
@@ -1652,7 +1647,7 @@ export default function WayRunPanel({
                   const startedEntries = Object.entries(startedWith || {})
                   const gave = Object.entries(info?.supplied || {})
                   const isFirstIntake = formOpen && idx === 0
-                  const statusText = st === "review" ? "Waiting on you" : st === "done" ? "Done" : st === "running" ? "Running" : formOpen ? "Start here" : "Upcoming"
+                  const statusText = st === "review" ? "Needs input" : st === "done" ? "Done" : st === "running" ? "Running" : formOpen ? "Start here" : "Upcoming"
                   return (
                     <li key={s.order} className="dg-human-card" data-state={st} style={{ ["--h-i" as string]: idx }}>
                       <div className="dg-human-card-top">
@@ -1660,10 +1655,10 @@ export default function WayRunPanel({
                         <span className="dg-human-status" data-state={st}>{statusText}</span>
                       </div>
                       <h3 className="dg-human-card-title">{s.title}</h3>
-                      {info?.description && st !== "review" && (
+                      {info?.description && (
                         <p className="dg-way-ask-text">{info.description}</p>
                       )}
-                      {formOpen && mine.length > 0 && inputRows(mine)}
+                      {(formOpen || st === "review") && mine.length > 0 && inputRows(mine)}
                       {isFirstIntake && (
                         <div className="dg-human-actions">
                           <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
@@ -1672,15 +1667,33 @@ export default function WayRunPanel({
                         </div>
                       )}
                       {st === "review" && (
-                        <form className="dg-human-reply" onSubmit={(e) => { e.preventDefault(); void resume() }}>
-                          <textarea
-                            className="dg-way-answer"
-                            rows={3}
-                            value={note}
-                            onChange={(e) => setNote(e.target.value)}
-                            placeholder="Write your reply or confirmation to continue this step…"
-                            disabled={busy}
-                          />
+                        <form className="dg-human-reply" onSubmit={(e) => {
+                          e.preventDefault()
+                          const stepAns: Record<string, unknown> = {}
+                          for (const d of mine) {
+                            const k = `${s.order}.${d.key}`
+                            if (d.kind === "file") {
+                              const f = pickedFiles[k]
+                              stepAns[d.key] = f ? f.name : ""
+                            } else {
+                              stepAns[d.key] = (values[k] || "").trim()
+                            }
+                          }
+                          const summary = mine.length > 0
+                            ? Object.entries(stepAns).filter(([, v]) => String(v || "").trim()).map(([k, v]) => `${k}: ${v}`).join("\n")
+                            : note.trim()
+                          void resume(summary, mine.length > 0 ? stepAns : undefined)
+                        }}>
+                          {mine.length === 0 && (
+                            <textarea
+                              className="dg-way-answer"
+                              rows={3}
+                              value={note}
+                              onChange={(e) => setNote(e.target.value)}
+                              placeholder="Write your reply or confirmation to continue this step…"
+                              disabled={busy}
+                            />
+                          )}
                           <div className="dg-human-actions">
                             <button type="submit" className="dg-way-start" disabled={busy}>
                               {busy ? "Continuing…" : "Continue"}
@@ -1688,7 +1701,7 @@ export default function WayRunPanel({
                           </div>
                         </form>
                       )}
-                      {!formOpen && (startedEntries.length > 0 || gave.length > 0) && (
+                      {!formOpen && st !== "review" && (startedEntries.length > 0 || gave.length > 0) && (
                         <dl className="dg-way-given">
                           {(startedEntries.length > 0 ? startedEntries : gave).map(([k, v]) => (
                             <div key={k}>
@@ -1755,10 +1768,10 @@ export default function WayRunPanel({
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
           from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
           waiting on you. */}
-      {(paused || running) && (
+      {running && (
         <header className="dg-way-head">
-          <p className="dg-way-sub" data-live={running ? "on" : undefined}>{paused ? "Waiting on you" : "Running"}</p>
-          {running && view?.status_note && (
+          <p className="dg-way-sub" data-live="on">Running</p>
+          {view?.status_note && (
             <p className="dg-way-note dg-way-status-note" role="status">
               {view.status_note === "waiting_tool_job" ? "Waiting for the external tool render…"
                 : view.status_note === "waiting_child" ? "Waiting for a sub-Way to finish…"
@@ -1826,23 +1839,10 @@ export default function WayRunPanel({
             ?? "")
           : ""
         const changes = waiting && pauseMode === "edit" ? diffLines(proposed, note) : []
-        const waitingFormSchema: FormSchema | null = (() => {
-          if (!waiting) return null
-          if (hasFields(waiting.form_schema as FormSchema)) return waiting.form_schema as FormSchema
-          const declInputs = waiting.order ? inputsForStep(waiting.order) : []
-          const textInputs = declInputs.filter((d) => d.kind !== "file" && d.key)
-          if (textInputs.length === 0) return null
-          const properties: Record<string, { type?: string; title?: string; description?: string }> = {}
-          const required: string[] = []
-          for (const d of textInputs) {
-            properties[d.key] = { type: "string", title: d.label || d.key, description: d.help || undefined }
-            if (d.required !== false) required.push(d.key)
-          }
-          return { type: "object", properties, required } as FormSchema
-        })()
+        const waitingDeclInputs = waiting?.order ? inputsForStep(waiting.order) : []
         const pauseCard = waiting ? (
           <section className="dg-way-pause wr-ask" data-kind={waiting.kind || undefined}
-            data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="This step needs you">
+            data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="Continue this step">
             {waiting.kind === "question" ? (
               <>
                 <h2>Step {waiting.order} needs to know</h2>
@@ -1850,12 +1850,9 @@ export default function WayRunPanel({
               </>
             ) : (
               <>
-                <h2>Waiting on you</h2>
-                <p className="dg-way-pause-title">{waiting.title}</p>
-                {waiting.description && <p className="dg-way-note">{waiting.description}</p>}
                 {/* Accept / Edit inline / Redo with note (§3.8 #2). Only meaningful when there is a prior AI draft
                     (`proposed`) to review; on a pure human intake/action step with nothing proposed yet, skip the triad
-                    so the person just sees one calm form + Continue. */}
+                    so the person just sees the step's own inputs + Continue. */}
                 {proposed.trim().length > 0 && (
                   <div className="dg-way-triad" role="group" aria-label="What to do with this step"
                     ref={slideTriad}>
@@ -1872,18 +1869,44 @@ export default function WayRunPanel({
                 )}
               </>
             )}
-            {waitingFormSchema ? (
+            {hasFields(waiting.form_schema as FormSchema) ? (
               <HumanForm
                 key={`${roomId}:${waiting.order ?? "?"}`}
-                schema={waitingFormSchema}
+                schema={waiting.form_schema as FormSchema}
                 busy={busy}
                 error={error}
                 submitLabel={waiting.kind === "question" ? "Answer and continue" : "Continue"}
                 onSubmit={(payload, extra) => {
-                  const said = summarize(payload, waitingFormSchema)
+                  const said = summarize(payload, waiting.form_schema as FormSchema)
                   void resume(extra ? `${said}\n\n${extra}` : said, payload as Record<string, unknown>)
                 }}
               />
+            ) : waitingDeclInputs.length > 0 && waiting.kind !== "question" && proposed.trim().length === 0 ? (
+              <form className="dg-way-pause-form" onSubmit={(e) => {
+                e.preventDefault()
+                const stepAns: Record<string, unknown> = {}
+                for (const d of waitingDeclInputs) {
+                  const k = `${waiting.order}.${d.key}`
+                  if (d.kind === "file") {
+                    const f = pickedFiles[k]
+                    stepAns[d.key] = f ? f.name : ""
+                  } else {
+                    stepAns[d.key] = (values[k] || "").trim()
+                  }
+                }
+                const summary = Object.entries(stepAns)
+                  .filter(([, v]) => String(v || "").trim())
+                  .map(([k, v]) => `${k}: ${v}`)
+                  .join("\n")
+                void resume(summary, stepAns)
+              }}>
+                {inputRows(waitingDeclInputs)}
+                <div className="wr-ask-row">
+                  <button type="submit" className="dg-way-start" disabled={busy}>
+                    {busy ? "Continuing…" : "Continue"}
+                  </button>
+                </div>
+              </form>
             ) : (
             <form className="dg-way-pause-form" onSubmit={(e) => {
               e.preventDefault()
@@ -1997,7 +2020,6 @@ export default function WayRunPanel({
               <div className="dg-way-slide-top">
                 <span className="wr-meta">Step {i + 1} of {total}</span>
                 {s.is_human && <span className="dg-way-kind">you</span>}
-                {st === "review" && <span className="dg-way-kind" data-tone="review">waiting on you</span>}
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
@@ -2025,7 +2047,7 @@ export default function WayRunPanel({
                   {/* What was given, shown once: here for this step's own answers, and left to the step's "What this
                       step was given" block when the run holds it in `resume` (that block reads the frozen value,
                       which survives a reload; this one is drawn from what was supplied). */}
-                  {!formOpen && gave.length > 0 && startedEntries.length === 0 && (
+                  {!formOpen && st !== "review" && gave.length > 0 && startedEntries.length === 0 && (
                     <dl className="dg-way-given">
                       {gave.map(([k, v]) => (<div key={k}><dt>{info?.inputs?.find((d) => d.key === k)?.label || k}</dt><dd>{shownAnswer(v)}</dd></div>))}
                     </dl>
