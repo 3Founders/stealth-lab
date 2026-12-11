@@ -106,21 +106,46 @@ async def _reachable(url: str, client: Optional[httpx.AsyncClient] = None) -> Op
 async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
     """None when kell's gateway can run this tool for a person; else why not."""
     raw = str(value or "").strip()
-    if raw.lower().startswith(("tool:", "tool://")):
-        rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
-        parts = rest.split("/", 1)
-        reg_id = parts[0].strip()
-        if reg_id:
+    rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
+    parts = rest.split("/", 1)
+    reg_id = parts[0].strip()
+    req_tool = parts[1].strip() if len(parts) > 1 else ""
+    if reg_id and hasattr(pool, "fetchrow"):
+        try:
+            found = await pool.fetchrow(
+                "SELECT id::text AS id, disabled_at FROM tool_registrations WHERE id = $1::uuid",
+                reg_id,
+            )
+            if found is not None:
+                if found["disabled_at"] is not None:
+                    return f"tool registration {reg_id} is disabled; pick an active tool"
+                return None
+        except Exception:  # noqa: BLE001 -- non-UUID slug falls through to alias/catalog lookup
+            pass
+        # Two-layer slug resolution (mirrors `tool_registry.verify_call`): accept approved
+        # registrations matching `(slug, tool_name)` such as `tool:web/web_fetch`, `tool:web/web_search`,
+        # `tool:exa/web_search_exa`, or any creator-registered tool.
+        needle = re.sub(r"[^a-z0-9]+", "", reg_id.rsplit("/", 1)[-1].lower())
+        if needle and req_tool:
             try:
-                found = await pool.fetchrow(
-                    "SELECT id::text AS id, disabled_at FROM tool_registrations WHERE id = $1::uuid",
-                    reg_id,
+                aliased = await pool.fetchrow(
+                    """SELECT r.id::text AS id, r.disabled_at
+                         FROM tool_registrations r
+                         JOIN tool_manifest_pins p ON p.registration_id = r.id
+                        WHERE r.disabled_at IS NULL
+                          AND r.approved_at IS NOT NULL
+                          AND p.tool_name = $1
+                          AND (
+                            regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
+                            OR lower(r.url) LIKE $3
+                          )
+                        ORDER BY r.approved_at DESC
+                        LIMIT 1""",
+                    req_tool, f"%{needle}%", f"%{needle}%",
                 )
-                if found is not None:
-                    if found["disabled_at"] is not None:
-                        return f"tool registration {reg_id} is disabled; pick an active tool"
+                if aliased is not None:
                     return None
-            except Exception:  # noqa: BLE001 -- non-UUID slug falls through to catalog lookup
+            except Exception:  # noqa: BLE001 -- older test fakes may not stub tool_registrations
                 pass
     from app.submissions.runs import tool_candidates
     from app.tool_routing import gateway
