@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Mapping, Optional
 
 import httpx
@@ -330,6 +331,28 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
                   unit_price_paise, manifest_sha256, approved_at, disabled_at,
                   execution_mode, async_timeout_sec, webhook_secret_enc
              FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+    if row is None:
+        # Two-layer alias resolution: allow human-friendly slugs / catalog names (e.g. "exa", "ai.exa/exa")
+        # to resolve to an approved public registration that pins `tool_name`.
+        needle = re.sub(r"[^a-z0-9]+", "", str(registration_id or "").rsplit("/", 1)[-1].lower())
+        if needle:
+            row = await pool.fetchrow(
+                """SELECT r.id::text AS id, r.owner_id, r.label, r.kind, r.url, r.auth_url, r.visibility,
+                          r.pricing_model, r.unit_price_paise, r.manifest_sha256, r.approved_at, r.disabled_at,
+                          r.execution_mode, r.async_timeout_sec, r.webhook_secret_enc
+                     FROM tool_registrations r
+                     JOIN tool_manifest_pins p ON p.registration_id = r.id
+                    WHERE r.disabled_at IS NULL
+                      AND r.approved_at IS NOT NULL
+                      AND p.tool_name = $1
+                      AND (
+                        regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
+                        OR lower(r.url) LIKE $3
+                      )
+                    ORDER BY r.approved_at DESC
+                    LIMIT 1""",
+                str(tool_name), f"{needle}%", f"%{needle}%",
+            )
     if row is None:
         raise ToolError("no such tool", status=404, code="TOOL_NOT_FOUND")
     registration = dict(row)

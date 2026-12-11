@@ -278,6 +278,58 @@ async def discover(request: Request, q: str = "",
     return {"tools": await tool_registry.discover(_pool(request), principal.subject, q)}
 
 
+@router.get("/catalog")
+async def search_catalog(request: Request, q: str = "", limit: int = 12):
+    """Search Kell's live MCP tool catalog (`tool_cards` with discovered tools) for Studio's Tool picker."""
+    pool = _pool(request)
+    lim = max(1, min(int(limit or 12), 25))
+    query = (q or "").strip()
+    if query:
+        like = f"%{query}%"
+        rows = await pool.fetch(
+            """SELECT name, title, description, url, tools
+                 FROM tool_cards
+                WHERE array_length(tools, 1) > 0
+                  AND url IS NOT NULL AND url <> ''
+                  AND (name ILIKE $1 OR title ILIKE $1 OR description ILIKE $1 OR tools_text ILIKE $1)
+                ORDER BY
+                  CASE WHEN name ILIKE $2 THEN 0 WHEN title ILIKE $2 THEN 1 ELSE 2 END,
+                  name ASC
+                LIMIT $3""",
+            like, f"%{query.split()[0]}%", lim,
+        )
+    else:
+        rows = await pool.fetch(
+            """SELECT name, title, description, url, tools
+                 FROM tool_cards
+                WHERE array_length(tools, 1) > 0
+                  AND url IS NOT NULL AND url <> ''
+                  AND name = ANY($1::text[])
+                ORDER BY name ASC
+                LIMIT $2""",
+            [
+                "ai.exa/exa",
+                "ai.youtube-transcript/youtube-transcript",
+                "ai.migurei.pw/parallel-world",
+                "com.52choujiang/youtube-insights",
+            ],
+            lim,
+        )
+    items = []
+    for r in rows:
+        name = str(r["name"] or "")
+        short_slug = name.rsplit("/", 1)[-1] if "/" in name else name
+        items.append({
+            "server": name,
+            "slug": short_slug,
+            "title": str(r["title"] or short_slug),
+            "description": str(r["description"] or "")[:140],
+            "url": str(r["url"] or ""),
+            "tools": [str(t) for t in (r["tools"] or [])[:8]],
+        })
+    return {"items": items}
+
+
 @router.post("/{registration_id}/credentials")
 async def put_credential(registration_id: str, body: CredentialBody, request: Request,
                          principal: AuthContext = Depends(require_authenticated_user)):

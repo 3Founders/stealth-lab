@@ -134,8 +134,30 @@ async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
         if card is not None:
             break
     if card is None:
+        # Short-name suffix resolution in the 20k+ tool_cards catalog (e.g. `tool:exa/web_search_exa` or
+        # `tool:youtube-transcript/get_youtube_transcript`). Unambiguous matches pass; collisions list choices.
+        stripped = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
+        if "/" in stripped:
+            short_srv, _, short_tool = stripped.rpartition("/")
+            short_srv = short_srv.strip()
+            short_tool = short_tool.strip()
+            if short_srv and short_tool:
+                matches = await pool.fetch(
+                    """SELECT name FROM tool_cards
+                        WHERE (lower(name) = lower($1) OR lower(name) LIKE '%/' || lower($1))
+                          AND $2 = ANY(tools)
+                        LIMIT 5""",
+                    short_srv, short_tool,
+                )
+                if len(matches) == 1:
+                    card = await tool_store.card_by_name(pool, str(matches[0]["name"]))
+                    server, tool = str(matches[0]["name"]), short_tool
+                elif len(matches) > 1:
+                    names = ", ".join(f"tool:{m['name']}/{short_tool}" for m in matches)
+                    return f"{value!r} matches multiple catalog servers; pick one: {names}"
+    if card is None:
         return (f"kell knows no tool named {value!r}; register its MCP/OpenAPI URL in Studio (Probe & Register) "
-                "or use a live catalog handle like 'tool:ai.exa/exa/web_search_exa'")
+                "or pick a live tool from the catalog search (e.g. 'tool:exa/web_search_exa')")
     if not gateway.gateway_usable(card):
         return (f"{server} cannot run through kell (it is not a live remote server from a verified publisher); "
                 "pick another tool for this step")

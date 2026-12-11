@@ -108,7 +108,7 @@ function loadDiscoveredTools(force = false): Promise<DiscoveredToolReg[]> {
 export function kindOf(value: string): LocatorKind {
   const v = value.trim();
   if (!v) return "url";
-  if (/^tool:\/\//i.test(v)) return "tool";
+  if (/^tool:(?:\/\/)?/i.test(v)) return "tool";
   // A nested Way or goal is a document address (S10 §3.10), not a link to a page.
   if (DB_WAY.test(v) || DB_GOAL.test(v)) return "procedure";
   const path = v.split("?")[0].split("#")[0].toLowerCase();
@@ -158,6 +158,8 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   // before typing anything would appear to do nothing, which is how this control failed the first time it was written.
   const [chosen, setChosen] = useState<LocatorKind | null>(null);
   const [regs, setRegs] = useState<DiscoveredToolReg[]>([]);
+  const [toolQuery, setToolQuery] = useState("");
+  const [catalogItems, setCatalogItems] = useState<Array<{ server: string; slug: string; title: string; tools: string[] }>>([]);
   const [regBusy, setRegBusy] = useState(false);
   const [regMsg, setRegMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [ways, setWays] = useState<WayOption[]>([]);
@@ -175,6 +177,21 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     });
     return () => { alive = false; };
   }, [kind]);
+
+  useEffect(() => {
+    if (kind !== "tool") return;
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const q = toolQuery.trim();
+        const res = await fetch(`${MCP_ORIGIN}/v1/tools/catalog?q=${encodeURIComponent(q)}&limit=10`);
+        if (!res.ok || !alive) return;
+        const body = (await res.json()) as { items?: Array<{ server: string; slug: string; title: string; tools: string[] }> };
+        if (alive && Array.isArray(body.items)) setCatalogItems(body.items);
+      } catch { /* catalog search is best-effort */ }
+    }, toolQuery.trim() ? 200 : 0);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [kind, toolQuery]);
 
   useEffect(() => {
     if (kind !== "procedure") return;
@@ -237,12 +254,13 @@ export default function LocatorField({ n, value, onChange, disabled }: {
       setRegs(fresh);
       const matched = fresh.find((r) => r.id === regBody.id);
       const firstTool = regBody.tools?.[0]?.name || matched?.tools?.[0]?.name;
+      const slug = (label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-")[0] || regBody.id);
       if (firstTool) {
-        const uri = `tool://${regBody.id}/${firstTool}`;
+        const uri = `tool:${slug}/${firstTool}`;
         onChange(uri);
         setRegMsg({ tone: "ok", text: `Registered ${label} and attached ${firstTool}.` });
       } else {
-        onChange(`tool://${regBody.id}/`);
+        onChange(`tool:${slug}/`);
         setRegMsg({ tone: "ok", text: `Registered ${label}. Complete sign-in in Tools if it requires OAuth, then pick its action.` });
       }
     } catch (err) {
@@ -263,11 +281,22 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   };
 
   const toolChips = kind === "tool"
-    ? regs.flatMap((r) =>
-        (r.tools || []).map((t) => ({
-          uri: `tool://${r.id}/${t.name}`,
+    ? regs.flatMap((r) => {
+        const slug = (r.label || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-")[0] || r.id;
+        return (r.tools || []).map((t) => ({
+          uri: `tool:${slug}/${t.name}`,
           label: `${r.label} · ${t.name}`,
           kind: r.kind === "remote_mcp" ? "MCP" : "HTTPS",
+        }));
+      })
+    : [];
+
+  const catalogChips = kind === "tool"
+    ? catalogItems.flatMap((c) =>
+        (c.tools || []).slice(0, 3).map((t) => ({
+          uri: `tool:${c.server}/${t}`,
+          label: `${c.slug} · ${t}`,
+          kind: "Catalog",
         })),
       )
     : [];
@@ -307,9 +336,19 @@ export default function LocatorField({ n, value, onChange, disabled }: {
           {regMsg && (
             <p className="sw-tool-reg-msg" data-tone={regMsg.tone} role="status">{regMsg.text}</p>
           )}
-          {toolChips.length > 0 && (
-            <div className="sw-tool-chips" role="list" aria-label="Registered MCP and HTTPS tools">
-              {toolChips.slice(0, 12).map((chip) => (
+          <input
+            aria-label={`Search tools and MCP servers for step ${n}`}
+            value={toolQuery}
+            disabled={disabled}
+            placeholder="Search 20,000+ tools (e.g. exa, youtube, github, huggingface)…"
+            onChange={(e) => setToolQuery(e.target.value)}
+          />
+          {(toolChips.length > 0 || catalogChips.length > 0) && (
+            <div className="sw-tool-chips" role="list" aria-label="Registered and catalog MCP tools">
+              {[...toolChips, ...catalogChips]
+                .filter((chip, idx, arr) => arr.findIndex((x) => x.uri === chip.uri) === idx)
+                .slice(0, 12)
+                .map((chip) => (
                 <button
                   key={chip.uri}
                   type="button"
