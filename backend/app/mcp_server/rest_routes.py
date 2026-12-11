@@ -62,6 +62,10 @@ INTERNAL_PREFIXES = ("/internal/", "/v1/internal/")
 
 def is_user_path(path: str) -> bool:
     """True only for the paths `app.main` serves from these routers."""
+    # One-off Way checkout and preflight quote live on the MCP server (procedure_billing_routes.py),
+    # not on app.api.procedures; letting `/v1/procedures` shadow them turned both into 404s.
+    if path.startswith("/v1/procedures/") and (path.endswith("/purchase") or path.endswith("/quote")):
+        return False
     if path.startswith(USER_PREFIXES):
         return True
     return path.startswith("/v1/rooms/") and (
