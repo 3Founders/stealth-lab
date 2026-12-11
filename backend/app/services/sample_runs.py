@@ -42,19 +42,23 @@ SIZES = {
     "files": [1, 3, 6],
 }
 
-GEN_PROMPT = """You write realistic test inputs for an automated procedure (a "Way"), so it can be run to measure its
-cost. You are given the Way and the size the input should have. Write what a real customer would plausibly give it.
+GEN_PROMPT = """You write sane, realistic, domain-authentic test inputs for an automated procedure (a "Way"), so it can be run to measure its cost and preview a real outcome on the Way's page.
+You are given the Way and the size the input should have. Write what a real, thoughtful customer would plausibly give it.
+
+Rules for sane inputs:
+- Every declared input key must receive a concrete, domain-appropriate value (never placeholder text like "test", "foo", "sample", or lorem ipsum).
+- Respect the exact type/format each input asks for (e.g. realistic financial figures, valid CSV headers/rows, specific technical questions, real-sounding invented company/project names).
+- Leave optional inputs concise or empty when not needed; never stuff repetitive filler.
 
 Answer ONLY a JSON object:
 {
-  "task": "what the customer asks for, in their words (1-4 sentences)",
-  "inputs": {"<key>": "<value>", ...},        // a value for EVERY declared input key listed, as text
+  "task": "what the customer asks for, in their words (1-3 crisp sentences)",
+  "inputs": {"<key>": "<value>", ...},        // a sane value for EVERY required declared input key listed
   "document": "a realistic document the customer attaches, or empty",
   "items": ["one item per entry", ...],        // only when the size is counted in items
-  "csv_header": ["col", ...], "csv_rows": [["v", ...], ...]   // only when the size is counted in rows: 5-8 rows
+  "csv_header": ["col", ...], "csv_rows": [["v", ...], ...]   // only when the size is counted in rows: 5-8 realistic rows
 }
-Keep the document under 700 words; kell repeats and varies it to reach the size. Use invented but realistic names,
-companies and numbers. Never real private people."""
+Keep the document under 700 words; kell repeats and varies it to reach the size. Use invented but realistic names, companies and numbers. Never real private people."""
 
 
 PERSON_PROMPT = """You play the customer of an automated procedure (a "Way") that is being test-run to measure its cost.

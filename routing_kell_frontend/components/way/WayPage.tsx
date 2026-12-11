@@ -88,6 +88,13 @@ export type Submission = {
   /** The artefact this version produces (docs/procedure_outputs.md). The bytes live in object storage; this is a
    *  locator plus metadata. Absent = nothing published yet, which the page says rather than hiding the section. */
   output?: WayOutput | null;
+  sample_run?: {
+    run_id: string;
+    inputs: Record<string, string>;
+    output_kind: "html" | "latex" | "markdown";
+    preview: string;
+    finished_at?: string | null;
+  } | null;
   /** Others like this, for the rail at the foot of the page — the "more like this" a video site would show. */
   similar?: WaySibling[];
   /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the text tile stands in. */
@@ -693,6 +700,36 @@ export function WayCard({ way }: { way: Submission }) {
               </p>
             </div>
           </div>
+        </section>
+      )}
+
+      {/* Measured sample run inputs + outcome excerpt (when a completed sample run exists for this version). */}
+      {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview) && (
+        <section className="kwm-card kwm-output" aria-labelledby="kwm-sample-run-h">
+          <h2 id="kwm-sample-run-h">Sample run outcome</h2>
+          {Object.keys(way.sample_run.inputs || {}).length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>Sample inputs used</p>
+              <dl style={{ margin: 0, display: "grid", gap: 6 }}>
+                {Object.entries(way.sample_run.inputs).map(([k, v]) => (
+                  <div key={k} style={{ display: "grid", gridTemplateColumns: "minmax(110px, 180px) 1fr", gap: 10, fontSize: 13.5 }}>
+                    <dt className="kwm-muted" style={{ textTransform: "capitalize" }}>{k}</dt>
+                    <dd style={{ margin: 0 }}>{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+          {way.sample_run.preview && (
+            <div>
+              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>
+                Outcome excerpt ({way.sample_run.output_kind.toUpperCase()})
+              </p>
+              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
+                {way.sample_run.preview}{way.sample_run.preview.length >= 900 ? "…" : ""}
+              </p>
+            </div>
+          )}
         </section>
       )}
 

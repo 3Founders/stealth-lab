@@ -8,6 +8,7 @@ background and the answer says the steps are still `reviewing` (ask for the subm
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from typing import Any, Mapping, Optional
@@ -413,9 +414,86 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         "cost_estimate": _estimate_for(row),
         "creator": await _creator_info(pool, row.get("owner_id")),
         "can_edit_thumbnail": False,
+        "sample_run": await _sample_run_outcome(pool, row.get("parent_procedure_id")),
         **(await _thumb_view(pool, row, owner=False)),
     }
     return public
+
+
+async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> Optional[dict[str, Any]]:
+    """Latest completed sample run's sane inputs and final outcome excerpt for the Way page."""
+    if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
+        return None
+    try:
+        row = await pool.fetchrow(
+            """SELECT id::text AS id, input, step_inputs, outputs, finished_at
+                 FROM way_runs
+                WHERE procedure_row_id = $1::uuid
+                  AND (owner_id = 'kell-sample-runs' OR purpose = 'sample')
+                  AND status IN ('done', 'verified')
+                ORDER BY finished_at DESC NULLS LAST, started_at DESC
+                LIMIT 1""",
+            str(parent_procedure_id),
+        )
+    except Exception:  # noqa: BLE001 -- older test fakes / schemas
+        return None
+    if not row:
+        return None
+    raw_inputs = row["step_inputs"]
+    while isinstance(raw_inputs, str):
+        try:
+            raw_inputs = json.loads(raw_inputs)
+        except ValueError:
+            raw_inputs = {}
+            break
+    clean_inputs: dict[str, str] = {}
+    if isinstance(raw_inputs, dict):
+        for k, v in raw_inputs.items():
+            label = re.sub(r"^\d+\.", "", str(k)).replace("_", " ").strip()
+            if not label:
+                continue
+            if isinstance(v, dict):
+                val = str(v.get("name") or "").strip()
+            else:
+                val = str(v or "").strip()
+            if val and not val.startswith("bb:sha256/"):
+                clean_inputs[label] = val[:240]
+    raw_outputs = row["outputs"]
+    while isinstance(raw_outputs, str):
+        try:
+            raw_outputs = json.loads(raw_outputs)
+        except ValueError:
+            raw_outputs = []
+            break
+    final_text = ""
+    if isinstance(raw_outputs, list) and raw_outputs:
+        for item in reversed(raw_outputs):
+            if isinstance(item, dict):
+                txt = str(item.get("output") or item.get("text") or "").strip()
+                if txt:
+                    final_text = txt
+                    break
+    if not final_text and not clean_inputs:
+        return None
+    kind = "markdown"
+    if re.match(r"^\s*(?:```html\s*)?(?:<!doctype\s+html\b|<html\b)", final_text, re.I):
+        kind = "html"
+    elif re.match(r"^\s*(?:```(?:latex|tex)\s*)?\\documentclass\b", final_text):
+        kind = "latex"
+    preview = final_text if kind == "markdown" else ""
+    if kind == "html":
+        plain = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>", " ", final_text, flags=re.I)
+        plain = re.sub(r"<[^>]+>", " ", plain)
+        preview = re.sub(r"\s+", " ", plain).strip()
+    elif kind == "latex":
+        preview = final_text
+    return {
+        "run_id": row["id"],
+        "inputs": clean_inputs,
+        "output_kind": kind,
+        "preview": preview[:900],
+        "finished_at": row["finished_at"].isoformat() if hasattr(row["finished_at"], "isoformat") else row["finished_at"],
+    }
 
 
 async def _hidden(pool: Any, submission_id: str) -> dict:
