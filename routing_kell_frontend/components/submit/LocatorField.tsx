@@ -18,7 +18,15 @@ import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken } from "@/lib/session";
 
 const SCRIPT_EXT = [".py", ".sh", ".bash", ".js", ".mjs"];
+const GDRIVE_LINK = /^https?:\/\/(?:drive\.google\.com\/(?:file\/d\/|open\?|uc\?)|drive\.usercontent\.google\.com\/download)/i;
+const GITHUB_BLOB = /^https?:\/\/github\.com\/[^/]+\/[^/]+\/blob\//i;
 const LOCAL_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\|~(?:[\\/]|$)|\/(?:Users|home|root|tmp|var|opt|mnt)\b)/;
+
+const BUILTIN_TOOL_CHIPS: Array<{ uri: string; label: string; kind: string }> = [
+  { uri: "tool:web/web_search", label: "Kell Web · web_search", kind: "Free" },
+  { uri: "tool:web/web_fetch", label: "Kell Web · web_fetch", kind: "Free" },
+  { uri: "tool:github/fetch_github_repo", label: "Kell GitHub · fetch_github_repo", kind: "Free" },
+];
 
 export type LocatorKind = "url" | "script" | "tool" | "procedure";
 
@@ -124,10 +132,10 @@ export function locatorProblem(kind: LocatorKind, value: string): string {
   if (kind === "procedure" && !DB_WAY.test(v) && !DB_GOAL.test(v))
     return "Pick a Way below (or paste https://kell.org.in/way/<id>) — a nested step runs another approved Way.";
   if (kind === "script") {
-    if (LOCAL_PATH.test(v)) return "kell cannot open a file on your computer: link the script (a GitHub raw link works).";
-    if (!/^https?:\/\//i.test(v)) return "a script locator must be a link, e.g. https://raw.githubusercontent.com/…/tool.py";
-    if (!SCRIPT_EXT.some((e) => v.split("?")[0].toLowerCase().endsWith(e)))
-      return "kell runs Python (.py), shell (.sh) or JavaScript (.js) scripts; this link is none of those.";
+    if (LOCAL_PATH.test(v)) return "kell cannot open a file on your computer: link the script (a GitHub raw link or public Google Drive link works).";
+    if (!/^https?:\/\//i.test(v)) return "a script locator must be a link, e.g. https://raw.githubusercontent.com/…/tool.py or a Google Drive share link";
+    if (!SCRIPT_EXT.some((e) => v.split("?")[0].toLowerCase().endsWith(e)) && !GDRIVE_LINK.test(v))
+      return "kell runs Python (.py), shell (.sh) or JavaScript (.js) scripts (or a public Google Drive script link).";
   }
   if (kind === "url" && LOCAL_PATH.test(v)) return "kell cannot open a file on your computer: give a website link instead.";
   return "";
@@ -176,6 +184,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   const [authChoice, setAuthChoice] = useState<"none" | "byo" | "creator_key">("none");
   const [creatorSecret, setCreatorSecret] = useState("");
   const [execMode, setExecMode] = useState<"sync" | "async_poll">("sync");
+  const [visibilityChoice, setVisibilityChoice] = useState<"private" | "public">("private");
   const [regBusy, setRegBusy] = useState(false);
   const [regMsg, setRegMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [ways, setWays] = useState<WayOption[]>([]);
@@ -341,7 +350,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         label,
         kind: regKind,
         url,
-        visibility: "private",
+        visibility: visibilityChoice,
         pricing_model: pricingModel,
         execution_mode: execMode,
         auto_approve: true,
@@ -569,6 +578,27 @@ export default function LocatorField({ n, value, onChange, disabled }: {
                     ))}
                   </div>
                 </div>
+
+                <div className="sw-tool-probe-group">
+                  <span className="sw-tool-probe-label">Catalog</span>
+                  <div className="sw-seg" role="radiogroup" aria-label={`Catalog visibility for step ${n}`}>
+                    {([
+                      ["private", "Private"],
+                      ["public", "Public catalog"],
+                    ] as const).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        role="radio"
+                        aria-checked={visibilityChoice === val}
+                        disabled={disabled || regBusy}
+                        onClick={() => setVisibilityChoice(val)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {authChoice === "creator_key" && (
@@ -605,11 +635,11 @@ export default function LocatorField({ n, value, onChange, disabled }: {
             placeholder="Search 20,000+ tools (e.g. exa, youtube, github, huggingface)…"
             onChange={(e) => setToolQuery(e.target.value)}
           />
-          {(toolChips.length > 0 || catalogChips.length > 0) && (
+          {(BUILTIN_TOOL_CHIPS.length > 0 || toolChips.length > 0 || catalogChips.length > 0) && (
             <div className="sw-tool-chips" role="list" aria-label="Registered and catalog MCP tools">
-              {[...toolChips, ...catalogChips]
+              {[...BUILTIN_TOOL_CHIPS, ...toolChips, ...catalogChips]
                 .filter((chip, idx, arr) => arr.findIndex((x) => x.uri === chip.uri) === idx)
-                .slice(0, 12)
+                .slice(0, 14)
                 .map((chip) => (
                 <button
                   key={chip.uri}
@@ -670,6 +700,13 @@ export default function LocatorField({ n, value, onChange, disabled }: {
             <Link href="/studio" className="sw-tool-link">+ Create a new Way in Studio →</Link>
           </div>
         </div>
+      )}
+      {kind === "script" && !problem && trimmed && (GDRIVE_LINK.test(trimmed) || GITHUB_BLOB.test(trimmed)) && (
+        <p className="sw-tool-reg-msg" data-tone="ok" role="status">
+          {GDRIVE_LINK.test(trimmed)
+            ? "Google Drive link detected — Kell automatically resolves it to raw source bytes in the Python sandbox."
+            : "GitHub blob link detected — Kell automatically resolves it to raw source bytes in the Python sandbox."}
+        </p>
       )}
       <p className="sw-dim">
         {problem

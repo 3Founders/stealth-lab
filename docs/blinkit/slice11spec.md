@@ -137,3 +137,30 @@ When a creator pastes any `https://...` URL into a step's `Tool / MCP` field in 
 2. `GET /llms.txt` returns `HTTP 200` (`text/plain`) referencing `/v1/tools/catalog`, `/v1/models/catalog`, and exact `procedure.md` syntax.
 3. `POST /v1/tools/registrations` accepts `manual_tools` + `auto_approve` for plain HTTPS REST/webhook tools, enforces `url_guard`, pins `tool_manifest_pins`, and passes `verify_call`.
 4. `/studio` `LocatorField` renders inline **Probe**, discovered tool chips, Auth Mode selector, Async 202 toggle, and Plain REST fallback with zero `1px` outer strokes (`docs/design.md`) and `--dg-apple` transitions (`docs/ios_animation.md`).
+
+---
+
+## 5. Tool Slice & Creator Studio Upgrades (Public Catalog, Keyless Web, LaTeX Sandbox, Declared Outputs)
+
+### 5.1 Backend — Public Catalog Publishing & Keyless Web
+1. **Built-in keyless `Kell Web` tool (`GET/POST /v1/tools/web`, `app/services/web_tools.py`):**
+   - `web_fetch` (direct fetch + Jina Reader Markdown fallback, `url_guard`-checked) and `web_search` (DuckDuckGo Lite + Jina Search fallback), registered & approved as a `public`, `free` platform tool (`tool:web/web_fetch`, `tool:web/web_search`).
+2. **Union creator-published public tools into `GET /v1/tools/catalog`:**
+   - Query `tool_registrations` where `visibility = 'public' AND approved_at IS NOT NULL AND disabled_at IS NULL` alongside `tool_cards`, prioritizing Kell-verified / creator-published tools at the top of search results.
+3. **Public creator models in `GET /v1/models/catalog`:**
+   - Expose `visibility: "private" | "public"` on `POST /v1/account/models/listings` (`custom_model_listings.visibility`) and union active `public` custom model listings into `GET /v1/models/catalog`.
+4. **Sandbox LaTeX runtime & `/out` artifact capture (`app/services/sandbox_providers.py`):**
+   - Auto-detect LaTeX compilation scripts (`pdflatex` / `tectonic` / `xelatex` / `lualatex` in script source) and run them on Modal's LaTeX-capable image (`texlive-latex-base` + `texlive-latex-extra` + `texlive-fonts-recommended`) when Modal is configured.
+   - Capture files written to `/out/*` (up to 4 files, max 4 MB each, base64-encoded in `artifacts`) so generated PDFs (`Exam_Guide.pdf`, `Material_Review.pdf`) are returned cleanly.
+5. **Strict step-output naming (`goal_submission_steps.produces` → `room_runs.py`):**
+   - Preserve each step's declared `- outputs:` identifier in `room_runs.py` alongside `step_N` so downstream `$.<name>` references resolve natively on the blackboard.
+
+### 5.2 Creator Studio (`/studio`) Upgrades
+1. **Public / Private catalog toggle in inline Probe & Register (`LocatorField.tsx`):**
+   - Allow creators to publish probed MCP/OpenAPI/REST tools directly into the public catalog (`Private` | `Public (list in catalog)`) without leaving Studio.
+2. **Pinned zero-key built-in quick chips:**
+   - Pin `tool:web/web_search`, `tool:web/web_fetch`, and `tool:github/fetch_github_repo` at the top of the Tool picker.
+3. **Google Drive & GitHub script support in the Script tab (`LocatorField.tsx`):**
+   - Accept `https://drive.google.com/file/d/...` links cleanly in the Script tab (without false `locatorProblem` errors) and show a resolved sandbox badge (`Google Drive → Python sandbox` / `GitHub Raw → Python sandbox`).
+4. **Chunked synthesis guidance in `KELL_WAY_AUTHOR_PROMPT` (`studio-markdown.ts`):**
+   - Document `tool:web/web_search` and `tool:web/web_fetch` as zero-key defaults alongside Exa, and recommend splitting large multi-chapter LaTeX/HTML deliverables into parallel chunked steps (`8a`/`8b`, `9a`/`9b`).

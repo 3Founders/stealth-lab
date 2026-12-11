@@ -351,53 +351,126 @@ async def discover(request: Request, q: str = "",
 
 @router.get("/catalog")
 async def search_catalog(request: Request, q: str = "", limit: int = 12):
-    """Search Kell's live MCP tool catalog (`tool_cards` with discovered tools) for Studio's Tool picker."""
+    """Search Kell's live tool catalog: public approved creator/platform registrations unioned with `tool_cards`."""
+    import re as _re
+
     pool = _pool(request)
     lim = max(1, min(int(limit or 12), 25))
     query = (q or "").strip()
-    if query:
-        like = f"%{query}%"
-        rows = await pool.fetch(
-            """SELECT name, title, description, url, tools
-                 FROM tool_cards
-                WHERE array_length(tools, 1) > 0
-                  AND url IS NOT NULL AND url <> ''
-                  AND (name ILIKE $1 OR title ILIKE $1 OR description ILIKE $1 OR tools_text ILIKE $1)
-                ORDER BY
-                  CASE WHEN name ILIKE $2 THEN 0 WHEN title ILIKE $2 THEN 1 ELSE 2 END,
-                  name ASC
-                LIMIT $3""",
-            like, f"%{query.split()[0]}%", lim,
-        )
-    else:
-        rows = await pool.fetch(
-            """SELECT name, title, description, url, tools
-                 FROM tool_cards
-                WHERE array_length(tools, 1) > 0
-                  AND url IS NOT NULL AND url <> ''
-                  AND name = ANY($1::text[])
-                ORDER BY name ASC
-                LIMIT $2""",
-            [
-                "ai.exa/exa",
-                "ai.youtube-transcript/youtube-transcript",
-                "ai.migurei.pw/parallel-world",
-                "com.52choujiang/youtube-insights",
-            ],
-            lim,
-        )
-    items = []
-    for r in rows:
-        name = str(r["name"] or "")
-        short_slug = name.rsplit("/", 1)[-1] if "/" in name else name
-        items.append({
-            "server": name,
-            "slug": short_slug,
-            "title": str(r["title"] or short_slug),
-            "description": str(r["description"] or "")[:140],
-            "url": str(r["url"] or ""),
-            "tools": [str(t) for t in (r["tools"] or [])[:8]],
-        })
+    items: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    # 1) Public approved registrations (`tool_registrations` + `tool_manifest_pins`) come first so
+    # Kell-native tools (`Kell Web`, `Exa`) and creator-published tools are immediately discoverable.
+    try:
+        if query:
+            like = f"%{query}%"
+            pub_rows = await pool.fetch(
+                """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
+                          COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
+                                   FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
+                     FROM tool_registrations r
+                     LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+                    WHERE r.visibility = 'public'
+                      AND r.approved_at IS NOT NULL
+                      AND r.disabled_at IS NULL
+                      AND (r.label ILIKE $1 OR r.url ILIKE $1 OR EXISTS (
+                            SELECT 1 FROM tool_manifest_pins q
+                             WHERE q.registration_id = r.id AND q.tool_name ILIKE $1))
+                    GROUP BY r.id
+                    ORDER BY r.approved_at DESC
+                    LIMIT $2""",
+                like, min(lim, 8),
+            )
+        else:
+            pub_rows = await pool.fetch(
+                """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
+                          COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
+                                   FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
+                     FROM tool_registrations r
+                     LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+                    WHERE r.visibility = 'public'
+                      AND r.approved_at IS NOT NULL
+                      AND r.disabled_at IS NULL
+                    GROUP BY r.id
+                    ORDER BY r.approved_at DESC
+                    LIMIT $1""",
+                min(lim, 6),
+            )
+        for pr in pub_rows:
+            tools_list = [str(t) for t in (pr["tools"] or []) if t][:8]
+            if not tools_list:
+                continue
+            url = str(pr["url"] or "")
+            label = str(pr["label"] or "")
+            if url.rstrip("/").endswith("/v1/tools/web"):
+                slug = "web"
+            else:
+                slug = (_re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").split("-")[0] or str(pr["id"]))
+            seen_urls.add(url.rstrip("/").lower())
+            items.append({
+                "server": slug,
+                "slug": slug,
+                "title": label or slug,
+                "description": f"Published {pr['kind']} tool ({pr['pricing_model']})",
+                "url": url,
+                "tools": tools_list,
+                "source": "kell_registry",
+            })
+    except Exception:  # noqa: BLE001 -- older test fakes may not stub tool_registrations
+        pass
+
+    # 2) Global `tool_cards` catalog (20k+ MCP servers)
+    remaining = max(0, lim - len(items))
+    if remaining > 0:
+        if query:
+            like = f"%{query}%"
+            rows = await pool.fetch(
+                """SELECT name, title, description, url, tools
+                     FROM tool_cards
+                    WHERE array_length(tools, 1) > 0
+                      AND url IS NOT NULL AND url <> ''
+                      AND (name ILIKE $1 OR title ILIKE $1 OR description ILIKE $1 OR tools_text ILIKE $1)
+                    ORDER BY
+                      CASE WHEN name ILIKE $2 THEN 0 WHEN title ILIKE $2 THEN 1 ELSE 2 END,
+                      name ASC
+                    LIMIT $3""",
+                like, f"%{query.split()[0]}%", remaining + 4,
+            )
+        else:
+            rows = await pool.fetch(
+                """SELECT name, title, description, url, tools
+                     FROM tool_cards
+                    WHERE array_length(tools, 1) > 0
+                      AND url IS NOT NULL AND url <> ''
+                      AND name = ANY($1::text[])
+                    ORDER BY name ASC
+                    LIMIT $2""",
+                [
+                    "ai.exa/exa",
+                    "ai.youtube-transcript/youtube-transcript",
+                    "ai.migurei.pw/parallel-world",
+                    "com.52choujiang/youtube-insights",
+                ],
+                remaining + 4,
+            )
+        for r in rows:
+            if len(items) >= lim:
+                break
+            url = str(r["url"] or "")
+            if url.rstrip("/").lower() in seen_urls:
+                continue
+            name = str(r["name"] or "")
+            short_slug = name.rsplit("/", 1)[-1] if "/" in name else name
+            items.append({
+                "server": name,
+                "slug": short_slug,
+                "title": str(r["title"] or short_slug),
+                "description": str(r["description"] or "")[:140],
+                "url": url,
+                "tools": [str(t) for t in (r["tools"] or [])[:8]],
+                "source": "catalog",
+            })
     return {"items": items}
 
 

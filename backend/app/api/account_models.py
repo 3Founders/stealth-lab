@@ -53,6 +53,7 @@ class ModelIn(BaseModel):
     input_per_mtok: Optional[float] = Field(default=None, ge=0)
     output_per_mtok: Optional[float] = Field(default=None, ge=0)
     provider_key: Optional[str] = Field(default=None, max_length=64)
+    visibility: str = Field(default="private", max_length=16)
 
 
 @router.get("")
@@ -100,11 +101,11 @@ async def add_key(body: KeyIn, request: Request, principal: AuthContext = Depend
 
 
 @probe_router.get("/catalog")
-async def models_catalog(q: str = "", limit: int = 25):
+async def models_catalog(request: Request, q: str = "", limit: int = 25):
     """Public searchable model catalog for Studio and external LLM assistants (ChatGPT, Gemini, Claude).
 
-    Serves Kell's built-in `auto` alias, the curated `model_catalog` entries, and non-OpenRouter
-    OpenAI-compatible provider presets so authors and agents can pick valid `[model][<id>]` handles.
+    Serves Kell's built-in `auto` alias, the curated `model_catalog` entries, public creator-listed
+    models from `custom_model_listings`, and non-OpenRouter OpenAI-compatible provider presets.
     """
     from app.providers import model_catalog, presets
 
@@ -123,7 +124,9 @@ async def models_catalog(q: str = "", limit: int = 25):
             "notes": "Uses Kell's default managed model; buyers need zero API keys.",
         }
     ]
+    seen_ids = {"auto"}
     for entry in model_catalog.load_catalog():
+        seen_ids.add(entry.model)
         items.append({
             "id": entry.model,
             "name": entry.model,
@@ -134,6 +137,34 @@ async def models_catalog(q: str = "", limit: int = 25):
             "handle": f"[model][{entry.model}]",
             "notes": entry.notes,
         })
+
+    pool = getattr(request.app.state, "pool", None) if request is not None else None
+    if pool is not None and hasattr(pool, "fetch"):
+        try:
+            pub_models = await pool.fetch(
+                """SELECT model, display_name, context_tokens
+                     FROM custom_model_listings
+                    WHERE visibility = 'public' AND revoked_at IS NULL
+                    ORDER BY created_at DESC
+                    LIMIT 50"""
+            )
+            for pm in pub_models:
+                mid = str(pm["model"] or "").strip()
+                if not mid or mid in seen_ids:
+                    continue
+                seen_ids.add(mid)
+                items.append({
+                    "id": mid,
+                    "name": str(pm.get("display_name") or mid),
+                    "family": "creator",
+                    "tier": "custom",
+                    "origin": "CREATOR",
+                    "context_tokens": int(pm["context_tokens"]) if pm.get("context_tokens") is not None else None,
+                    "handle": f"[model][{mid}]",
+                    "notes": "Creator-published OpenAI-compatible model endpoint.",
+                })
+        except Exception:  # noqa: BLE001 -- catalog stays available even without DB pool
+            pass
 
     if query:
         items = [
@@ -180,7 +211,8 @@ async def add_model(body: ModelIn, request: Request, principal: AuthContext = De
         return await user_models.put_model(
             _pool(request), owner_id=principal.subject, model=body.model, display_name=body.display_name,
             context_tokens=body.context_tokens, input_per_mtok=body.input_per_mtok,
-            output_per_mtok=body.output_per_mtok, provider_key=body.provider_key)
+            output_per_mtok=body.output_per_mtok, provider_key=body.provider_key,
+            visibility=body.visibility)
     except user_models.UserModelError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

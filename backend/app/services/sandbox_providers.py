@@ -129,6 +129,32 @@ class Agent37:
                     pass
 
 
+def _needs_latex(script: str) -> bool:
+    low = str(script or "").lower()
+    return any(tok in low for tok in ("pdflatex", "tectonic", "xelatex", "lualatex", "latexmk"))
+
+
+def _artifact_mime(name: str) -> str:
+    low = name.lower()
+    if low.endswith(".pdf"):
+        return "application/pdf"
+    if low.endswith(".html") or low.endswith(".htm"):
+        return "text/html"
+    if low.endswith(".json"):
+        return "application/json"
+    if low.endswith(".csv"):
+        return "text/csv"
+    if low.endswith(".png"):
+        return "image/png"
+    if low.endswith(".jpg") or low.endswith(".jpeg"):
+        return "image/jpeg"
+    if low.endswith(".svg"):
+        return "image/svg+xml"
+    if low.endswith(".tex"):
+        return "application/x-tex"
+    return "application/octet-stream"
+
+
 class Modal:
     name = "modal"
     networks = frozenset({"deny-all", "public_only"})    # a hostname allowlist is not expressible as block_network
@@ -142,22 +168,53 @@ class Modal:
         interpreter, ext = LANGUAGE[language]
         started = time.monotonic()
         app = await modal.App.lookup.aio("htn-sandbox", create_if_missing=True)
-        image = modal.Image.debian_slim(python_version="3.12").apt_install("nodejs")
+        if _needs_latex(script):
+            image = modal.Image.debian_slim(python_version="3.12").apt_install(
+                "nodejs", "texlive-latex-base", "texlive-latex-extra", "texlive-fonts-recommended"
+            )
+        else:
+            image = modal.Image.debian_slim(python_version="3.12").apt_install("nodejs")
         sb = await modal.Sandbox.create.aio(app=app, image=image, timeout=timeout_s + 30, cpu=1.0, memory=1024,
                                             block_network=(network == "deny-all"))
+        artifacts: list[dict[str, Any]] = []
         try:
             payload = json.dumps(stdin if stdin is not None else {})
-            proc = await sb.exec.aio("bash", "-c", shell_command(script, interpreter, f"/tmp/htn_step.{ext}", payload),
-                                     timeout=timeout_s)
+            cmd = f"mkdir -p /out && {shell_command(script, interpreter, f'/tmp/htn_step.{ext}', payload)}"
+            proc = await sb.exec.aio("bash", "-c", cmd, timeout=timeout_s)
             code = await proc.wait.aio()
             out = await proc.stdout.read.aio()
             err = await proc.stderr.read.aio()
+            # Collect up to 4 generated files from /out (e.g. compiled PDFs) so callers can attach them to Canvas.
+            try:
+                ls = await sb.exec.aio(
+                    "python3", "-c",
+                    "import os, base64, json; out=[]\n"
+                    "for fn in sorted(os.listdir('/out'))[:4]:\n"
+                    " p=os.path.join('/out', fn)\n"
+                    " if os.path.isfile(p) and os.path.getsize(p)<=4*1024*1024:\n"
+                    "  out.append({'filename':fn,'b64':base64.b64encode(open(p,'rb').read()).decode()})\n"
+                    "print(json.dumps(out))",
+                    timeout=15,
+                )
+                await ls.wait.aio()
+                raw_art = (await ls.stdout.read.aio() or "").strip()
+                if raw_art.startswith("["):
+                    for item in json.loads(raw_art):
+                        fn = str(item.get("filename") or "").strip()
+                        b64 = str(item.get("b64") or "").strip()
+                        if fn and b64:
+                            artifacts.append({"filename": fn, "content_type": _artifact_mime(fn), "b64": b64})
+            except Exception:  # noqa: BLE001 -- artifact collection is best-effort
+                pass
         finally:
             try:
                 await sb.terminate.aio()
             except Exception:  # noqa: BLE001 -- it ends at its own timeout anyway
                 pass
-        return _result(self.name, exit_code({"exit_code": code}), out, err, started)
+        res = _result(self.name, exit_code({"exit_code": code}), out, err, started)
+        if artifacts:
+            res["artifacts"] = artifacts
+        return res
 
 
 class E2B:
@@ -334,7 +391,10 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
-    adapter = select(provider, network)
+    chosen_provider = provider
+    if chosen_provider is None and _needs_latex(script) and ADAPTERS["modal"].configured() and network in ADAPTERS["modal"].networks:
+        chosen_provider = "modal"
+    adapter = select(chosen_provider, network)
     out = await adapter.exec_script(language, script, stdin, timeout_s, network)
     out["language"] = language
     return out

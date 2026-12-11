@@ -918,7 +918,7 @@ B) AI model step:
    (Use \`auto\` for automatic model routing, or a specific model id if requested.)
    - \`- prompt: <detailed instruction referencing prior inputs/outputs>\`
    - IMPORTANT RUNTIME RULE: \`[model]\` steps have NO direct internet, shell, or git-clone access. If the workflow needs to fetch a GitHub repository, web page, or external API, you MUST add a \`[tool]\` step (e.g. GitHub MCP / Exa MCP / Parallel MCP) BEFORE the \`[model]\` step to fetch that data first.
-   - RICH OUTPUTS: Kell renders Markdown (\`*_md\`), self-contained interactive HTML reports/decks (\`*_html\`), JSON (\`*_json\`), and CSV (\`*_csv\`) natively in its Canvas. Prefer **one clear output field per step** so \`- check:\` matches reliably.
+   - RICH OUTPUTS: Kell renders Markdown (\`*_md\`), self-contained interactive HTML reports/decks (\`*_html\`), JSON (\`*_json\`), and CSV (\`*_csv\`) natively in its Canvas. Prefer **one clear output field per step** so \`- check:\` matches reliably. For long multi-chapter LaTeX or HTML deliverables (e.g. 6+ topics), split synthesis into parallel chunked steps (\`8a.\` / \`8b.\`, \`9a.\` / \`9b.\`) and stitch/compile them in a final step so no single turn truncates mid-document.
    - Optional: \`- locator: <public URL or public .py/.sh/.js script URL>\`
    - Optional, script steps only: \`- network: github | public_only\` (default is no network at all; \`github\` reaches only github.com / api.github.com / raw.githubusercontent.com / codeload.github.com; \`public_only\` is the public internet and is refused for strict zero-retention data) and \`- sandbox: agent37 | modal | e2b | daytona\`. To read a GitHub repo you usually need neither: add a \`[tool]\` step with Kell's built-in GitHub Fetch tool (\`fetch_github_repo\`) or the GitHub MCP tool BEFORE the \`[model]\` step.
    - Optional: \`- group: <context group name, e.g. draft or review>\`
@@ -930,7 +930,8 @@ C) MCP or HTTPS tool step:
    \`3. [Search live web sources][tool][tool:ai.exa/exa/web_search_exa]\`
    - STRICT TOOL HANDLE RULE: **NEVER invent unverified placeholder handles** like \`tool:youtube/get_video_details\` — Kell's reviewer immediately rejects any tool name not present in Kell's live catalog or Tool Registry!
    - Use ONLY:
-     * Verified catalog tools (e.g. \`tool:ai.exa/exa/web_search_exa\`, \`tool:ai.exa/exa/web_fetch_exa\`, \`tool:github/fetch_github_repo\`), OR
+     * Zero-key built-in Kell tools: \`tool:web/web_search\` (public web search), \`tool:web/web_fetch\` (public page fetch to clean Markdown), \`tool:github/fetch_github_repo\`, OR
+     * Verified catalog tools (e.g. \`tool:ai.exa/exa/web_search_exa\`, \`tool:ai.exa/exa/web_fetch_exa\`), OR
      * A \`tool:<registration>/<tool_name>\` handle the user gives you after registering their MCP/OpenAPI/REST server in Studio (**Probe & Register**) or \`/account/tools\`.
    - If the workflow needs a third-party service that is NOT registered yet (e.g., YouTube, Notion, Jira, Explee), ask the user to register it first (see \`=== YOUR TASK ===\`) or make it a \`[human]\` step instead of inventing a fake \`tool:\` handle.
    - REQUIRED: \`- prompt: <1–2 concrete sentences saying exactly what to query/pass to the tool and what fields/citations to return>\` (NEVER leave a tool step with only a URL/locator and no \`- prompt:\`, or the reviewer will reject it.)

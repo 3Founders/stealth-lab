@@ -52,9 +52,10 @@ class _Pool:
                     return {"id": row["id"]}
             return None
         if s.startswith("INSERT INTO custom_model_listings"):
-            model_id, owner, key_id, model, name, ctx, inp, out = args
+            model_id, owner, key_id, model, name, ctx, inp, out = args[:8]
+            vis = args[8] if len(args) > 8 else "private"
             row = {"id": model_id, "owner_id": owner, "provider_key": key_id, "model": model, "display_name": name,
-                   "context_tokens": ctx, "input_per_mtok": inp, "output_per_mtok": out,
+                   "context_tokens": ctx, "input_per_mtok": inp, "output_per_mtok": out, "visibility": vis,
                    "created_at": None, "revoked_at": None}
             self.models[f"{owner}:{model}"] = row
             return row

@@ -336,11 +336,15 @@ async def spend_by_key(pool: Any, *, owner_id: str) -> dict[str, dict[str, Any]]
 async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str = "",
                     context_tokens: Optional[int] = None, input_per_mtok: Optional[float] = None,
                     output_per_mtok: Optional[float] = None,
-                    provider_key: Optional[str] = None) -> dict[str, Any]:
+                    provider_key: Optional[str] = None,
+                    visibility: str = "private") -> dict[str, Any]:
     """A model this person brought. Both prices or neither: one of them is `unpriced`, which cannot price a Way."""
     model = (model or "").strip()
     if not model:
         raise UserModelError("the model id is empty")
+    vis = str(visibility or "private").strip().lower()
+    if vis not in ("private", "public"):
+        raise UserModelError("visibility must be 'private' or 'public'")
     if (input_per_mtok is None) != (output_per_mtok is None):
         raise UserModelError("give both prices, or neither (an unpriced listing cannot price a Way)")
     if input_per_mtok is not None and (input_per_mtok < 0 or output_per_mtok < 0):
@@ -354,15 +358,15 @@ async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str =
             raise UserModelError("that key is not one of yours", 404)
     row = await pool.fetchrow(
         """INSERT INTO custom_model_listings
-             (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok)
-           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8)
+             (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok, visibility)
+           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9)
            ON CONFLICT (owner_id, model) DO UPDATE SET
              provider_key = EXCLUDED.provider_key, display_name = EXCLUDED.display_name,
              context_tokens = EXCLUDED.context_tokens, input_per_mtok = EXCLUDED.input_per_mtok,
-             output_per_mtok = EXCLUDED.output_per_mtok, revoked_at = NULL
+             output_per_mtok = EXCLUDED.output_per_mtok, visibility = EXCLUDED.visibility, revoked_at = NULL
            RETURNING *""",
         uuid7_str(), str(owner_id), provider_key, model, (display_name or "").strip()[:120], context_tokens,
-        input_per_mtok, output_per_mtok)
+        input_per_mtok, output_per_mtok, vis)
     return public_model(row)
 
 
