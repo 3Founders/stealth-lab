@@ -55,7 +55,20 @@ describe("a nested Way step (S10 §3.10)", () => {
     expect(parseProcedureMd(md).steps[0].sub_goal).toBe(`db://goals/${id}`);
   });
 
+  it("serialises an HTTPS Kell Way URL as [procedure][...] and reads it back", () => {
+    const url = "https://kell.org.in/way/0002529e-2c95-464a-8fce-e961cb690fee";
+    const md = draftToProcedureMd({
+      goal: "Nested",
+      description: "",
+      steps: [{ kind: "automated", title: "Run child", locator: url, prompt: "delegate" }],
+    });
+    expect(md).toContain(`[Run child][procedure][${url}]`);
+    const back = parseProcedureMd(md);
+    expect(back.steps[0].kind).toBe("automated");
+    expect(back.steps[0].locator).toBe(url);
+  });
+
   it("tells the author how to nest a Way", () => {
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[procedure][db://procedures/");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[procedure][https://kell.org.in/way/");
   });
 });

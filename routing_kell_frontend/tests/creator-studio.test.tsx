@@ -228,7 +228,7 @@ tools:
 
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("procedure.md");
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("goal.md");
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool://<registration>/<tool_name>");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("tool:<registration>/<tool_name>");
   });
 });
 

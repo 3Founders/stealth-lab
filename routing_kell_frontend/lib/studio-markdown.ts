@@ -97,6 +97,8 @@ function parseSandbox(raw: string): StepIn["sandbox"] | undefined {
   return v === "agent37" || v === "modal" || v === "e2b" || v === "daytona" ? v : undefined;
 }
 
+const KELL_WAY_LOCATOR_RE = /^(?:https?:\/\/(?:www\.)?kell\.org\.in)?\/way\/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)\/?(?:[?#].*)?$|^db:\/\/procedures?\/([^/\s?#]+)/i;
+
 function locatorValue(loc: StepIn["locator"]): string {
   if (!loc) return "";
   return typeof loc === "string" ? loc : loc.value || "";
@@ -162,19 +164,24 @@ export function draftToProcedureMd(draft: WayDraft): string {
         lines.push(`   - ttl: ${step.ttl.trim()}`);
       }
     } else if (step.sub_goal?.trim()) {
-      const subTarget = step.sub_goal.trim().startsWith("goal:") || step.sub_goal.trim().startsWith("procedure:")
-        ? step.sub_goal.trim()
-        : `goal:${step.sub_goal.trim()}`;
-      lines.push(`${n}. [${heading}][goal][${subTarget}]`);
+      const rawSub = step.sub_goal.trim();
+      if (KELL_WAY_LOCATOR_RE.test(rawSub)) {
+        lines.push(`${n}. [${heading}][procedure][${rawSub}]`);
+      } else {
+        const subTarget = rawSub.startsWith("goal:") || rawSub.startsWith("procedure:")
+          ? rawSub
+          : `goal:${rawSub}`;
+        lines.push(`${n}. [${heading}][goal][${subTarget}]`);
+      }
       if (typeof step.budget_pct === "number" && step.budget_pct > 0) {
         lines.push(`   - budget_pct: ${step.budget_pct}`);
       }
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
-    } else if (/^db:\/\/procedures?\//i.test(locatorValue(step.locator).trim())) {
-      // A nested published Way (S10 §3.10): its document address is the locator, and the kernel
-      // runs it as a `[procedure]` child room rather than as a link to read.
+    } else if (KELL_WAY_LOCATOR_RE.test(locatorValue(step.locator).trim())) {
+      // A nested published Way (S10 §3.10): its HTTPS URL (or legacy db:// address) runs as a
+      // `[procedure]` child room via the kernel's authenticated internal bridge.
       lines.push(`${n}. [${heading}][procedure][${locatorValue(step.locator).trim()}]`);
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
@@ -184,7 +191,7 @@ export function draftToProcedureMd(draft: WayDraft): string {
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
-    } else if (/^tool:\/\//i.test(locatorValue(step.locator).trim())) {
+    } else if (/^tool:(?:\/\/)?/i.test(locatorValue(step.locator).trim())) {
       const toolUri = locatorValue(step.locator).trim();
       lines.push(`${n}. [${heading}][tool][${toolUri}]`);
       if (step.prompt?.trim()) {
@@ -349,9 +356,9 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         const kindTok = (bracketMatch[2] || "").trim().toLowerCase();
         const targetTok = (bracketMatch[3] || "").trim();
         const isHuman = kindTok === "human" || /^human:/i.test(targetTok);
-        const isSubGoal = kindTok === "goal" || kindTok === "procedure"
-          || /^(goal:|procedure:|db:\/\/(goals?|procedures?)\/)/i.test(targetTok);
-        const isTool = kindTok === "tool" || /^tool:\/\//i.test(targetTok);
+        const isNestedWay = kindTok === "procedure" || KELL_WAY_LOCATOR_RE.test(targetTok);
+        const isSubGoal = !isNestedWay && (kindTok === "goal" || /^(goal:|procedure:|db:\/\/goals?\/)/i.test(targetTok));
+        const isTool = kindTok === "tool" || /^tool:(?:\/\/)?/i.test(targetTok);
         const title = /^Step\s+\d+$/i.test(rawTitle) ? "" : rawTitle;
         if (isHuman) {
           current = {
@@ -359,6 +366,15 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
             title,
             description: "",
             assignee: /expert|reviewer/i.test(targetTok) ? "reviewer" : "buyer",
+            inputs: [],
+          };
+        } else if (isNestedWay) {
+          current = {
+            kind: "automated",
+            title,
+            prompt: "",
+            locator: targetTok,
+            sub_goal: targetTok,
             inputs: [],
           };
         } else if (isSubGoal) {
@@ -884,8 +900,8 @@ C) MCP or HTTPS tool step:
 D) Reusable sub-Way (child workflow) step:
    \`4. [Run sub-workflow][goal][goal:<slug>]\`
    - Optional: \`- budget_pct: 30\`, \`- outputs: <field>\`
-   To run another **published Way** as a nested room, use its document address instead:
-   \`5. [Run the approved Way][procedure][db://procedures/<way_id>]\`
+   To run another **published Way** as a nested room, use its Kell URL:
+   \`5. [Run the approved Way][procedure][https://kell.org.in/way/<way_id>]\`
    - The child room gets the inputs this step forwards and returns its outputs to this run.
    - Never point a Way at itself; the reviewer refuses a self-cycle.
 

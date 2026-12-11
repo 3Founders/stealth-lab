@@ -1,6 +1,6 @@
 # Executive Market Brief & Slide Deck (Nested Way Composition)
 
-Demonstrates composable sub-procedures on Kell: takes a research question, invokes the approved **Live Web Research Brief via Exa MCP** Way as a child room (`db://procedures/0002529e-2c95-464a-8fce-e961cb690fee`), and transforms the child room's cited brief into an interactive 8-slide HTML executive presentation that opens directly in Canvas.
+Demonstrates composable sub-procedures on Kell: takes a research question, invokes the approved **Live Web Research Brief via Exa MCP** Way as a child room (`https://kell.org.in/way/0002529e-2c95-464a-8fce-e961cb690fee`), and transforms the child room's cited brief into an interactive 8-slide HTML executive presentation that opens directly in Canvas.
 
 Specializes: Executive Research & Presentation
 Visibility: public
@@ -16,8 +16,7 @@ Needs: Research question or topic, Target audience (optional)
    - needs: Research question or topic, Target audience (optional)
    - outputs: deck_request
 
-2. [Run Live Web Research Brief via Exa MCP][procedure][db://procedures/0002529e-2c95-464a-8fce-e961cb690fee]
-   - locator: db://procedures/0002529e-2c95-464a-8fce-e961cb690fee
+2. [Run Live Web Research Brief via Exa MCP][procedure][https://kell.org.in/way/0002529e-2c95-464a-8fce-e961cb690fee]
    - prompt: Delegate live web research and cited brief generation to the approved Exa MCP research Way as a child room.
    - outputs: nested_research_brief
 

@@ -2028,7 +2028,30 @@ fn child_output(child: &RoomRow) -> Value {
     }
 }
 
-/// The document a child step names: a stored procedure or goal, or a URL.
+/// Extract `<id>` from a Kell Way URL (`https://kell.org.in/way/<id>`).
+fn kell_way_id_of(url: &str) -> Option<&str> {
+    let trimmed = url.trim().split(['?', '#']).next()?;
+    let lower = trimmed.to_ascii_lowercase();
+    let prefix_len = if lower.starts_with("https://kell.org.in/way/") {
+        "https://kell.org.in/way/".len()
+    } else if lower.starts_with("https://www.kell.org.in/way/") {
+        "https://www.kell.org.in/way/".len()
+    } else if lower.starts_with("http://kell.org.in/way/") {
+        "http://kell.org.in/way/".len()
+    } else if lower.starts_with("http://www.kell.org.in/way/") {
+        "http://www.kell.org.in/way/".len()
+    } else {
+        return None;
+    };
+    let id = trimmed[prefix_len..].trim_end_matches('/');
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+/// The document a child step names: a stored procedure or goal, a Kell Way URL, or a URL.
 async fn resolve_child_document(
     state: &AppState,
     caller: &str,
@@ -2042,11 +2065,37 @@ async fn resolve_child_document(
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("`{url}` is not available to this run"));
     }
-    // `db://procedures/<id>` is a stored document, not a URL to fetch: the store answers for this
-    // caller and returns nothing for anyone else's row.
+    // `https://kell.org.in/way/<id>` resolves through the product's authenticated internal bridge so
+    // paid/private creator prompts are never exposed on a public URL.
+    if let Some(way_id) = kell_way_id_of(url) {
+        let text = state
+            .hal
+            .fetch_way_document(way_id, caller)
+            .await
+            .map_err(|e| e.to_string())?;
+        return Ok((text, url.to_string()));
+    }
+    // `db://procedures/<id>` is a stored document: use the direct DB store when present, otherwise
+    // fall back to the authenticated Way bridge so legacy documents keep running on a DB-less kernel.
     if htn_runtime_native::adapters::db::is_db_url(url) {
         let (kind, id) = htn_runtime_native::adapters::db::parse_step(url)
             .map_err(|e| e.to_string())?;
+        if state.hal.has_store() {
+            return state
+                .hal
+                .load_document(kind, caller, &id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("`{url}` is not available to this run"));
+        }
+        if kind == DbKind::Procedure {
+            let text = state
+                .hal
+                .fetch_way_document(&id, caller)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok((text, url.to_string()));
+        }
         return state
             .hal
             .load_document(kind, caller, &id)

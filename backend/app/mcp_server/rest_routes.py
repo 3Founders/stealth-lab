@@ -125,13 +125,15 @@ def _build_user_app() -> FastAPI:
 
 
 def _build_internal_app() -> FastAPI:
-    from app.api import internal_blobs, internal_sandbox, internal_tools
+    from app.api import internal_blobs, internal_sandbox, internal_tools, internal_ways
 
     app = _new_app("kell internal (mounted on the MCP server)")
     app.include_router(internal_sandbox.router)
     # The kernel's tool bridge (S04 §3.6). It carries the credential, so it must not sit behind the actor
     # middleware: the caller is the kernel with `X-HTN-Internal-Token`, not a person with a bearer.
     app.include_router(internal_tools.router)
+    # The kernel's nested-Way bridge (S10 §3.10): fetches compiled `.procedure.md` for `https://kell.org.in/way/<id>`.
+    app.include_router(internal_ways.router)
     # The kernel's blob gateway path (/internal/blobs/{room}/{digest}): the kernel fetches b://
     # bytes from the product, and in production the product is this service.
     app.include_router(internal_blobs.router)

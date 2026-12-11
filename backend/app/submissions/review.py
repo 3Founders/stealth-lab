@@ -165,7 +165,9 @@ async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id
             return f"kell knows no goal with id {target}"
         return None
 
-    target = re.sub(r"^db://procedures?/", "", raw, flags=re.I).strip("/ ")
+    from app.submissions.intake import extract_way_id
+
+    target = extract_way_id(raw) or re.sub(r"^db://procedures?/", "", raw, flags=re.I).strip("/ ")
     if not target:
         return "a Way step names no Way id"
     if submission_id and target == str(submission_id):

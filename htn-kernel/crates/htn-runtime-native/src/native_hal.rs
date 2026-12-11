@@ -317,6 +317,60 @@ impl NativeHal {
         String::from_utf8(bytes).map_err(|e| HalError::Other(format!("{url} is not UTF-8: {e}")))
     }
 
+    /// Fetch a stored Kell Way's compiled `.procedure.md` through the operator-configured internal
+    /// bridge (`HTN_TOOL_GATEWAY`).
+    ///
+    /// `X-HTN-Internal-Token` is sent ONLY to `self.tool_gateway` (never to a document-named host),
+    /// and `X-HTN-Subject` carries the room's caller so the product enforces public/owner visibility.
+    pub async fn fetch_way_document(&self, way_id: &str, caller: &str) -> Result<String, HalError> {
+        let id = way_id.trim();
+        if id.is_empty()
+            || id.contains('/')
+            || id.contains('\\')
+            || id.contains('?')
+            || id.contains('#')
+            || id.contains("..")
+        {
+            return Err(HalError::Protocol(format!("invalid way id `{way_id}`")));
+        }
+        let base = self.tool_gateway.as_deref().ok_or_else(|| {
+            HalError::Protocol(
+                "this host has no Way bridge configured (HTN_TOOL_GATEWAY), so a nested Way cannot resolve"
+                    .to_string(),
+            )
+        })?;
+        let url = format!("{base}/v1/internal/ways/{id}/procedure.md");
+        let mut req = self.client.get(&url).timeout(std::time::Duration::from_secs(15));
+        if let Some(token) = &self.internal_token {
+            req = req.header("x-htn-internal-token", token);
+        }
+        if !caller.trim().is_empty() {
+            req = req.header("x-htn-subject", caller.trim());
+        }
+        let response = req
+            .send()
+            .await
+            .map_err(|e| HalError::Transport(format!("GET {url}: {e}")))?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Err(HalError::Protocol(format!(
+                "way `{id}` is not available to this run"
+            )));
+        }
+        if !status.is_success() {
+            return Err(HalError::Transport(format!(
+                "way bridge answered {} for way `{id}`",
+                status.as_u16()
+            )));
+        }
+        let text = response
+            .text()
+            .await
+            .map_err(|e| HalError::Transport(format!("GET {url} body: {e}")))?;
+        self.note(format!("way:{id}"));
+        Ok(text)
+    }
+
     /// Deliver a queued `commit: true` step's side effect.
     ///
     /// This is phase two of the run: the step ran, the assertion passed, and the effect is delivered

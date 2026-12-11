@@ -46,7 +46,7 @@ Needs: <Comma-separated summary of Step 1 inputs>
 | **Human intake / HITL checkpoint** | `1. [Title][human][human:self]` (or `[human:expert]`) | Include `- assignee: buyer` (or `reviewer`), `- do:`, `- needs:`, and `- outputs:`. Add `(optional)` inside parentheses for any non-required input; add `(file:.pdf,.csv)` for file uploads. |
 | **Model (LLM)** | `2. [Title][model][auto]` | Include `- prompt:`, `- outputs:`, optional `- produces: <file>` (HTML/LaTeX opens automatically in Canvas), optional `- group:`, and `- check:`. |
 | **Registered Tool / MCP** | `3. [Title][tool][tool:<registration_id>/<tool_name>]` | Use `tool:<id>/<tool>` (single colon, no `//`; legacy `tool://` is still accepted for backwards compatibility). Always include `- prompt:` and `- outputs:`. Never put `- needs:` on a `[tool]` step. Never embed API keys — credentials live in the Tool Registry (`byo_only` tools prompt the buyer inline via OAuth or API key). |
-| **Nested Way / Sub-Procedure** | `4. [Title][procedure][db://procedures/<id>]` | Invokes another approved Way as a child room (S10 §3.10). |
+| **Nested Way / Sub-Procedure** | `4. [Title][procedure][https://kell.org.in/way/<id>]` | Invokes another approved Way as a child room (S10 §3.10). `kell-kernel` resolves the Way over its authenticated internal bridge so creator prompts stay private (legacy `db://procedures/<id>` is also accepted). |
 
 ---
 

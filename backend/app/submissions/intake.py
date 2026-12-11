@@ -120,6 +120,26 @@ def classify_produces(raw: Any, where: str) -> Optional[list[str]]:
     return list(dict.fromkeys(cleaned))[:10]
 
 
+_WAY_URL_RE = re.compile(
+    r"^(?:https?://(?:www\.)?kell\.org\.in)?/way/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
+    re.I,
+)
+_DB_PROC_RE = re.compile(r"^db://procedures?/([^/\s?#]+)/?(?:[?#].*)?$", re.I)
+
+
+def extract_way_id(value: str) -> Optional[str]:
+    """Return the Way id from `https://kell.org.in/way/<id>`, `/way/<id>`, or legacy `db://procedures/<id>`."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    m = _WAY_URL_RE.match(raw) or _DB_PROC_RE.match(raw)
+    return m.group(1).strip() if m else None
+
+
+def canonical_way_url(way_id: str) -> str:
+    return f"https://kell.org.in/way/{way_id.strip().lstrip('/')}"
+
+
 def classify_locator(raw: Any, where: str) -> Optional[dict]:
     """A locator as {type, value}: a website, a file, a script, a tool, or another Way/goal (S10 §3.10)."""
     if raw is None or raw == "":
@@ -133,8 +153,11 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
             raise SubmissionError(f"{where}.value is empty")
         if kind == "url" and not re.match(r"^https?://", value, re.I):
             raise SubmissionError(f"{where}: a website locator starts with http:// or https://")
-        if kind == "procedure" and not re.match(r"^db://procedures?/", value, re.I):
-            raise SubmissionError(f"{where}: a Way locator is db://procedures/<id>")
+        if kind == "procedure":
+            way_id = extract_way_id(value)
+            if not way_id:
+                raise SubmissionError(f"{where}: a Way locator is https://kell.org.in/way/<id>")
+            return {"type": "procedure", "value": canonical_way_url(way_id)}
         if kind == "goal" and not re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
             raise SubmissionError(f"{where}: a goal locator is db://goals/<id>")
         return {"type": kind, "value": value}
@@ -142,9 +165,10 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
     if not value:
         return None
     # A nested Way or goal is a document address, not a path on this machine: classify it before the
-    # `^[a-z]:` drive-letter rule below turns `db://...` into a file.
-    if re.match(r"^db://procedures?/", value, re.I):
-        return {"type": "procedure", "value": value}
+    # `^[a-z]:` drive-letter rule or generic `https?://` URL rule below.
+    way_id = extract_way_id(value)
+    if way_id:
+        return {"type": "procedure", "value": canonical_way_url(way_id)}
     if re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
         return {"type": "goal", "value": value}
     if re.match(r"^tool:(?://)?", value, re.I):

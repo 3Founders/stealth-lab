@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import internal_ways
+from app.submissions.intake import classify_locator, extract_way_id
+
+
+def test_classify_https_way_url_and_legacy_db_url():
+    way_id = "0002529e-2c95-464a-8fce-e961cb690fee"
+    https_url = f"https://kell.org.in/way/{way_id}"
+    assert extract_way_id(https_url) == way_id
+    assert extract_way_id(f"https://www.kell.org.in/way/{way_id}/?ref=test") == way_id
+    assert extract_way_id(f"/way/{way_id}") == way_id
+    assert extract_way_id(f"db://procedures/{way_id}") == way_id
+    assert extract_way_id("https://example.com/way/123") is None
+
+    assert classify_locator(https_url, "step 2") == {"type": "procedure", "value": https_url}
+    assert classify_locator(f"db://procedures/{way_id}", "step 2") == {"type": "procedure", "value": https_url}
+    assert classify_locator({"type": "procedure", "value": https_url}, "step 2") == {
+        "type": "procedure",
+        "value": https_url,
+    }
+
+
+class _FakePool:
+    def __init__(self, row, doc_body):
+        self._row = row
+        self._doc_body = doc_body
+
+    async def fetchrow(self, query, *args):
+        if "FROM goal_submissions g" in query:
+            return self._row
+        return {"goal_name": "Child Way"}
+
+    async def fetchval(self, query, *args):
+        return self._doc_body
+
+    async def fetch(self, query, *args):
+        return []
+
+
+def test_internal_way_endpoint_auth_and_delivery(monkeypatch):
+    monkeypatch.setenv("HTN_INTERNAL_TOKEN", "test-secret-token")
+    app = FastAPI()
+    app.include_router(internal_ways.router)
+    app.state.pool = _FakePool(
+        {"submission_id": "0002529e-2c95-464a-8fce-e961cb690fee", "parent_id": "11111111-1111-1111-1111-111111111111"},
+        "# Child Way\n\n## Steps\n1. [Do thing][model][https://mcp.kell.org.in/v1/chat/completions]\n",
+    )
+    client = TestClient(app)
+
+    # Missing token -> 401
+    r_unauth = client.get("/v1/internal/ways/0002529e-2c95-464a-8fce-e961cb690fee/procedure.md")
+    assert r_unauth.status_code == 401
+
+    # Wrong token -> 401
+    r_bad = client.get(
+        "/v1/internal/ways/0002529e-2c95-464a-8fce-e961cb690fee/procedure.md",
+        headers={"X-HTN-Internal-Token": "wrong"},
+    )
+    assert r_bad.status_code == 401
+
+    # Valid token -> 200 text/markdown
+    r_ok = client.get(
+        "/v1/internal/ways/0002529e-2c95-464a-8fce-e961cb690fee/procedure.md",
+        headers={"X-HTN-Internal-Token": "test-secret-token", "X-HTN-Subject": "user-123"},
+    )
+    assert r_ok.status_code == 200
+    assert "text/markdown" in r_ok.headers["content-type"]
+    assert "# Child Way" in r_ok.text

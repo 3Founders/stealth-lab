@@ -19,7 +19,7 @@ from app.api import admin_billing
 from app.api import account_models
 from app.api import (ads, admin_metrics, github_import, internal_blobs, internal_sandbox, recommendations,
                      review, room_canvas, studio, trials)
-from app.api import internal_tools, tools
+from app.api import internal_tools, internal_ways, tools
 from app.api import publications, workspaces
 from app.api import contributors as contributors_api
 from app.api import profile as profile_api
@@ -252,6 +252,7 @@ app.include_router(account_models.router)
 app.include_router(account_models.probe_router)
 app.include_router(tools.router)
 app.include_router(internal_tools.router)
+app.include_router(internal_ways.router)
 # The Human Review Queue (S06): the queue, the claim/answer routes and the verification slots.
 app.include_router(review.router)
 app.include_router(review.admin)

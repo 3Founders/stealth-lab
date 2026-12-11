@@ -739,10 +739,13 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             or loc_val.lower().startswith(("tool://", "tool:"))
         )
         # A nested Way/goal (S10 §3.10): the step runs another document in a child room, so the kernel
-        # needs an explicit `[procedure]` / `[goal]` executor and a `db://` address.
-        is_procedure_step = bool(loc_val) and (
-            loc_type == "procedure" or loc_val.lower().startswith(("db://procedures/", "db://procedure/"))
-        )
+        # needs an explicit `[procedure]` / `[goal]` executor. Nested Ways compile to their canonical
+        # HTTPS URL (`https://kell.org.in/way/<id>`), which `kell-kernel` resolves over its authenticated
+        # internal bridge without ever exposing paid prompts publicly.
+        from app.submissions.intake import canonical_way_url, extract_way_id
+
+        way_ref_id = extract_way_id(loc_val) if loc_val else None
+        is_procedure_step = bool(loc_val) and (loc_type == "procedure" or way_ref_id is not None)
         is_goal_step = bool(loc_val) and (
             loc_type == "goal"
             or loc_val.lower().startswith(("db://goals/", "db://goal/", "goal://", "goal:"))
@@ -764,10 +767,12 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 prior_outputs.append(f"step_{order}")
         elif is_procedure_step or is_goal_step:
             executor = "procedure" if is_procedure_step else "goal"
-            prefix = "db://procedures/" if is_procedure_step else "db://goals/"
-            target = loc_val
-            if not target.lower().startswith(("db://", "goal://", "goal:")):
-                target = f"{prefix}{target.lstrip('/')}"
+            if is_procedure_step:
+                target = canonical_way_url(way_ref_id or loc_val)
+            else:
+                target = loc_val
+                if not target.lower().startswith(("db://", "goal://", "goal:")):
+                    target = f"db://goals/{target.lstrip('/')}"
             step_lines.append(f"{order}. [{title}][{executor}][{target}]")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 5")

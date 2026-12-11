@@ -38,7 +38,7 @@ interface WayOption {
   detail: string;
 }
 
-const DB_WAY = /^db:\/\/procedures?\//i;
+const DB_WAY = /^(?:https?:\/\/(?:www\.)?kell\.org\.in)?\/way\/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)\/?(?:[?#].*)?$|^db:\/\/procedures?\//i;
 const DB_GOAL = /^(db:\/\/goals?\/|goal:\/\/|goal:)/i;
 
 let cachedToolsPromise: Promise<DiscoveredToolReg[]> | null = null;
@@ -122,7 +122,7 @@ export function locatorProblem(kind: LocatorKind, value: string): string {
   const v = value.trim();
   if (!v) return "";
   if (kind === "procedure" && !DB_WAY.test(v) && !DB_GOAL.test(v))
-    return "Pick a Way below (or paste db://procedures/<id>) — a nested step runs another approved Way.";
+    return "Pick a Way below (or paste https://kell.org.in/way/<id>) — a nested step runs another approved Way.";
   if (kind === "script") {
     if (LOCAL_PATH.test(v)) return "kell cannot open a file on your computer: link the script (a GitHub raw link works).";
     if (!/^https?:\/\//i.test(v)) return "a script locator must be a link, e.g. https://raw.githubusercontent.com/…/tool.py";
@@ -137,7 +137,7 @@ const PLACEHOLDER: Record<LocatorKind, string> = {
   url: "https://example.com/page-to-read",
   script: "https://raw.githubusercontent.com/you/repo/main/tool.py",
   tool: "Paste https://… MCP/OpenAPI URL or pick a registered tool below",
-  procedure: "Pick another approved Way below (db://procedures/<id>)",
+  procedure: "Pick another approved Way below (https://kell.org.in/way/<id>)",
 };
 
 const HINT: Record<LocatorKind, string> = {
@@ -341,13 +341,13 @@ export default function LocatorField({ n, value, onChange, disabled }: {
           {wayChips.length > 0 ? (
             <div className="sw-tool-chips" role="list" aria-label="Approved Ways">
               {wayChips.slice(0, 12).map((w) => {
-                const uri = `db://procedures/${w.target}`;
+                const uri = `https://kell.org.in/way/${w.target}`;
                 return (
                   <button
                     key={w.target}
                     type="button"
                     className="sw-tool-chip"
-                    data-active={value.trim() === uri || undefined}
+                    data-active={value.trim() === uri || value.trim() === `db://procedures/${w.target}` || undefined}
                     disabled={disabled}
                     onClick={() => onChange(uri)}
                     title={w.detail ? `${w.label} — ${w.detail}` : uri}

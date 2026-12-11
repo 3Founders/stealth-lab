@@ -528,6 +528,20 @@ pub fn classify_path(path: &str) -> Option<HypertextKind> {
         return Some(HypertextKind::Procedure);
     }
 
+    // A Kell Way URL (`https://kell.org.in/way/<id>`) names a stored procedure resolved over the
+    // host's authenticated internal bridge, never fetched as public HTML.
+    if let Some(after_host) = lower
+        .strip_prefix("https://kell.org.in/way/")
+        .or_else(|| lower.strip_prefix("https://www.kell.org.in/way/"))
+        .or_else(|| lower.strip_prefix("http://kell.org.in/way/"))
+        .or_else(|| lower.strip_prefix("http://www.kell.org.in/way/"))
+    {
+        let id = after_host.trim_end_matches('/');
+        if !id.is_empty() && !id.contains('/') {
+            return Some(HypertextKind::Procedure);
+        }
+    }
+
     let basename = lower.rsplit('/').next().unwrap_or(lower.as_str());
     if basename.is_empty() {
         return None;
