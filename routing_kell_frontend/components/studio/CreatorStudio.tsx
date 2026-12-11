@@ -209,7 +209,7 @@ export default function CreatorStudio() {
   const [forkSource, setForkSource] = useState<{
     id: string;
     goal: string;
-    mode: "fork" | "extend" | "listing";
+    mode: "fork" | "listing";
     status?: string;
     description?: string;
     thumb_url?: string | null;
@@ -467,7 +467,7 @@ export default function CreatorStudio() {
     setMdStatus(`Loaded ${queue.length} procedure files — click any to edit or submit all at once.`);
   }, [handleUploadFile]);
 
-  const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend" | "listing") => {
+  const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "listing") => {
     setEditingId(undefined);
     setEditingListingId(undefined);
     prevTab.current = "create";
@@ -524,9 +524,7 @@ export default function CreatorStudio() {
             review_reason: s.reason || "",
           }))
         : INITIAL_STUDIO_DRAFT.steps;
-      const steps = mode === "extend"
-        ? [...mappedSteps, { kind: "automated" as const, title: "", prompt: "", locator: "", inputs: [] }]
-        : mappedSteps;
+      const steps = mappedSteps;
       const nextDraft: WayDraft = {
         ...INITIAL_STUDIO_DRAFT,
         goal: origGoal,
@@ -548,65 +546,9 @@ export default function CreatorStudio() {
       setProcedureMd(draftToProcedureMd(nextDraft));
       setGoalMd(draftToGoalMd(nextDraft));
       setMdStatus(
-        mode === "extend"
-          ? `Extending "${origGoal}" — all ${mappedSteps.length} steps loaded + a new step appended at the end.`
-          : `Loaded "${origGoal}" into the editor — edit procedure.md or steps directly, extend with new steps, or edit its listing.`,
+        `Loaded "${origGoal}" into the editor — edit procedure.md or steps directly.`,
       );
     } catch { /* ignore fetch errors */ }
-  }, []);
-
-  const switchForkSubMode = useCallback((nextMode: "fork" | "extend" | "listing") => {
-    setForkSource((prev) => {
-      if (!prev) return prev;
-      if (nextMode === "extend" && prev.mode !== "extend") {
-        setDraft((d) => {
-          const last = d.steps[d.steps.length - 1];
-          const lastIsBlank = last && !last.title?.trim() && !last.prompt?.trim() && !last.description?.trim() && !last.locator;
-          const steps = lastIsBlank
-            ? d.steps
-            : [...d.steps, { kind: "automated" as const, title: "", prompt: "", locator: "", inputs: [] }];
-          const next = { ...d, steps };
-          setProcedureMd(draftToProcedureMd(next));
-          setGoalMd(draftToGoalMd(next));
-          return next;
-        });
-      }
-      return { ...prev, mode: nextMode };
-    });
-  }, []);
-
-  const appendTexPdfSteps = useCallback(() => {
-    setDraft((prev) => {
-      const cleaned = prev.steps.filter((s, idx) => idx < prev.steps.length - 1 || s.title?.trim() || s.prompt?.trim() || s.description?.trim() || s.locator);
-      const next: WayDraft = {
-        ...prev,
-        steps: [
-          ...cleaned,
-          {
-            kind: "automated",
-            title: "Convert report to publication-ready LaTeX (.tex)",
-            prompt: "Convert the prior step's final report into a clean, self-contained LaTeX (.tex) document using standard packages (geometry, hyperref, booktabs) with zero undefined macros. Output valid LaTeX source only.",
-            locator: "",
-            outputs: "paper_tex",
-            check: "$.paper_tex != ''",
-            inputs: [],
-          },
-          {
-            kind: "automated",
-            title: "Compile LaTeX (.tex) to PDF artifact",
-            prompt: "Compile {{paper_tex}} into a clean PDF document and return the compiled PDF artifact.",
-            locator: "",
-            outputs: "paper_pdf",
-            check: "$.paper_pdf != ''",
-            inputs: [],
-          },
-        ],
-      };
-      setProcedureMd(draftToProcedureMd(next));
-      setGoalMd(draftToGoalMd(next));
-      setMdStatus("Appended LaTeX (.tex) and PDF compilation steps to your extended Way.");
-      return next;
-    });
   }, []);
 
   useEffect(() => {
@@ -626,7 +568,7 @@ export default function CreatorStudio() {
       setTab(t);
     }
     if (extendId) {
-      void loadWayIntoEditor(extendId, "extend");
+      void loadWayIntoEditor(extendId, "fork");
     } else if (forkId) {
       void loadWayIntoEditor(forkId, "fork");
     }
@@ -1000,53 +942,6 @@ export default function CreatorStudio() {
                         })()}
                       </span>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                        <div className="st-seg" role="tablist" aria-label="Edit or fork mode">
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={forkSource.mode === "fork"}
-                            className="st-seg-btn"
-                            onClick={() => switchForkSubMode("fork")}
-                          >
-                            Edit / Fork
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={forkSource.mode === "extend"}
-                            className="st-seg-btn"
-                            onClick={() => switchForkSubMode("extend")}
-                          >
-                            Extend (+ steps)
-                          </button>
-                          <button
-                            type="button"
-                            role="tab"
-                            aria-selected={forkSource.mode === "listing"}
-                            className="st-seg-btn"
-                            onClick={() => switchForkSubMode("listing")}
-                          >
-                            Edit listing
-                          </button>
-                        </div>
-                        {forkSource.mode === "extend" && (
-                          <button type="button" className="st-btn" onClick={appendTexPdfSteps}>
-                            + Add .tex → PDF steps
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="st-btn"
-                          onClick={() => {
-                            const targetId = forkSource.id;
-                            setForkSource(null);
-                            setEditingListingId(undefined);
-                            setEditingId(targetId);
-                            switchTab("ways");
-                          }}
-                        >
-                          Review &amp; Run →
-                        </button>
                         <button
                           type="button"
                           className="st-btn"
@@ -1174,8 +1069,7 @@ export default function CreatorStudio() {
                     }
                     api={api}
                     onSaved={() => void loadWays()}
-                    onExtend={() => switchForkSubMode("extend")}
-                    onClose={() => switchForkSubMode("fork")}
+                    onClose={() => setForkSource(null)}
                   />
                 ) : isSplit ? (
                   <div className="st-split">
@@ -1366,7 +1260,6 @@ export default function CreatorStudio() {
                         way={target}
                         api={api}
                         onSaved={() => void loadWays()}
-                        onExtend={() => void loadWayIntoEditor(target.id, "extend")}
                         onClose={() => setEditingListingId(undefined)}
                       />
                     ) : (

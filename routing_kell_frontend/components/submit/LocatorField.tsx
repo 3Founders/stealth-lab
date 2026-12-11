@@ -541,7 +541,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
                   <div className="sw-seg" role="radiogroup" aria-label={`Auth mode for step ${n}`}>
                     {([
                       ["none", "Public"],
-                      ["byo", "Buyer key / OAuth"],
+                      ["byo", "User key / OAuth"],
                       ["creator_key", "Creator key"],
                     ] as const).map(([val, lbl]) => (
                       <button

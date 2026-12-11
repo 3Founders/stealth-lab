@@ -128,7 +128,7 @@ function Balance({ data }: { data: Earnings }) {
         <ul style={{ margin: "8px 0 0", paddingLeft: 18, display: "grid", gap: 4 }}>
           <li>You earn a share of what kell receives for each run of your Way, after GST and the payment fee.</li>
           <li>A run counts only once it passes kell&rsquo;s quality review. A run that fails it earns nothing.</li>
-          <li>Each earning is held for {data.hold_days} days. If the buyer is refunded in that time, it is cancelled.</li>
+          <li>Each earning is held for {data.hold_days} days. If the user is refunded in that time, it is cancelled.</li>
           <li>A refund after you were paid is taken from your next payout.</li>
           <li>You are paid to your bank account or UPI id once you are owed {rupees(data.min_payout_paise)} or more.</li>
           <li>Buying your own Way earns nothing.</li>

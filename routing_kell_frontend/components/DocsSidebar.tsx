@@ -267,7 +267,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               </thead>
               <tbody>
                 <tr>
-                  <td><b>Buyer intake / self-step</b></td>
+                  <td><b>User intake / self-step</b></td>
                   <td><code>[Title][human][human:self]</code></td>
                   <td>Collect files or answers from the person running the Way.</td>
                 </tr>
@@ -342,9 +342,9 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               <li><b>Workspace &amp; Engineering:</b> GitHub MCP, Slack, Linear, Notion, and Google Drive.</li>
             </ul>
 
-            <h3>How credentials work for buyers</h3>
+            <h3>How credentials work for users</h3>
             <p>
-              If a Way uses a BYO tool (like Exa, Parallel, or Monid) and the buyer has not connected their key yet, the
+              If a Way uses a BYO tool (like Exa, Parallel, or Monid) and the user has not connected their key yet, the
               execution room pauses with a one-click <b>Open free tier &amp; keys ↗</b> redirect and a paste/OAuth box — then
               resumes the step automatically once saved. Secrets are encrypted at rest and never exposed to prompts or logs.
             </p>
@@ -381,7 +381,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <ul>
               <li>Open <Link href="/account/models">Account → Models</Link> to add BYO provider keys (DeepInfra, OpenAI, Anthropic, Google, Hugging Face, Hinoki, or any OpenAI-compatible endpoint).</li>
               <li>Keys are sealed server-side and scoped to your account or organization.</li>
-              <li>You can list specialized endpoints so your Ways (or public buyers) can call them deterministically.</li>
+              <li>You can list specialized endpoints so your Ways (or public users) can call them deterministically.</li>
             </ul>
 
             <h3>Step-level model retry</h3>
@@ -400,14 +400,14 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           <>
             <h2>Pricing, Quality &amp; Creator Payouts</h2>
             <p className="dk-docs-lead">
-              Every paid run is protected by escrow and automated verification. Buyers only pay for verified results, and
+              Every paid run is protected by escrow and automated verification. Users only pay for verified results, and
               creators earn through transparent monthly settlements.
             </p>
 
             <h3>How pricing works</h3>
             <ul>
               <li><b>Measured, not guessed:</b> Paid Ways are auto-priced from real model, tool, and sandbox execution cost. Creators can also publish free Ways.</li>
-              <li><b>Escrow &amp; automatic refunds:</b> Payment is held until the run finishes and passes its checks. If a run fails or rolls back, the hold is released so the buyer is not charged for a broken result.</li>
+              <li><b>Escrow &amp; automatic refunds:</b> Payment is held until the run finishes and passes its checks. If a run fails or rolls back, the hold is released so the user is not charged for a broken result.</li>
               <li><b>Prepaid balance &amp; sponsorships:</b> Free Ways can be supported by privacy-safe contextual sponsorships managed from <Link href="/account/billing">Billing &amp; Sponsorships</Link>.</li>
             </ul>
 

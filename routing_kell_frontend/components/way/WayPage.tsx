@@ -879,7 +879,7 @@ function CreatorSuggestions({ wayId, onThumb }: {
   if (!hasText && !hasThumbs && !error) return null;
   return (
     <section className="kwm-card" aria-labelledby="wp-sugg-h">
-      <h2 id="wp-sugg-h">Suggestions from buyers</h2>
+      <h2 id="wp-sugg-h">Suggestions from users</h2>
       {hasText && (
         <ul className="kwm-review-list">
           {items!.map((s) => (
@@ -899,7 +899,7 @@ function CreatorSuggestions({ wayId, onThumb }: {
           <ul className="wp-sugg-thumbs">
             {thumbs!.map((s) => (
               <li key={s.id}>
-                <img src={s.image} alt="Thumbnail suggested by a buyer" />
+                <img src={s.image} alt="Thumbnail suggested by a user" />
                 {s.note && <p>{s.note}</p>}
                 {s.reason && <p className="kwm-small kwm-muted">{s.reason}</p>}
                 <div className="wp-sugg-actions">

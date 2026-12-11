@@ -29,13 +29,11 @@ export default function WayListingEditor({
   way,
   api,
   onSaved,
-  onExtend,
   onClose,
 }: {
   way: SubmissionRow;
   api: SubmissionsApi;
   onSaved: () => void;
-  onExtend?: () => void;
   onClose: () => void;
 }) {
   const [description, setDescription] = useState(way.description || "");
@@ -194,15 +192,6 @@ export default function WayListingEditor({
             <button type="submit" className="st-btn st-btn-primary" disabled={busy !== null}>
               {busy === "saving" ? "Saving…" : "Save listing"}
             </button>
-            {onExtend ? (
-              <button type="button" className="st-btn" onClick={onExtend}>
-                Extend (+ add steps) →
-              </button>
-            ) : (
-              <Link href={`/studio?extend=${encodeURIComponent(way.id)}`} className="st-btn">
-                Extend (+ add steps) →
-              </Link>
-            )}
           </div>
         </form>
       </div>

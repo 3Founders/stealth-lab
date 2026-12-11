@@ -160,7 +160,7 @@ export default function HumanForm({ schema, busy, error, submitLabel = "Submit",
       })}
 
       <div className="rv-field">
-        <label htmlFor="rv-note">Note for the buyer <span className="rv-optional">optional</span></label>
+        <label htmlFor="rv-note">Note for the user <span className="rv-optional">optional</span></label>
         <textarea id="rv-note" rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       </div>
 

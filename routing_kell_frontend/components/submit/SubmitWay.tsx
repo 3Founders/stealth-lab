@@ -586,7 +586,7 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
                 onClick={() => onChange({ ...step, assignee: "buyer" })}
                 title="The person running this Way completes this step (human:self — great for study or self-check)"
               >
-                Buyer (self)
+                User (self)
               </button>
               <button
                 type="button"

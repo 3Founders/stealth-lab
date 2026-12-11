@@ -30,7 +30,7 @@ const how = [
 const make = [
   ["Codify your service once", "Turn your playbook, live tools, models, and review gates into runnable software in Creator Studio."],
   ["Compose toward startups as code", "Services can invoke other approved services, external APIs, and domain experts — turning whole company functions into composable software."],
-  ["Your IP stays yours", "Buyers see your description, live sample outcomes, and reviews. Your underlying steps and prompts stay private."],
+  ["Your IP stays yours", "Users see your description, live sample outcomes, and reviews. Your underlying steps and prompts stay private."],
   ["Earn from every verified run", "kell prices runs automatically from real cost and pays creators 25% of net receipts on every run that passes verification."],
 ];
 

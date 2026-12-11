@@ -123,7 +123,7 @@ export default function ReviewQueuePage() {
         <div className="marker caption"><b>REVIEW</b></div>
         <h1 className="display"><AnimatedHeading>Work waiting for a person</AnimatedHeading></h1>
         <p className="lead">
-          Answer a step a run is paused on, or test a Way nobody has verified yet. You are paid per job; the buyer
+          Answer a step a run is paused on, or test a Way nobody has verified yet. You are paid per job; the user
           paid for the run.
         </p>
       </header>
@@ -207,7 +207,7 @@ export default function ReviewQueuePage() {
               <div className="rv-row-main">
                 <h2>{way.name}</h2>
                 <p className="rv-row-meta">
-                  <span>{rupees(way.price_paise)} to buyers</span>
+                  <span>{rupees(way.price_paise)} to users</span>
                   <span>cost {rupees(way.measured_cost_paise)}</span>
                   <span>{way.verifiers ?? 0} verifier{(way.verifiers ?? 0) === 1 ? "" : "s"}</span>
                 </p>

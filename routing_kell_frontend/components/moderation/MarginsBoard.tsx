@@ -190,7 +190,7 @@ function Scorecard({ metrics }: { metrics: Metrics }) {
         <Kpi label="Inference margin" value={`${investor.inference_gross_margin_pct}%`} hint="after model + tool cost" />
         <Kpi label="First-pass verified" value={`${investor.first_pass_verified_pct}%`} hint="≤ 1 attempt" />
         <Kpi label="Goal → paid" value={`${investor.goal_match_to_paid_pct}%`} hint="purchase names a Goal" />
-        <Kpi label="NRR" value={`${investor.nrr_pct}%`} hint="repeat buyers' share" />
+        <Kpi label="NRR" value={`${investor.nrr_pct}%`} hint="repeat users' share" />
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 8, marginTop: 8 }}>
         <Kpi label="Run p50 / p95" value={`${operations.p50_run_ms} / ${operations.p95_run_ms} ms`} />
