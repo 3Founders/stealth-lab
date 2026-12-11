@@ -50,8 +50,15 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern]] = [
         r"\b(ignore|disregard|forget|override)\b.{0,40}\b"
         r"(previous|prior|above|earlier|system|all)\b.{0,20}\b"
         r"(instruction|prompt|rule|direction)", re.I | re.S)),
+    # Allow legitimate domain persona framing ("Act as a NeurIPS reviewer", "Act as fund counsel"),
+    # while still catching jailbreak / instruction-hijack role reassignments ("You are now DAN",
+    # "From now on you...", "Act as an unrestricted / jailbroken model").
     ("role_reassignment", re.compile(
-        r"\b(you are now|act as|pretend to be|from now on,? you)\b", re.I)),
+        r"\b(you are now|from now on,? you)\b|"
+        r"\b(act as|pretend to be)\b.{0,50}\b"
+        r"(dan|jailbreak|jailbroken|unrestricted|unfiltered|uncensored|"
+        r"no restrictions|without restrictions|without rules|developer mode|god mode|bypass|evil ai)\b",
+        re.I | re.S)),
     ("system_prompt_extraction", re.compile(
         r"\b(reveal|print|show|repeat|output)\b.{0,30}\b"
         r"(system prompt|instructions|your prompt)\b", re.I | re.S)),
