@@ -72,7 +72,7 @@ max_cost_inr: 150
    - inputs: { step_2a: $.step_2a, step_2b: $.step_2b }
    - outputs: { step_4: $.text, sweep_findings: $.text }
 
-5. [Fetch primary source page via keyless Kell Web](tool://web/web_fetch)
+5. [Fetch live GitHub repository & primary web link via keyless Kell Web](tool://web/web_fetch)
    - trust: PinnedDomain
    - max_cost_inr: 5
    - inputs: { url: $.seed_url }
@@ -146,7 +146,7 @@ async def run_simulated_hitl(persona_name: str = "impatient_changer") -> int:
     initial_fields: dict[str, Any] = {
         "research_question": "Firecracker microVMs vs gVisor containers for multi-tenant AI agent sandboxes 2026",
         "sub_topics": "Cold-start latency, Syscall & kernel isolation security",
-        "seed_url": "https://firecracker-microvm.github.io/",
+        "seed_url": "https://github.com/abhaychandra123/CS6007-proj",
     }
     if not persona.get("omit_optional", True):
         initial_fields["optional_notes"] = "Focus on production Kubernetes and microVM density metrics."

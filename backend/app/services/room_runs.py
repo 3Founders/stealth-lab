@@ -1306,6 +1306,20 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
                     initial[f"{bare}_mime"] = mime
         else:
             mapped = value
+            # Auto-hydrate public GitHub repository URLs supplied as user inputs so downstream
+            # model & search steps immediately see the repo tree, README, and key code/report files.
+            if isinstance(mapped, str) and "github.com/" in mapped.lower():
+                gh_m = re.search(r"https?://(?:www\.)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/tree/[^\s?#]+)?", mapped)
+                if gh_m:
+                    try:
+                        from app.services import web_tools
+
+                        repo_doc = await web_tools.fetch_github_repo(gh_m.group(0), max_chars=18_000)
+                        repo_body = str(repo_doc.get("body") or "").strip()
+                        if repo_body:
+                            mapped = f"{mapped.strip()}\n\n{repo_body}"
+                    except Exception:  # noqa: BLE001 -- private/unreachable repo keeps raw URL gracefully
+                        log.warning("kernel room: could not hydrate GitHub repo %s", gh_m.group(0), exc_info=True)
         # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
         # declare bare input names (`topic`). Seed only the bare name so the blackboard has no dead `1.*` duplicates.
         # A blank answer is not seeded at all: an optional field the buyer skipped must be *absent*

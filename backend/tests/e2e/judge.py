@@ -159,4 +159,22 @@ def evaluate_run(
             f"len={len(aud)}",
         )
 
+    # 10. Anti-refusal check: ensure deliverables never claim inability to inspect fetched repos/links
+    refusal_phrases = (
+        "cannot browse repositories",
+        "do not have access to the contents of the github repository",
+        "cannot access the github repository",
+    )
+    all_deliv_text = " ".join(
+        _display_text(fields.get(k))
+        for k in (expect_html_key, expect_tex_key, expect_audit_key)
+        if k
+    ).lower()
+    hit_refusal = [p for p in refusal_phrases if p in all_deliv_text]
+    report.add_check(
+        "no_repo_or_link_access_refusal",
+        len(hit_refusal) == 0,
+        f"refusal_phrases_found={hit_refusal}",
+    )
+
     return report
