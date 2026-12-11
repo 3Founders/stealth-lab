@@ -220,7 +220,9 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
   useEffect(() => {
     if (kind === "html" && view === "rendered") return;
     const a = document.activeElement as HTMLElement | null;
-    if (a && typing(a)) return;
+    // Only a field inside the canvas is protected: the room's chat composer is always focused, and staying there is what left the
+    // arrows scrolling the chat instead of the file.
+    if (a && a.closest(".dg-canvas") && typing(a)) return;
     const t = window.setTimeout(() => {
       const inner = fileBox.current?.querySelector<HTMLElement>("[tabindex='0'], iframe");
       (inner ?? fileBox.current)?.focus({ preventScroll: true });

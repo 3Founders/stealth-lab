@@ -1747,6 +1747,9 @@ export default function WayRunPanel({
       // Never steal an arrow from the message box or an input, and never from a dialog.
       const t = e.target as HTMLElement | null
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return
+      // Arrows inside the right-hand canvas belong to the file open there (scrolling, slides, tabs), not to the run's page stepper:
+      // this window-level handler used to take them and preventDefault, so the canvas never saw an arrow in a Way room.
+      if (e.defaultPrevented || (t && t.closest && t.closest(".dg-canvas"))) return
       if (e.key === "ArrowRight" || e.key === "ArrowDown") { go(idx + 1); e.preventDefault() }
       if (e.key === "ArrowLeft" || e.key === "ArrowUp") { go(idx - 1); e.preventDefault() }
     }

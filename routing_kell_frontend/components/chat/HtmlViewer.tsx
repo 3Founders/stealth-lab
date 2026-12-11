@@ -70,7 +70,9 @@ export default function HtmlViewer({ html, title, onViewSource }: {
   // On load the frame takes focus, but never from someone who is typing (the canvas editor re-renders this page on every edit).
   const focusOnLoad = useCallback(() => {
     const a = document.activeElement as HTMLElement | null;
-    if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)) return;
+    // Only an editor INSIDE the canvas (the canvas doc's own textarea) is protected. The room's chat composer is always focused, and
+    // leaving focus there is exactly why the arrows did nothing after a deck opened.
+    if (a && a.closest(".dg-canvas") && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)) return;
     focusFrame();
   }, [focusFrame]);
   const KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];

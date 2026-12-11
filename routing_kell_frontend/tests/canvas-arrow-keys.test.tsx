@@ -43,6 +43,27 @@ describe("arrow keys in the canvas", () => {
     expect(el.querySelector(".dg-canvas-file")!.contains(document.activeElement)).toBe(true);
   });
 
+  it("takes focus from the room's chat composer, which is always focused", async () => {
+    stubFetch();
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    const el = await mount(<RunFilePanel file={at("notes.md", "text/markdown")} onClose={() => {}} />);
+    expect(el.querySelector(".dg-canvas-file")!.contains(document.activeElement)).toBe(true);
+    composer.remove();
+  });
+
+  it("loads an HTML page and gives its frame focus even when the composer had it", async () => {
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    const el = await mount(<HtmlViewer html="<!doctype html><html><body>deck</body></html>" title="deck.html" />);
+    const frame = el.querySelector("iframe") as HTMLIFrameElement;
+    act(() => { frame.dispatchEvent(new Event("load")); });
+    expect(document.activeElement).toBe(frame);
+    composer.remove();
+  });
+
   it("moves between a run's artifacts with Left / Right on the tabs", async () => {
     stubFetch();
     const a = at("a.md", "text/markdown"), b = at("b.md", "text/markdown");
