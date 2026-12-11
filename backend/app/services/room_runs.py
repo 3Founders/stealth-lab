@@ -1048,6 +1048,21 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     import base64
     import hashlib
 
+    def _guess_mime(fname: str) -> str:
+        ext = os.path.splitext(fname)[1].lower()
+        return {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+            ".pdf": "application/pdf",
+            ".csv": "text/csv",
+            ".json": "application/json",
+            ".md": "text/markdown",
+            ".txt": "text/plain",
+        }.get(ext, "application/octet-stream")
+
     initial: dict[str, Any] = {}
     files: dict[str, dict[str, Any]] = {}
     for key, value in dict(supplied).items():
@@ -1058,7 +1073,8 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             data = base64.b64decode(str(value.get("b64") or ""))
             digest = hashlib.sha256(data).hexdigest()
             fname = str(value.get("name") or "upload.bin")
-            files[key] = {**dict(value), "_data": data}
+            mime = str(value.get("mime") or value.get("media_type") or _guess_mime(fname))
+            files[key] = {**dict(value), "_data": data, "_mime": mime}
             mapped: Any = f"bb:sha256/{digest}"
             extracted = _extract_file_text(fname, data)
             if bare:
@@ -1067,6 +1083,8 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
                 if extracted.strip():
                     initial[f"{bare}_text"] = extracted
                 initial[f"{bare}_name"] = fname
+                if mime.startswith("image/"):
+                    initial[f"{bare}_mime"] = mime
         else:
             mapped = value
         # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
@@ -1128,7 +1146,7 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             await room_canvas._client().post(
                 f"{room_canvas._kernel()}/api/rooms/{raw}/blobs",
                 content=value.get("_data") or b"",
-                headers={**headers, "content-type": "application/octet-stream",
+                headers={**headers, "content-type": str(value.get("_mime") or "application/octet-stream"),
                          "x-blob-name": str(value.get("name") or "upload.bin")})
         except Exception:  # noqa: BLE001
             log.warning("kernel room %s: could not upload an input file", raw, exc_info=True)

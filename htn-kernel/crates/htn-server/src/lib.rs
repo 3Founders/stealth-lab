@@ -462,8 +462,16 @@ impl Server {
             (None, None) => None,
         };
 
+        let blob_key = config
+            .blob_key
+            .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
+
         let mut hal = NativeHal::new()?
             .with_callback_secret(config.callback_secret.clone())
+            .with_blob_reader(Arc::new(RoomBlobReader {
+                rooms: Arc::clone(&rooms),
+                blob_key,
+            }))
             // A document may name any URL, so a name that resolves inside the network is refused
             // before a socket is opened. A deployment that runs against a private endpoint (a local
             // model gateway, a mock in a test) turns this off with `HTN_SSRF_GUARD=0`.
@@ -505,10 +513,6 @@ impl Server {
             },
             _ => None,
         };
-
-        let blob_key = config
-            .blob_key
-            .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
 
         let (events, _) = broadcast::channel(512);
         let state = Arc::new(AppState {
@@ -643,6 +647,29 @@ pub fn spawn_liveness_prober(state: Arc<AppState>) -> JoinHandle<()> {
             }
         }
     })
+}
+
+/// Bridges the server's room blob store into `NativeHal` so `[model]` steps can resolve
+/// `bb:sha256/...` image inputs locally without an extra network hop.
+struct RoomBlobReader {
+    rooms: Arc<dyn RoomStore>,
+    blob_key: [u8; 32],
+}
+
+#[async_trait::async_trait]
+impl htn_runtime_native::BlobReader for RoomBlobReader {
+    async fn read_blob(&self, room_id: &str, digest: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+        let Some((sealed, content_type)) = self
+            .rooms
+            .get_blob(digest, room_id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let bytes = blobs::decrypt(&self.blob_key, &sealed)?;
+        Ok(Some((bytes, content_type)))
+    }
 }
 
 /// Constant-time comparison for the callback token.

@@ -72,14 +72,20 @@ function parseInputList(raw: string): StepInput[] {
     const label = (paren ? paren[1] : trimmed).trim();
     const meta = (paren ? paren[2] : "").toLowerCase();
     if (!label) continue;
+    const imageMatch = meta.match(/image(?::([^,]+))?/);
     const fileMatch = meta.match(/file(?::([^,]+))?/);
-    const isFile = Boolean(fileMatch);
+    const isFile = Boolean(fileMatch || imageMatch);
+    const accept = fileMatch?.[1]
+      ? fileMatch[1].trim()
+      : imageMatch
+        ? (imageMatch[1]?.trim() || ".png,.jpg,.jpeg,.webp,.gif")
+        : undefined;
     const optional = meta.includes("optional");
     out.push({
       key: slugify(label) || `input_${out.length + 1}`,
       label,
       kind: isFile ? "file" : "text",
-      ...(fileMatch?.[1] ? { accept: fileMatch[1].trim() } : {}),
+      ...(accept ? { accept } : {}),
       required: !optional,
     });
   }
@@ -873,8 +879,9 @@ A) Human intake or checkpoint step:
    (Use \`human:self\` when the person running the Way answers it, or \`human:expert\` when a specialist reviewer checks it.)
    - \`- assignee: buyer\` (for \`human:self\`) or \`- assignee: reviewer\` (for \`human:expert\`)
    - \`- do: <exact instruction for the person>\`
-   - \`- needs: <Label>, <File label> (file:.pdf,.md,.txt,.csv), <Optional note> (optional)\`
-     * Wrap file inputs in \`(file:.ext1,.ext2)\` (supported text/document formats: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\` — do NOT ask for \`.zip\` or \`.tar.gz\` archives, and NEVER combine a file input and a URL in the same \`needs:\` item; make them two separate items).
+   - \`- needs: <Label>, <File label> (file:.pdf,.md,.txt,.csv), <Screenshot> (image, optional), <Optional note> (optional)\`
+     * Wrap file inputs in \`(file:.ext1,.ext2)\` (supported document/code formats: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\` — do NOT ask for \`.zip\` or \`.tar.gz\` archives, and NEVER combine a file input and a URL in the same \`needs:\` item; make them two separate items).
+     * Wrap image inputs in \`(image)\` (accepts \`.png,.jpg,.jpeg,.webp,.gif\`) or \`(file:.png,.jpg,.jpeg,.webp,.gif)\` — Kell automatically sends uploaded images to vision-capable \`[model]\` steps as multimodal inputs.
      * Add \`optional\` inside the same parentheses if not required.
    - Optional: \`- ttl: 24h\`, \`- outputs: <snake_case_name>\`, \`- check: <boolean expression>\`
    - STRICT RULE: NEVER put \`- prompt:\` on a \`human\` step.

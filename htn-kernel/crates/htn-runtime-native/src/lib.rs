@@ -20,7 +20,7 @@ pub mod wasm_sandbox;
 
 pub use adapters::AdapterOutcome;
 pub use manifest::{sign_jws, verify_jws, AssetKind, HtnManifest};
-pub use native_hal::{HybridTask, MeterReading, NativeHal, INR_PER_MILLION_FUEL};
+pub use native_hal::{BlobReader, HybridTask, MeterReading, NativeHal, INR_PER_MILLION_FUEL};
 pub use wasm_sandbox::{
     SandboxLimits, SandboxOutcome, WasmSandbox, DEFAULT_MAX_FUEL, DEFAULT_MAX_MEMORY_BYTES,
     DEFAULT_TIMEOUT_MS,

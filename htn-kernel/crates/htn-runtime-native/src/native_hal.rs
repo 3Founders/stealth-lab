@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use htn_core::parser::{parse_for_path, TrustLevel, Workflow};
 use htn_core::{Engine, Executor, HtnType, KernelAction, ParentLink, PlatformHal, StepInvocation};
 use indexmap::IndexMap;
@@ -39,6 +40,13 @@ pub const DEFAULT_TOOL_POLL_SEC: u64 = 2;
 /// shorter `timeout_sec` (a tool's `max_duration_s`); this is the ceiling that guarantees a parked
 /// room cannot wait forever.
 pub const DEFAULT_TOOL_JOB_TIMEOUT_SEC: u64 = 15 * 60;
+/// Reads decrypted bytes + content-type for a room-scoped `bb:sha256/<digest>` blob so `[model]`
+/// steps can forward uploaded image inputs as OpenAI-compatible multimodal `image_url` blocks.
+#[async_trait]
+pub trait BlobReader: Send + Sync {
+    async fn read_blob(&self, room_id: &str, digest: &str) -> Result<Option<(Vec<u8>, String)>, String>;
+}
+
 /// What the host measured for the last sandbox call.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MeterReading {
@@ -163,6 +171,8 @@ pub struct NativeHal {
     tool_gateway: Option<String>,
     /// The shared secret the bridge requires.
     internal_token: Option<String>,
+    /// Optional room blob reader for forwarding `bb:sha256/...` image inputs to multimodal `[model]` steps.
+    blob_reader: Option<Arc<dyn BlobReader>>,
 }
 
 impl NativeHal {
@@ -206,6 +216,7 @@ impl NativeHal {
             traces: Mutex::new(HashMap::new()),
             tool_gateway: None,
             internal_token: None,
+            blob_reader: None,
         })
     }
 
@@ -224,6 +235,12 @@ impl NativeHal {
             self.tool_gateway = Some(base.trim().trim_end_matches('/').to_string());
         }
         self.internal_token = token.filter(|t| !t.trim().is_empty());
+        self
+    }
+
+    /// Wire a room blob reader so `[model]` steps can resolve `bb:sha256/...` image inputs directly.
+    pub fn with_blob_reader(mut self, reader: Arc<dyn BlobReader>) -> Self {
+        self.blob_reader = Some(reader);
         self
     }
 
@@ -797,6 +814,116 @@ impl NativeHal {
     /// A bearer token is attached only when the step's URL is the endpoint the host configured
     /// ([`NativeHal::with_model_endpoint`]). A document may name any URL, so a token that followed
     /// the URL would be a key handed to whoever wrote the document.
+    /// Resolve any image blob references (`bb:sha256/<hex>` / `bb://sha256/<hex>`) or inline
+    /// `data:image/...;base64,...` inputs into OpenAI-compatible multimodal `image_url` content parts
+    /// on the last `role: "user"` message. Non-image inputs are untouched.
+    async fn attach_image_inputs(&self, inputs: &Value, run_id: &str) -> Value {
+        const MAX_IMAGES: usize = 4;
+        const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+        let Some(obj) = inputs.as_object() else {
+            return inputs.clone();
+        };
+        let mut data_urls: Vec<String> = Vec::new();
+        for (key, val) in obj {
+            if data_urls.len() >= MAX_IMAGES {
+                break;
+            }
+            let Some(s) = val.as_str().map(str::trim) else {
+                continue;
+            };
+            if s.starts_with("data:image/") && s.contains(";base64,") {
+                data_urls.push(s.to_string());
+                continue;
+            }
+            let digest = s
+                .strip_prefix("bb:sha256/")
+                .or_else(|| s.strip_prefix("bb://sha256/"))
+                .map(str::trim);
+            let Some(digest) = digest else {
+                continue;
+            };
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let hint_mime = obj
+                .get(&format!("{key}_mime"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    obj.get(&format!("{key}_name"))
+                        .and_then(Value::as_str)
+                        .and_then(image_mime_from_filename)
+                        .map(str::to_string)
+                });
+            let fetched = self.fetch_blob_bytes(run_id, digest).await;
+            let Some((bytes, ct)) = fetched else {
+                continue;
+            };
+            if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+                continue;
+            }
+            let mime = if ct.to_ascii_lowercase().starts_with("image/") {
+                ct.split(';').next().unwrap_or("image/png").trim().to_string()
+            } else if let Some(h) = hint_mime.filter(|m| m.starts_with("image/")) {
+                h
+            } else {
+                continue;
+            };
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            data_urls.push(format!("data:{mime};base64,{b64}"));
+        }
+        if data_urls.is_empty() {
+            return inputs.clone();
+        }
+        let mut body = inputs.clone();
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            if let Some(user_msg) = messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                let mut parts: Vec<Value> = match user_msg.get("content") {
+                    Some(Value::String(text)) => vec![json!({ "type": "text", "text": text })],
+                    Some(Value::Array(arr)) => arr.clone(),
+                    _ => Vec::new(),
+                };
+                for url in data_urls {
+                    parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                }
+                if let Some(map) = user_msg.as_object_mut() {
+                    map.insert("content".to_string(), Value::Array(parts));
+                }
+            }
+        }
+        body
+    }
+
+    async fn fetch_blob_bytes(&self, run_id: &str, digest: &str) -> Option<(Vec<u8>, String)> {
+        if let Some(reader) = &self.blob_reader {
+            if let Ok(Some(found)) = reader.read_blob(run_id, digest).await {
+                return Some(found);
+            }
+        }
+        let base = self.tool_gateway.as_deref()?;
+        let url = format!("{base}/internal/blobs/{run_id}/{digest}");
+        let mut req = self.client.get(&url);
+        if let Some(tok) = self.internal_token.as_deref() {
+            req = req.header("X-HTN-Internal-Token", tok);
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let bytes = resp.bytes().await.ok()?.to_vec();
+        Some((bytes, ct))
+    }
+
     async fn run_model(
         &self,
         invocation: &StepInvocation,
@@ -808,6 +935,7 @@ impl NativeHal {
                 meter: self.record(0, 0, invocation.max_cost_inr),
             });
         }
+        let body = self.attach_image_inputs(&invocation.inputs, run_id).await;
         let mut headers = self.headers_for(invocation, run_id);
         if let Some((name, value)) = model_auth_header(
             self.model_endpoint.as_deref(),
@@ -820,7 +948,7 @@ impl NativeHal {
         let response = http::guarded_post_json(
             &self.guarded,
             &invocation.url,
-            &invocation.inputs,
+            &body,
             &headers,
             // The one endpoint the deployment configured is trusted even if it is private; every
             // other model URL a document names is checked like any other document-named endpoint.
@@ -2026,5 +2154,53 @@ mod tests {
             model_auth_header(Some("https://api.example/v1/chat"), Some("   "), "https://api.example/v1/chat", "Authorization"),
             None
         );
+    }
+
+    struct StubBlobReader;
+    #[async_trait::async_trait]
+    impl super::BlobReader for StubBlobReader {
+        async fn read_blob(&self, _room_id: &str, digest: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+            if digest == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+                Ok(Some((vec![0x89, 0x50, 0x4E, 0x47], "image/png".to_string())))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn attach_image_inputs_upgrades_user_message_to_multimodal() {
+        let hal = super::NativeHal::new()
+            .unwrap()
+            .with_blob_reader(std::sync::Arc::new(StubBlobReader));
+        let inputs = serde_json::json!({
+            "screenshot": "bb:sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "screenshot_name": "ui.png",
+            "messages": [
+                { "role": "user", "content": "Describe this UI screenshot" }
+            ]
+        });
+        let out = hal.attach_image_inputs(&inputs, "run-1").await;
+        let parts = out["messages"][0]["content"].as_array().expect("multimodal array");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "Describe this UI screenshot");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert!(parts[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    }
+}
+
+fn image_mime_from_filename(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("image/png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("image/jpeg")
+    } else if lower.ends_with(".webp") {
+        Some("image/webp")
+    } else if lower.ends_with(".gif") {
+        Some("image/gif")
+    } else {
+        None
     }
 }
