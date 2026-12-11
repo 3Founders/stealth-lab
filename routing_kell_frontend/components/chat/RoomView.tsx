@@ -1324,6 +1324,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const [runFile, setRunFile] = useState<ArtifactFile | null>(null);
   // Every output of that run, for the Canvas artifact switcher (S11 3.2); published by WayRunPanel.
   const [runFiles, setRunFiles] = useState<ArtifactFile[]>([]);
+  const [roomRunState, setRoomRunState] = useState<Record<string, string>>({});
   // "Desktop sessions": the kell desktop app's sessions, driven from here (components/chat/DesktopPanel.tsx). It shares the right-hand
   // panel with the canvas, so opening one closes the other. The dot is what waits on you (approvals, permissions).
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -1925,7 +1926,17 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 </span>
                 {/* A room that runs a Way is an execution room: it opens on the step-by-step page, not the chat. Marked
                     in the list so the two kinds are told apart before opening one (owner, 2026-11-26). */}
-                {info[r]?.kind === "execution" && <span className="dg-room-kind" title="Runs a Way: steps, not a chat">steps</span>}
+                {roomRunState[r] === "running" ? (
+                  <span className="dg-room-live" data-state="running" role="status" title="Run in progress">
+                    <i aria-hidden="true" />Running
+                  </span>
+                ) : roomRunState[r] === "waiting_human" ? (
+                  <span className="dg-room-live" data-state="waiting" title="Waiting for your input">
+                    <i aria-hidden="true" />Needs you
+                  </span>
+                ) : info[r]?.kind === "execution" ? (
+                  <span className="dg-room-kind" title="Runs a Way: steps, not a chat">steps</span>
+                ) : null}
                 {tempRef.current.has(r) && <span className="dg-badge">not saved</span>}
                 {r !== room && (info[r]?.unread ?? 0) > 0 && <span className="dg-unread" aria-label={`${info[r]!.unread} unread`}>{info[r]!.unread > 99 ? "99+" : info[r]!.unread}</span>}
               </button>
@@ -2169,6 +2180,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onNotify={(kind, t, b) => notify(kind, room, t, b)}
             onOpenRoom={openCreatedWayRoom}
             onRoomActivity={() => bumpRoom(room)}
+            onRunStateChange={(st) => setRoomRunState((prev) => (prev[room] === st ? prev : { ...prev, [room]: st }))}
             startOnInputs={startOnInputs}
           />
           );

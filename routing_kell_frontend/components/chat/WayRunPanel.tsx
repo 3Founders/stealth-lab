@@ -636,6 +636,7 @@ export default function WayRunPanel({
   onNotify,
   onOpenRoom,
   onRoomActivity,
+  onRunStateChange,
   startOnInputs,
 }: {
   roomId?: string
@@ -654,6 +655,8 @@ export default function WayRunPanel({
   onOpenRoom?: (next: { room_id: string; title?: string; display_name?: string; way_id?: string }) => void
   /** Promote the active room to the top of the leftmost sidebar when a run starts or resumes. */
   onRoomActivity?: () => void
+  /** Report the live run state (`running`, `waiting_human`, `done`, ...) to the left sidebar. */
+  onRunStateChange?: (state: string) => void
   /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
   startOnInputs?: boolean
 }) {
@@ -1251,6 +1254,12 @@ export default function WayRunPanel({
   })()
   const running = view?.state === "running" && !kernelSuspended
   const paused = view?.state === "waiting_human" || view?.state === "waiting_session" || Boolean(kernelSuspended)
+  useEffect(() => {
+    if (!onRunStateChange) return
+    if (running) onRunStateChange("running")
+    else if (paused) onRunStateChange("waiting_human")
+    else if (view?.state) onRunStateChange(view.state)
+  }, [running, paused, view?.state, onRunStateChange])
   const activeWaiting = (view?.state === "waiting_human" || view?.state === "waiting_session" ? view?.waiting : null) ?? kernelSuspended ?? undefined
   const finished = view?.state === "done" || view?.state === "failed"
 

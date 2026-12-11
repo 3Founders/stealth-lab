@@ -140,6 +140,14 @@ async def procedure_row(pool: Any, ref: str) -> Optional[dict[str, Any]]:
     return out
 
 
+def _comp_subjects() -> frozenset[str]:
+    """Optional comma-separated subjects granted complimentary access on paid Ways via `KELL_FREE_SUBJECTS`."""
+    raw = (os.environ.get("KELL_FREE_SUBJECTS") or "").strip()
+    if not raw:
+        return frozenset()
+    return frozenset(s.strip() for s in raw.split(",") if s.strip())
+
+
 async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str]) -> str:
     """'none' | 'paid' | 'used' | 'refund_pending' | 'refunded' for this buyer and this exact version.
 
@@ -148,6 +156,8 @@ async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Op
     several paid, unconsumed purchases at once (a prepaid batch or an operator comp), so the
     answer is "is there any unconsumed paid row", not "what does the newest row say".
     """
+    if buyer_user_id and str(buyer_user_id).strip() in _comp_subjects():
+        return "paid"
     buyer = _uuid(buyer_user_id)
     row_id = _uuid(procedure_row_id)
     if buyer is None or row_id is None:
