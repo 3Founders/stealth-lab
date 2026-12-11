@@ -113,3 +113,58 @@ def test_public_way_endpoint_free_vs_paid_vs_missing():
     app_missing.state.pool = _FakePool(None, None)
     r_missing = TestClient(app_missing).get("/v1/ways/does-not-exist/procedure.md")
     assert r_missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_inputs_needed_propagates_sub_procedure_inputs():
+    from app.services.room_runs import inputs_needed
+
+    parent_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    child_id = "0002529e-2c95-464a-8fce-e961cb690fee"
+
+    class _NestedPool:
+        async def fetchval(self, query, *args):
+            if args and str(args[0]) == child_id:
+                return child_id
+            return None
+
+        async def fetch(self, query, *args):
+            sub = str(args[0]) if args else ""
+            if sub == parent_id:
+                return [
+                    {
+                        "step_order": 1,
+                        "title": "Parent intake",
+                        "kind": "human",
+                        "locator": None,
+                        "inputs": [{"key": "audience", "label": "Target audience", "kind": "text", "required": False}],
+                    },
+                    {
+                        "step_order": 2,
+                        "title": "Run Child Way",
+                        "kind": "automated",
+                        "locator": {"type": "procedure", "value": f"https://kell.org.in/way/{child_id}"},
+                        "inputs": None,
+                    },
+                ]
+            if sub == child_id:
+                return [
+                    {
+                        "step_order": 1,
+                        "title": "Child intake",
+                        "kind": "human",
+                        "locator": None,
+                        "inputs": [
+                            {"key": "research_question_or_topic", "label": "Research question", "kind": "text", "required": True},
+                            {"key": "audience", "label": "Target audience", "kind": "text", "required": False},
+                        ],
+                    }
+                ]
+            return []
+
+    got = await inputs_needed(_NestedPool(), submission_id=parent_id)
+    keys = [i["key"] for i in got]
+    # Both parent's `audience` and child's `research_question_or_topic` surface, with `audience` deduplicated.
+    assert keys == ["audience", "research_question_or_topic"]
+    assert got[1]["step"] == 2
+    assert got[1]["required"] is True

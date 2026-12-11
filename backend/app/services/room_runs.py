@@ -259,21 +259,101 @@ def normalize_declared_input(item: Mapping[str, Any], *, strict: bool = True,
     return out
 
 
-async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]]:
+async def _resolve_child_submission_id(pool: Any, way_ref: str) -> Optional[str]:
+    """Resolve a nested Way id (submission id or parent_procedure_id) to its submission_id."""
+    if not way_ref or pool is None or not hasattr(pool, "fetchval"):
+        return None
+    try:
+        val = await pool.fetchval(
+            """SELECT id::text
+                 FROM goal_submissions
+                WHERE (id::text = $1 OR parent_procedure_id::text = $1)
+                  AND status IN ('approved', 'ai_approved')
+                  AND hidden_at IS NULL
+                ORDER BY (id::text = $1) DESC, created_at DESC
+                LIMIT 1""",
+            str(way_ref).strip(),
+        )
+        return str(val) if val else None
+    except Exception:  # noqa: BLE001 -- older test fakes
+        return None
+
+
+def _locator_way_id(raw_loc: Any) -> Optional[str]:
+    """Return the nested Way id if a step locator points at another Kell Way, else None."""
+    from app.submissions.intake import extract_way_id
+
+    loc = raw_loc
+    while isinstance(loc, str) and loc.strip().startswith("{"):
+        try:
+            loc = json.loads(loc)
+        except ValueError:
+            break
+    if isinstance(loc, Mapping):
+        val = str(loc.get("value") or "").strip()
+        loc_type = str(loc.get("type") or "").strip().lower()
+        way_id = extract_way_id(val)
+        if way_id:
+            return way_id
+        if loc_type == "procedure" and val:
+            return val
+        return None
+    if isinstance(loc, str):
+        return extract_way_id(loc)
+    return None
+
+
+async def inputs_needed(
+    pool: Any,
+    *,
+    submission_id: str,
+    _visited: Optional[set[str]] = None,
+    _depth: int = 0,
+) -> list[dict[str, Any]]:
     """The inputs the buyer must supply before the run can start, flattened across steps, in step order.
 
-    Read from each step's declared `inputs` (db/226). A step with none contributes nothing, so a Way that declares
-    nothing is startable at once — which is every Way that exists today.
+    Read from each step's declared `inputs` (db/226) AND recursively from any nested `[procedure]`
+    sub-Ways (S10 §3.10), deduplicated by input key so a parent that already declares the same field
+    is not asked twice.
     """
+    visited = set(_visited or ())
+    sub_key = str(submission_id)
+    if sub_key in visited or _depth > 4:
+        return []
+    visited.add(sub_key)
+
     rows = await pool.fetch(
         """SELECT step_order, title, kind, locator, inputs FROM goal_submission_steps
-           WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+           WHERE submission_id = $1::uuid ORDER BY step_order""", sub_key)
     out: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
     seen_automated = False
     for r in rows:
         order = int(r["step_order"])
         kind = str(r.get("kind") or "").strip().lower()
-        has_locator = bool(r.get("locator"))
+        raw_loc = r.get("locator")
+        has_locator = bool(raw_loc)
+        child_way_id = _locator_way_id(raw_loc) if has_locator else None
+        # Nested sub-procedure step: pull in any declared inputs from the child Way that the parent
+        # hasn't already asked for, so the Start Run form asks for them upfront.
+        if child_way_id:
+            seen_automated = True
+            child_sub = await _resolve_child_submission_id(pool, child_way_id)
+            if child_sub and child_sub not in visited:
+                child_inputs = await inputs_needed(
+                    pool, submission_id=child_sub, _visited=visited, _depth=_depth + 1
+                )
+                for ci in child_inputs:
+                    ckey = str(ci.get("key") or "").strip()
+                    if not ckey or ckey in seen_keys:
+                        continue
+                    seen_keys.add(ckey)
+                    out.append({
+                        "step": order,
+                        "step_title": r["title"],
+                        **{k: v for k, v in ci.items() if k not in ("step", "step_title")},
+                    })
+            continue
         # Only leading intake steps ask the buyer for values before the run starts:
         # - A mid-run `human` step (after an automated step) is an HITL checkpoint answered when the run pauses there.
         # - A downstream `automated` tool/script step (order > 1 with a locator) receives bindings from earlier steps.
@@ -302,6 +382,9 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
             except ValueError:
                 clean = normalize_declared_input({"label": "input"}, strict=False,
                                                  step=int(r["step_order"]), index=position)
+            ckey = str(clean.get("key") or "").strip()
+            if ckey:
+                seen_keys.add(ckey)
             out.append({"step": int(r["step_order"]), "step_title": r["title"], **clean})
     return out
 
@@ -784,6 +867,17 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 forwarded[var] = _path(var, req)
+            if is_procedure_step and (way_ref_id or loc_val):
+                child_sub = await _resolve_child_submission_id(pool, way_ref_id or loc_val)
+                if child_sub and child_sub != str(submission_id):
+                    child_inputs = await inputs_needed(pool, submission_id=child_sub)
+                    for ci in child_inputs:
+                        ck = str(ci.get("key") or "").strip()
+                        if not ck:
+                            continue
+                        var = f"{ck}_text" if str(ci.get("kind") or "").lower() == "file" else ck
+                        if var not in forwarded:
+                            forwarded[var] = _path(var, bool(ci.get("required", True)))
             for out_key in prior_outputs:
                 forwarded[out_key] = f"$.{out_key}"
             if forwarded:
