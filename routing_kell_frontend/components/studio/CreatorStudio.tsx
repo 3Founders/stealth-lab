@@ -118,24 +118,14 @@ function AiHelperCard({
     <div className="st-ai-helper" role="region" aria-label="Generate procedure.md and goal.md with your AI">
       <div className="st-ai-helper-copy">
         <div className="st-ai-logos" aria-hidden="true">
-          {/* Gemini 4-point star */}
           <span className="st-ai-logo" title="Gemini">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z" />
-            </svg>
+            <img src="/icons/ai/gemini-color.svg" alt="" width={16} height={16} />
           </span>
-          {/* Claude sunburst */}
           <span className="st-ai-logo" title="Claude">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
-              <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
-            </svg>
+            <img src="/icons/ai/claude-color.svg" alt="" width={16} height={16} />
           </span>
-          {/* ChatGPT hexagonal blossom */}
-          <span className="st-ai-logo" title="ChatGPT">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 3.2a4.3 4.3 0 0 1 4.1 2.9 4.3 4.3 0 0 1 3.7 6.3 4.3 4.3 0 0 1-1.9 5.7 4.3 4.3 0 0 1-5.9 2.7 4.3 4.3 0 0 1-6.1-2.5 4.3 4.3 0 0 1-1.8-6 4.3 4.3 0 0 1 3.8-6.2A4.3 4.3 0 0 1 12 3.2Z" />
-              <circle cx="12" cy="12" r="2.2" />
-            </svg>
+          <span className="st-ai-logo st-ai-logo-mono" title="ChatGPT">
+            <img src="/icons/ai/openai.svg" alt="" width={16} height={16} />
           </span>
         </div>
         <div className="st-ai-text">
