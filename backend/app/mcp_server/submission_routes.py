@@ -146,13 +146,13 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         if request.method == "OPTIONS":
             return Response(status_code=204, headers=cors_headers(request))
         if request.method == "DELETE":
-            pool, subject, err = await _begin(request)
+            subject, pool, err = await _begin(request)
             if err is not None:
                 return err
             from app.submissions import store as _store
             return await _answer(request, _store.withdraw(pool, request.path_params["submission_id"], subject))
         if request.method == "PATCH":
-            pool, subject, err = await _begin(request)
+            subject, pool, err = await _begin(request)
             if err is not None:
                 return err
             body = await _body(request)

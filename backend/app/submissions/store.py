@@ -432,6 +432,11 @@ async def withdraw(pool: Any, submission_id: str, owner_id: str) -> dict:
                       updated_at = now()
                 WHERE id = $1::uuid""",
             submission_id)
+    try:
+        from app.submissions import public_catalog
+        public_catalog._PUBLIC_CACHE.clear()
+    except Exception:  # noqa: BLE001
+        pass
     return {"id": submission_id, "status": "withdrawn"}
 
 
