@@ -275,6 +275,43 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
             await ledger("failed", "TOOL_PROTOCOL", {"error": str(body_json["error"])[:300]})
             raise _refusal("TOOL_PROTOCOL", "the tool returned a JSON-RPC error", status=502)
         result = body_json.get("result", body_json)
+    body_text = _extract_tool_body(result)
+    # `htn-kernel` (`native_hal.rs::run_tool`) unwraps `response.body["result"]` before evaluating
+    # `outputs: { step_N: $.body }`. Ensuring `body` and `text` live inside `result` guarantees every
+    # MCP / HTTPS tool step populates `$.body` with the actual readable output instead of null.
+    if isinstance(result, dict):
+        result = {**result, "body": body_text, "text": body_text}
+    else:
+        result = {"body": body_text, "text": body_text, "value": result}
     await ledger("ok", "", price=price)
-    return {"result": result, "registration": registration_id, "tool": body.tool,
+    return {"body": body_text, "text": body_text, "result": result,
+            "registration": registration_id, "tool": body.tool,
             "unit_price_paise": price}
+
+
+def _extract_tool_body(result: Any) -> str:
+    """Flatten an MCP `result` (`{content: [{type: 'text', text: ...}]}`) or JSON payload into a
+    readable string so kernel steps projecting `$.body` or `$.text` receive the actual tool output."""
+    import json as _json
+
+    if result is None:
+        return ""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        content = result.get("content")
+        if isinstance(content, list):
+            parts = [
+                str(c.get("text") or "")
+                for c in content
+                if isinstance(c, dict) and c.get("type") == "text" and c.get("text")
+            ]
+            if parts:
+                return "\n\n".join(parts)
+        for key in ("text", "body", "output", "markdown"):
+            if isinstance(result.get(key), str) and result[key].strip():
+                return str(result[key])
+    try:
+        return _json.dumps(result, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        return str(result)
