@@ -72,15 +72,16 @@ function parseInputList(raw: string): StepInput[] {
     const label = (paren ? paren[1] : trimmed).trim();
     const meta = (paren ? paren[2] : "").toLowerCase();
     if (!label) continue;
-    const imageMatch = meta.match(/image(?::([^,]+))?/);
-    const fileMatch = meta.match(/file(?::([^,]+))?/);
+    const optional = /\boptional\b/i.test(meta);
+    const cleanedMeta = meta.replace(/,?\s*\boptional\b\s*,?/gi, ",").replace(/^,+|,+$/g, "").trim();
+    const imageMatch = cleanedMeta.match(/^image(?::(.+))?$/);
+    const fileMatch = cleanedMeta.match(/^file(?::(.+))?$/);
     const isFile = Boolean(fileMatch || imageMatch);
     const accept = fileMatch?.[1]
       ? fileMatch[1].trim()
       : imageMatch
         ? (imageMatch[1]?.trim() || ".png,.jpg,.jpeg,.webp,.gif")
         : undefined;
-    const optional = meta.includes("optional");
     out.push({
       key: slugify(label) || `input_${out.length + 1}`,
       label,

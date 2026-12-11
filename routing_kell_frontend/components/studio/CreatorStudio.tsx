@@ -506,7 +506,16 @@ export default function CreatorStudio() {
             description: s.kind === "human" ? (s.description || "") : undefined,
             prompt: s.kind === "human" ? undefined : (s.prompt || ""),
             locator: s.locator ?? "",
-            inputs: Array.isArray(s.inputs) ? s.inputs : [],
+            inputs: (() => {
+              if (Array.isArray(s.inputs)) return s.inputs;
+              if (typeof s.inputs === "string") {
+                try {
+                  const parsed = JSON.parse(s.inputs);
+                  if (Array.isArray(parsed)) return parsed;
+                } catch { /* ignore malformed JSON */ }
+              }
+              return [];
+            })(),
             review_status: s.status,
             review_reason: s.reason || "",
           }))

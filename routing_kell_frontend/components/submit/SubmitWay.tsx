@@ -357,6 +357,7 @@ function NewWay({
         specializes: controlled ? draft.specializes : undefined,
         forked_from_id: controlled ? draft.forked_from_id : undefined,
       });
+      await saveDeclaredInputs(api, out.id, p.steps);
       try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
       onDone(out.id);
     } catch (err) { setError((err as Error).message); }
