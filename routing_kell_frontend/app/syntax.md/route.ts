@@ -30,7 +30,7 @@ Every step is numbered \`N. [Title][kind][target]\` with 3-space indented \`- ke
 - Use \`human:self\` (\`- assignee: buyer\`) for inputs/approvals from the person running the Way, or \`human:expert\` (\`- assignee: reviewer\`) for an expert checkpoint.
 - **Rules:** NEVER use \`- prompt:\` on human steps; do not request \`.zip\` archives; keep file uploads and URLs as separate \`- needs:\` items.
 
-### B. Stateless Model Step
+### B. Model Step (\`[model][<target>]\`) — Built-In, Catalog, or Any Custom Company
 \`\`\`markdown
 2. [Draft executive brief][model][auto]
    - prompt: Imperative instruction referencing earlier outputs by name.
@@ -41,32 +41,59 @@ Every step is numbered \`N. [Title][kind][target]\` with 3-space indented \`- ke
    - max_input_kb: 160
    - check: $.brief_md != ''
 \`\`\`
-- Target: \`auto\` (recommended) or a model ID from \`https://mcp.kell.org.in/v1/models/catalog?q=<query>\`.
-- \`- outputs:\` single \`snake_case\` key; \`- produces:\` optional artifact filename (\`.md\`, \`.html\`, \`.tex\`, \`.json\`, \`.csv\`).
-- \`- context:\` \`auto | compact | full\`; \`- max_input_kb:\` \`1..4096\` (optional, for large-file runs).
-- For long multi-section HTML/LaTeX outputs, split generation into parallel chunks (\`3a.\` / \`3b.\`).
-- **Rule:** NEVER use \`- do:\` on model steps.
+- **Choosing or editing the model target (\`[model][<target>]\`):**
+  - **Managed default (zero user keys):** \`[model][auto]\`
+  - **Catalog / Creator-verified model:** Any model ID from \`https://mcp.kell.org.in/v1/models/catalog?q=<query>&trust=verified\` — e.g. \`[model][deepseek-v4.1-flash]\`, \`[model][hinoki/hinoki-1]\`, or \`[model][custom:<listing_id>]\`.
+  - **Any brand-new OpenAI-compatible company inline (keyed or keyless):** \`[model][https://api.example.com/v1::model-id]\` (e.g. \`[model][https://api.turbofire.ai/v1::turbo-70b]\`, self-hosted vLLM/SGLang/Modal, or a new provider keळ has never seen). On submit, keळ auto-probes \`GET /models\`, auto-drafts a private \`unreviewed\` listing, and shows a 1-click **Connect & Verify** button in Studio (or \`/account/models\`) to bind an encrypted API key, run the 3-probe canary smoke test, attest ZDR/pricing, and verify domain ownership (\`/.well-known/kell-verify.txt\` or DNS \`TXT\`).
+- **Properties:**
+  - \`- outputs:\` single \`snake_case\` key; \`- produces:\` optional artifact filename (\`.md\`, \`.html\`, \`.tex\`, \`.json\`, \`.csv\`).
+  - \`- context:\` \`auto | compact | full\`; \`- max_input_kb:\` \`1..4096\` (optional, for large-file runs).
+  - For long multi-section HTML/LaTeX outputs, split generation into parallel chunks (\`3a.\` / \`3b.\`).
+- **Rules:** NEVER use \`- do:\` on model steps. NEVER put API keys in \`procedure.md\` — all model calls route through keळ's governed gateway (enforcing \`strict_zdr\` and quarantine).
 
-### C. Model + Sandboxed Harness Step (Shell / Git / Code / LaTeX / Browser)
+### C. Model + Sandboxed Harness Step (\`[model][<target>][<harness>]\`)
+Attach any headless agent harness as a **4th bracket** (or \`- harness: <name>\`) on any \`[model]\` step — works with \`auto\`, catalog models, or any custom company endpoint:
 \`\`\`markdown
 3. [Clone repo, run tests, and compile PDF][model][auto][pi]
    - prompt: Clone the repo, run the verification script, and write the final report to /out/report.pdf.
+   - network: public_only
    - outputs: build_summary
    - produces: report.pdf
    - check: $.build_summary != ''
 \`\`\`
-- Supported harnesses: \`[pi]\` (default minimalist coding agent), \`[opencode]\`, \`[kell-loop]\`.
-- Use whenever a step needs bash, git clone, Python/Node execution, LaTeX compilation, or live web browsing. Write deliverables to \`/out/\`.
+Custom model + custom harness example:
+\`\`\`markdown
+3. [Audit codebase with custom model][model][https://api.turbofire.ai/v1::turbo-70b][opencode]
+   - prompt: Inspect the repository, run pytest, and write /out/audit.md.
+   - outputs: audit_md
+   - produces: audit.md
+\`\`\`
+- **Supported harnesses:**
+  - \`none\` — default single-turn stateless model call (omit 4th bracket).
+  - \`auto\` — resolves to \`pi\`.
+  - \`pi\` — minimalist coding/research agent (\`bash\`, \`read\`, \`write\`, \`edit\`, git, live web).
+  - \`opencode\` — coding agent with native MCP, LSP, and sub-agents.
+  - \`dsh\` — DeepSeek Harness (modular headless coding harness).
+  - \`kell-loop\` — zero-install pure-Python ReAct fallback.
+  - \`claude-code\` | \`codex\` | \`openhands\` — headless SWE harnesses routed through keळ's gateway.
+- **Sandbox & security rules:** Write deliverables to \`/out/\`. Network policies: \`deny-all\` | \`github\` | \`public_only\` (\`Data-Class: strict_zdr\` forces \`network: deny-all\`). Optional \`- sandbox: agent37 | modal | e2b | daytona\`. Verified tools bound to the Way are proxied via short-lived \`KELL_RUN_TOKEN\` as \`<reg_slug>__<tool>\` (never shadowing built-ins; raw keys never enter sandboxes).
+- **External complex agent step:** Delegate to an external autonomous agent speaking A2A (\`tasks/send\`) or HTTPS JSON via \`[Title][agent][https://agent.example.com/a2a]\`.
 
-### D. Tool / MCP Step
+### D. Tool / MCP / HTTPS Step (\`[tool][<target>]\`)
 \`\`\`markdown
 4. [Search live web sources][tool][tool:exa/web_search_exa]
    - prompt: Search for authoritative benchmarks and primary docs on the topic. Return titles, URLs, and key metrics.
    - outputs: sources_json
 \`\`\`
-- Verified built-in handles: \`tool:web/web_search\`, \`tool:web/web_fetch\` (web pages & GitHub repos), \`tool:exa/web_search_exa\`, \`tool:exa/web_fetch_exa\`.
-- Discover more verified handles at \`https://mcp.kell.org.in/v1/tools/catalog?q=<query>\`.
-- **Rules:** NEVER invent tool handles; NEVER put \`- needs:\` or API keys inside a tool step.
+- **Built-in & pre-seeded platform verified handles:**
+  - Keyless Web & GitHub: \`tool:web/web_search\`, \`tool:web/web_fetch\`, \`tool:github/fetch_github_repo\`
+  - Exa: \`tool:exa/web_search_exa\`, \`tool:exa/web_fetch_exa\`, \`tool:exa/get_code_context_exa\`
+  - Official Platform MCPs (BYOK / OAuth 2.1): \`tool:linear/list_issues\`, \`tool:notion/search\`, \`tool:stripe/list_invoices\`, \`tool:slack/search_messages\`, \`tool:supabase/execute_sql\`, \`tool:cloudflare/search_cloudflare_documentation\`, \`tool:figma/get_design_context\`, \`tool:composio/execute_action\`
+- **Discover verified callable tools:** \`https://mcp.kell.org.in/v1/tools/catalog?q=<query>&trust=verified\` (supports \`trust=all|platform|verified|zdr\`; inspect any tool's Passport at \`/v1/tools/catalog/<id>/inspect\`).
+- **Any brand-new custom tool / MCP / OpenAPI / REST / Async 202 endpoint inline:**
+  - Paste its live URL directly: \`[tool][https://mcp.example.com/mcp]\` (or register first via Studio → **Models, tools, & MCP → + Register & Verify** or \`/account/tools\` and reference \`tool:<slug_or_id>/<action>\`).
+  - keळ runs a 6-shape auto-probe (keyless MCP, OAuth 2.1 \`401\`/RFC 9728, OpenAPI, plain HTTPS REST, Async \`202\`) + MCPTox semantic poisoning scan, pins \`manifest_sha256\`, and wraps third-party responses in \`<tool_output trust="untrusted">\`.
+- **Rules:** Always include a concrete \`- prompt:\`. NEVER invent handles; NEVER put \`- needs:\` or API keys inside a tool step.
 
 ### E. Hosted Script or Reference Artifact (\`- locator:\`)
 Attach any publicly hosted script (\`.py\`, \`.sh\`, \`.js\`) or reference file/template (\`.tex\`, \`.html\`, \`.json\`, \`.md\`) via \`- locator:\`:

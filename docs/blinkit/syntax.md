@@ -65,25 +65,32 @@ Every step uses a coordinate followed by **3 bracket tags**:
 
 ---
 
-### B. AI Model Step (`[model]`) — With Optional Headless Agent Harness
-Use `auto` (Kell's default managed model; zero keys required) or a model ID from `https://mcp.kell.org.in/v1/models/catalog`.
+### B. AI Model Step (`[model]`) — Built-In, Any Custom Company, & Optional Harness
+Choose any model in the 3rd bracket (`[model][<target>]`):
+- **Default managed (zero user keys):** `[model][auto]`
+- **Verified catalog model:** Any ID from `https://mcp.kell.org.in/v1/models/catalog?q=<query>&trust=verified` (e.g., `[model][deepseek-v4.1-flash]`, `[model][hinoki/hinoki-1]`, `[model][custom:<listing_id>]`).
+- **Any brand-new OpenAI-compatible company inline (keyed or keyless):** `[model][https://api.example.com/v1::model-id]` (e.g., `[model][https://api.turbofire.ai/v1::turbo-70b]`, self-hosted vLLM/SGLang/Modal). On submit, Kell auto-probes `GET /models`, auto-drafts a private `unreviewed` listing, and surfaces a 1-click **Connect & Verify** strip in Studio (or `/account/models`) to bind an encrypted API key, run the 3-probe canary smoke test, attest ZDR/pricing, and optionally verify domain ownership (`/.well-known/kell-verify.txt` or DNS `TXT`).
 
-To give a step an autonomous sandboxed coding/research loop (`bash`, `read`, `write`, `edit`, `git`, Kell MCP tools), add an optional **4th bracket** (`[<harness>]`) or `- harness:` property:
+To give any model step (managed or custom) an autonomous sandboxed coding/research loop (`bash`, `read`, `write`, `edit`, `git`, scoped verified MCP tools), add an optional **4th bracket** (`[<harness>]`) or `- harness:` property:
 
 ```markdown
 2. [Inspect repo and compile PDF][model][auto][pi]
    - prompt: Clone the repo, read its experiments, search related papers, and compile /out/report.pdf.
    - network: public_only
    - group: synthesis
+   - context: auto
+   - max_input_kb: 160
    - outputs: brief_html
    - produces: brief.html
    - check: $.brief_html != ''
 ```
 
 - **Supported harnesses:** `none` (default single-turn), `auto` (resolves to `pi`), `pi` (minimalist 4-tool harness), `opencode`, `dsh` (DeepSeek Harness), `kell-loop` (zero-install pure-Python fallback), `claude-code`, `codex`, `openhands`.
+- **Custom model + harness:** Any combination works, e.g. `[model][https://api.turbofire.ai/v1::turbo-70b][opencode]`.
+- **Sandbox & gateway security:** All model calls route through Kell's governed gateway (`strict_zdr` hard-blocks `unreviewed`/non-ZDR endpoints and locks sandbox egress to `network: deny-all`). Proxied tools inside sandboxes use short-lived `KELL_RUN_TOKEN` and `<reg_slug>__<tool>` anti-shadowing — raw API keys never enter sandboxes.
 - **Canvas rendering:** Markdown (`*_md`), standalone single-file HTML (`*_html`), LaTeX (`*_tex`), JSON (`*_json`), and CSV (`*_csv`) render natively in Kell's Canvas.
 - **Long deliverables:** For large multi-chapter LaTeX or HTML documents (6+ sections), split synthesis across parallel branches (`6a.`, `6b.`) and merge/compile in a final step.
-- **Rule:** Never put `- do:` on a `[model]` step. Single-turn `[model]` steps (without a harness) have no direct internet or shell access — add a `[tool]` step, hosted script, or `[<harness>]`.
+- **Rule:** Never put `- do:` or API keys on a `[model]` step. Single-turn `[model]` steps (without a harness) have no direct internet or shell access — add a `[tool]` step, hosted script, or `[<harness>]`.
 
 ---
 
@@ -110,9 +117,9 @@ Delegate a step to an external autonomous agent (with its own complex harness, m
   - `tool:web/web_search` — keyless public web search
   - `tool:web/web_fetch` — keyless URL → clean Markdown fetch
   - `tool:github/fetch_github_repo` — fetch public/private GitHub repo tree & files
-- **Live catalog tools (`https://mcp.kell.org.in/v1/tools/catalog?q=<query>`):** e.g., `tool:exa/web_search_exa`, `tool:ai.exa/exa/web_fetch_exa`.
-- **Custom registered tools:** `tool:<slug_or_id>/<action>` registered inline in Studio (**Probe & Register**) or `/account/tools` (supports Remote MCP, OpenAPI, Plain HTTPS REST/Webhooks, OAuth 2.1, `byo_only`, `per_call`, and `Async 202`).
-- **Rules:** Always include a concrete `- prompt:` describing what to query/pass. Never put API keys or Bearer tokens in `procedure.md`. Never put `- needs:` on a `[tool]` step.
+- **Pre-seeded official platform MCPs & verified catalog (`https://mcp.kell.org.in/v1/tools/catalog?q=<query>&trust=verified`):** e.g. `tool:exa/web_search_exa`, `tool:exa/web_fetch_exa`, `tool:linear/list_issues`, `tool:notion/search`, `tool:stripe/list_invoices`, `tool:slack/search_messages`, `tool:supabase/execute_sql`, `tool:cloudflare/search_cloudflare_documentation`, `tool:figma/get_design_context`, `tool:composio/execute_action`.
+- **Any brand-new custom tool / MCP / OpenAPI / REST / Async 202 endpoint:** Paste its live URL directly (`[tool][https://mcp.example.com/mcp]`) — Kell runs its 6-shape auto-probe (including OAuth 2.1 `401`/RFC 9728) + MCPTox semantic scan and auto-drafts it for 1-click verification in Studio (`+ Register & Verify` or `/account/tools`), or reference a registered handle `tool:<slug_or_id>/<action>`.
+- **Rules:** Always include a concrete `- prompt:` describing what to query/pass. Third-party tool outputs are wrapped in `<tool_output trust="untrusted">`. Never put API keys or Bearer tokens in `procedure.md`. Never put `- needs:` on a `[tool]` step.
 
 ---
 
@@ -186,6 +193,6 @@ A concise 1–2 sentence description of the finished deliverable.
 ---
 
 ## 6. Machine-Readable Catalog Endpoints (No Auth Required)
-- **Syntax & Discovery Index:** `https://kell.org.in/llms.txt`
-- **Tool Catalog (20,000+ tools + published creator tools):** `https://mcp.kell.org.in/v1/tools/catalog?q=<query>`
-- **Model Catalog (`auto` + curated models + public creator models):** `https://mcp.kell.org.in/v1/models/catalog?q=<query>`
+- **Syntax & Discovery Index:** `https://www.kell.org.in/llms.txt` · `https://www.kell.org.in/syntax.md` · `https://www.kell.org.in/SKILL.md`
+- **Callable Tool Catalog (Platform + Creator-Verified):** `https://mcp.kell.org.in/v1/tools/catalog?q=<query>&trust=all|platform|verified|zdr` (inspect Passport: `/v1/tools/catalog/<id>/inspect`)
+- **Callable Model Catalog (`auto` + curated + Creator-Verified):** `https://mcp.kell.org.in/v1/models/catalog?q=<query>&trust=all|platform|verified|zdr` (inspect Passport: `/v1/models/catalog/<id>/inspect`)
