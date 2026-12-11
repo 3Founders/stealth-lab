@@ -455,7 +455,12 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
             {fields.map(([key, f], fi) => {
               const shown = displayFieldValue(key, f.value)
               const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
-              const wsCanvasDoc = onOpenFile ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
+              const isBuyerInput =
+                f.author === "buyer" ||
+                f.author === "human" ||
+                key in (fallbackInputs || {}) ||
+                Object.keys(fallbackInputs || {}).some((ik) => ik.endsWith(`.${key}`))
+              const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
               return (
               <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                 <th scope="row">
@@ -687,8 +692,36 @@ export default function WayRunPanel({
   const [stepsLoaded, setStepsLoaded] = useState(false)
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
-  // Combine server-stored files, per-step files, and inline Canvas docs extracted from every step output
-  // (HTML, LaTeX, JSON, CSV, Markdown) in step order so the Canvas artifact switcher always includes previous steps.
+  const [runSteps, setRunSteps] = useState<RunStep[]>([])
+  const [runInput, setRunInput] = useState("")
+  /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
+  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>({})
+  const isHumanOutput = useCallback((o: Output): boolean => {
+    if (o.actor === "human") return true
+    const stepDef = steps.find((s) => s.order === o.order)
+    if (stepDef?.is_human) return true
+    const rs = runSteps.find((x) => x.n === o.order)
+    if (rs?.kind === "human") return true
+    // Kernel runs sometimes omit `is_human` on Step 1 when echoing buyer inputs back into `outputs`:
+    const trim = (o.output || "").trim()
+    if (trim) {
+      const suppliedVals = new Set<string>(
+        [
+          runInput.trim(),
+          ...Object.values(runInputs || {}).map((v) => (typeof v === "string" ? v : v?.name || "").trim()),
+          ...Object.values(rs?.supplied || {}).map((v) => String(v || "").trim()),
+        ].filter(Boolean),
+      )
+      const lines = trim.split(/\n+/).map((l) => l.trim()).filter(Boolean)
+      if (lines.length > 0 && suppliedVals.size > 0 && lines.every((l) => suppliedVals.has(l))) {
+        return true
+      }
+    }
+    return false
+  }, [steps, runSteps, runInput, runInputs])
+
+  // Combine server-stored files, per-step files, and inline Canvas docs extracted from automated step outputs
+  // (HTML, LaTeX, JSON, CSV, Markdown) in step order — never including human intake inputs.
   const allCanvasFiles = useMemo<FileOut[]>(() => {
     const out: FileOut[] = []
     const seen = new Set<string>()
@@ -700,11 +733,11 @@ export default function WayRunPanel({
     }
     const sorted = [...outputs].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     for (const o of sorted) {
+      if (isHumanOutput(o)) continue
       if (Array.isArray(o.files)) {
         for (const f of o.files) add(f)
       }
       const stepDef = steps.find((s) => s.order === o.order)
-      if (stepDef?.is_human) continue
       const doc = extractCanvasDoc(o.output, stepDef?.title || o.title || `Step ${o.order}`, o.order, {
         includeMarkdown: true,
       })
@@ -712,7 +745,7 @@ export default function WayRunPanel({
     }
     for (const f of files) add(f)
     return out
-  }, [files, outputs, steps])
+  }, [files, outputs, steps, isHumanOutput])
   // The Canvas's artifact strip reads this: one list, published from the component that owns it.
   useEffect(() => { onFilesChange?.(allCanvasFiles) }, [allCanvasFiles, onFilesChange])
   // When a run finishes (`done`), auto-open its final deliverable in the right-hand Canvas even if the user is on
@@ -724,12 +757,12 @@ export default function WayRunPanel({
     let target: FileOut | null = null
     for (let i = sorted.length - 1; i >= 0; i--) {
       const o = sorted[i]
+      if (isHumanOutput(o)) continue
       const stepDef = steps.find((s) => s.order === o.order)
       if (o.files && o.files.length > 0) {
         target = o.files[o.files.length - 1]
         break
       }
-      if (stepDef?.is_human) continue
       const doc = extractCanvasDoc(o.output, stepDef?.title || o.title || `Step ${o.order}`, o.order, {
         includeMarkdown: true,
       })
@@ -745,7 +778,7 @@ export default function WayRunPanel({
       autoOpenedCanvasRef.current.add(openKey)
       onOpenFile(target)
     }
-  }, [view?.state, view?.run?.run_id, roomId, outputs, files, steps, onOpenFile])
+  }, [view?.state, view?.run?.run_id, roomId, outputs, files, steps, onOpenFile, isHumanOutput])
   // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
   const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
   const [children, setChildren] = useState<ChildRoom[]>([])
@@ -810,10 +843,6 @@ export default function WayRunPanel({
     return () => { gone = true }
   }, [activeSubStep?.childRunId, activeSubStep?.status])
   const runWsRef = useRef<WebSocket | null>(null)
-  const [runSteps, setRunSteps] = useState<RunStep[]>([])
-  const [runInput, setRunInput] = useState("")
-  /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
-  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>({})
   const [sandbox, setSandbox] = useState<Sandbox | null>(null)
   const [refused, setRefused] = useState<Refused[]>([])
   const [downloadAllUrl, setDownloadAllUrl] = useState("")
@@ -2673,7 +2702,7 @@ export default function WayRunPanel({
                 const echoedIntake = asks && outLines.length > 0 && shownGivenValues.size > 0
                   && outLines.every((l) => shownGivenValues.has(l))
                 if (echoedIntake) return null
-                const canvasDoc = onOpenFile ? extractCanvasDoc(wrote?.output, s.title, s.order) : null
+                const canvasDoc = onOpenFile && !asks ? extractCanvasDoc(wrote?.output, s.title, s.order) : null
                 const anyCanvasDoc = canvasDoc ?? (onOpenFile && !asks ? extractCanvasDoc(wrote?.output, s.title, s.order, { includeMarkdown: true }) : null)
                 if (canvasDoc && onOpenFile) {
                   const openKey = `${view?.run?.run_id || roomId}:${s.order}:${canvasDoc.name}`
