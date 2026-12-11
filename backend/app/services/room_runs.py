@@ -869,7 +869,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     goal = await pool.fetchrow(
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     steps = await pool.fetch(
-        """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs
+        """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
              FROM goal_submission_steps
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
@@ -906,6 +906,29 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         visible_prior = [(out_key, out_label) for st, out_key, out_label in prior_outputs if st < stage]
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
+        # Extract any clean declared output identifier from `produces` (e.g. `youtube_candidates_json`) so
+        # downstream `$.<name>` references resolve natively on the blackboard alongside `step_{coord_slug}`.
+        declared_out_key = ""
+        raw_produces = step.get("produces") if "produces" in step else None
+        if isinstance(raw_produces, str) and raw_produces.strip():
+            cand = raw_produces.strip()
+            if cand.startswith("["):
+                try:
+                    arr = json.loads(cand)
+                    cand = str(arr[0] if arr else "").strip()
+                except ValueError:
+                    cand = ""
+            if re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", cand) and not cand.startswith("step_"):
+                declared_out_key = cand
+        elif isinstance(raw_produces, (list, tuple)) and raw_produces:
+            cand = str(raw_produces[0] or "").strip()
+            if re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", cand) and not cand.startswith("step_"):
+                declared_out_key = cand
+
+        def _out_clause(src_expr: str) -> str:
+            if declared_out_key:
+                return f"{{ step_{coord_slug}: {src_expr}, {declared_out_key}: {src_expr} }}"
+            return f"{{ step_{coord_slug}: {src_expr} }}"
         loc = step.get("locator")
         if isinstance(loc, str) and loc.strip().startswith("{"):
             try:
@@ -1034,8 +1057,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if tool_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
-            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.body }}")
-            prior_outputs.append((stage, f"step_{coord_slug}", title))
+            step_lines.append(f"   - outputs: {_out_clause('$.body')}")
+            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
         elif is_script_step:
             script_url = _resolve_raw_script_url(loc_val)
             step_lines.append(f"{coord}. [{title}][python][{script_url}]")
@@ -1053,8 +1076,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if script_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
-            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.stdout }}")
-            prior_outputs.append((stage, f"step_{coord_slug}", title))
+            step_lines.append(f"   - outputs: {_out_clause('$.stdout')}")
+            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
         else:
             step_lines.append(f"{coord}. [{title}][model][{model_url}]")
             step_lines.append("   - trust: PinnedDomain")
@@ -1102,8 +1125,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             if loc_val:
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
-            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.text }}")
-            prior_outputs.append((stage, f"step_{coord_slug}", title))
+            step_lines.append(f"   - outputs: {_out_clause('$.text')}")
+            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
     doc_ceiling = max(50, total_step_budget)
     lines = [
         "---",
@@ -1410,15 +1433,32 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         _price_of(pool, submission_id=submission_id),
         _tier_of(pool, submission_id=submission_id, owner_id=owner_id),
     )
-    purchase = await _standing(pool, parent=parent, price=price, owner_id=owner_id)
-    if live is not None and live.get("room_key"):
+
+    # Wave 2: run purchase standing, kernel snapshot, and (only for non-terminal runs) credential lookup
+    # concurrently instead of paying 3 sequential cross-region round-trips on every room switch.
+    async def _fetch_snap():
+        if live is not None and live.get("room_key"):
+            from app.execution import way_runs as _wr
+
+            return await _wr.kernel_snapshot(pool, live)
+        return None
+
+    async def _fetch_cred():
+        if not live:
+            return None
+        if str(live.get("status") or "").lower() in ("verified", "done", "failed", "rolled_back", "cancelled"):
+            return None
+        return await _needs_credential(pool, live["id"])
+
+    purchase, snap, needs_credential = await asyncio.gather(
+        _standing(pool, parent=parent, price=price, owner_id=owner_id),
+        _fetch_snap(),
+        _fetch_cred(),
+    )
+    if live is not None and snap is not None:
         from app.execution import way_runs as _wr
 
-        snap = await _wr.kernel_snapshot(pool, live)
-        if snap is not None:
-            _wr.project_kernel(live, snap)
-    # A run parked on a tool credential says so in the ledger; the panel renders one Connect row from it.
-    needs_credential = await _needs_credential(pool, live["id"]) if live else None
+        _wr.project_kernel(live, snap)
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
     # buyer -- 'nobody' and 'used' are both refusals the licence gate would make, so `can_run` mirrors it exactly.
     can_run = purchase == "paid" if price else True

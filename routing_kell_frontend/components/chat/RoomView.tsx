@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import Composer from "@/components/chat/Composer";
 import RoomRail from "@/components/chat/RoomRail"
 import RunName from "@/components/chat/RunName";
-import WayRunPanel from "@/components/chat/WayRunPanel";
+import WayRunPanel, { prefetchWayRoom } from "@/components/chat/WayRunPanel";
 import { drain, enqueue, inRoom, removeAt, type Queues } from "@/lib/chat/queue";
 import { quoteText, withReplyContext } from "@/lib/chat/reply";
 import { tempLabel, toTurns } from "@/lib/chat/temporary";
@@ -1917,7 +1917,19 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 className="dg-room"
                 aria-current={active ? "page" : undefined}
                 ref={active ? measureTitle : undefined}
-                onMouseEnter={(e) => measureTitle(e.currentTarget)}
+                onMouseEnter={(e) => {
+                  measureTitle(e.currentTarget);
+                  if (!active && info[r]?.kind === "execution") {
+                    const rid = info[r]?.id || engineRef.current?.roomId(r);
+                    if (rid) prefetchWayRoom(rid, info[r]?.way_id || undefined);
+                  }
+                }}
+                onFocus={() => {
+                  if (!active && info[r]?.kind === "execution") {
+                    const rid = info[r]?.id || engineRef.current?.roomId(r);
+                    if (rid) prefetchWayRoom(rid, info[r]?.way_id || undefined);
+                  }
+                }}
                 onClick={() => chooseRoom(r)}
                 title={label}
               >

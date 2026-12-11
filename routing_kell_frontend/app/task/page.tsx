@@ -4,8 +4,16 @@ import Link from "next/link";
 import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
+import { MCP_ORIGIN } from "@/lib/connector";
 import WayThumb from "@/components/way/WayThumb";
+import PersonAvatar from "@/components/chat/PersonAvatar";
 import "./route.css";
+
+function initialsOf(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  return (parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : parts[0].slice(0, 2)).toUpperCase();
+}
 
 /** What people come here for, as a one-click search. */
 const EXAMPLES = [
@@ -139,6 +147,8 @@ export default function TaskPage() {
             <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "28px 24px", marginTop: 16, alignItems: "stretch" }}>
               {publicWays.ways.map((way) => {
                 const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : null;
+                const creatorName = way.creator?.display_name || way.creator?.username || "kell creator";
+                const creatorSub = way.creator?.sub || undefined;
                 return (
                   <Link
                     key={way.id}
@@ -150,10 +160,17 @@ export default function TaskPage() {
                       <span className="way-card-price-box" title={price ? `${price} per run` : "Free"}>
                         {price ?? "Free"}
                       </span>
+                      <h2 className="way-card-title">{way.goal_name}</h2>
+                      <PersonAvatar
+                        sub={creatorSub}
+                        selfSub=""
+                        initials={initialsOf(creatorName)}
+                        photoUrl={creatorSub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(creatorSub)}/photo` : null}
+                        className="way-card-avatar"
+                      />
                       <div className="way-card-copy">
-                        <h2>{way.goal_name}</h2>
                         <p className="way-card-byline">
-                          <span>{way.creator?.display_name || way.creator?.username || "kell creator"}</span>
+                          <span>{creatorName}</span>
                         </p>
                         <span className="caption">{way.mode_label || way.mode}</span>
                       </div>

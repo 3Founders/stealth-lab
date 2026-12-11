@@ -636,6 +636,124 @@ function shownAnswer(value: unknown): string {
   return value == null ? "" : String(value)
 }
 
+type CachedRoomSnapshot = {
+  view: RunState
+  steps?: StepDef[]
+  outputs?: Output[]
+  files?: FileOut[]
+  refused?: Refused[]
+  downloadAllUrl?: string
+  runSteps?: RunStep[]
+  runInputs?: Record<string, string | { name?: string }>
+  runInput?: string
+  sandbox?: Sandbox | null
+  additions?: Addition[]
+  board?: TrialDocument | null
+  boardLoaded?: boolean
+  updatedAt: number
+}
+
+const ROOM_CACHE = new Map<string, CachedRoomSnapshot>()
+const MAX_ROOM_CACHE = 30
+const INFLIGHT_PREFETCH = new Map<string, Promise<void>>()
+let MODELS_CACHE: string[] | null = null
+
+function writeRoomCache(roomId: string, patch: Partial<CachedRoomSnapshot> & { view?: RunState }) {
+  if (!roomId) return
+  const prev = ROOM_CACHE.get(roomId)
+  const view = patch.view ?? prev?.view
+  if (!view) return
+  const next: CachedRoomSnapshot = { ...prev, ...patch, view, updatedAt: Date.now() }
+  ROOM_CACHE.delete(roomId)
+  ROOM_CACHE.set(roomId, next)
+  if (ROOM_CACHE.size > MAX_ROOM_CACHE) {
+    const oldest = ROOM_CACHE.keys().next().value
+    if (oldest) ROOM_CACHE.delete(oldest)
+  }
+}
+
+/**
+ * Hover-intent prefetch for an execution room: warms `ROOM_CACHE` and `STEPS_CACHE`
+ * before the user clicks so switching rooms renders synchronously on frame 0.
+ */
+export function prefetchWayRoom(roomId?: string, wayId?: string) {
+  if (!roomId) return
+  const existing = ROOM_CACHE.get(roomId)
+  // Skip if freshly cached (< 15s) and not actively running.
+  if (existing && Date.now() - existing.updatedAt < 15_000 && existing.view.state !== "running") return
+  if (INFLIGHT_PREFETCH.has(roomId)) return
+
+  const task = (async () => {
+    try {
+      const stepsPromise = wayId && !STEPS_CACHE.has(wayId)
+        ? call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(wayId)}/steps/cost`)
+            .then((c) => {
+              const list = c.steps || []
+              if (list.length > 0) STEPS_CACHE.set(wayId, list)
+              return list
+            })
+            .catch(() => undefined)
+        : Promise.resolve(wayId ? STEPS_CACHE.get(wayId) : undefined)
+
+      const boardPromise = getDocument(roomId).catch(() => null)
+      const r = await call<RunState>(`/v1/rooms/${encodeURIComponent(roomId)}/run`)
+      const cachedSteps = (await stepsPromise) ?? (r.submission_id ? STEPS_CACHE.get(r.submission_id) : undefined)
+      writeRoomCache(roomId, { view: r, ...(cachedSteps ? { steps: cachedSteps } : {}) })
+
+      if (r.submission_id && !STEPS_CACHE.has(r.submission_id)) {
+        void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
+          .then((c) => {
+            const list = c.steps || []
+            if (list.length > 0) {
+              STEPS_CACHE.set(r.submission_id!, list)
+              writeRoomCache(roomId, { steps: list })
+            }
+          })
+          .catch(() => {})
+      }
+
+      if (r.run?.run_id) {
+        const [full, board] = await Promise.all([
+          call<{
+            outputs?: Output[]
+            artifacts?: FileOut[]
+            artifacts_refused?: Refused[]
+            download_all?: string
+            steps?: RunStep[]
+            input?: string
+            sandbox?: Sandbox
+            additions?: Addition[]
+            step_inputs?: Record<string, string | { name?: string }>
+          }>(`/v1/goals/runs/${encodeURIComponent(r.run.run_id)}`).catch(() => null),
+          r.execution === "python" ? Promise.resolve(null) : boardPromise,
+        ])
+        writeRoomCache(roomId, {
+          ...(full ? {
+            outputs: full.outputs || [],
+            additions: Array.isArray(full.additions) ? full.additions : [],
+            runInputs: full.step_inputs && typeof full.step_inputs === "object" ? full.step_inputs : {},
+            runSteps: Array.isArray(full.steps) ? full.steps : [],
+            runInput: typeof full.input === "string" ? full.input : "",
+            sandbox: full.sandbox || null,
+            files: full.artifacts || [],
+            refused: full.artifacts_refused || [],
+            downloadAllUrl: full.download_all || "",
+          } : {}),
+          board: board?.kind === "ok" ? board.data : null,
+          boardLoaded: true,
+        })
+      } else {
+        writeRoomCache(roomId, { board: null, boardLoaded: true })
+      }
+    } catch {
+      /* best-effort background prefetch */
+    } finally {
+      INFLIGHT_PREFETCH.delete(roomId)
+    }
+  })()
+  INFLIGHT_PREFETCH.set(roomId, task)
+}
+
 export default function WayRunPanel({
   roomId,
   wayId,
@@ -671,7 +789,9 @@ export default function WayRunPanel({
   /** Arrived from the Way page's "Run it": show the inputs even when the room's last run is finished. */
   startOnInputs?: boolean
 }) {
-  const [view, setView] = useState<RunState | null>(null)
+  const initialSnap = roomId ? ROOM_CACHE.get(roomId) : undefined
+  const initialSteps = initialSnap?.steps ?? (wayId ? STEPS_CACHE.get(wayId) : undefined)
+  const [view, setView] = useState<RunState | null>(initialSnap?.view ?? null)
   const autoOpenedCanvasRef = useRef<Set<string>>(new Set())
   const prevStateRef = useRef<string | null>(null)
   useEffect(() => {
@@ -688,14 +808,14 @@ export default function WayRunPanel({
       onNotify("task", `${label} stopped`, view?.run?.error || "The run could not finish.")
     }
   }, [view?.state, view?.waiting?.title, view?.run?.error, title, onNotify])
-  const [steps, setSteps] = useState<StepDef[]>([])
-  const [stepsLoaded, setStepsLoaded] = useState(false)
-  const [outputs, setOutputs] = useState<Output[]>([])
-  const [files, setFiles] = useState<FileOut[]>([])
-  const [runSteps, setRunSteps] = useState<RunStep[]>([])
-  const [runInput, setRunInput] = useState("")
+  const [steps, setSteps] = useState<StepDef[]>(initialSteps ?? [])
+  const [stepsLoaded, setStepsLoaded] = useState(Boolean(initialSteps))
+  const [outputs, setOutputs] = useState<Output[]>(initialSnap?.outputs ?? [])
+  const [files, setFiles] = useState<FileOut[]>(initialSnap?.files ?? [])
+  const [runSteps, setRunSteps] = useState<RunStep[]>(initialSnap?.runSteps ?? [])
+  const [runInput, setRunInput] = useState(initialSnap?.runInput ?? "")
   /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
-  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>({})
+  const [runInputs, setRunInputs] = useState<Record<string, string | { name?: string }>>(initialSnap?.runInputs ?? {})
   const isHumanOutput = useCallback((o: Output): boolean => {
     if (o.actor === "human") return true
     const stepDef = steps.find((s) => s.order === o.order)
@@ -843,9 +963,9 @@ export default function WayRunPanel({
     return () => { gone = true }
   }, [activeSubStep?.childRunId, activeSubStep?.status])
   const runWsRef = useRef<WebSocket | null>(null)
-  const [sandbox, setSandbox] = useState<Sandbox | null>(null)
-  const [refused, setRefused] = useState<Refused[]>([])
-  const [downloadAllUrl, setDownloadAllUrl] = useState("")
+  const [sandbox, setSandbox] = useState<Sandbox | null>(initialSnap?.sandbox ?? null)
+  const [refused, setRefused] = useState<Refused[]>(initialSnap?.refused ?? [])
+  const [downloadAllUrl, setDownloadAllUrl] = useState(initialSnap?.downloadAllUrl ?? "")
   const [values, setValues] = useState<Record<string, string>>({})
   /** The file chosen for each file input, by `"{step}.{key}"`. Held as the File itself until Start, so the bytes are
    *  uploaded once, at the moment the run is asked for -- not on every pick. (Named `pickedFiles`: `files` is already
@@ -853,8 +973,8 @@ export default function WayRunPanel({
   const [pickedFiles, setPickedFiles] = useState<Record<string, { file: File; name: string }>>({})
   const [busy, setBusy] = useState(false)
   /** The kernel's blackboard (fields, revision, DAG), for the Workspace view and for pin/unpin. Null until loaded. */
-  const [board, setBoard] = useState<TrialDocument | null>(null)
-  const [boardLoaded, setBoardLoaded] = useState(false)
+  const [board, setBoard] = useState<TrialDocument | null>(initialSnap?.board ?? null)
+  const [boardLoaded, setBoardLoaded] = useState(Boolean(initialSnap?.boardLoaded))
   /** `Guided` is the full deck (default); `Your steps` shows only steps needing human intervention; `Workspace` is the blackboard, DAG, and source. */
   const [pane, setPane] = useState<"guided" | "human" | "workspace">("guided")
   /** A field the person is editing, by key, and what they have typed. */
@@ -874,18 +994,19 @@ export default function WayRunPanel({
   /** Anything added while the run is going: a note and files, sent to /run/add. */
   const [addText, setAddText] = useState("")
   const [addFiles, setAddFiles] = useState<Picked[]>([])
-  const [additions, setAdditions] = useState<Addition[]>([])
+  const [additions, setAdditions] = useState<Addition[]>(initialSnap?.additions ?? [])
   const [added, setAdded] = useState<string | null>(null)
   /** "Run again" on a finished room: reveal the inputs (and Start) even though the last run is done. */
   const [showAgain, setShowAgain] = useState(Boolean(startOnInputs))
   /** Available models for retrying a failed model step with another model. */
-  const [availableModels, setAvailableModels] = useState<string[]>([
+  const [availableModels, setAvailableModels] = useState<string[]>(MODELS_CACHE ?? [
     "glm-5.3-flash",
     "deepseek-v4.1-flash",
     "deepseek-v4-pro",
   ])
   const [retryModelByStep, setRetryModelByStep] = useState<Record<number, string>>({})
   useEffect(() => {
+    if (MODELS_CACHE) return
     let live = true
     call<{ data?: { id?: string }[] }>("/v1/models")
       .then((res) => {
@@ -893,7 +1014,10 @@ export default function WayRunPanel({
         const ids = (res?.data || [])
           .map((m) => String(m?.id || "").trim())
           .filter(Boolean)
-        if (ids.length > 0) setAvailableModels(ids)
+        if (ids.length > 0) {
+          MODELS_CACHE = ids
+          setAvailableModels(ids)
+        }
       })
       .catch(() => {})
     return () => { live = false }
@@ -1055,10 +1179,14 @@ export default function WayRunPanel({
           .finally(() => setStepsLoaded(true))
       }
     }
+    // Start `/canvas/document` immediately in parallel with `/run` since `roomId` is already known —
+    // saves a full sequential round-trip on cold room switches.
+    const eagerBoardPromise = getDocument(roomId).catch(() => null)
     try {
       const r = await call<RunState>(`/v1/rooms/${encodeURIComponent(roomId)}/run`)
       setError(null)
       setView(r)
+      writeRoomCache(roomId, { view: r })
       // If `submission_id` wasn't known upfront (or differs from `wayId`), start `/steps/cost` NOW in parallel
       // with `/goals/runs/{run_id}` and `boardPromise`, instead of waiting until both finish.
       if (r.submission_id && r.submission_id !== stepsStartedFor) {
@@ -1066,11 +1194,15 @@ export default function WayRunPanel({
         if (cached) {
           setSteps(cached)
           setStepsLoaded(true)
+          writeRoomCache(roomId, { steps: cached })
         } else {
           void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
             .then((c) => {
               const list = c.steps || []
-              if (list.length > 0) STEPS_CACHE.set(r.submission_id!, list)
+              if (list.length > 0) {
+                STEPS_CACHE.set(r.submission_id!, list)
+                writeRoomCache(roomId, { steps: list })
+              }
               setSteps(list)
             })
             .catch(() => { /* information only */ })
@@ -1080,14 +1212,7 @@ export default function WayRunPanel({
         setStepsLoaded(true)
       }
       if (r.run?.run_id) {
-        // The blackboard is independent of the run's outputs, so it starts now and is applied when it lands: the
-        // panel used to fetch them one after the other, which put a whole round trip between the two.
-        // Legacy Python runs have no kernel document: asking for one answered 409 on every open. The backend now
-        // marks them `execution: "python"`, so those skip `/canvas/document`; an older response without the marker
-        // still fetches, keeping pre-S10 clients working.
-        const boardPromise = r.execution === "python" ? Promise.resolve(null) : getDocument(roomId).catch(() => null)
-        // Loaded separately from the state, so a failure here cannot hide the run's state too: before, one throw
-        // left `outputs` empty and every slide said "No output from this step yet" over a run that had all of them.
+        const boardPromise = r.execution === "python" ? Promise.resolve(null) : eagerBoardPromise
         try {
           const full = await call<{
             outputs?: Output[]
@@ -1101,27 +1226,50 @@ export default function WayRunPanel({
             /** The answers the run was frozen with, `"{step}.{key}": value` (a file is its name, never its bytes). */
             step_inputs?: Record<string, string | { name?: string }>
           }>(`/v1/goals/runs/${encodeURIComponent(r.run.run_id)}`)
-          setOutputs(full.outputs || [])
-          setAdditions(Array.isArray(full.additions) ? full.additions : [])
-          setRunInputs(full.step_inputs && typeof full.step_inputs === "object" ? full.step_inputs : {})
-          setRunSteps(Array.isArray(full.steps) ? full.steps : [])
-          setRunInput(typeof full.input === "string" ? full.input : "")
-          setSandbox(full.sandbox || null)
-          setFiles(full.artifacts || [])
-          setRefused(full.artifacts_refused || [])
-          setDownloadAllUrl(full.download_all || "")
+          const nextOutputs = full.outputs || []
+          const nextAdditions = Array.isArray(full.additions) ? full.additions : []
+          const nextRunInputs = full.step_inputs && typeof full.step_inputs === "object" ? full.step_inputs : {}
+          const nextRunSteps = Array.isArray(full.steps) ? full.steps : []
+          const nextRunInput = typeof full.input === "string" ? full.input : ""
+          const nextSandbox = full.sandbox || null
+          const nextFiles = full.artifacts || []
+          const nextRefused = full.artifacts_refused || []
+          const nextDownload = full.download_all || ""
+          setOutputs(nextOutputs)
+          setAdditions(nextAdditions)
+          setRunInputs(nextRunInputs)
+          setRunSteps(nextRunSteps)
+          setRunInput(nextRunInput)
+          setSandbox(nextSandbox)
+          setFiles(nextFiles)
+          setRefused(nextRefused)
+          setDownloadAllUrl(nextDownload)
           setOutputsError(null)
+          writeRoomCache(roomId, {
+            outputs: nextOutputs,
+            additions: nextAdditions,
+            runInputs: nextRunInputs,
+            runSteps: nextRunSteps,
+            runInput: nextRunInput,
+            sandbox: nextSandbox,
+            files: nextFiles,
+            refused: nextRefused,
+            downloadAllUrl: nextDownload,
+          })
         } catch (e) {
           setOutputsError(String((e as Error)?.message || e))
         }
         // The kernel's blackboard, for the Workspace view and the pin affordance. Loaded separately and allowed to
         // fail: a room whose kernel is unreachable must still show its steps and files, not an error page.
         const board = await boardPromise
-        setBoard(board?.kind === "ok" ? board.data : null)
+        const nextBoard = board?.kind === "ok" ? board.data : null
+        setBoard(nextBoard)
         setBoardLoaded(true)
+        writeRoomCache(roomId, { board: nextBoard, boardLoaded: true })
       } else {
         setBoard(null)
         setBoardLoaded(true)
+        writeRoomCache(roomId, { board: null, boardLoaded: true })
       }
     } catch (e) {
       setError(String((e as Error)?.message || e))
@@ -1130,25 +1278,31 @@ export default function WayRunPanel({
 
   useEffect(() => { void load() }, [load])
 
-  // A different room is a different run: nothing from the last one may survive into it. Without this, Room B opened
-  // with Room A's answers, files and board for a moment, and its stream resumed from Room A's cursor.
+  // A different room is a different run: restore synchronously from ROOM_CACHE when warm (0 ms switch),
+  // otherwise clear the previous room's state so Room A never bleeds into Room B.
   useEffect(() => {
     watch.current?.abort()
     watch.current = null
     lastEvent.current = undefined
-    const cached = wayId ? STEPS_CACHE.get(wayId) : undefined
-    setView(null)
-    setSteps(cached || [])
-    setStepsLoaded(Boolean(cached))
+    const snap = roomId ? ROOM_CACHE.get(roomId) : undefined
+    const cachedSteps = snap?.steps ?? (wayId ? STEPS_CACHE.get(wayId) : undefined)
+    setView(snap?.view ?? null)
+    setSteps(cachedSteps || [])
+    setStepsLoaded(Boolean(cachedSteps))
     setAt(null)
     setDriven(false)
     setValues({})
-    setOutputs([])
-    setFiles([])
-    setRunSteps([])
-    setRunInputs({})
-    setBoard(null)
-    setBoardLoaded(false)
+    setOutputs(snap?.outputs ?? [])
+    setFiles(snap?.files ?? [])
+    setRefused(snap?.refused ?? [])
+    setDownloadAllUrl(snap?.downloadAllUrl ?? "")
+    setRunSteps(snap?.runSteps ?? [])
+    setRunInputs(snap?.runInputs ?? {})
+    setRunInput(snap?.runInput ?? "")
+    setSandbox(snap?.sandbox ?? null)
+    setAdditions(snap?.additions ?? [])
+    setBoard(snap?.board ?? null)
+    setBoardLoaded(Boolean(snap?.boardLoaded))
     setError(null)
     setStreamLive(false)
   }, [roomId, wayId])
