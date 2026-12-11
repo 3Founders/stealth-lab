@@ -423,7 +423,11 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           if (!Number.isNaN(n) && n > 0) current.budget_pct = Math.min(100, Math.max(1, Math.round(n)));
           activeField = null;
         } else if (key === "needs" || key === "inputs") {
-          current.inputs = parseInputList(val);
+          // Ignore kernel JSONPath binding maps (`{ query: $.topic }`) so they are not turned into
+          // bogus buyer intake form fields like `query_topic`.
+          if (!(val.startsWith("{") && val.includes("$."))) {
+            current.inputs = parseInputList(val);
+          }
           activeField = null;
         } else {
           activeField = null;

@@ -193,3 +193,31 @@ async def test_kernel_document_scales_ceiling_for_many_steps():
 
     doc = await room_runs._kernel_document(_ManyStepPool(), submission_id="00000000-0000-0000-0000-000000000001", parent="00000000-0000-0000-0000-000000000002")
     assert "max_cost_inr: 110" in doc
+
+
+@pytest.mark.asyncio
+async def test_kernel_document_compiles_tool_steps_and_sanitizes_undeclared_vars():
+    class _ToolPool:
+        async def fetchval(self, *_args):
+            return None
+
+        async def fetchrow(self, *_args):
+            return {"goal_name": "Multi-Source Research"}
+
+        async def fetch(self, *_args):
+            return [
+                {"step_order": 1, "kind": "human", "title": "Topic", "description": "", "prompt": "",
+                 "locator": None, "inputs": [{"key": "topic", "kind": "text"}]},
+                {"step_order": 2, "kind": "automated", "title": "Search Exa", "description": "", "prompt": "Search",
+                 "locator": '{"type": "tool", "value": "tool://11111111-1111-1111-1111-111111111111/web_search_exa"}',
+                 "inputs": []},
+                {"step_order": 3, "kind": "automated", "title": "Audit", "description": "",
+                 "prompt": "Audit {{exa_results}} for {{topic}}.",
+                 "locator": None, "inputs": []},
+            ]
+
+    doc = await room_runs._kernel_document(_ToolPool(), submission_id="sub-1", parent="proc-1")
+    assert "2. [Search Exa](tool://11111111-1111-1111-1111-111111111111/web_search_exa)" in doc
+    assert "{{exa_results}}" not in doc
+    assert "{{topic}}" in doc
+    assert "{{step_2}}" in doc

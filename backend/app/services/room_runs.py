@@ -661,8 +661,19 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
         loc = step.get("locator")
+        if isinstance(loc, str) and loc.strip().startswith("{"):
+            try:
+                loc = json.loads(loc)
+            except ValueError:
+                pass
+        loc_type = str(loc.get("type") or "").strip().lower() if isinstance(loc, Mapping) else ""
         loc_val = str(loc.get("value") if isinstance(loc, Mapping) else (loc or "")).strip()
         raw_inputs = step.get("inputs")
+        if isinstance(raw_inputs, str):
+            try:
+                raw_inputs = json.loads(raw_inputs)
+            except ValueError:
+                raw_inputs = []
         if isinstance(raw_inputs, str):
             try:
                 raw_inputs = json.loads(raw_inputs)
@@ -674,6 +685,11 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if isinstance(it, Mapping) and str(it.get("key") or "").strip()
         ]
         input_keys = [k for k, _ in parsed_inputs]
+        is_tool_step = bool(loc_val) and (
+            kind == "tool"
+            or loc_type == "tool"
+            or loc_val.lower().startswith(("tool://", "tool:"))
+        )
         if kind == "human":
             step_lines.append(f"{order}. [{title}][human][human:self]")
             step_lines.append("   - assignee: buyer")
@@ -687,7 +703,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             else:
                 step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
                 prior_outputs.append(f"step_{order}")
-        elif kind == "tool" and loc_val:
+        elif is_tool_step:
             if loc_val.startswith("tool://"):
                 tool_url = loc_val
             elif loc_val.startswith("tool:"):
@@ -700,6 +716,13 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 5")
             total_step_budget += 5
+            tool_inputs: dict[str, str] = {}
+            for k, is_file in buyer_inputs:
+                var = f"{k}_text" if is_file else k
+                tool_inputs[var] = f"$.{var}"
+            if tool_inputs:
+                kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
+                step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {{ step_{order}: $.body }}")
             prior_outputs.append(f"step_{order}")
         else:
@@ -718,6 +741,14 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 model_inputs[out_key] = f"$.{out_key}"
                 ctx_lines.append(f"{out_key}:\n{{{{{out_key}}}}}")
             instr = str(step.get("prompt") or step.get("description") or title).strip()
+            # Guard against undeclared `{{var}}` placeholders in author-written prompts: htn-core refuses
+            # any `{{name}}` not present in this step's `- inputs:` block. Keep declared ones live, and
+            # flatten undeclared ones to plain names (their content is already attached under Provided context).
+            instr = re.sub(
+                r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}",
+                lambda m: m.group(0) if m.group(1) in model_inputs else m.group(1),
+                instr,
+            )
             if ctx_lines:
                 instr = f"{instr}\n\nProvided context:\n" + "\n\n".join(ctx_lines)
             if instr:
