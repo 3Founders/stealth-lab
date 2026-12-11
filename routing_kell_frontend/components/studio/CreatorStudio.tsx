@@ -19,7 +19,6 @@ import {
   parseGoalMd,
   parseProcedureMd,
   parseUploadedMarkdown,
-  STUDIO_TEMPLATES,
   type WayDraft,
 } from "@/lib/studio-markdown";
 import "./studio.css";
@@ -300,18 +299,6 @@ export default function CreatorStudio() {
     setDocKind(kind === "goal" ? "goal" : "procedure");
     setMdStatus(`Loaded ${filename} (${parsed.steps.length} ${parsed.steps.length === 1 ? "step" : "steps"}).`);
   }, [draft]);
-
-  const applyTemplate = useCallback((tplDraft: WayDraft, label: string) => {
-    const cloned: WayDraft = {
-      ...tplDraft,
-      steps: tplDraft.steps.map((s) => ({ ...s, inputs: s.inputs ? s.inputs.map((i) => ({ ...i })) : [] })),
-    };
-    setUploadedName("");
-    setDraft(cloned);
-    setProcedureMd(draftToProcedureMd(cloned));
-    setGoalMd(draftToGoalMd(cloned));
-    setMdStatus(`Loaded "${label}" starter template.`);
-  }, []);
 
   const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend") => {
     setEditingId(undefined);
@@ -687,7 +674,7 @@ export default function CreatorStudio() {
                         aria-selected={authorMode === "markdown"}
                         onClick={() => setAuthorMode("markdown")}
                       >
-                        goal.md / procedure.md
+                        Markdown
                       </button>
                     </div>
                   </div>
@@ -730,22 +717,6 @@ export default function CreatorStudio() {
                         <GithubImportDialog defaultMode="publish_way" />
                       </div>
                       <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
-                      <div className="st-templates" aria-label="Starter workflow templates">
-                        <span className="st-tpl-label">Start from a workflow:</span>
-                        <div className="st-tpl-list">
-                          {STUDIO_TEMPLATES.map((tpl) => (
-                            <button
-                              key={tpl.id}
-                              type="button"
-                              className="st-tpl-btn"
-                              onClick={() => applyTemplate(tpl.draft, tpl.label)}
-                            >
-                              <span>{tpl.label}</span>
-                              <span className="st-tpl-tag">{tpl.tag}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
                       <SubmitWay
                         api={api}
                         hideTabs
@@ -785,10 +756,6 @@ export default function CreatorStudio() {
                           </button>
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span className="st-sync-pill mono" role="status">
-                            <span className="st-pill-dot" aria-hidden="true" />
-                            Live sync · {draft.steps.length} {draft.steps.length === 1 ? "step" : "steps"}
-                          </span>
                           <button type="button" className="st-btn" onClick={() => void copyMarkdown()}>Copy</button>
                           <button type="button" className="st-btn st-btn-primary" onClick={downloadMarkdown}>
                             Download
@@ -812,7 +779,7 @@ export default function CreatorStudio() {
                         compact
                         as="text"
                         accept=".md,.markdown,.txt"
-                        label="Upload procedure.md / goal.md / SKILL.md"
+                        label="Upload procedure.md / goal.md"
                         value={uploadedName || undefined}
                         onClear={() => setUploadedName("")}
                         onChange={(_ev, results) => {
@@ -825,22 +792,6 @@ export default function CreatorStudio() {
                       <GithubImportDialog defaultMode="publish_way" />
                     </div>
                     <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
-                    <div className="st-templates" aria-label="Starter workflow templates">
-                      <span className="st-tpl-label">Start from a workflow:</span>
-                      <div className="st-tpl-list">
-                        {STUDIO_TEMPLATES.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            className="st-tpl-btn"
-                            onClick={() => applyTemplate(tpl.draft, tpl.label)}
-                          >
-                            <span>{tpl.label}</span>
-                            <span className="st-tpl-tag">{tpl.tag}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
                     <SubmitWay
                       api={api}
                       hideTabs
@@ -880,10 +831,6 @@ export default function CreatorStudio() {
                         </button>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <span className="st-sync-pill mono" role="status">
-                          <span className="st-pill-dot" aria-hidden="true" />
-                          Live sync · {draft.steps.length} {draft.steps.length === 1 ? "step" : "steps"}
-                        </span>
                         <button type="button" className="st-btn" onClick={() => void copyMarkdown()}>Copy</button>
                         <button type="button" className="st-btn st-btn-primary" onClick={downloadMarkdown}>
                           Download {activeFilename}
