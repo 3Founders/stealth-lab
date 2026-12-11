@@ -262,31 +262,71 @@ export default function CreatorStudio() {
   const inspectorScroll = useSmoothScroll();
   const vars = useMemo(() => springVars(), []);
   const prevTab = useRef<StudioTab>("create");
+  const [savedDraft, setSavedDraft] = useState<WayDraft | null>(null);
+  const dirtyRef = useRef(false);
 
-  // Restore saved draft once on mount and keep both Markdown buffers in sync.
+  // Start fresh on open instead of silently re-hydrating old Markdown; offer an explicit Restore pill if a prior draft exists.
   useEffect(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
-      if (saved && typeof saved.goal === "string" && Array.isArray(saved.steps) && saved.steps.length) {
-        const next: WayDraft = {
-          goal: saved.goal,
+      const hasContent = Boolean(
+        saved &&
+        typeof saved.goal === "string" &&
+        (saved.goal.trim() ||
+          (Array.isArray(saved.steps) &&
+            saved.steps.some((s: { title?: string; prompt?: string; description?: string }) =>
+              Boolean(s?.title?.trim() || s?.prompt?.trim() || s?.description?.trim()),
+            ))),
+      );
+      if (hasContent) {
+        setSavedDraft({
+          goal: saved.goal || "",
           description: saved.description || "",
-          steps: saved.steps,
-        };
-        setDraft(next);
-        setProcedureMd(draftToProcedureMd(next));
-        setGoalMd(draftToGoalMd(next));
+          steps: Array.isArray(saved.steps) && saved.steps.length ? saved.steps : INITIAL_STUDIO_DRAFT.steps,
+        });
       }
     } catch { /* storage blocked */ }
   }, []);
 
   useEffect(() => {
+    if (!dirtyRef.current) return;
     try {
       window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
     } catch { /* storage blocked */ }
   }, [draft]);
 
+  const resetToBlankDraft = useCallback(() => {
+    dirtyRef.current = false;
+    setSavedDraft(null);
+    setForkSource(null);
+    setEditingListingId(undefined);
+    setUploadedName("");
+    setUploadQueue([]);
+    setActiveQueueId(null);
+    setMdStatus(null);
+    setDraft(INITIAL_STUDIO_DRAFT);
+    setProcedureMd(draftToProcedureMd(INITIAL_STUDIO_DRAFT));
+    setGoalMd(draftToGoalMd(INITIAL_STUDIO_DRAFT));
+    try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+  }, []);
+
+  const restoreSavedDraft = useCallback(() => {
+    if (!savedDraft) return;
+    dirtyRef.current = true;
+    setDraft(savedDraft);
+    setProcedureMd(draftToProcedureMd(savedDraft));
+    setGoalMd(draftToGoalMd(savedDraft));
+    setSavedDraft(null);
+  }, [savedDraft]);
+
+  const dismissSavedDraft = useCallback(() => {
+    setSavedDraft(null);
+    try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
+  }, []);
+
   const handleFormDraftChange = useCallback((next: WayDraft) => {
+    dirtyRef.current = true;
+    setSavedDraft(null);
     setDraft(next);
     const nextProc = draftToProcedureMd(next);
     const nextGoal = draftToGoalMd(next);
@@ -301,6 +341,8 @@ export default function CreatorStudio() {
   }, [activeQueueId]);
 
   const handleMarkdownChange = useCallback((raw: string) => {
+    dirtyRef.current = true;
+    setSavedDraft(null);
     setMdStatus(null);
     if (docKind === "procedure") {
       setProcedureMd(raw);
@@ -866,6 +908,14 @@ export default function CreatorStudio() {
                 <div className="st-section-head">
                   <h2>Create a new Way</h2>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="st-btn"
+                      onClick={resetToBlankDraft}
+                      title="Clear the editor and start a blank Way"
+                    >
+                      New blank
+                    </button>
                     <button type="button" className="st-btn" onClick={() => setGuideOpen(true)}>
                       Guide &amp; Docs
                     </button>
@@ -905,6 +955,19 @@ export default function CreatorStudio() {
                     </div>
                   </div>
                 </div>
+
+                {savedDraft && !forkSource && (
+                  <div className="st-fork-banner" role="status" style={{ marginBottom: 14 }}>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      Unsaved draft from your last session
+                      {savedDraft.goal.trim() ? `: "${savedDraft.goal.trim()}"` : ""}.
+                    </span>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button type="button" className="st-btn" onClick={restoreSavedDraft}>Restore draft</button>
+                      <button type="button" className="st-btn" onClick={dismissSavedDraft}>Dismiss</button>
+                    </div>
+                  </div>
+                )}
 
                 {forkSource && (
                   <div className="st-fork-banner" role="status" style={{ marginBottom: 14 }}>
