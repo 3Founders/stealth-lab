@@ -130,10 +130,10 @@ function AiHelperCard({
           </span>
         </div>
         <div className="st-ai-text">
-          <b>Draft with Gemini, Claude, or ChatGPT</b>
+          <b>Turn any great AI session into a Way</b>
           <p className="st-ai-desc">
-            Copy our format prompt, paste it into your AI along with your workflow, and drop the generated{" "}
-            <code>procedure.md</code> &amp; <code>goal.md</code> right back here.
+            Paste this prompt into Gemini, Claude, ChatGPT, or your coding assistant after a session you&apos;re proud of, then drop the generated{" "}
+            <code>procedure.md</code> &amp; <code>goal.md</code> here.
           </p>
         </div>
       </div>

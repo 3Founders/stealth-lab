@@ -609,12 +609,6 @@
   object-fit: contain;
 }
 
-@media (prefers-color-scheme: dark) {
-  .st-ai-logo-mono img {
-    filter: invert(1);
-  }
-}
-
 :root[data-theme="dark"] .st-ai-logo-mono img {
   filter: invert(1);
 }

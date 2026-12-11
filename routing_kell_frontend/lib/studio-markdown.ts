@@ -880,159 +880,89 @@ export interface StudioTemplate {
  * Self-contained copy-paste prompt for any LLM (Gemini, Claude, ChatGPT, Cursor) that has
  * zero prior knowledge of Kell, `procedure.md`, or `goal.md`.
  */
-export const KELL_WAY_AUTHOR_PROMPT = `You are a **Kell Procedure Author** writing a reusable, executable procedure ("Way") for **Kell**, a platform that runs multi-step human + AI + tool procedures from two plain Markdown files:
-1. \`procedure.md\` — the step-by-step execution plan (human inputs, AI model steps, MCP/HTTPS tools, hosted scripts, and sub-procedures).
-2. \`goal.md\` — the outcome definition and final verification checks.
+export const KELL_WAY_AUTHOR_PROMPT = `<task>
+Extract the working workflow from this session (web chat or coding session) into two reusable, executable Kell files: \`procedure.md\` and \`goal.md\`.
+</task>
 
-=== 0. CONVERSION & HOSTING CHECKLIST (READ FIRST) ===
-Assume this conversation (or the notes below) is a messy, multi-turn chat with backtracking, retries, scripts, and concrete examples. Convert it into the cleanest, most concise, yet exhaustive reusable procedure:
-1. **Check for scripts & external tools FIRST:** Before writing \`procedure.md\`, verify whether this conversation produced or relies on any **reusable scripts** (\`.py\`, \`.sh\`, \`.js\`, etc.) that should be hosted publicly (GitHub, GitHub Gist, GitLab, or Google Drive) and linked via \`- locator:\`, OR any **external tools / MCP servers / APIs / custom model endpoints** that should be registered in Kell. If yes, ask the user first (see \`=== YOUR TASK ===\` below) before outputting the final files.
-2. **Prune noise, keep every lesson:** Discard false starts, dead ends, apologies, and repetition — but convert *every* user correction, edge case, or mistake encountered in the chat into an explicit guardrail, negative rule, or \`- check:\` inside the step where it matters so it never recurs.
-3. **Parameterize concrete values:** Strip instance-specific values from this chat (specific company names, URLs, uploaded filenames, dates, numbers) and turn them into clean reusable buyer inputs in Step 1's \`- needs:\` line. Mark non-required fields \`(optional)\`.
-4. **Exhaustive yet maximally concise:** Capture every essential decision rule, schema, calculation, citation rule, and formatting constraint that made the final output succeed — compressed into crisp, imperative steps (typically 3–7 steps) with zero filler prose.
-5. **Honest execution boundaries:** Put user inputs & sign-offs in \`[human]\`, live web/API/SaaS lookups in \`[tool]\`, deterministic code in hosted scripts (\`- locator:\`), reusable sub-Ways in \`[procedure]\`, and synthesis/formatting in \`[model]\`.
+<extraction_rules>
+1. **Keep only what worked:** Drop dead ends, retries, apologies, and chatter. Convert every user correction, edge case, or mistake from this session into an explicit rule or \`- check:\` in the relevant step.
+2. **Parameterize specifics:** Replace session-specific names, URLs, files, and dates with reusable Step 1 \`- needs:\` inputs. Mark non-required ones \`(optional)\`.
+3. **Hostable scripts & external tools check (FIRST):** Check if this session produced reusable scripts (\`.py\`, \`.sh\`, \`.js\`) or relies on an unregistered MCP/API.
+   - **If YES:** Ask ONE short question before writing files: *"I found these script(s)/tool(s): <list>. Want to host the script(s) (GitHub/Gist/GitLab/public Google Drive) or register the tool(s) in Kell (\`/studio\` Probe & Register) and paste the links/handles?"* If YES, wait for links then emit files with those exact \`- locator:\` / \`tool:\` handles. If NO, emit files using \`[model][auto][pi]\` (sandboxed shell/git/web) or \`[human]\` steps instead.
+   - **If NO:** Immediately output ONLY two fenced Markdown blocks: \`procedure.md\`, then \`goal.md\` (no commentary, no YAML frontmatter).
+</extraction_rules>
 
-Follow this EXACT syntax so Kell's parser loads both files cleanly with zero errors.
+<syntax>
+### \`procedure.md\`
+Header:
+- \`# <Goal Title>\`
+- 1–2 sentence description of what this Way produces.
+- Optional lines: \`Specializes: <Domain>\`, \`Visibility: public|unlisted|private\`, \`Pricing: auto_paid|free\`, \`Data-Class: standard|strict_zdr\`, \`Needs: <comma-separated inputs>\`
 
-=== 1. \`procedure.md\` SYNTAX ===
-Top header (before \`## Steps\`):
-- Line 1: \`# <Clear, specific goal title>\`
-- Line 2: 1-2 sentence plain-English description of what this Way produces and who it is for.
-- Optional metadata lines (one per line, exact keys):
-  - \`Specializes: <Broader parent goal name, e.g. Deep Research>\`
-  - \`Visibility: public\` (or \`unlisted\` | \`private\`)
-  - \`Pricing: auto_paid\` (or \`free\`)
-  - \`Data-Class: standard\` (or \`strict_zdr\` for sensitive/private data)
-  - \`Needs: <comma-separated summary of inputs the user must provide>\`
+\`## Steps\` — numbered \`N. [Title][kind][target]\` (3-space indented \`- key: value\`):
+- **Human:** \`1. [Title][human][human:self|human:expert]\`
+  - \`- assignee: buyer|reviewer\`, \`- do: <instruction>\`, \`- needs: Label, Doc (file:.pdf,.md,.txt,.csv,.json), Shot (image, optional)\`, \`- outputs: <snake_case>\`
+  - Rules: NEVER \`- prompt:\` on human steps; no \`.zip\` archives; keep file and URL as separate \`- needs:\` items.
+- **Model (stateless):** \`2. [Title][model][auto]\`
+  - \`- prompt: <imperative instruction>\`, \`- outputs: <single_snake_case>\`, \`- produces: <filename.html|.tex|.md|.json|.csv>\`, \`- group: <name>\`, \`- context: auto|compact|full\`, \`- max_input_kb: <1..4096>\`, \`- check: $.out != ''\`
+  - For long multi-section LaTeX/HTML, split into parallel chunks (\`5a.\` / \`5b.\`). NEVER \`- do:\` on model steps.
+- **Model + Harness (shell/git/browser/internet):** \`3. [Title][model][auto][pi]\` (or \`[opencode]\`, \`[kell-loop]\`)
+  - Use whenever a step needs to clone repos, run code, compile LaTeX, or browse live links. Writes deliverables to \`/out/\`.
+- **Tool / MCP:** \`4. [Title][tool][tool:<server>/<tool>]\`
+  - Required: \`- prompt: <what to query & return>\`, \`- outputs: <snake_case>\`. NEVER \`- needs:\` or API keys in file.
+  - Use ONLY verified handles: \`tool:web/web_search\`, \`tool:web/web_fetch\` (pages + GitHub repos), \`tool:exa/web_search_exa\`, \`tool:exa/web_fetch_exa\`, or live catalog (\`https://mcp.kell.org.in/v1/tools/catalog?q=<query>\`). NEVER invent handles.
+- **Hosted Script:** \`- locator: <public GitHub/Gist/Drive raw URL>\` (+ optional \`- network: github|public_only\`).
+- **Nested Way / External Agent:** \`[Title][procedure][https://kell.org.in/way/<id>]\` | \`[Title][agent][https://...]\`.
+- **Parallel & Sweep:** Lettered siblings (\`2a.\`, \`2b.\`) run concurrently; \`3.\` joins all. Add \`- sweep: $.list_field\` (use \`{{item}}\` in prompt) for parallel fan-out.
+- **Optional \`## Example\`** at bottom: \`- <Input label>: <realistic anonymized sample>\` per Step 1 input.
 
-Then add \`## Steps\` followed by a numbered list (\`1.\`, \`2.\`, \`3.\`, ...). Every step heading uses 3 square-bracket tags:
-\`N. [Step Title][kind][target]\`
+### \`goal.md\`
+\`# <Same Title>\`, 1-sentence deliverable summary, \`## Verify\` with \`1. [Verify output][model][auto]\` + \`- check: $.out != ''\`.
+</syntax>
 
-Allowed step kinds & their exact indented \`- key: value\` properties (indent by 3 spaces):
-
-A) Human intake or checkpoint step:
-   \`1. [Attach document and focus][human][human:self]\`
-   (Use \`human:self\` when the person running the Way answers it, or \`human:expert\` when a specialist reviewer checks it.)
-   - \`- assignee: buyer\` (for \`human:self\`) or \`- assignee: reviewer\` (for \`human:expert\`)
-   - \`- do: <exact instruction for the person>\`
-   - \`- needs: <Label>, <File label> (file:.pdf,.md,.txt,.csv), <Screenshot> (image, optional), <Optional note> (optional)\`
-     * Wrap file inputs in \`(file:.ext1,.ext2)\` (supported document/code formats: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\` — do NOT ask for \`.zip\` or \`.tar.gz\` archives, and NEVER combine a file input and a URL in the same \`needs:\` item; make them two separate items).
-     * Wrap image inputs in \`(image)\` (accepts \`.png,.jpg,.jpeg,.webp,.gif\`) or \`(file:.png,.jpg,.jpeg,.webp,.gif)\` — Kell automatically sends uploaded images to vision-capable \`[model]\` steps as multimodal inputs.
-     * Add \`optional\` inside the same parentheses if not required.
-   - Optional: \`- ttl: 24h\`, \`- outputs: <snake_case_name>\`, \`- check: <boolean expression>\`
-   - STRICT RULE: NEVER put \`- prompt:\` on a \`human\` step.
-
-B) AI model step:
-   \`2. [Synthesize executive brief][model][auto]\`
-   (Use \`auto\` for automatic model routing, or a specific model id if requested.)
-   - \`- prompt: <detailed instruction referencing prior inputs/outputs>\`
-   - IMPORTANT RUNTIME RULE: \`[model]\` steps have NO direct internet, shell, or git-clone access. If the workflow needs to fetch a GitHub repository, web page, or external API, you MUST add a \`[tool]\` step (e.g. GitHub MCP / Exa MCP / Parallel MCP) BEFORE the \`[model]\` step to fetch that data first.
-   - RICH OUTPUTS: Kell renders Markdown (\`*_md\`), self-contained interactive HTML reports/decks (\`*_html\`), JSON (\`*_json\`), and CSV (\`*_csv\`) natively in its Canvas. Prefer **one clear output field per step** so \`- check:\` matches reliably. For long multi-chapter LaTeX or HTML deliverables (e.g. 6+ topics), split synthesis into parallel chunked steps (\`8a.\` / \`8b.\`, \`9a.\` / \`9b.\`) and stitch/compile them in a final step so no single turn truncates mid-document.
-   - Optional: \`- locator: <public URL or public .py/.sh/.js script URL>\`
-   - Optional, script steps only: \`- network: github | public_only\` (default is no network at all; \`github\` reaches only github.com / api.github.com / raw.githubusercontent.com / codeload.github.com; \`public_only\` is the public internet and is refused for strict zero-retention data) and \`- sandbox: agent37 | modal | e2b | daytona\`. To read a GitHub repo you usually need neither: add a \`[tool]\` step with Kell's built-in GitHub Fetch tool (\`fetch_github_repo\`) or the GitHub MCP tool BEFORE the \`[model]\` step.
-   - Optional: \`- group: <context group name, e.g. draft or review>\`
-   - Optional: \`- outputs: <single snake_case field name, e.g. report_html or brief_md>\`
-   - Optional: \`- check: <assertion on outputs using $.field_name, e.g. $.brief_md != ''>\`
-   - STRICT RULE: NEVER put \`- do:\` on a \`model\` step.
-
-C) MCP or HTTPS tool step:
-   \`3. [Search live web sources][tool][tool:ai.exa/exa/web_search_exa]\`
-   - STRICT TOOL HANDLE RULE: **NEVER invent unverified placeholder handles** like \`tool:youtube/get_video_details\` — Kell's reviewer immediately rejects any tool name not present in Kell's live catalog or Tool Registry!
-   - Use ONLY:
-     * Zero-key built-in Kell tools: \`tool:web/web_search\` (public web search), \`tool:web/web_fetch\` (public page fetch to clean Markdown), \`tool:github/fetch_github_repo\`, OR
-     * Verified catalog tools (e.g. \`tool:ai.exa/exa/web_search_exa\`, \`tool:ai.exa/exa/web_fetch_exa\`), OR
-     * A \`tool:<registration>/<tool_name>\` handle the user gives you after registering their MCP/OpenAPI/REST server in Studio (**Probe & Register**) or \`/account/tools\`.
-   - If the workflow needs a third-party service that is NOT registered yet (e.g., YouTube, Notion, Jira, Explee), ask the user to register it first (see \`=== YOUR TASK ===\`) or make it a \`[human]\` step instead of inventing a fake \`tool:\` handle.
-   - REQUIRED: \`- prompt: <1–2 concrete sentences saying exactly what to query/pass to the tool and what fields/citations to return>\` (NEVER leave a tool step with only a URL/locator and no \`- prompt:\`, or the reviewer will reject it.)
-   - Optional: \`- outputs: <snake_case field name>\`
-   - Optional: \`- check: <assertion>\`
-   - CUSTOM / THIRD-PARTY TOOL RULES:
-     * NEVER put raw API keys, Bearer tokens, cookies, or raw HTTP headers inside \`procedure.md\`. Credentials are stored encrypted in Kell's Tool Registry (\`/account/tools\` or inline **Probe & Register** in \`/studio\`), bound strictly to the tool's \`destination_host\`.
-     * Choose the right tool pattern based on what the third-party service offers:
-       1. **Remote MCP or OpenAPI JSON/YAML (e.g. Exa, Hugging Face, Parallel, GitHub MCP, Composio, Zapier/n8n MCP):** Use a \`[tool]\` step with \`tool:<service>/<action>\`. In \`/studio\`, the author registers the \`https://...\` URL inline via **Probe & Register** (and can optionally attach a same-domain \`auth_url\` for \`byo_only\` buyer keys or seal their own key + \`per_call\` pricing + daily caps).
-       2. **Slow / Async Render Tools (e.g. Explee video renders, long PDF/media jobs):** Still write a normal \`[tool]\` step — the tool registration's \`execution_mode: async_poll | async_webhook\` handles \`202 Accepted\` parking and ingests the finished \`.mp4\`/\`.pdf\` artifact automatically.
-       3. **Web-UI-Only SaaS (no public API, MCP, or webhook):** Do NOT invent a fake \`tool:\` handle. Make it a \`[human][human:self]\` (or \`[human][human:expert]\`) step with \`- do:\` explaining what to do in the external app and attaching the resulting file, unless the author wraps it via n8n/Zapier/Composio.
-     * NEVER write \`- needs: { query: $.topic }\` on a \`[tool]\` step — \`- needs:\` is strictly for buyer form inputs on \`[human]\` steps.
-
-D) Reusable sub-Way (child workflow) step:
-   \`4. [Run sub-workflow][goal][goal:<slug>]\`
-   - Optional: \`- budget_pct: 30\`, \`- outputs: <field>\`
-   To run another **published Way** as a nested room, use its Kell URL:
-   \`5. [Run the approved Way][procedure][https://kell.org.in/way/<way_id>]\`
-   - The child room gets the inputs this step forwards and returns its outputs to this run.
-   - Never point a Way at itself; the reviewer refuses a self-cycle.
-
-E) Parallel branches, Sweeps (fan-out), & Structural Checks:
-   - **Parallel branches:** Number concurrent sibling steps with the same integer + letter suffix (\`2a.\`, \`2b.\`, \`2c.\`). They run in parallel once \`1.\` finishes, and \`3.\` automatically waits for ALL of \`2a\`, \`2b\`, \`2c\` to complete before starting.
-   - **Sweeps (dynamic fan-out over a list):** Attach \`- sweep: $.step_2\` (or any JSON array / newline-list field) to a \`[tool]\` or \`[model]\` step. Kell automatically decomposes it into up to 25 bounded-parallel child calls (substituting \`{{item}}\` in prompts/arguments) and aggregates all results into \`$.items\` / \`$.body\` / \`$.text\`.
-   - **Structural checks:** Outputs ending in \`_json\` or \`_csv\` are automatically verified as valid JSON/CSV (plain-text model refusals fail immediately). You can also write \`- check: is_json($.out_json) and not_refusal($.out_json)\` or \`- check: is_csv($.table_csv)\`.
-   - **Images & scanned PDFs:** Declare \`(image)\` or \`(file:.pdf,.png,.jpg)\` in \`- needs:\`. Scanned / image-only PDFs are automatically rasterized to PNG pages and attached to downstream vision \`[model]\` steps.
-
-   - Optional: \`## Example\` section at the bottom of \`procedure.md\` with 1 concrete, anonymized \`- <Input label>: <realistic sample value>\` per Step 1 input so Kell's sample runner can produce a sharp preview output for buyers.
-
-=== 2. \`goal.md\` SYNTAX ===
-- \`# <Exact same goal title as procedure.md>\`
-- Optional: \`Specializes: <Same parent goal>\`
-- Blank line + 1-2 sentence description of the finished deliverable.
-- \`## Verify\` followed by numbered checks:
-  \`1. [Verify final deliverable][model][auto]\`
-  \`   - check: $.verified == true\`
-
-=== COMPLETE MINI-EXAMPLE ===
+<example>
 \`\`\`markdown
-# Live Competitive Research Brief
-Gather recent web sources on a product space and write a cited 1-page competitive memo.
+# Cited Technical Benchmark Brief
+Compare systems from live web sources and produce an interactive HTML deck and audit.
 Specializes: Deep Research
 Visibility: public
 Pricing: auto_paid
-Needs: Topic, Competitor list (optional)
+Needs: Topic, Reference diagram (image, optional)
 
 ## Steps
-1. [Define the topic][human][human:self]
+1. [Define scope][human][human:self]
    - assignee: buyer
-   - do: Enter the market or product space to research and any must-include competitors.
-   - needs: Topic, Competitor list (optional)
-2. [Search recent sources][tool][tool:ai.exa/exa/web_search_exa]
-   - prompt: Find recent product launches, pricing pages, and user reviews for the topic.
-   - outputs: sources_json
-3. [Write cited competitive brief][model][auto]
-   - prompt: Using the buyer's topic and sources_json, write a concise 5-section competitive brief with citations and a comparison table.
-   - group: synthesis
-   - outputs: brief_md
-   - check: $.brief_md != ''
+   - do: Enter the systems or topic to compare and optionally attach a diagram.
+   - needs: Topic, Reference diagram (image, optional)
+2a. [Search public web][tool][tool:web/web_search]
+   - prompt: Find recent benchmarks and official docs for the topic. Return titles, URLs, and metrics.
+   - outputs: web_results
+2b. [Semantic paper search][tool][tool:exa/web_search_exa]
+   - prompt: Find peer-reviewed papers and engineering write-ups answering the topic with exact URLs.
+   - outputs: exa_results
+3. [Build interactive HTML brief][model][auto][pi]
+   - prompt: Combine Topic, web_results, and exa_results into a self-contained 6-slide HTML deck with real citations. Never invent URLs.
+   - outputs: deck_html
+   - produces: deck.html
+   - check: $.deck_html != ''
+
+## Example
+- Topic: Firecracker microVMs vs gVisor for multi-tenant AI sandboxes
 \`\`\`
 
 \`\`\`markdown
-# Live Competitive Research Brief
-Specializes: Deep Research
-
-A cited 1-page competitive memo covering positioning, pricing, and key differentiators.
+# Cited Technical Benchmark Brief
+A verified, cited 6-slide interactive HTML comparison deck.
 
 ## Verify
-1. [Verify brief is non-empty and cited][model][auto]
-   - check: $.brief_md != ''
+1. [Verify deck is complete and cited][model][auto]
+   - check: $.deck_html != ''
 \`\`\`
+</example>
 
-=== LIVE CATALOGS (IF YOU HAVE WEB/FETCH ACCESS) ===
-- Tool catalog (20,000+ live MCP tools): https://mcp.kell.org.in/v1/tools/catalog?q=<query>
-- Model catalog (Kell \`auto\` + curated models): https://mcp.kell.org.in/v1/models/catalog?q=<query>
-- Syntax index: https://kell.org.in/llms.txt
+Live catalogs (if you can fetch): \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` · \`https://mcp.kell.org.in/v1/models/catalog?q=<q>\` · \`https://kell.org.in/llms.txt\`
 
-=== YOUR TASK ===
-FIRST, audit our conversation above (and any notes below) to verify whether it uses or produced ANY:
-1. **Reusable scripts** (\`.py\`, \`.sh\`, or \`.js\`) that should be hosted (GitHub, GitHub Gist, GitLab, or public Google Drive) and linked via \`- locator:\`, OR
-2. **External tools / MCP servers / custom APIs / custom model endpoints** that need to be registered in Kell (\`/account/tools\`, \`/account/models\`, or inline **Probe & Register** in \`/studio\`).
-
-- **If YES (scripts and/or external tools need hosting or registration):** DO NOT output \`procedure.md\` yet. List each script and/or external tool you found and ask me ONE short question:
-  *"I found these script(s) / tool(s) in our chat: <list them>. Would you like to host the script(s) (GitHub, Gist, GitLab, or public Google Drive) and/or provide registered Kell \`tool:<id>/<name>\` or endpoint URLs so Kell runs them deterministically?"*
-  - If I reply **YES**, give concise 2-line instructions:
-    1. **Scripts:** upload publicly to GitHub / Gist / GitLab or Google Drive ("Anyone with the link") and paste the link(s) — Kell automatically resolves GitHub blob, Gist, GitLab blob, and Google Drive share links to raw code.
-    2. **Tools / Custom Endpoints:** register the MCP/OpenAPI/REST URL in Kell (\`/studio\` **Probe & Register** or \`/account/tools\`) and paste the \`tool:<registration_id>/<tool_name>\` handle (or HTTPS URL).
-    Once I reply with the links/handles, output ONLY the two fenced Markdown code blocks (\`procedure.md\` with those exact \`- locator:\` / \`tool:\` entries, then \`goal.md\`).
-  - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / \`[human]\` steps and only verified catalog tools like \`tool:ai.exa/exa/web_search_exa\` — NEVER invent unregistered \`tool:\` handles — then \`goal.md\`).
-- **If NO scripts or external tools need hosting/registration:** Immediately convert our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
-
-Extra context / procedure notes (optional if converting the conversation above):
+Extra notes (optional):
 `;
 
 export const STUDIO_TEMPLATES: StudioTemplate[] = [
