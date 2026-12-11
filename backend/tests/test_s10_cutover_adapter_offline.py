@@ -221,3 +221,57 @@ async def test_kernel_document_compiles_tool_steps_and_sanitizes_undeclared_vars
     assert "{{exa_results}}" not in doc
     assert "{{topic}}" in doc
     assert "{{step_2}}" in doc
+
+
+@pytest.mark.asyncio
+async def test_live_run_preserves_room_key_and_resume_hits_kernel_callback(monkeypatch):
+    class _ResumePool:
+        async def fetchrow(self, sql, *args):
+            if "FROM way_runs" in sql:
+                return {
+                    "id": "3ee9e31e-51ec-417d-a117-09d754335318",
+                    "status": "suspended",
+                    "next_step": 1,
+                    "owner_id": "owner-1",
+                    "waiting": None,
+                    "error": "",
+                    "step_records": "[]",
+                    "retries": "{}",
+                    "continues": 0,
+                    "addition_seq": 0,
+                    "plan": "[]",
+                    "outputs": "[]",
+                    "step_inputs": '{"1.topic": "workflows", "1.audience": "Casual"}',
+                    "room_key": "run-3ee9e31e-51ec-417d-a117-09d754335318",
+                }
+            if "FROM way_run_callbacks" in sql:
+                return {"coord": "1", "callback_id": "cb-123"}
+            if "FROM goal_submission_steps" in sql:
+                return {"inputs": [{"key": "topic", "kind": "text"}, {"key": "seed_doc", "kind": "file"}]}
+            return None
+
+        async def fetchval(self, sql, *args):
+            if "FROM rooms" in sql:
+                return "sub-1"
+            return None
+
+    calls = []
+
+    async def fake_kernel_call(method, path, *, json_body=None, subject=None, **_kw):
+        calls.append({"method": method, "path": path, "json": json_body, "subject": subject})
+        return _Resp({"status": "running"}, 200)
+
+    from app.api import room_canvas
+
+    monkeypatch.setattr(room_canvas, "_kernel_call", fake_kernel_call)
+    pool = _ResumePool()
+    live = await room_runs._live_run(pool, "01a26250-228c-7038-887a-e2e535e98c17")
+    assert live["room_key"] == "run-3ee9e31e-51ec-417d-a117-09d754335318"
+
+    out = await room_runs.resume(pool, room_id="01a26250-228c-7038-887a-e2e535e98c17", note="go", owner_id="owner-1")
+    assert out["state"] == "running"
+    assert len(calls) == 1
+    assert calls[0]["path"] == "/api/rooms/run-3ee9e31e-51ec-417d-a117-09d754335318/steps/1/human-callback"
+    assert calls[0]["json"]["callback_id"] == "cb-123"
+    assert calls[0]["json"]["payload"]["topic"] == "workflows"
+    assert calls[0]["json"]["payload"]["seed_doc"] == ""

@@ -174,7 +174,8 @@ async def _live_run(pool: Any, room_id: str) -> Optional[dict[str, Any]]:
             "outputs": json_col("outputs", []),
             # The run's one stored message: why it failed, or on a finished run whether the purchase was used
             # (way_runs._settle_purchase: "not used up, run it again" / "being refunded").
-            "error": (row["error"] or None) if "error" in keys else None}
+            "error": (row["error"] or None) if "error" in keys else None,
+            "room_key": row["room_key"] if "room_key" in keys else None}
 
 
 #: What an author may declare an input to be. Closed on purpose: the pane draws one control per kind, and an
@@ -1045,8 +1046,22 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         # to tell a run that is working from one paused on a person (2026-11-23 -- a paused run rendered as finished).
         # S10: a kernel-backed run uses the kernel's vocabulary; map it onto the product's four states.
         raw_status = str(live["status"] or "").lower()
+        if raw_status == "suspended" and not live.get("waiting") and live.get("room_key"):
+            try:
+                cb = await pool.fetchrow(
+                    """SELECT coord FROM way_run_callbacks
+                        WHERE run_id IN ($1, $2) AND consumed_at IS NULL
+                        ORDER BY at_ms DESC LIMIT 1""",
+                    str(live["room_key"]), str(live["id"]),
+                )
+                if cb:
+                    c_order = int(str(cb["coord"]).split(".")[0]) if str(cb["coord"]).split(".")[0].isdigit() else 1
+                    live["waiting"] = {"kind": "step", "order": c_order, "title": f"Step {c_order}"}
+            except Exception:  # noqa: BLE001
+                pass
         kernel_state = {"waiting_tool_job": "running", "waiting_child": "running",
-                        "verified": "done", "rolled_back": "failed", "suspended": "running"}.get(raw_status)
+                        "verified": "done", "rolled_back": "failed",
+                        "suspended": "waiting_human" if live.get("waiting") else "running"}.get(raw_status)
         state = kernel_state or (
             raw_status if raw_status in ("waiting_human", "waiting_session", "done", "failed") else "running")
         status_note = live.get("kernel_status_note") or (
