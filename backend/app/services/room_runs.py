@@ -884,7 +884,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     # downstream model steps receive the actual document text and user answers rather than running blind,
     # while sibling parallel branches (e.g. `2a`, `2b`) do NOT try to read each other's unfinished outputs.
     buyer_inputs: list[tuple[str, bool, bool]] = []
-    prior_outputs: list[tuple[int, str, str]] = []
+    prior_outputs: list[tuple[int, str, str, str]] = []
 
     def _path(key: str, required: bool) -> str:
         """The kernel expression for one declared input.
@@ -907,7 +907,16 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         stage = _stage_of(coord, order)
         raw_sweep = str(step.get("sweep") or "").strip() if "sweep" in step else ""
         sweep_expr = (raw_sweep if raw_sweep.startswith("$") else f"$.{raw_sweep}") if raw_sweep else ""
-        visible_prior = [(out_key, out_label) for st, out_key, out_label in prior_outputs if st < stage]
+        def _is_visible_prior(p_stage: int, p_coord: str) -> bool:
+            if p_stage < stage:
+                return True
+            if p_stage == stage and p_coord != coord:
+                # Same branch chain (e.g. `2a` -> `2a.1` -> `2a.2`) runs sequentially, so later
+                # steps in that branch can read earlier steps; sibling branches (`2a` vs `2b`) cannot.
+                return p_coord.split(".")[0] == coord.split(".")[0]
+            return False
+
+        visible_prior = [(out_key, out_label) for st, pc, out_key, out_label in prior_outputs if _is_visible_prior(st, pc)]
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
         # Extract any clean declared output identifier from `produces` (e.g. `youtube_candidates_json`) so
@@ -997,7 +1006,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                         buyer_inputs.append((k, is_file and order == 1, req))
             else:
                 step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.text }}")
-                prior_outputs.append((stage, f"step_{coord_slug}", title))
+                prior_outputs.append((stage, coord, f"step_{coord_slug}", title))
         elif is_procedure_step or is_goal_step:
             executor = "procedure" if is_procedure_step else "goal"
             if is_procedure_step:
@@ -1036,7 +1045,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             # `$` is the child's whole output object (its settled outputs, else its fields). Naming a
             # single key like `$.body` would write null for a child that never had one.
             step_lines.append(f"   - outputs: {{ step_{coord_slug}: $ }}")
-            prior_outputs.append((stage, f"step_{coord_slug}", title))
+            prior_outputs.append((stage, coord, f"step_{coord_slug}", title))
         elif is_tool_step:
             if loc_val.startswith("tool://"):
                 tool_url = loc_val
@@ -1062,7 +1071,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.body')}")
-            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
         elif is_script_step:
             script_url = _resolve_raw_script_url(loc_val)
             step_lines.append(f"{coord}. [{title}][python][{script_url}]")
@@ -1081,7 +1090,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.stdout')}")
-            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
         else:
             step_lines.append(f"{coord}. [{title}][model][{model_url}]")
             step_lines.append("   - trust: PinnedDomain")
@@ -1130,7 +1139,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if loc_val:
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
             step_lines.append(f"   - outputs: {_out_clause('$.text')}")
-            prior_outputs.append((stage, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
     doc_ceiling = max(50, total_step_budget)
     lines = [
         "---",

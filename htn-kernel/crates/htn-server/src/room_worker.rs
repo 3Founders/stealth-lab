@@ -811,68 +811,86 @@ async fn drive(
             }
 
             KernelAction::InvokeParallelBatch { steps } => {
+                // Execute ready parallel branches concurrently in bounded batches of 8 so sibling
+                // steps (`2a`/`2b`, `5a`/`5b`) run in parallel instead of sequentially.
+                const PARALLEL_BATCH_CONCURRENCY: usize = 8;
+                let mut outcomes = Vec::with_capacity(steps.len());
+                for chunk in steps.chunks(PARALLEL_BATCH_CONCURRENCY) {
+                    let run_one = |inv: Option<StepInvocation>| async {
+                        match inv {
+                            Some(invocation) => {
+                                let coord = invocation.coord.clone();
+                                let res = state
+                                    .hal
+                                    .dispatch_as(&invocation, &run_id, 0, Some(caller))
+                                    .await;
+                                Some((coord, res))
+                            }
+                            None => None,
+                        }
+                    };
+                    let (r0, r1, r2, r3, r4, r5, r6, r7) = tokio::join!(
+                        run_one(chunk.first().cloned()),
+                        run_one(chunk.get(1).cloned()),
+                        run_one(chunk.get(2).cloned()),
+                        run_one(chunk.get(3).cloned()),
+                        run_one(chunk.get(4).cloned()),
+                        run_one(chunk.get(5).cloned()),
+                        run_one(chunk.get(6).cloned()),
+                        run_one(chunk.get(7).cloned()),
+                    );
+                    for slot in [r0, r1, r2, r3, r4, r5, r6, r7].into_iter().flatten() {
+                        outcomes.push(slot);
+                    }
+                }
                 let mut results = Vec::new();
-                for invocation in steps {
-                    match state
-                        .hal
-                        .dispatch_as(&invocation, &run_id, 0, Some(caller))
-                        .await
-                    {
+                let mut parked = false;
+                let mut failures: Vec<(StepCoord, String)> = Vec::new();
+                for (coord, outcome) in outcomes {
+                    match outcome {
                         Ok(AdapterOutcome::Completed { output, meter }) => {
-                            results.push((invocation.coord.clone(), output, meter.cost_inr))
+                            results.push((coord, output, meter.cost_inr));
                         }
                         Ok(_) => {
-                            // The branches that already completed are real: their outputs and their
-                            // spend are applied before the room parks, so a slow sibling does not
-                            // throw them away and re-run them on the next claim.
-                            if let Err(outcome) = apply_parallel_results(
-                                state, engine, doc, &run_id, results, now, lease,
-                            )
-                            .await
-                            {
-                                return outcome;
-                            }
-                            return RoomOutcome::Parked {
-                                status: db::RUNNING.to_string(),
-                                wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
-                            };
+                            parked = true;
                         }
                         Err(error) => {
-                            // Same rule on the failure path: apply what did complete, then fail the
-                            // branch that did not. `fail_step` leaves `Done` steps alone, so a
-                            // rollback keeps the partial outputs a person can inspect.
-                            if let Err(outcome) = apply_parallel_results(
-                                state, engine, doc, &run_id, results, now, lease,
-                            )
-                            .await
-                            {
-                                return outcome;
-                            }
-                            results = Vec::new();
-                            match failed_step(
-                                state,
-                                engine,
-                                doc,
-                                room_id,
-                                &invocation.coord,
-                                "ADAPTER_ERROR",
-                                &error.to_string(),
-                                now,
-                                lease,
-                            )
-                            .await
-                            {
-                                Ok(Some(outcome)) => return outcome,
-                                Ok(None) => {}
-                                Err(message) => return fail(state, &run_id, &message, lease).await,
-                            }
+                            failures.push((coord, error.to_string()));
                         }
                     }
                 }
+                // Apply every branch that completed first so outputs & spend are never lost on a
+                // park or partial failure.
                 if let Err(outcome) =
                     apply_parallel_results(state, engine, doc, &run_id, results, now, lease).await
                 {
                     return outcome;
+                }
+                if !failures.is_empty() {
+                    for (coord, message) in failures {
+                        match failed_step(
+                            state,
+                            engine,
+                            doc,
+                            room_id,
+                            &coord,
+                            "ADAPTER_ERROR",
+                            &message,
+                            now,
+                            lease,
+                        )
+                        .await
+                        {
+                            Ok(Some(outcome)) => return outcome,
+                            Ok(None) => {}
+                            Err(message) => return fail(state, &run_id, &message, lease).await,
+                        }
+                    }
+                } else if parked {
+                    return RoomOutcome::Parked {
+                        status: db::RUNNING.to_string(),
+                        wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
+                    };
                 }
             }
 

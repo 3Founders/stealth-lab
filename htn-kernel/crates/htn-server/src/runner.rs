@@ -241,29 +241,47 @@ async fn drive(
             }
 
             KernelAction::InvokeParallelBatch { steps } => {
+                // Execute ready parallel branches concurrently in bounded batches of 8.
+                const PARALLEL_BATCH_CONCURRENCY: usize = 8;
+                let mut outcomes = Vec::with_capacity(steps.len());
+                for chunk in steps.chunks(PARALLEL_BATCH_CONCURRENCY) {
+                    let run_one = |inv: Option<StepInvocation>| async {
+                        match inv {
+                            Some(invocation) => {
+                                let coord = invocation.coord.clone();
+                                let res = dispatch(&state, &invocation, &run_id, hybrid).await;
+                                Some((coord, res))
+                            }
+                            None => None,
+                        }
+                    };
+                    let (r0, r1, r2, r3, r4, r5, r6, r7) = tokio::join!(
+                        run_one(chunk.first().cloned()),
+                        run_one(chunk.get(1).cloned()),
+                        run_one(chunk.get(2).cloned()),
+                        run_one(chunk.get(3).cloned()),
+                        run_one(chunk.get(4).cloned()),
+                        run_one(chunk.get(5).cloned()),
+                        run_one(chunk.get(6).cloned()),
+                        run_one(chunk.get(7).cloned()),
+                    );
+                    for slot in [r0, r1, r2, r3, r4, r5, r6, r7].into_iter().flatten() {
+                        outcomes.push(slot);
+                    }
+                }
                 let mut results = Vec::new();
-                for invocation in steps {
-                    let outcome = dispatch(&state, &invocation, &run_id, hybrid).await;
+                let mut async_coord: Option<StepCoord> = None;
+                let mut failures: Vec<(StepCoord, String)> = Vec::new();
+                for (coord, outcome) in outcomes {
                     match outcome {
                         Ok(AdapterOutcome::Completed { output, meter }) => {
-                            results.push((invocation.coord.clone(), output, meter.cost_inr))
+                            results.push((coord, output, meter.cost_inr));
                         }
                         Ok(_) => {
-                            return Err(format!(
-                                "a parallel step ({}) went async or suspended; run it on its own",
-                                invocation.coord.raw_id
-                            ))
+                            async_coord = Some(coord);
                         }
                         Err(error) => {
-                            engine
-                                .fail_step(
-                                    &mut doc,
-                                    &invocation.coord,
-                                    "ADAPTER_ERROR",
-                                    &error.to_string(),
-                                    now,
-                                )
-                                .map_err(|e| e.to_string())?;
+                            failures.push((coord, error.to_string()));
                         }
                     }
                 }
@@ -271,6 +289,17 @@ async fn drive(
                     engine
                         .complete_parallel_batch(&mut doc, results, now)
                         .map_err(|e| e.to_string())?;
+                }
+                for (coord, message) in failures {
+                    engine
+                        .fail_step(&mut doc, &coord, "ADAPTER_ERROR", &message, now)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(coord) = async_coord {
+                    return Err(format!(
+                        "a parallel step ({}) went async or suspended; run it on its own",
+                        coord.raw_id
+                    ));
                 }
                 persist(&state, &run_id, &doc).await;
                 state.broadcast(event(&run_id, &doc, "revision_updated", json!({})));
