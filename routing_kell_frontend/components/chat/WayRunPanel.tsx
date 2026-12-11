@@ -13,7 +13,8 @@
  * or downloads. There is no second, inline viewer: one place to read a file is the whole point of the canvas (owner,
  * 2026-12-05: "there are 2 options view and open, remove view altogether").
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
+import { canvasDocHeading, extractCanvasDoc } from "@/lib/chat/canvas-extract"
 
 import { MCP_ORIGIN } from "@/lib/connector"
 import { openRoomStream } from "@/lib/sse"
@@ -154,40 +155,6 @@ type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: 
 
 /** Cache `/steps/cost` per submission id across room switches so steps appear immediately with zero waterfall. */
 const STEPS_CACHE = new Map<string, StepDef[]>()
-
-/** Detect a standalone HTML or LaTeX document returned directly in a step's output text so it opens in Canvas. */
-function extractCanvasDoc(rawOutput: string | undefined, stepTitle: string, order: number): FileOut | null {
-  const raw = (rawOutput || "").trim()
-  if (!raw || raw.length < 40) return null
-  const slug = (stepTitle || `step_${order}`).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 48) || `step_${order}`
-  // 1) Fenced ```html ... ``` block or raw <!DOCTYPE html> / <html> document
-  const htmlFence = raw.match(/```html\s*\n([\s\S]*?)```/i)
-  const htmlCandidate = htmlFence ? htmlFence[1].trim() : raw
-  if (/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(htmlCandidate) && /<(?:body|style|head|section|div|h1)\b/i.test(htmlCandidate)) {
-    return {
-      name: `${slug}.html`,
-      media_type: "text/html",
-      size_bytes: new Blob([htmlCandidate]).size,
-      text: true,
-      url: `inline://step-${order}/${slug}.html`,
-      inlineText: htmlCandidate,
-    }
-  }
-  // 2) Fenced ```latex / ```tex block or raw \documentclass ... \end{document}
-  const texFence = raw.match(/```(?:latex|tex)\s*\n([\s\S]*?)```/i)
-  const texCandidate = texFence ? texFence[1].trim() : raw
-  if (/^\s*\\documentclass\b/.test(texCandidate) && /\\begin\{document\}/.test(texCandidate)) {
-    return {
-      name: `${slug}.tex`,
-      media_type: "application/x-tex",
-      size_bytes: new Blob([texCandidate]).size,
-      text: true,
-      url: `inline://step-${order}/${slug}.tex`,
-      inlineText: texCandidate,
-    }
-  }
-  return null
-}
 type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
 export type ChildStep = { coord: string; label: string; status: string; error?: string | null }
 export type ChildRoom = {
@@ -710,8 +677,58 @@ export default function WayRunPanel({
   const [stepsLoaded, setStepsLoaded] = useState(false)
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
+  // Combine server-stored files with inline Canvas docs extracted from step outputs (HTML, LaTeX, JSON, CSV, Markdown)
+  // so the Canvas artifact switcher (`[` / `]`) and final-deliverable auto-open always see every output.
+  const allCanvasFiles = useMemo<FileOut[]>(() => {
+    const out: FileOut[] = [...files]
+    const seen = new Set(files.map((f) => f.name.toLowerCase()))
+    const sorted = [...outputs].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    for (const o of sorted) {
+      const stepDef = steps.find((s) => s.order === o.order)
+      if (stepDef?.is_human) continue
+      const doc = extractCanvasDoc(o.output, stepDef?.title || o.title || `Step ${o.order}`, o.order, {
+        includeMarkdown: true,
+      })
+      if (doc && !seen.has(doc.name.toLowerCase())) {
+        seen.add(doc.name.toLowerCase())
+        out.push(doc)
+      }
+    }
+    return out
+  }, [files, outputs, steps])
   // The Canvas's artifact strip reads this: one list, published from the component that owns it.
-  useEffect(() => { onFilesChange?.(files) }, [files, onFilesChange])
+  useEffect(() => { onFilesChange?.(allCanvasFiles) }, [allCanvasFiles, onFilesChange])
+  // When a run finishes (`done`), auto-open its final deliverable in the right-hand Canvas even if the user is on
+  // an earlier step or just opened a completed room. Keyed per run+file so closing Canvas stays closed.
+  useEffect(() => {
+    if (!onOpenFile || view?.state !== "done") return
+    const runKey = view?.run?.run_id || roomId
+    const sorted = [...outputs].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    let target: FileOut | null = null
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const o = sorted[i]
+      const stepDef = steps.find((s) => s.order === o.order)
+      if (o.files && o.files.length > 0) {
+        target = o.files[o.files.length - 1]
+        break
+      }
+      if (stepDef?.is_human) continue
+      const doc = extractCanvasDoc(o.output, stepDef?.title || o.title || `Step ${o.order}`, o.order, {
+        includeMarkdown: true,
+      })
+      if (doc) {
+        target = doc
+        break
+      }
+    }
+    if (!target && files.length > 0) target = files[files.length - 1]
+    if (!target) return
+    const openKey = `${runKey}:done:${target.name}`
+    if (!autoOpenedCanvasRef.current.has(openKey)) {
+      autoOpenedCanvasRef.current.add(openKey)
+      onOpenFile(target)
+    }
+  }, [view?.state, view?.run?.run_id, roomId, outputs, files, steps, onOpenFile])
   // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
   const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
   const [children, setChildren] = useState<ChildRoom[]>([])
@@ -2498,6 +2515,7 @@ export default function WayRunPanel({
                   && outLines.every((l) => shownGivenValues.has(l))
                 if (echoedIntake) return null
                 const canvasDoc = onOpenFile ? extractCanvasDoc(wrote?.output, s.title, s.order) : null
+                const anyCanvasDoc = canvasDoc ?? (onOpenFile && !asks ? extractCanvasDoc(wrote?.output, s.title, s.order, { includeMarkdown: true }) : null)
                 if (canvasDoc && onOpenFile) {
                   const openKey = `${view?.run?.run_id || roomId}:${s.order}:${canvasDoc.name}`
                   if (!autoOpenedCanvasRef.current.has(openKey)) {
@@ -2510,11 +2528,19 @@ export default function WayRunPanel({
                     {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
                     {canvasDoc && onOpenFile
                       ? <section className="wr-files" aria-label="Rendered output in canvas">
-                          <h3>{canvasDoc.media_type === "text/html" ? "HTML output" : "LaTeX output"}</h3>
+                          <h3>{canvasDocHeading(canvasDoc)}</h3>
                           <ul className="dg-way-files">{fileItem(canvasDoc, `inline-s${s.order}`)}</ul>
                         </section>
                       : wrote?.output
-                        ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
+                        ? <>
+                            {anyCanvasDoc && onOpenFile && (
+                              <section className="wr-files" aria-label="Open output in canvas">
+                                <h3>Canvas output</h3>
+                                <ul className="dg-way-files">{fileItem(anyCanvasDoc, `inline-md-s${s.order}`)}</ul>
+                              </section>
+                            )}
+                            <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
+                          </>
                         : st === "running"
                           ? <p className="dg-way-sub" data-live="on">Running</p>
                           : outputsError
