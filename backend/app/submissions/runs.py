@@ -162,6 +162,7 @@ def tool_candidates(value: str) -> list[tuple[str, str]]:
     from app import tool_providers
     from app.tool_routing import gateway
 
+    value = re.sub(r"^tool:(?://)?", "", str(value or "").strip(), flags=re.I).lstrip("/")
     for server, spec in gateway.BUILTIN.items():
         if value == server:
             return [(server, "")]
@@ -177,6 +178,15 @@ def tool_candidates(value: str) -> list[tuple[str, str]]:
     if "/" in value:
         server, _, tool = value.rpartition("/")
         out.append((server, tool))
+        if tool:
+            own_tool = tool_providers.adapter_for_tool(tool)
+            if own_tool is not None:
+                module, mapped = own_tool
+                for s in module.SERVERS:
+                    for candidate_tool in (tool, mapped):
+                        pair = (str(s), candidate_tool)
+                        if pair not in out:
+                            out.append(pair)
     return out
 
 

@@ -134,7 +134,8 @@ async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
         if card is not None:
             break
     if card is None:
-        return f"kell knows no tool named {value!r}; use its catalog name, e.g. \"<server>/<tool>\" (discover_tools finds it)"
+        return (f"kell knows no tool named {value!r}; register its MCP/OpenAPI URL in Studio (Probe & Register) "
+                "or use a live catalog handle like 'tool:ai.exa/exa/web_search_exa'")
     if not gateway.gateway_usable(card):
         return (f"{server} cannot run through kell (it is not a live remote server from a verified publisher); "
                 "pick another tool for this step")

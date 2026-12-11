@@ -13,7 +13,7 @@ Needs: Research topic and core contribution, Experiment notes or results (option
    - needs: Research topic and core contribution, Experiment notes or results (file:.md,.txt,.pdf,.csv,.json, optional), GitHub repository URL (optional), Author names and affiliation (optional)
    - outputs: project_inputs
    - ttl: 24h
-2. [Search NeurIPS formatting guidelines and live literature via Exa][tool][tool:exa/web_search_exa]
+2. [Search NeurIPS formatting guidelines and live literature via Exa][tool][tool:ai.exa/exa/web_search_exa]
    - prompt: Search for (1) the latest NeurIPS 2026 formatting instructions, page limits, and NeurIPS Paper Checklist requirements, and (2) the 10–15 most authoritative, recent peer-reviewed papers and benchmarks directly relevant to the user's research topic in project_inputs. Return exact titles, authors, venues, years, key results, limitations, and URLs.
    - outputs: literature_sources
 3. [Write 5-part introduction and exhaustive literature review][model][auto]

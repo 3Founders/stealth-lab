@@ -893,8 +893,12 @@ B) AI model step:
    - STRICT RULE: NEVER put \`- do:\` on a \`model\` step.
 
 C) MCP or HTTPS tool step:
-   \`3. [Search live web sources][tool][tool:<registration>/<tool_name>]\`
-   (If the user names a service like Exa, Parallel, Hugging Face, Monid, GitHub, Slack, Explee, or Linear without an id, write \`tool:<service>/<tool_name>\` as a clear placeholder.)
+   \`3. [Search live web sources][tool][tool:ai.exa/exa/web_search_exa]\`
+   - STRICT TOOL HANDLE RULE: **NEVER invent unverified placeholder handles** like \`tool:youtube/get_video_details\` — Kell's reviewer immediately rejects any tool name not present in Kell's live catalog or Tool Registry!
+   - Use ONLY:
+     * Verified catalog tools (e.g. \`tool:ai.exa/exa/web_search_exa\`, \`tool:ai.exa/exa/web_fetch_exa\`, \`tool:github/fetch_github_repo\`), OR
+     * A \`tool:<registration>/<tool_name>\` handle the user gives you after registering their MCP/OpenAPI/REST server in Studio (**Probe & Register**) or \`/account/tools\`.
+   - If the workflow needs a third-party service that is NOT registered yet (e.g., YouTube, Notion, Jira, Explee), ask the user to register it first (see \`=== YOUR TASK ===\`) or make it a \`[human]\` step instead of inventing a fake \`tool:\` handle.
    - REQUIRED: \`- prompt: <1–2 concrete sentences saying exactly what to query/pass to the tool and what fields/citations to return>\` (NEVER leave a tool step with only a URL/locator and no \`- prompt:\`, or the reviewer will reject it.)
    - Optional: \`- outputs: <snake_case field name>\`
    - Optional: \`- check: <assertion>\`
@@ -936,7 +940,7 @@ Needs: Topic, Competitor list (optional)
    - assignee: buyer
    - do: Enter the market or product space to research and any must-include competitors.
    - needs: Topic, Competitor list (optional)
-2. [Search recent sources][tool][tool:exa/web_search_exa]
+2. [Search recent sources][tool][tool:ai.exa/exa/web_search_exa]
    - prompt: Find recent product launches, pricing pages, and user reviews for the topic.
    - outputs: sources_json
 3. [Write cited competitive brief][model][auto]
@@ -968,7 +972,7 @@ FIRST, audit our conversation above (and any notes below) to verify whether it u
     1. **Scripts:** upload publicly to GitHub / Gist / GitLab or Google Drive ("Anyone with the link") and paste the link(s) — Kell automatically resolves GitHub blob, Gist, GitLab blob, and Google Drive share links to raw code.
     2. **Tools / Custom Endpoints:** register the MCP/OpenAPI/REST URL in Kell (\`/studio\` **Probe & Register** or \`/account/tools\`) and paste the \`tool:<registration_id>/<tool_name>\` handle (or HTTPS URL).
     Once I reply with the links/handles, output ONLY the two fenced Markdown code blocks (\`procedure.md\` with those exact \`- locator:\` / \`tool:\` entries, then \`goal.md\`).
-  - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / placeholder \`tool:<service>/<action>\` steps, then \`goal.md\`).
+  - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / \`[human]\` steps and only verified catalog tools like \`tool:ai.exa/exa/web_search_exa\` — NEVER invent unregistered \`tool:\` handles — then \`goal.md\`).
 - **If NO scripts or external tools need hosting/registration:** Immediately convert our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
 
 Extra context / procedure notes (optional if converting the conversation above):
