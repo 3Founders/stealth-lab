@@ -124,9 +124,23 @@
   2. Omit untouched optional fields from the `start` / `resume` request payloads (do not send `""` or duplicate another field's text into an optional key).
   3. Hide null/absent optional fields in the Workspace Blackboard Inspector so only actually supplied or step-written fields appear.
 
+### 3.10 Composable Sub-Procedures & Nested Ways (`[procedure]` / `[goal]` Steps)
+* **What already exists in `htn-kernel`:** `parser.rs` already parses `Executor::Procedure` and `Executor::Goal`, and `room_worker.rs::spawn_child_room` already resolves `db://procedures/<id>`, `db://goals/<id>`, and `https://.../*.procedure.md`, slices escrow budget (`SubBudgetSliced`), enforces `MAX_RECURSION_DEPTH` + `RECURSION_CYCLE`, parks the parent on `waiting_child`, and resumes it when the child room completes.
+* **Backend (`backend/app/submissions/intake.py`, `store.py`, `review.py`, `backend/app/services/room_runs.py`):**
+  1. Extend `intake.LOCATOR_TYPES` to include `"procedure"` and `"goal"` (`{"type": "procedure", "value": "db://procedures/<submission_or_proc_id>"}` or `{"type": "goal", "value": "db://goals/<goal_id>"}`).
+  2. In `review.py`, treat a step whose locator points to an approved public/owned `goal_submissions` / `procedures` / `goals` row as runnable (`_procedure_runnable`), rejecting broken/missing IDs or self-cycles at review time.
+  3. In `room_runs.py::_kernel_document()`, add `elif is_procedure_step:` and `elif is_goal_step:` branches emitting:
+     * `{order}. [{title}][procedure][db://procedures/{target_id}]` (or `[goal][db://goals/{goal_id}]`)
+     * `- trust: PinnedDomain`, `- max_cost_inr: <child_budget>` (included in `total_step_budget`), `- inputs: { ... }` (forwarding parent buyer inputs + prior outputs, using `$.var?` for optional ones), and `- outputs: { step_{order}: $.body }` (or mapped child outputs).
+  4. Ensure `htn-server`'s `load_document(DbKind::Procedure, caller, id)` resolves `goal_submissions.id` / `procedures.id` by compiling `_kernel_document()` (or serving the stored `.procedure.md`) and respects visibility (`public` approved or owned by `caller`).
+* **Frontend (`routing_kell_frontend/components/submit/LocatorField.tsx`, `lib/studio-markdown.ts`, `components/chat/WayRunPanel.tsx`):**
+  1. Add a **Way / Procedure** tab in `LocatorField.tsx` with a live search picker over `GET /v1/goals/submissions/public` + the creator's own approved Ways (writing `locator: { type: "procedure", value: "db://procedures/<id>" }`).
+  2. Support `[Step title][procedure][db://procedures/<id>]` and `[Step title][goal][db://goals/<id>]` in `studio-markdown.ts` (`parseProcedureMd`, `serializeProcedureMd`, and `KELL_WAY_AUTHOR_PROMPT`).
+  3. In `WayRunPanel.tsx`, when a step is parked on `waiting_child`, show a compact nested-run status row with a link to inspect the child room via `GET /v1/rooms/{id}/children`.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*, `backend/db/269_tool_and_model_auth_urls.sql` *(new)*
-* `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/tool_credentials.py`, `backend/app/services/user_models.py`, `backend/app/services/procedure_billing.py`, `backend/app/services/room_runs.py`
+* `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/tool_credentials.py`, `backend/app/services/user_models.py`, `backend/app/services/procedure_billing.py`, `backend/app/services/room_runs.py`, `backend/app/submissions/intake.py`, `backend/app/submissions/store.py`, `backend/app/submissions/review.py`
 * `htn-kernel/crates/htn-core/src/projection.rs`, `htn-kernel/crates/htn-core/src/engine.rs`, `htn-kernel/crates/htn-server/src/routes.rs`, `htn-kernel/crates/htn-server/src/room_worker.rs`
 * `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/studio/CreatorStudio.tsx`, `components/submit/submit.css`, `components/submit/SubmitWay.tsx`, `components/submit/LocatorField.tsx`, `components/way/WayPage.tsx`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `app/account/models/page.tsx`, `components/chat/WayRunPanel.tsx`, `lib/studio-markdown.ts`
 
@@ -138,3 +152,4 @@
 5. Creator pasting an unregistered tool URL in `/studio` can probe, register, and attach it inline without navigating away; buyer hitting a paused `CREDENTIAL_REQUIRED` step can paste an API key (or complete OAuth) and auto-resume the run in-place.
 6. `npx vitest run`, `npx tsc --noEmit`, `npm run build` green; zero button/card strokes left on `/studio` and primary site buttons.
 7. Optional field E2E (`§3.9`): Starting a Way with an optional `file` input (`seed_doc (optional)`) omitted auto-completes Step 1, never raises `no such path: $.seed_doc_text`, never writes empty `seed_doc`/`seed_doc_text` rows to the blackboard, and completes all downstream model/tool steps cleanly; resuming a mid-run HITL checkpoint with an optional field left blank succeeds without backfilling or crashing (`cargo test` in `htn-kernel`, `pytest` in `backend`, `vitest` in `routing_kell_frontend`).
+8. Composable sub-procedure E2E (`§3.10`): A Way created in `/studio` with a step referencing another approved Way (`db://procedures/<id>`) compiles to `[procedure][db://procedures/<id>]`, spawns a child room via `htn-server`, returns the child's outputs to the parent room, and refuses self-cycles cleanly.
