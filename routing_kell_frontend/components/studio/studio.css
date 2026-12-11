@@ -1110,15 +1110,15 @@
   padding: 10px 12px;
   border: 0;
   border-radius: 10px;
-  background: var(--surface);
+  background: var(--paper);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--rule-strong), var(--shadow-btn-active);
+  box-shadow: var(--shadow-btn);
   resize: vertical;
 }
 
 .st-listing-textarea:focus {
   outline: 0;
-  box-shadow: inset 0 0 0 2px var(--ink);
+  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 
 .st-listing-toggle {
@@ -1271,9 +1271,8 @@
   border-bottom: 0;
 }
 
-/* High-contrast no-stroke soft-elevation fields inside Studio (docs/design.md §4):
-   Uses --surface fill with crisp 1px --rule-strong inset ring so inputs stand out cleanly on --paper step cards
-   and --surface containers in both Light and Dark modes. */
+/* Pure no-stroke soft-elevation fields inside Studio (docs/design.md §4):
+   Tonal contrast (--paper on --surface canvas, --surface inside --paper step cards) + soft shadow, zero 1px strokes. */
 .st-page .sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
 .st-page .sw textarea,
 .st-page .sw select,
@@ -1281,10 +1280,17 @@
   border: 0;
   border-radius: 10px;
   padding: 10px 12px;
-  background: var(--surface);
+  background: var(--paper);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--rule-strong), var(--shadow-btn-active);
-  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+  box-shadow: var(--shadow-btn);
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease), background-color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+
+.st-page .sw-step input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.st-page .sw-step textarea,
+.st-page .sw-step select {
+  background: var(--surface);
+  box-shadow: var(--shadow-btn-active);
 }
 
 .st-page .sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
@@ -1292,7 +1298,7 @@
 .st-page .sw select:focus,
 .st-page .thumb-suggest-input:focus {
   outline: 0;
-  box-shadow: inset 0 0 0 2px var(--ink), var(--shadow-btn);
+  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 
 .st-page .sw input::placeholder,

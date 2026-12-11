@@ -25,7 +25,7 @@
 .sw-field { display: flex; flex-direction: column; gap: 6px; }
 .sw-field > span { font-size: 13px; font-weight: 600; color: var(--ink); }
 .sw-field em { font-weight: 400; font-style: normal; color: var(--text-2); }
-/* Canonical tonal no-stroke fields (docs/design.md §4): --paper inside --surface cards, --surface inside --paper step cards */
+/* Pure tonal no-stroke fields (docs/design.md §4): --paper inside --surface cards, --surface inside --paper step cards */
 .sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
 .sw textarea,
 .sw select {
@@ -38,7 +38,7 @@
   border-radius: 10px;
   background: var(--paper);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  box-shadow: var(--shadow-btn);
   box-sizing: border-box;
   transition: box-shadow var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro);
 }
@@ -47,7 +47,7 @@
 .sw textarea:focus,
 .sw select:focus {
   outline: 0;
-  box-shadow: inset 0 0 0 2px var(--ink);
+  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .sw input::placeholder,
 .sw textarea::placeholder { color: var(--grey); }
@@ -67,13 +67,13 @@
 .sw-step textarea,
 .sw-step select {
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--rule), var(--shadow-btn-active);
+  box-shadow: var(--shadow-btn-active);
 }
 .sw-step input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
 .sw-step textarea:focus,
 .sw-step select:focus {
   outline: 0;
-  box-shadow: inset 0 0 0 2px var(--ink), var(--shadow-btn);
+  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .sw-step:hover { transform: translateY(-1px); box-shadow: var(--shadow-card-hover); }
 .sw-step[data-status="rejected"] { box-shadow: inset 3px 0 0 #b3261e, var(--shadow-card); }
@@ -431,11 +431,11 @@
   border-radius: 10px;
   background: var(--surface);
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  box-shadow: var(--shadow-btn);
   box-sizing: border-box;
   transition: box-shadow var(--sw-micro-d) var(--sw-micro);
 }
-.thumb-suggest-input:focus { outline: 0; box-shadow: inset 0 0 0 2px var(--ink); }
+.thumb-suggest-input:focus { outline: 0; box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent); }
 textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
 .thumb-suggest-hint { font-size: 12.5px; letter-spacing: normal; text-transform: none; color: var(--grey); }
 .thumb-suggest-note { margin: 0; padding: 10px 14px; border: 0; border-radius: 10px; background: var(--soft); color: var(--ink);
