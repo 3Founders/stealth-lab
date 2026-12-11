@@ -820,7 +820,6 @@ export default function CreatorStudio() {
                 onClick={() => switchTab("create")}
               >
                 <span>Author Way</span>
-                <span className="st-tab-count mono">01</span>
               </button>
               <button
                 type="button"
@@ -830,7 +829,6 @@ export default function CreatorStudio() {
                 onClick={() => switchTab("ways")}
               >
                 <span>My Ways</span>
-                <span className="st-tab-count mono">{ways.length}</span>
               </button>
               <button
                 type="button"
