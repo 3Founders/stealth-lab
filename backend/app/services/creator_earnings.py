@@ -33,12 +33,20 @@ from app.services import way_pricing
 log = logging.getLogger(__name__)
 
 HOLD_DAYS = 7
-MIN_PAYOUT_PAISE = 50000            # Rs 500
+MIN_PAYOUT_PAISE = 50000            # Rs 500 (bank IMPS/NEFT default; UPI is Rs 200 via payout_providers)
+MIN_UPI_PAYOUT_PAISE = 20000        # Rs 200 (Slice 14 §6.2)
+MIN_CREDIT_CONVERSION_PAISE = 1000  # Rs 10 (Slice 14 §6.2)
+CREDIT_BONUS_BPS = 1000             # +10% bonus compute credit on closed-loop conversion
+ACCOUNT_COOLDOWN_HOURS = 24
 SWEEP_SECONDS = 15 * 60
 LOCK_KEY = 2350001                  # pg advisory lock for the sweep
 RAZORPAY_API = "https://api.razorpay.com/v1"
 OPEN = ("created", "queued", "pending", "processing")
 DONE_BAD = ("reversed", "cancelled", "failed", "rejected")
+REVERSIBLE_KINDS = (
+    "sale", "subway_usage", "tool_usage", "model_usage",
+    "harness_usage", "verifier", "upstream", "referral_bonus",
+)
 
 
 class PayoutError(Exception):
@@ -104,23 +112,25 @@ async def release(conn: Any) -> int:
 async def reverse_refunded(conn: Any) -> int:
     """Refunded purchases: an unpaid earning is reversed; a paid one gets a negative earning for the next payout.
 
-    Every accrual that came from the purchase is reversed - the sale, a verifier's 5%, and a tool's
-    wholesale cut - because a refund undoes what the purchase paid for (S05 3.9).
+    Every accrual that came from the purchase is reversed — sale, nested sub-Way, verifier, upstream,
+    referral bonus, custom model host, tool owner, and external harness/agent — because a refund undoes
+    what the purchase paid for (S05 §3.9, Slice 14 §7).
     """
+    kinds_sql = ", ".join(f"'{k}'" for k in REVERSIBLE_KINDS)
     n1 = await conn.execute(
-        """UPDATE creator_earnings e SET status = 'reversed'
+        f"""UPDATE creator_earnings e SET status = 'reversed'
            FROM procedure_purchases pp
-           WHERE e.purchase_id = pp.id AND e.kind IN ('sale', 'verifier', 'tool_usage') AND pp.status = 'refunded'
+           WHERE e.purchase_id = pp.id AND e.kind IN ({kinds_sql}) AND pp.status = 'refunded'
              AND e.status IN ('held', 'payable') AND e.payout_id IS NULL""")
     n2 = await conn.execute(
-        """INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise,
+        f"""INSERT INTO creator_earnings (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise,
                                          amount_paise, status, available_at)
            SELECT e.purchase_id, 'refund_debit', e.creator_user_id,
                   (array_agg(e.procedure_row_id) FILTER (WHERE e.procedure_row_id IS NOT NULL))[1],
                   sum(e.gross_paise), -sum(e.amount_paise),
                   'payable', now()
            FROM creator_earnings e JOIN procedure_purchases pp ON pp.id = e.purchase_id
-           WHERE e.kind IN ('sale', 'verifier', 'tool_usage') AND e.status = 'paid'
+           WHERE e.kind IN ({kinds_sql}) AND e.status = 'paid'
              AND pp.status = 'refunded'
            GROUP BY e.purchase_id, e.creator_user_id
            ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""")
@@ -128,25 +138,340 @@ async def reverse_refunded(conn: Any) -> int:
 
 
 async def summary(pool: Any, creator_user_id: str) -> dict[str, Any]:
-    """What one creator has earned, is owed and has been paid, in paise."""
+    """What one creator has earned, is owed and has been paid, in paise (Slice 14 unified breakdown)."""
+    from app.services import tax_engine
+    from app.services.payout_providers import min_threshold_paise
+
+    uid = str(creator_user_id)
     rows = await pool.fetch(
         "SELECT status, (payout_id IS NOT NULL) AS in_payout, sum(amount_paise)::bigint AS paise, count(*) AS n "
-        "FROM creator_earnings WHERE creator_user_id = $1 AND status <> 'reversed' GROUP BY 1, 2", str(creator_user_id))
+        "FROM creator_earnings WHERE creator_user_id = $1 AND status <> 'reversed' GROUP BY 1, 2", uid)
     by = {(r["status"], r["in_payout"]): int(r["paise"] or 0) for r in rows}
     sales = sum(int(r["n"]) for r in rows)
-    acct = await pool.fetchrow("SELECT kind, label FROM creator_payout_accounts WHERE creator_user_id = $1",
-                               str(creator_user_id))
+
+    kind_rows = await pool.fetch(
+        "SELECT kind, sum(amount_paise)::bigint AS paise, count(*) AS n "
+        "FROM creator_earnings WHERE creator_user_id = $1 AND status <> 'reversed' GROUP BY 1", uid)
+    by_kind = {str(r["kind"]): {"paise": int(r["paise"] or 0), "count": int(r["n"] or 0)} for r in kind_rows}
+
+    acct = None
+    try:
+        acct = await pool.fetchrow(
+            """SELECT kind, label, provider, rail, currency, verification_status, verified_name,
+                      cooldown_until, auto_payout_cadence
+                 FROM creator_payout_accounts WHERE creator_user_id = $1""", uid)
+    except Exception:  # noqa: BLE001 -- pre-273 fallback
+        acct = await pool.fetchrow("SELECT kind, label FROM creator_payout_accounts WHERE creator_user_id = $1", uid)
+
     payouts = await pool.fetch(
         "SELECT id::text AS id, amount_paise, status, created_at FROM creator_payouts WHERE creator_user_id = $1 "
-        "ORDER BY created_at DESC LIMIT 20", str(creator_user_id))
-    return {"held_paise": by.get(("held", False), 0),
-            "payable_paise": by.get(("payable", False), 0),
-            "in_payout_paise": by.get(("payable", True), 0),
-            "paid_paise": by.get(("paid", True), 0) + by.get(("paid", False), 0),
-            "entries": sales, "hold_days": HOLD_DAYS, "min_payout_paise": MIN_PAYOUT_PAISE,
-            "payouts_on": payouts_on(),
-            "account": dict(acct) if acct else None,
-            "payouts": [{**dict(p), "created_at": p["created_at"].isoformat()} for p in payouts]}
+        "ORDER BY created_at DESC LIMIT 20", uid)
+
+    tax_status = None
+    try:
+        async with pool.acquire() as conn:
+            tax_status = await tax_engine.get_tax_profile(conn, uid)
+    except Exception:  # noqa: BLE001
+        tax_status = None
+
+    acct_dict = dict(acct) if acct else None
+    if acct_dict and acct_dict.get("cooldown_until") is not None:
+        acct_dict["cooldown_until"] = acct_dict["cooldown_until"].isoformat()
+    active_rail = (acct_dict or {}).get("rail") or ("upi" if (acct_dict or {}).get("kind") == "vpa" else "imps")
+    payable_raw = by.get(("payable", False), 0)
+    negative_debit = min(0, payable_raw)
+
+    return {
+        "held_paise": by.get(("held", False), 0),
+        "payable_paise": max(0, payable_raw),
+        "negative_debit_paise": abs(negative_debit),
+        "in_payout_paise": by.get(("payable", True), 0),
+        "paid_paise": by.get(("paid", True), 0) + by.get(("paid", False), 0),
+        "entries": sales,
+        "by_kind": by_kind,
+        "hold_days": HOLD_DAYS,
+        "min_payout_paise": min_threshold_paise(active_rail) if acct_dict else MIN_UPI_PAYOUT_PAISE,
+        "thresholds": {
+            "credits_paise": MIN_CREDIT_CONVERSION_PAISE,
+            "upi_paise": MIN_UPI_PAYOUT_PAISE,
+            "bank_paise": MIN_PAYOUT_PAISE,
+            "intl_usd_cents": 2500,
+        },
+        "credit_bonus_bps": CREDIT_BONUS_BPS,
+        "payouts_on": payouts_on(),
+        "tax_status": tax_status,
+        "account": acct_dict,
+        "payouts": [{**dict(p), "created_at": p["created_at"].isoformat()} for p in payouts],
+    }
+
+
+async def ledger_feed(pool: Any, creator_user_id: str, *, kind: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
+    """Paginated per-earning ledger rows for the /account/earnings receipt view."""
+    lim = max(1, min(100, int(limit or 50)))
+    params: list[Any] = [str(creator_user_id)]
+    where = "WHERE creator_user_id = $1"
+    if kind and kind != "all":
+        params.append(str(kind).strip().lower())
+        where += f" AND kind = ${len(params)}"
+    params.append(lim)
+    rows = await pool.fetch(
+        f"""SELECT id::text AS id, purchase_id::text AS purchase_id, kind, procedure_row_id::text AS procedure_row_id,
+                   gross_paise, amount_paise, status, available_at, created_at
+              FROM creator_earnings {where}
+             ORDER BY created_at DESC LIMIT ${len(params)}""",
+        *params,
+    )
+    return [
+        {
+            "id": r["id"],
+            "purchase_id": r["purchase_id"],
+            "kind": r["kind"],
+            "procedure_row_id": r["procedure_row_id"],
+            "gross_paise": int(r["gross_paise"] or 0),
+            "amount_paise": int(r["amount_paise"] or 0),
+            "status": r["status"],
+            "available_at": r["available_at"].isoformat() if r["available_at"] else None,
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        }
+        for r in rows
+    ]
+
+
+async def convert_to_credits(
+    pool: Any,
+    creator_user_id: str,
+    *,
+    amount_paise: int,
+    idempotency_key: str = "",
+) -> dict[str, Any]:
+    """Convert payable earnings (>= Rs 10) into non-withdrawable keळ Run Credits (+10% bonus).
+
+    Constructive settlement: computes applicable TDS on the gross converted amount before crediting
+    `org_wallet_credits` and posts a balanced double-entry `ledger_journals` transaction.
+    """
+    from app.services import ledger, tax_engine, wallet
+
+    uid = str(creator_user_id)
+    gross = int(amount_paise or 0)
+    if gross < MIN_CREDIT_CONVERSION_PAISE:
+        raise PayoutError(f"minimum conversion is Rs {MIN_CREDIT_CONVERSION_PAISE / 100:.0f}", 400)
+    idem = str(idempotency_key or "").strip() or f"conv:{uid}:{gross}"
+
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            payable = int(await conn.fetchval(
+                "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM creator_earnings "
+                "WHERE creator_user_id = $1 AND status = 'payable' AND payout_id IS NULL", uid) or 0)
+            if payable < gross:
+                raise PayoutError(
+                    f"only Rs {max(0, payable) / 100:.2f} is ready to convert (requested Rs {gross / 100:.2f})", 409)
+
+            tax_prof = await tax_engine.get_tax_profile(conn, uid)
+            tds_q = tax_engine.compute_tds_paise(
+                gross,
+                regime=tax_prof["tds_regime"],
+                entity_type=tax_prof["entity_type"],
+                pan_verified=bool(tax_prof["pan_verified"]),
+                fy_gross_so_far_paise=int(tax_prof["fy_gross_paise"]),
+            )
+            net_paise = max(1, gross - tds_q.tds_paise)
+            bonus_paise = (net_paise * CREDIT_BONUS_BPS) // 10_000
+            credited_paise = net_paise + bonus_paise
+            credited_usd = wallet.usd_for_paise(credited_paise)
+
+            # Find user's personal/default org for org_wallet_credits (nullable if solo account)
+            org_id = await conn.fetchval(
+                "SELECT org_id::text FROM org_members WHERE user_sub = $1 ORDER BY created_at ASC LIMIT 1", uid
+            ) if await conn.fetchval("SELECT to_regclass('public.org_members')") else None
+
+            entries = [ledger.debit(f"liability:creator_payable:{uid}", gross)]
+            if bonus_paise > 0:
+                entries.append(ledger.debit("expense:creator_credit_bonus", bonus_paise))
+            if tds_q.tds_paise > 0:
+                entries.append(ledger.credit("liability:tds_payable_194o", tds_q.tds_paise))
+            entries.append(ledger.credit(f"liability:wallet_credits:{org_id or uid}", credited_paise))
+
+            journal_id = await ledger.post_journal(
+                conn,
+                idempotency_key=f"credit_conversion:{idem}",
+                event_type="credit_conversion",
+                reference_id=uid,
+                entries=entries,
+                metadata={"gross_paise": gross, "tds_paise": tds_q.tds_paise, "bonus_paise": bonus_paise},
+            )
+            if journal_id is None:
+                raise PayoutError("this conversion was already processed", 409)
+
+            conv_id = await conn.fetchval(
+                """INSERT INTO creator_credit_conversions
+                     (creator_user_id, org_id, gross_paise, tds_paise, net_paise, bonus_bps,
+                      credited_paise, credited_usd, journal_id, non_withdrawable)
+                   VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9::uuid, true)
+                   RETURNING id::text""",
+                uid, org_id, gross, tds_q.tds_paise, net_paise, CREDIT_BONUS_BPS,
+                credited_paise, credited_usd, journal_id,
+            )
+            # Debit the creator's payable balance with a negative `credit_conversion` row
+            await conn.execute(
+                """INSERT INTO creator_earnings
+                     (purchase_id, kind, creator_user_id, gross_paise, amount_paise, status,
+                      available_at, tds_paise, conversion_id, source_label)
+                   VALUES ($1::uuid, 'credit_conversion', $2, $3, $4, 'payable', now(), $5, $1::uuid,
+                           'Converted to keळ Run Credits (non-withdrawable)')""",
+                conv_id, uid, gross, -gross, tds_q.tds_paise,
+            )
+            await tax_engine.record_fy_withholding(conn, creator_user_id=uid, gross_paise=gross, tds_paise=tds_q.tds_paise)
+            if org_id:
+                await conn.execute(
+                    """INSERT INTO org_wallet_credits
+                         (organization_id, payment_ref, amount_paise, credit_usd, created_by)
+                       VALUES ($1::uuid, $2, $3, $4, $5)
+                       ON CONFLICT (payment_ref) DO NOTHING""",
+                    org_id, f"creator_conv:{conv_id}", credited_paise, credited_usd, f"creator:{uid}",
+                )
+
+    return {
+        "conversion_id": conv_id,
+        "gross_paise": gross,
+        "tds_paise": tds_q.tds_paise,
+        "net_paise": net_paise,
+        "bonus_paise": bonus_paise,
+        "credited_paise": credited_paise,
+        "credited_usd": float(credited_usd),
+        "non_withdrawable": True,
+        "tds_reason": tds_q.reason,
+    }
+
+
+async def withdraw_now(pool: Any, creator_user_id: str, *, client: Any = None) -> dict[str, Any]:
+    """Creator-initiated on-demand withdrawal via their configured PayoutProvider (Slice 14 §6.2)."""
+    from app.services import ledger, tax_engine
+    from app.services.payout_providers import ProviderError, get_provider, min_threshold_paise
+
+    if not payouts_on():
+        raise PayoutError("creator payouts are not switched on yet", 503)
+    uid = str(creator_user_id)
+    async with pool.acquire() as conn:
+        acct = await conn.fetchrow(
+            """SELECT fund_account_id, kind, provider, rail, currency, verification_status, cooldown_until
+                 FROM creator_payout_accounts WHERE creator_user_id = $1""", uid)
+        if acct is None:
+            raise PayoutError("add a UPI id or bank account first", 400)
+        if acct.get("cooldown_until") is not None:
+            from datetime import datetime, timezone
+
+            if acct["cooldown_until"] > datetime.now(timezone.utc):
+                raise PayoutError(
+                    "your payout account was recently changed; withdrawals unlock after the 24-hour security hold",
+                    423,
+                )
+        rail = str(acct.get("rail") or ("upi" if acct["kind"] == "vpa" else "imps"))
+        threshold = min_threshold_paise(rail)
+        payable = int(await conn.fetchval(
+            "SELECT COALESCE(SUM(amount_paise), 0)::bigint FROM creator_earnings "
+            "WHERE creator_user_id = $1 AND status = 'payable' AND payout_id IS NULL", uid) or 0)
+        if payable < threshold:
+            raise PayoutError(
+                f"minimum withdrawal for {rail.upper()} is Rs {threshold / 100:.0f} "
+                f"(ready: Rs {max(0, payable) / 100:.2f})", 400)
+
+        tax_prof = await tax_engine.get_tax_profile(conn, uid)
+        tds_q = tax_engine.compute_tds_paise(
+            payable,
+            regime=tax_prof["tds_regime"],
+            entity_type=tax_prof["entity_type"],
+            pan_verified=bool(tax_prof["pan_verified"]),
+            fy_gross_so_far_paise=int(tax_prof["fy_gross_paise"]),
+        )
+        net_paise = max(1, payable - tds_q.tds_paise)
+
+        async with conn.transaction():
+            pid = await conn.fetchval(
+                """INSERT INTO creator_payouts
+                     (creator_user_id, amount_paise, gross_paise, tds_paise, provider, rail, currency, trigger_mode)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 'on_demand')
+                   RETURNING id::text""",
+                uid, net_paise, payable, tds_q.tds_paise,
+                str(acct.get("provider") or "razorpayx"), rail, str(acct.get("currency") or "INR"),
+            )
+            await conn.execute(
+                "UPDATE creator_earnings SET payout_id = $2::uuid "
+                "WHERE creator_user_id = $1 AND status = 'payable' AND payout_id IS NULL",
+                uid, pid,
+            )
+            await tax_engine.record_fy_withholding(conn, creator_user_id=uid, gross_paise=payable, tds_paise=tds_q.tds_paise)
+            entries = [ledger.debit(f"liability:creator_payable:{uid}", payable)]
+            if tds_q.tds_paise > 0:
+                entries.append(ledger.credit("liability:tds_payable_194o", tds_q.tds_paise))
+            entries.append(ledger.credit("asset:bank_operating", net_paise))
+            jid = await ledger.post_journal(
+                conn, idempotency_key=f"payout_init:{pid}", event_type="payout_init",
+                reference_id=pid, entries=entries,
+                metadata={"gross_paise": payable, "tds_paise": tds_q.tds_paise, "rail": rail},
+            )
+            if jid:
+                await conn.execute("UPDATE creator_payouts SET journal_id = $2::uuid WHERE id = $1::uuid", pid, jid)
+
+        prov = get_provider(str(acct.get("provider") or "razorpayx"))
+        try:
+            receipt = await prov.disburse(
+                payout_id=pid,
+                fund_account_id=str(acct["fund_account_id"]),
+                rail=rail,
+                net_amount_paise=net_paise,
+                currency=str(acct.get("currency") or "INR"),
+                client=client,
+            )
+        except ProviderError as exc:
+            await _give_back(conn, pid, "failed", str(exc))
+            raise PayoutError(str(exc), exc.status_code) from exc
+
+        await conn.execute(
+            "UPDATE creator_payouts SET razorpay_payout_id = $2, provider_payout_id = $2, status = $3, updated_at = now() "
+            "WHERE id = $1::uuid",
+            pid, receipt.provider_payout_id, receipt.status,
+        )
+        await _finish(conn, pid, receipt.status, dict(receipt.raw))
+        return {
+            "payout_id": pid,
+            "gross_paise": payable,
+            "tds_paise": tds_q.tds_paise,
+            "net_paise": net_paise,
+            "status": receipt.status,
+            "provider": prov.name,
+            "rail": rail,
+        }
+
+
+async def handle_provider_webhook(
+    pool: Any, *, provider_name: str, raw_body: bytes, headers: Any
+) -> dict[str, Any]:
+    """Process an HMAC-verified payout status webhook from any configured PayoutProvider."""
+    from app.services.payout_providers import ProviderError, get_provider
+
+    prov = get_provider(provider_name)
+    try:
+        ev = prov.verify_webhook(raw_body=raw_body, headers=headers)
+    except ProviderError as exc:
+        raise PayoutError(str(exc), exc.status_code) from exc
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """SELECT id::text AS id, status FROM creator_payouts
+                WHERE provider_payout_id = $1 OR razorpay_payout_id = $1 OR id::text = $2
+                LIMIT 1""",
+            ev.provider_payout_id, ev.payout_id or "",
+        )
+        if row is None:
+            return {"matched": False, "provider": prov.name, "status": ev.status}
+        if row["status"] in ("processed",) + DONE_BAD:
+            return {"matched": True, "already_terminal": True, "payout_id": row["id"], "status": row["status"]}
+        await conn.execute(
+            "UPDATE creator_payouts SET status = $2, updated_at = now() WHERE id = $1::uuid",
+            row["id"], ev.status,
+        )
+        await _finish(conn, row["id"], ev.status, dict(ev.raw or {}))
+        return {"matched": True, "payout_id": row["id"], "status": ev.status}
 
 
 # ------------------------------------------------------------------ RazorpayX

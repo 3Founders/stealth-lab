@@ -91,6 +91,17 @@ async def reconcile(pool: Any, *, fetch_payments: FetchPayments = razorpay_order
     return out
 
 
+async def reconcile_creator_ledger(pool: Any) -> dict[str, Any]:
+    """Slice 14 §7: daily zero-drift check across double-entry journals and room_settlements."""
+    from app.services import ledger
+
+    async with tenant_transaction(pool, TenantScope.unrestricted()) as conn:
+        report = await ledger.check_zero_drift(conn)
+    if not report["ok"]:
+        log.error("creator ledger drift detected: %s", report)
+    return report
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Activate captured Razorpay payments whose webhook never arrived.")
     ap.add_argument("--apply", action="store_true", help="activate them (default: report only)")

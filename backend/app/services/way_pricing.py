@@ -196,6 +196,156 @@ def settlement_split(
             "platform": platform}
 
 
+def hamilton_allocate(bucket_paise: int, weights: Sequence[tuple[str, int]]) -> dict[str, int]:
+    """Deterministic largest-remainder (Hamilton) integer distribution across owners.
+
+    Guarantees `sum(out.values()) == bucket_paise` whenever `bucket_paise > 0` and at least one
+    positive weight exists, with zero last-element distortion bias and deterministic tie-breaking
+    on `(-remainder, owner_id)`.
+    """
+    budget = max(0, int(bucket_paise))
+    if budget <= 0 or not weights:
+        return {}
+    merged: dict[str, int] = {}
+    for owner_id, raw_w in weights:
+        oid = str(owner_id or "").strip()
+        w = max(0, int(raw_w))
+        if oid and w > 0:
+            merged[oid] = merged.get(oid, 0) + w
+    total_w = sum(merged.values())
+    if total_w <= 0:
+        return {}
+    floors: dict[str, int] = {}
+    remainders: list[tuple[int, str]] = []
+    allocated = 0
+    for oid, w in merged.items():
+        num = budget * w
+        q = num // total_w
+        r = num % total_w
+        floors[oid] = q
+        allocated += q
+        remainders.append((-r, oid))
+    leftover = budget - allocated
+    remainders.sort()
+    for _, oid in remainders[:leftover]:
+        floors[oid] += 1
+    return {oid: amt for oid, amt in floors.items() if amt > 0}
+
+
+def compositional_settlement_split(
+    price_paise: int,
+    *,
+    actual_pg_fee_paise: Optional[int] = None,
+    model_platform_paise: int = 0,
+    model_creator_gross_paise: int = 0,
+    tool_platform_paise: int = 0,
+    tool_creator_gross_paise: int = 0,
+    harness_agent_gross_paise: int = 0,
+    sandbox_paise: int = 0,
+    subway_wholesale_paise: int = 0,
+    subway_pool_mode: bool = False,
+    subway_pool_weight_bps: int = 0,
+    reviewer_paise: int = 0,
+    verifier_request_paise: int = 0,
+    upstream_bps: int = 0,
+    creator_referred: bool = False,
+    model_owner_share: float = 0.90,
+    tool_owner_share: float = 0.90,
+    harness_owner_share: float = 0.90,
+    min_platform_floor_bps: int = 1500,
+    terms: Terms = Terms(),
+) -> dict[str, Any]:
+    """Slice 14 exact-integer multi-actor settlement waterfall (§4.2).
+
+    Balances identically:
+      fee + creator + subway + verifier + upstream + referral_bonus
+      + model_platform + model_creator + tool_platform + tool_creator
+      + harness_agent + sandbox + reviewer + platform == gross
+    """
+    gross = max(0, int(price_paise))
+    if gross == 0:
+        return {
+            "gross": 0, "fee": 0, "creator": 0, "subway": 0, "verifier": 0, "upstream": 0,
+            "referral_bonus": 0, "model_platform": 0, "model_creator": 0, "tool_platform": 0,
+            "tool_creator": 0, "harness_agent": 0, "sandbox": 0, "reviewer": 0, "platform": 0,
+            "cogs_clamped": False,
+        }
+
+    gst = gross - int(round(gross / (1 + terms.gst)))
+    pg_fee = max(0, int(actual_pg_fee_paise)) if actual_pg_fee_paise is not None else int(round(terms.fee * gross))
+    fee = min(gross, gst + pg_fee)
+    net = max(0, gross - fee)
+
+    pool_cap = (net * 25) // 100
+    pool = min(int(math.floor(terms.creator * net)), pool_cap)
+
+    upstream = min((max(0, int(upstream_bps)) * net) // 10_000, pool)
+    verifier = min(max(0, int(verifier_request_paise)), max(0, pool - upstream))
+    c_rem = max(0, pool - upstream - verifier)
+
+    subway_from_pool = 0
+    if subway_pool_mode and c_rem > 0 and subway_pool_weight_bps > 0:
+        # Parent Way author always retains at least 40% orchestrator floor of the remaining creator pool.
+        parent_floor = (c_rem * 40 + 99) // 100
+        max_subway = max(0, c_rem - parent_floor)
+        req_subway = (c_rem * min(10_000, max(0, int(subway_pool_weight_bps)))) // 10_000
+        subway_from_pool = min(req_subway, max_subway)
+    creator = max(0, c_rem - subway_from_pool)
+
+    remaining = gross - fee - creator - subway_from_pool - verifier - upstream
+    clamped = False
+
+    def _take(req: int) -> int:
+        nonlocal remaining, clamped
+        want = max(0, int(req))
+        if want > remaining:
+            clamped = True
+            got = remaining
+        else:
+            got = want
+        remaining -= got
+        return got
+
+    model_platform = _take(model_platform_paise)
+    sandbox = _take(sandbox_paise)
+    tool_platform = _take(tool_platform_paise)
+    model_creator = _take(int(math.floor(max(0, int(model_creator_gross_paise)) * model_owner_share)))
+    tool_creator = _take(int(math.floor(max(0, int(tool_creator_gross_paise)) * tool_owner_share)))
+    harness_agent = _take(int(math.floor(max(0, int(harness_agent_gross_paise)) * harness_owner_share)))
+    subway_wholesale = _take(0 if subway_pool_mode else subway_wholesale_paise)
+    reviewer = _take(reviewer_paise)
+
+    subway = subway_from_pool + subway_wholesale
+
+    referral_bonus = 0
+    if creator_referred and remaining > 0:
+        min_floor = (net * max(0, int(min_platform_floor_bps))) // 10_000
+        surplus = max(0, remaining - min_floor)
+        max_bonus = (net * 25) // 100
+        referral_bonus = min(max_bonus, surplus)
+        remaining -= referral_bonus
+
+    platform = remaining
+    return {
+        "gross": gross,
+        "fee": fee,
+        "creator": creator,
+        "subway": subway,
+        "verifier": verifier,
+        "upstream": upstream,
+        "referral_bonus": referral_bonus,
+        "model_platform": model_platform,
+        "model_creator": model_creator,
+        "tool_platform": tool_platform,
+        "tool_creator": tool_creator,
+        "harness_agent": harness_agent,
+        "sandbox": sandbox,
+        "reviewer": reviewer,
+        "platform": platform,
+        "cogs_clamped": clamped,
+    }
+
+
 def desktop_price_paise(cloud_paise: int, d_model_mean: float, sandbox_mean: float) -> int:
     """On the person's own computer kell saves the models and the sandbox: pass that through at cost, not grossed up
     (§10.7). Never below MIN_PRICE_PAISE."""

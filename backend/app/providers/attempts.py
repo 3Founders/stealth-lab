@@ -60,9 +60,13 @@ class Attempt:
     owner_id: Optional[str] = None
     latency_ms: Optional[int] = None
     cost_usd: Optional[float] = None
-    #: Structured token counters (S08). Never parsed back out of `reason`, which is prose.
+    #: Structured token counters (S08) + Slice 14 multi-actor metering fields.
     input_tokens: Optional[int] = None
     cached_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    listing_id: Optional[str] = None
+    cost_paise: Optional[int] = None
+    harness: str = "none"
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -219,14 +223,29 @@ async def record(pool: Any, attempts: list[Attempt]) -> int:
             await pool.execute(
                 """INSERT INTO model_attempts
                      (owner_id, run_id, step_coord, requested, mode, tier, connection, provider, model, outcome,
-                      reason, latency_ms, cost_usd, input_tokens, cached_tokens)
-                   VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)""",
+                      reason, latency_ms, cost_usd, input_tokens, cached_tokens,
+                      listing_id, tokens_in, tokens_out, cost_paise, harness)
+                   VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                           $16::uuid, $17, $18, $19, $20)""",
                 a.owner_id, _uuid_or_none(a.run_id), a.step_coord, a.requested, a.mode, a.tier, a.connection,
                 a.provider, a.model, a.outcome, a.reason[:400], a.latency_ms, a.cost_usd,
-                a.input_tokens, a.cached_tokens)
+                a.input_tokens, a.cached_tokens,
+                _uuid_or_none(a.listing_id), int(a.input_tokens or 0), int(a.output_tokens or 0),
+                int(a.cost_paise or 0), str(a.harness or "none")[:40])
             written += 1
-        except Exception:  # noqa: BLE001 -- the record must never break the call it is describing
-            log.warning("could not record a model attempt (%s/%s/%s)", a.tier, a.connection, a.outcome, exc_info=True)
+        except Exception:  # noqa: BLE001 -- fall back to pre-273 columns if migration not applied yet
+            try:
+                await pool.execute(
+                    """INSERT INTO model_attempts
+                         (owner_id, run_id, step_coord, requested, mode, tier, connection, provider, model, outcome,
+                          reason, latency_ms, cost_usd, input_tokens, cached_tokens)
+                       VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)""",
+                    a.owner_id, _uuid_or_none(a.run_id), a.step_coord, a.requested, a.mode, a.tier, a.connection,
+                    a.provider, a.model, a.outcome, a.reason[:400], a.latency_ms, a.cost_usd,
+                    a.input_tokens, a.cached_tokens)
+                written += 1
+            except Exception:  # noqa: BLE001 -- the record must never break the call it is describing
+                log.warning("could not record a model attempt (%s/%s/%s)", a.tier, a.connection, a.outcome, exc_info=True)
     return written
 
 

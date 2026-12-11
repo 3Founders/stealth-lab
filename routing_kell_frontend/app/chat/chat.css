@@ -3061,10 +3061,32 @@ span.dg-replyq { cursor: default; }
 .dg-way-pane-switch .dg-way-pane-tab:hover { color: var(--ink); transform: translateY(-1px); }
 .dg-way-pane-switch .dg-way-pane-tab:active { transform: scale(.97); }
 .dg-way-pane.is-active {
-  display: grid;
-  gap: 22px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 14px;
   width: 100%;
   animation: dg-pane-in .36s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.dg-way-pane.is-active > .wr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.dg-way-pane.is-active > :is(.dg-way-block, .dg-way-act, .wr-banner, .wr-outcome, .dg-way-error) {
+  flex: none;
+}
+.dg-way-req {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  vertical-align: middle;
 }
 @keyframes dg-pane-in {
   from { opacity: 0; transform: translateY(8px); }
@@ -3110,7 +3132,12 @@ span.dg-replyq { cursor: default; }
 .dg-human-view {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   gap: 16px;
+  padding-bottom: 14px;
 }
 .dg-human-head {
   display: flex;

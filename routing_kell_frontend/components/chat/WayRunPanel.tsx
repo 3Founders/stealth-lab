@@ -1778,9 +1778,10 @@ export default function WayRunPanel({
             <label htmlFor={id}>
               <span>
                 {i.label}
-                {/* S10 §3.9: a field the Way marks `required: false` says so where the person is looking,
-                    and never blocks submit — an empty optional is a valid answer. */}
-                {i.required === false && <span className="dg-way-stepof" data-optional="true"> Optional</span>}
+                {/* S10 §3.9: clearly distinguish Required vs Optional; an empty optional is always valid. */}
+                {i.required === false
+                  ? <span className="dg-way-stepof" data-optional="true"> Optional</span>
+                  : <span className="dg-way-req" data-required="true">Required</span>}
               </span>
               <span className="dg-way-stepof">step {i.step}</span>
             </label>
@@ -2673,14 +2674,27 @@ export default function WayRunPanel({
                 {st === "running" && <span className="dg-way-kind">running</span>}
               </div>
               <h2 className="dg-way-slide-title">{s.title}</h2>
-              {formOpen && i > 0 && (
-                <div className="dg-way-step-first" role="note">
-                  <span>Complete the inputs in Step 1 first to start this Way.</span>
-                  <button type="button" className="dg-way-swap" onClick={() => go(0)}>
-                    ← Go to Step 1
-                  </button>
-                </div>
-              )}
+              {formOpen && i > 0 && (() => {
+                const readyToStart = !view?.inputs?.length || intakeComplete(view.inputs, values)
+                return (
+                  <div className="dg-way-step-first" role="note">
+                    <span>
+                      {readyToStart
+                        ? "Required inputs are filled — you can start this Way now."
+                        : "Complete the required inputs in Step 1 first to start this Way."}
+                    </span>
+                    {readyToStart ? (
+                      <button type="button" className="dg-way-start" disabled={busy || !view} onClick={() => void start()}>
+                        {busy ? "Starting…" : "Start with these answers"}
+                      </button>
+                    ) : (
+                      <button type="button" className="dg-way-swap" onClick={() => go(0)}>
+                        ← Go to Step 1
+                      </button>
+                    )}
+                  </div>
+                )
+              })()}
               {/* The page reads in the order a person thinks (owner, 2026-12-09): what the procedure asks of you
                   first, then the chance to add anything else, then what the step actually runs, then how the run
                   fits together. "What do you want it to do?" came first and read as "describe a task" — but the
@@ -2725,6 +2739,15 @@ export default function WayRunPanel({
                         placeholder="Optional. A detail, a constraint, something the steps cannot see — it is given to every step that has not run yet."
                       />
                       <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
+                      <div className="dg-way-act" style={{ marginTop: 14 }}>
+                        <button type="button" className="dg-way-start" disabled={busy || !view}
+                          title={view?.inputs?.length && !intakeComplete(view.inputs, values)
+                            ? "Some required answers are missing" : undefined}
+                          onClick={() => void start()}>
+                          {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
+                        </button>
+                        {view?.inputs?.length ? sizeMeter(view.inputs) : null}
+                      </div>
                     </>
                   )}
                 </section>

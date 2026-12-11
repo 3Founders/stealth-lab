@@ -126,6 +126,119 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             return _err(request, exc.status_code, str(exc))
         return _json(request, out)
 
+    @server.custom_route("/v1/creator/earnings/ledger", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def creator_earnings_ledger(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        kind = request.query_params.get("kind")
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        rows = await creator_earnings.ledger_feed(pool_getter(), str(who.actor_id), kind=kind, limit=limit)
+        return _json(request, {"entries": rows})
+
+    @server.custom_route("/v1/creator/tax-profile", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def creator_tax_profile(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import tax_engine
+
+        if not BY_ADDRESS.allow(client_address(request)):
+            return _err(request, 429, "too many attempts; try again in a moment")
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(request, 400, "the request body must be JSON")
+        if not isinstance(body, dict):
+            return _err(request, 400, "the request body must be a JSON object")
+        try:
+            out = await tax_engine.upsert_tax_profile(
+                pool_getter(),
+                str(who.actor_id),
+                country_iso2=str(body.get("country_iso2") or "IN"),
+                entity_type=str(body.get("entity_type") or "individual_huf"),
+                legal_name=str(body.get("legal_name") or ""),
+                pan=str(body.get("pan") or ""),
+                gstin=str(body.get("gstin") or ""),
+            )
+        except ValueError as exc:
+            return _err(request, 400, str(exc))
+        return _json(request, out)
+
+    @server.custom_route("/v1/creator/withdraw", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def creator_withdraw(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        if not BY_ADDRESS.allow(client_address(request)):
+            return _err(request, 429, "too many attempts; try again in a moment")
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        try:
+            out = await creator_earnings.withdraw_now(pool_getter(), str(who.actor_id))
+        except creator_earnings.PayoutError as exc:
+            return _err(request, exc.status_code, str(exc))
+        return _json(request, out)
+
+    @server.custom_route("/v1/creator/convert-credits", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def creator_convert_credits(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        if not BY_ADDRESS.allow(client_address(request)):
+            return _err(request, 429, "too many attempts; try again in a moment")
+        who, bad = await creator(request)
+        if bad is not None:
+            return bad
+        try:
+            body = await request.json()
+        except ValueError:
+            return _err(request, 400, "the request body must be JSON")
+        if not isinstance(body, dict):
+            return _err(request, 400, "the request body must be a JSON object")
+        try:
+            amount_paise = int(body.get("amount_paise") or 0)
+        except (TypeError, ValueError):
+            return _err(request, 400, "amount_paise must be an integer")
+        try:
+            out = await creator_earnings.convert_to_credits(
+                pool_getter(),
+                str(who.actor_id),
+                amount_paise=amount_paise,
+                idempotency_key=str(body.get("idempotency_key") or ""),
+            )
+        except creator_earnings.PayoutError as exc:
+            return _err(request, exc.status_code, str(exc))
+        return _json(request, out)
+
+    @server.custom_route("/v1/webhooks/payouts/{provider}", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def payout_provider_webhook(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=_cors_headers(request))
+        from app.services import creator_earnings
+
+        provider_name = str(request.path_params.get("provider") or "").strip().lower()
+        raw_body = await request.body()
+        try:
+            out = await creator_earnings.handle_provider_webhook(
+                pool_getter(), provider_name=provider_name, raw_body=raw_body, headers=request.headers
+            )
+        except creator_earnings.PayoutError as exc:
+            return _err(request, exc.status_code, str(exc))
+        return _json(request, out)
+
     @server.custom_route("/v1/procedures/{procedure_id}/purchase", methods=["POST", "OPTIONS"], include_in_schema=False)
     async def purchase(request: Request) -> Response:
         if request.method == "OPTIONS":

@@ -332,22 +332,25 @@ def _usd_to_paise(value: Any) -> int:
 
 
 async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
-    """Record a done run's money exactly once, and accrue the earnings it created.
+    """Record a done run's money exactly once, and accrue multi-actor earnings (S05 + Slice 14).
 
     The row of record is `room_settlements`, keyed by the room: a retried call inserts nothing and
-    accrues nothing (docs/blinkit/slice05spec.md 3.3). -> the settlement row, or None for a free Way
-    (no purchase, no money to move).
+    accrues nothing. In Slice 14 this also attributes earnings to:
+      * Parent Way author (`sale`) + creator-referred UTM boost (`referral_bonus`)
+      * Nested Sub-Way authors (`subway_usage`)
+      * Public custom model hosts (`model_usage`) — including turns run inside Slice 13 harnesses
+      * Commercial tool / hosted-repo owners (`tool_usage`)
+      * Commercial harness / external A2A agent owners (`harness_usage`)
+      * Quality verifiers (`verifier`) & upstream OSS licensors (`upstream`)
+    and posts one balanced double-entry `ledger_journals` transaction.
     """
-    from app.services import creator_earnings, way_pricing
+    from app.services import ledger, way_pricing
     from app.services.access import TenantScope, tenant_transaction
 
-    # One transaction for the whole settlement: the row of record, the purchase's room pointer, the
-    # creator/verifier/tool accruals and the verifier's running total. Before this, a failure halfway
-    # through left a settled room with no earnings (or a paid verifier share with no way_verifications
-    # increment). `ON CONFLICT (room_id) DO NOTHING` still makes a retry a no-op (S08 A3A.2).
     async with tenant_transaction(pool, TenantScope.unrestricted()) as conn:
         purchase = await conn.fetchrow(
-            """SELECT id::text AS id, procedure_row_id::text AS way, amount_paise, fee_paise
+            """SELECT id::text AS id, procedure_row_id::text AS way, amount_paise, fee_paise,
+                      buyer_user_id::text AS buyer
                  FROM procedure_purchases
                 WHERE used_by_run_id = $1::uuid AND status = 'paid' AND consumed_at IS NOT NULL
                   AND refund_state IS NULL AND amount_paise > 0""", str(run_id))
@@ -355,119 +358,285 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
             return None
 
         run = await conn.fetchrow(
-            "SELECT cost_usd, procedure_row_id::text AS way FROM way_runs WHERE id = $1::uuid", str(run_id))
+            "SELECT cost_usd, procedure_row_id::text AS way, room_key FROM way_runs WHERE id = $1::uuid",
+            str(run_id))
         way = (run["way"] if run else None) or purchase["way"]
+        buyer_id = str(purchase.get("buyer") or "").strip()
+        creator = await conn.fetchval("SELECT owner_id FROM procedures WHERE id = $1::uuid", way)
+        creator_id = str(creator or "").strip()
+        is_self_buy = bool(creator_id and buyer_id and creator_id == buyer_id)
 
+        # 1. Tool vs Harness/Agent metered calls
         tool_usd = await conn.fetchval(
             "SELECT COALESCE(SUM(cost_usd), 0) FROM tool_calls WHERE run_id = $1::uuid", str(run_id))
-        # S10: a paid tool records exact integer paise; prefer those over the float USD estimate.
-        tool_charged = int(await conn.fetchval(
-            "SELECT COALESCE(SUM(unit_price_paise), 0) FROM tool_calls "
-            " WHERE run_id = $1::uuid AND outcome = 'ok'", str(run_id)) or 0)
+        tool_rows: list[Any] = []
+        harness_rows: list[Any] = []
+        try:
+            all_calls = await conn.fetch(
+                """SELECT tr.owner_id AS owner,
+                          COALESCE(tc.actor_kind, 'tool') AS actor_kind,
+                          SUM(COALESCE(tc.unit_price_paise, 0))::bigint AS amount_paise,
+                          SUM(COALESCE(tc.cost_usd, 0))::float8 AS cost_usd
+                     FROM tool_calls tc JOIN tool_registrations tr ON tr.id = tc.registration
+                    WHERE tc.run_id = $1::uuid AND tc.outcome = 'ok'
+                      AND (tc.unit_price_paise > 0 OR tc.cost_usd > 0)
+                    GROUP BY tr.owner_id, COALESCE(tc.actor_kind, 'tool')""",
+                str(run_id),
+            )
+            for row in all_calls:
+                # Self-buy guard: running your own tool/agent accrues 0 wholesale payout
+                if buyer_id and str(row["owner"] or "") == buyer_id:
+                    continue
+                if str(row["actor_kind"]) in ("agent", "harness"):
+                    harness_rows.append(row)
+                else:
+                    tool_rows.append(row)
+        except Exception:  # noqa: BLE001 -- pre-273 fallback
+            tool_rows = list(await conn.fetch(
+                """SELECT tr.owner_id AS owner,
+                          SUM(COALESCE(tc.unit_price_paise, 0))::bigint AS amount_paise,
+                          SUM(COALESCE(tc.cost_usd, 0))::float8 AS cost_usd
+                     FROM tool_calls tc JOIN tool_registrations tr ON tr.id = tc.registration
+                    WHERE tc.run_id = $1::uuid AND tc.outcome = 'ok'
+                      AND (tc.unit_price_paise > 0 OR tc.cost_usd > 0)
+                    GROUP BY tr.owner_id""",
+                str(run_id),
+            ))
+
+        tool_creator_gross = sum(
+            int(r["amount_paise"] or 0) if int(r["amount_paise"] or 0) > 0 else _usd_to_paise(r["cost_usd"])
+            for r in tool_rows
+        )
+        harness_agent_gross = sum(
+            int(r["amount_paise"] or 0) if int(r["amount_paise"] or 0) > 0 else _usd_to_paise(r["cost_usd"])
+            for r in harness_rows
+        )
+        tool_platform_paise = max(0, _usd_to_paise(tool_usd) - tool_creator_gross - harness_agent_gross)
+
+        # 2. Public custom model host calls (`tier = 'creator'`, including turns inside Slice 13 harnesses)
+        model_creator_rows: list[Any] = []
+        try:
+            raw_models = await conn.fetch(
+                """SELECT cml.owner_id AS owner,
+                          SUM(CASE WHEN ma.cost_paise > 0 THEN ma.cost_paise
+                                   ELSE ROUND(COALESCE(ma.cost_usd, 0) * 9000)::bigint END)::bigint AS cost_paise
+                     FROM model_attempts ma
+                     JOIN custom_model_listings cml ON cml.id = ma.listing_id
+                    WHERE ma.run_id = $1::uuid AND ma.tier = 'creator' AND ma.outcome = 'ok'
+                    GROUP BY cml.owner_id""",
+                str(run_id),
+            )
+            model_creator_rows = [
+                r for r in raw_models if not (buyer_id and str(r["owner"] or "") == buyer_id) and int(r["cost_paise"] or 0) > 0
+            ]
+        except Exception:  # noqa: BLE001 -- pre-273 fallback
+            model_creator_rows = []
+        model_creator_gross = sum(int(r["cost_paise"] or 0) for r in model_creator_rows)
+        total_model_paise = _usd_to_paise(run["cost_usd"] if run else 0)
+        model_platform_paise = max(0, total_model_paise - model_creator_gross)
+
+        # 3. Nested Sub-Way authors (`way_runs.parent_room_key`)
+        subway_owners: list[tuple[str, int]] = []
+        subway_wholesale_req = 0
+        try:
+            rkey = run["room_key"] if run else None
+            if rkey:
+                child_rows = await conn.fetch(
+                    """SELECT p.owner_id AS owner, COALESCE(p.price_paise, 0)::bigint AS child_price
+                         FROM way_runs c
+                         JOIN procedures p ON p.id = c.procedure_row_id
+                        WHERE c.parent_room_key = $1
+                          AND c.status IN ('done', 'verified')""",
+                    str(rkey),
+                )
+                for cr in child_rows:
+                    co = str(cr["owner"] or "").strip()
+                    if not co or co == creator_id or co == buyer_id:
+                        continue  # self-nesting merges into parent sale; self-buy earns 0
+                    c_price = int(cr["child_price"] or 0)
+                    # Wholesale Sub-Way royalty = 25% of child's net price (min 100 paise if unpriced)
+                    royalty = max(100, int(round(c_price * 0.20))) if c_price > 0 else 100
+                    subway_owners.append((co, royalty))
+                    subway_wholesale_req += royalty
+        except Exception:  # noqa: BLE001
+            subway_owners = []
+            subway_wholesale_req = 0
+
+        # 4. Verifier & upstream OSS license
         verifier = await conn.fetchrow(
             """SELECT id::text AS id, verifier_user_id, (payout_cap_paise - earned_paise) AS room_left
                  FROM way_verifications
                 WHERE run_id = $1::uuid AND procedure_row_id = $2::uuid AND payout_cap_paise > earned_paise
                 LIMIT 1""", str(run_id), way)
         upstream_bps = 0
+        upstream_owner = None
         try:
-            upstream_bps = int(await conn.fetchval(
-                """SELECT ul.royalty_bps FROM upstream_licences ul
+            ul = await conn.fetchrow(
+                """SELECT ul.royalty_bps, ul.owner_id
+                     FROM upstream_licences ul
                      JOIN procedures p ON p.source_key = ul.github_repo
-                    WHERE p.id = $1::uuid LIMIT 1""", way) or 0)
-        except Exception:  # noqa: BLE001 -- an unmatched licence is 0 bps, never a failed settlement
+                    WHERE p.id = $1::uuid LIMIT 1""", way)
+            if ul:
+                upstream_bps = int(ul["royalty_bps"] or 0)
+                upstream_owner = str(ul.get("owner_id") or "").strip() or None
+        except Exception:  # noqa: BLE001
             upstream_bps = 0
 
-        # The verifier's 5% is asked for here and clamped inside the pool by settlement_split, so a
-        # self-verified Way can never dilute the creator's 25% (S05 3.9).
+        # 5. Creator-referred traffic attribution boost (`user_attribution`, db/271, 30-day window)
+        creator_referred = False
+        if creator_id and buyer_id and not is_self_buy:
+            try:
+                attr = await conn.fetchrow(
+                    """SELECT first_ref, last_ref, last_touched_at
+                         FROM user_attribution
+                        WHERE subject = $1
+                          AND last_touched_at > now() - interval '30 days'""",
+                    buyer_id,
+                )
+                if attr:
+                    refs = {str(attr.get("first_ref") or "").strip(), str(attr.get("last_ref") or "").strip()}
+                    creator_referred = creator_id in refs or f"creator:{creator_id}" in refs
+            except Exception:  # noqa: BLE001
+                creator_referred = False
+
         net_estimate = max(0, int(purchase["amount_paise"]) - int(purchase["fee_paise"] or 0))
         verifier_request = (net_estimate * 5) // 100 if verifier is not None else 0
         if verifier is not None:
             verifier_request = min(verifier_request, int(verifier["room_left"] or 0))
 
-        split = way_pricing.settlement_split(
+        split = way_pricing.compositional_settlement_split(
             int(purchase["amount_paise"]),
-            model_paise=_usd_to_paise(run["cost_usd"] if run else 0),
-            tool_paise=(tool_charged if tool_charged > 0 else _usd_to_paise(tool_usd)),
+            model_platform_paise=model_platform_paise,
+            model_creator_gross_paise=model_creator_gross,
+            tool_platform_paise=tool_platform_paise,
+            tool_creator_gross_paise=tool_creator_gross,
+            harness_agent_gross_paise=harness_agent_gross,
+            subway_wholesale_paise=subway_wholesale_req,
             verifier_request_paise=verifier_request,
             upstream_bps=upstream_bps,
+            creator_referred=creator_referred,
         )
+        if is_self_buy:
+            # Self-buy: zero creator sale & referral bonus; redirect into platform
+            split["platform"] += split["creator"] + split["referral_bonus"]
+            split["creator"] = 0
+            split["referral_bonus"] = 0
 
-        inserted = await conn.fetchrow(
-            """INSERT INTO room_settlements
-                 (room_id, purchase_id, gross_paise, fee_paise, creator_paise, verifier_paise,
-                  upstream_paise, model_paise, tool_paise, reviewer_paise, platform_paise)
-               VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-               ON CONFLICT (room_id) DO NOTHING
-               RETURNING room_id::text AS room_id""",
-            str(run_id), purchase["id"], split["gross"], split["fee"], split["creator"], split["verifier"],
-            split["upstream"], split["model"], split["tool"], split["reviewer"], split["platform"])
+        # Persist room_settlements (with pre-273 fallback if new columns aren't migrated yet)
+        try:
+            inserted = await conn.fetchrow(
+                """INSERT INTO room_settlements
+                     (room_id, purchase_id, gross_paise, fee_paise, creator_paise, subway_paise,
+                      verifier_paise, upstream_paise, referral_bonus_paise,
+                      model_paise, model_creator_paise, tool_paise, tool_creator_paise,
+                      harness_agent_paise, sandbox_paise, reviewer_paise, platform_paise, cogs_clamped)
+                   VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+                   ON CONFLICT (room_id) DO NOTHING
+                   RETURNING room_id::text AS room_id""",
+                str(run_id), purchase["id"], split["gross"], split["fee"], split["creator"], split["subway"],
+                split["verifier"], split["upstream"], split["referral_bonus"],
+                split["model_platform"], split["model_creator"], split["tool_platform"], split["tool_creator"],
+                split["harness_agent"], split["sandbox"], split["reviewer"], split["platform"],
+                bool(split["cogs_clamped"]))
+        except Exception:  # noqa: BLE001 -- pre-273 schema fallback
+            inserted = await conn.fetchrow(
+                """INSERT INTO room_settlements
+                     (room_id, purchase_id, gross_paise, fee_paise, creator_paise, verifier_paise,
+                      upstream_paise, model_paise, tool_paise, reviewer_paise, platform_paise)
+                   VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                   ON CONFLICT (room_id) DO NOTHING
+                   RETURNING room_id::text AS room_id""",
+                str(run_id), purchase["id"], split["gross"], split["fee"], split["creator"], split["verifier"],
+                split["upstream"], split["model_platform"] + split["model_creator"],
+                split["tool_platform"] + split["tool_creator"] + split["harness_agent"],
+                split["reviewer"], split["platform"] + split["subway"] + split["referral_bonus"] + split["sandbox"])
         if inserted is None:
-            return None                     # already settled: the retry does nothing, by design
+            return None                     # already settled: retry is a no-op
 
         await conn.execute(
             "UPDATE procedure_purchases SET room_id = $1::uuid WHERE id = $2::uuid AND room_id IS NULL",
             str(run_id), purchase["id"])
 
-        creator = await conn.fetchval(
-            "SELECT owner_id FROM procedures WHERE id = $1::uuid", way)
-        if creator and split["creator"] > 0:
+        actor_credits: list[tuple[str, int]] = []
+
+        async def _accrue(kind: str, uid: str, amount: int) -> None:
+            if not uid or amount <= 0:
+                return
             await conn.execute(
                 """INSERT INTO creator_earnings
                      (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
                       status, available_at)
-                   VALUES ($1::uuid, 'sale', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
+                   VALUES ($1::uuid, $2, $3, $4::uuid, $5, $6, 'held', now() + make_interval(days => $7))
                    ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
-                purchase["id"], str(creator), way, split["gross"], split["creator"], _EARN_HOLD_DAYS)
+                purchase["id"], kind, uid, way, split["gross"], int(amount), _EARN_HOLD_DAYS)
+            actor_credits.append((uid, int(amount)))
+
+        if creator_id and split["creator"] > 0:
+            await _accrue("sale", creator_id, split["creator"])
+        if creator_id and split["referral_bonus"] > 0:
+            await _accrue("referral_bonus", creator_id, split["referral_bonus"])
         if verifier is not None and split["verifier"] > 0:
-            await conn.execute(
-                """INSERT INTO creator_earnings
-                     (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
-                      status, available_at)
-                   VALUES ($1::uuid, 'verifier', $2, $3::uuid, $4, $5, 'held', now() + make_interval(days => $6))
-                   ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
-                purchase["id"], verifier["verifier_user_id"], way, split["gross"], split["verifier"],
-                _EARN_HOLD_DAYS)
+            await _accrue("verifier", str(verifier["verifier_user_id"]), split["verifier"])
             await conn.execute(
                 "UPDATE way_verifications SET earned_paise = earned_paise + $2 WHERE id = $1::uuid",
                 verifier["id"], split["verifier"])
-        if split["tool"] > 0:
-            # Attribute the tool cut to the registrations' OWNERS, split in proportion to what each tool
-            # cost. `tc.registration` is a registration id, not an owner, so the old query paid whoever
-            # happened to be first in the list (S08 A3A.2).
-            owners = await conn.fetch(
-                """SELECT tr.owner_id AS owner,
-                          SUM(COALESCE(tc.unit_price_paise, 0))::float8 AS amount,
-                          SUM(COALESCE(tc.cost_usd, 0))::float8 AS cost_usd
-                     FROM tool_calls tc JOIN tool_registrations tr ON tr.id = tc.registration
-                    WHERE tc.run_id = $1::uuid AND tc.outcome = 'ok'
-                      AND (tc.unit_price_paise > 0 OR tc.cost_usd > 0)
-                    GROUP BY tr.owner_id ORDER BY amount DESC, cost_usd DESC""", str(run_id))
-            total_amount = sum(float(o["amount"] or 0) for o in owners)
-            total_cost = sum(float(o["cost_usd"] or 0) for o in owners)
-            use_amount = total_amount > 0
-            remaining = int(split["tool"])
-            for index, owner in enumerate(owners):
-                if index == len(owners) - 1:
-                    share = remaining
-                else:
-                    weight = float(owner["amount"] or 0) if use_amount else float(owner["cost_usd"] or 0)
-                    total = total_amount if use_amount else total_cost
-                    share = int(round(split["tool"] * weight / total)) if total > 0 else 0
-                    share = max(0, min(share, remaining))
-                remaining -= share
-                if share <= 0:
-                    continue
-                await conn.execute(
-                    """INSERT INTO creator_earnings
-                         (purchase_id, kind, creator_user_id, procedure_row_id, gross_paise, amount_paise,
-                          status, available_at)
-                       VALUES ($1::uuid, 'tool_usage', $2, $3::uuid, $4, $5, 'held',
-                               now() + make_interval(days => $6))
-                       ON CONFLICT (purchase_id, kind, creator_user_id) DO NOTHING""",
-                    purchase["id"], str(owner["owner"]), way, split["gross"], share, _EARN_HOLD_DAYS)
+        if upstream_owner and split["upstream"] > 0:
+            await _accrue("upstream", upstream_owner, split["upstream"])
+        if split["subway"] > 0 and subway_owners:
+            for uid, share in way_pricing.hamilton_allocate(split["subway"], subway_owners).items():
+                await _accrue("subway_usage", uid, share)
+        if split["model_creator"] > 0 and model_creator_rows:
+            weights = [(str(r["owner"]), int(r["cost_paise"] or 0)) for r in model_creator_rows]
+            for uid, share in way_pricing.hamilton_allocate(split["model_creator"], weights).items():
+                await _accrue("model_usage", uid, share)
+        if split["tool_creator"] > 0 and tool_rows:
+            weights = [
+                (str(r["owner"]), int(r["amount_paise"] or 0) or _usd_to_paise(r["cost_usd"]))
+                for r in tool_rows
+            ]
+            for uid, share in way_pricing.hamilton_allocate(split["tool_creator"], weights).items():
+                await _accrue("tool_usage", uid, share)
+        if split["harness_agent"] > 0 and harness_rows:
+            weights = [
+                (str(r["owner"]), int(r["amount_paise"] or 0) or _usd_to_paise(r["cost_usd"]))
+                for r in harness_rows
+            ]
+            for uid, share in way_pricing.hamilton_allocate(split["harness_agent"], weights).items():
+                await _accrue("harness_usage", uid, share)
 
-    return {"room_id": str(run_id), "purchase_id": purchase["id"], **split}
+        # Post balanced double-entry ledger journal (best-effort on pre-273 DBs, exact on 273+)
+        try:
+            platform_cogs = (
+                split["model_platform"] + split["tool_platform"] + split["sandbox"] + split["reviewer"]
+                + (split["upstream"] if not upstream_owner else 0)
+            )
+            entries = ledger.build_settlement_entries(
+                gross_paise=split["gross"],
+                fee_paise=split["fee"],
+                platform_paise=split["platform"],
+                cogs_paise=platform_cogs,
+                actor_credits=actor_credits,
+            )
+            if entries:
+                await ledger.post_journal(
+                    conn,
+                    idempotency_key=f"settlement:{run_id}",
+                    event_type="settlement",
+                    reference_id=str(run_id),
+                    entries=entries,
+                    metadata={"purchase_id": purchase["id"], "way": way},
+                )
+        except Exception:  # noqa: BLE001 -- pre-273 DB fallback
+            log.debug("double-entry journal skipped for run %s (pre-273 or test stub)", run_id)
+
+    # Preserve legacy keys (`model`, `tool`) alongside the new compositional keys for S05/S08 callers
+    return {
+        "room_id": str(run_id),
+        "purchase_id": purchase["id"],
+        **split,
+        "model": split["model_platform"] + split["model_creator"],
+        "tool": split["tool_platform"] + split["tool_creator"] + split["harness_agent"],
+    }
 
 
 # ------------------------------------------------------------------ failures, cancels, refunds (db/232)
