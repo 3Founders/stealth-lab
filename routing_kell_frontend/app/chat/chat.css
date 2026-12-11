@@ -1413,19 +1413,19 @@ span.dg-replyq { cursor: default; }
 .dg-canvas-resizer:hover, .dg-canvas-resizer:focus-visible, .dg-canvas-wrap[data-dragging] .dg-canvas-resizer { border-left-color: var(--rule-strong); outline: none; }
 .dg-canvas-resizer span { position: absolute; left: -6px; right: -6px; top: 0; bottom: 0; touch-action: none; }
 .dg-canvas { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; background: var(--surface); color: var(--ink); position: relative; }
-.dg-canvas-head { display: flex; justify-content: space-between; align-items: center; padding: 10px; z-index: 20; }
-.dg-canvas-headrow { flex: 1; display: flex; align-items: center; justify-content: space-between; padding-right: 4px; min-width: 0; gap: 8px; }
-.dg-canvas-ver { display: flex; align-items: center; gap: 2px; min-width: fit-content; }
-.dg-cv-icon { display: inline-flex; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; transition: background-color .15s; }
+.dg-canvas-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; z-index: 20; }
+.dg-canvas-headrow { flex: 1; display: flex; align-items: center; justify-content: space-between; min-width: 0; gap: 10px; }
+.dg-canvas-ver { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.dg-cv-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; transition: background-color .15s; }
 .dg-cv-icon:hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
 .dg-cv-icon:disabled { cursor: not-allowed; opacity: .5; }
-.dg-cv-label { font-size: 12px; min-width: fit-content; }
-.dg-canvas-tools { display: flex; align-items: center; gap: 6px; }
-.dg-cv-chip { display: inline-flex; align-items: center; border: 0; border-radius: 6px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; font: inherit; font-size: 12px; cursor: pointer; transition: background-color .15s; }
+.dg-cv-label { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.dg-canvas-tools { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: nowrap; }
+.dg-cv-chip { display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border: 0; border-radius: 7px; background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; font: inherit; font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color .15s; }
 .dg-cv-chip:hover { background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; }
-.dg-cv-copy { padding: 2px 6px; }
-.dg-cv-sq { padding: 2px; }
-.dg-cv-close { display: inline-flex; padding: 4px; border: 0; border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.dg-cv-copy { padding: 0 10px; }
+.dg-cv-sq { width: 28px; height: 28px; padding: 0; flex: 0 0 28px; }
+.dg-cv-close { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; padding: 0; border: 0; border-radius: 999px; background: var(--surface); color: var(--ink); cursor: pointer; }
 .dg-canvas-body { flex: 1; min-height: 0; position: relative; }
 .dg-canvas-frame { display: block; width: 100%; height: 100%; border: 0; border-radius: 0; background: #fff; }
 .dg-canvas-pre { margin: 0; height: 100%; overflow: auto; padding: 12px 16px; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 14px; line-height: 1.6; overscroll-behavior: contain; }
@@ -3229,9 +3229,9 @@ span.dg-replyq { cursor: default; }
 .dg-canvas { box-shadow: var(--shadow-card); }
 
 /* --- RunFilePanel: head, artifact strip, segmented switch, versions, diff, refine pill --- */
-.dg-cv-kind { border: 0; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 999px; padding: 2px 8px; }
-.dg-cv-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, currentColor 8%, transparent); }
-.dg-cv-switch .dg-cv-chip { background: transparent; padding: 3px 9px; border-radius: 6px; }
+.dg-cv-kind { border: 0; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 999px; padding: 3px 8px; font-size: 11px; line-height: 1; white-space: nowrap; flex: none; }
+.dg-cv-switch { display: inline-flex; align-items: center; height: 28px; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, currentColor 8%, transparent); box-sizing: border-box; }
+.dg-cv-switch .dg-cv-chip { height: 24px; background: transparent; padding: 0 9px; border-radius: 6px; }
 .dg-canvas-tools > .dg-cv-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--yellow) 52%, transparent); }
 .dg-cv-switch .dg-cv-chip[aria-pressed="true"] { background: var(--surface); box-shadow: var(--shadow-btn); }
 .dg-rf-switch { display: flex; gap: 6px; padding: 0 10px 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: none; }
