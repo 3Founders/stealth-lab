@@ -17,7 +17,7 @@ from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
-from app.api import (ads, admin_metrics, github_import, internal_blobs, internal_sandbox, recommendations,
+from app.api import (ads, admin_metrics, attribution, github_import, internal_blobs, internal_sandbox, recommendations,
                      review, room_canvas, studio, trials)
 from app.api import internal_tools, internal_ways, tools
 from app.api import publications, workspaces
@@ -264,6 +264,7 @@ app.include_router(ads.router)
 # S07 Studio rollout + S08 metrics. /v1/admin/margins stays where it is (procedure_billing_routes).
 app.include_router(studio.router)
 app.include_router(admin_metrics.router)
+app.include_router(attribution.router)
 
 
 @app.get("/health")

@@ -569,6 +569,8 @@ EXEMPT_PATH_PREFIXES = (
     "/v1/internal/",
     # Open-web `.procedure.md` for free public Ways (paid Ways return 402, private Ways return 404).
     "/v1/ways/",
+    # Public anonymous landing-visit beacon for UTM / referral attribution.
+    "/v1/attribution/visit",
 )
 
 

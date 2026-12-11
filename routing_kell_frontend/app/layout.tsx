@@ -11,6 +11,7 @@ import PhotoPrompt from "@/components/PhotoPrompt";
 import Footer from "@/components/Footer";
 import SmoothScroll from "@/components/SmoothScroll";
 import Telemetry from "@/components/Telemetry";
+import AttributionTracker from "@/components/AttributionTracker";
 import { ThemeWatcher } from "@/components/ThemeToggle";
 
 export const metadata: Metadata = {
@@ -44,6 +45,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <SmoothScroll />
         <ThemeWatcher />
         <Telemetry />
+        <AttributionTracker />
         <OnboardingGate />
         <PhotoPrompt />
         <Header />
