@@ -165,7 +165,8 @@ export default function TaskPage() {
                       <div className="way-card-copy">
                         <h2>{way.goal_name}</h2>
                         <p className="way-card-byline">
-                          {way.creator?.display_name || way.creator?.username || "kell creator"}
+                          <span>{way.creator?.display_name || way.creator?.username || "kell creator"}</span>
+                          <span className="way-card-price">{price ?? "Free"}</span>
                         </p>
                         <span className="caption">{way.mode_label || way.mode}</span>
                       </div>
@@ -175,7 +176,6 @@ export default function TaskPage() {
                     </p>
                     <div className="route-tool-meta">
                       <span>{way.step_count} step{way.step_count === 1 ? "" : "s"}</span>
-                      <span>{price ?? "Free"}</span>
                       <span>{way.status === "approved" ? "Approved" : "AI approved"}</span>
                     </div>
                   </Link>
