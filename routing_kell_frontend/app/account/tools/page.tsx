@@ -18,7 +18,11 @@ import "./tools.css";
 /** 1-click presets: fill the URL/kind/auth a person would otherwise have to know (S09 3.8C). */
 const PRESETS: Array<{ label: string; url: string; kind: "remote_mcp" | "https"; signupUrl?: string }> = [
   { label: "Exa AI", url: "https://mcp.exa.ai/mcp", kind: "remote_mcp", signupUrl: "https://dashboard.exa.ai" },
+  { label: "Tavily MCP", url: "https://mcp.tavily.com/mcp/", kind: "remote_mcp", signupUrl: "https://app.tavily.com" },
+  { label: "Firecrawl MCP", url: "https://mcp.firecrawl.dev/mcp", kind: "remote_mcp", signupUrl: "https://www.firecrawl.dev/app" },
+  { label: "Perplexity MCP", url: "https://api.perplexity.ai/mcp", kind: "remote_mcp", signupUrl: "https://www.perplexity.ai/settings/api" },
   { label: "Parallel", url: "https://mcp.parallel.ai/mcp", kind: "remote_mcp", signupUrl: "https://platform.parallel.ai/signup" },
+  { label: "Serper Search", url: "https://google.serper.dev/search", kind: "https", signupUrl: "https://serper.dev/api-key" },
   { label: "Monid", url: "https://mcp.monid.ai/v1", kind: "remote_mcp", signupUrl: "https://app.monid.ai/access/api-keys" },
   { label: "Composio MCP", url: "https://mcp.composio.dev/mcp", kind: "remote_mcp", signupUrl: "https://app.composio.dev" },
   { label: "Hugging Face MCP", url: "https://huggingface.co/mcp", kind: "remote_mcp", signupUrl: "https://huggingface.co/settings/tokens" },

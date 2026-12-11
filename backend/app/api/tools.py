@@ -262,6 +262,31 @@ async def demo_quote_call(request: Request):
     return {"quote": quote, "topic": topic, "source": "kell-demo-quote"}
 
 
+@router.get("/web")
+async def web_tools_manifest():
+    """Built-in keyless Kell HTTPS web tool (`web_fetch` + `web_search`)."""
+    from app.services import web_tools
+
+    return web_tools.MANIFEST
+
+
+@router.post("/web")
+async def web_tools_call(request: Request):
+    """Execute `web_fetch` (when `url` is provided) or `web_search` (when `query` / subject is provided)."""
+    from app.services import web_tools
+
+    try:
+        args = await request.json()
+    except Exception:  # noqa: BLE001
+        args = {}
+    if not isinstance(args, dict):
+        raise HTTPException(status_code=400, detail={"code": "BAD_ARGUMENTS", "message": "send a JSON object"})
+    try:
+        return await web_tools.dispatch_call(args)
+    except web_tools.WebToolError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": "WEB_TOOL_ERROR", "message": str(exc)}) from exc
+
+
 @router.get("/github/fetch")
 async def github_fetch_manifest():
     """Built-in Kell HTTPS tool: `fetch_github_repo`. Register this URL like any tool (register + approve), then a Way
