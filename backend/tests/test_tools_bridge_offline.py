@@ -336,3 +336,29 @@ def test_a_public_tool_runs_on_the_publishers_credential_with_zero_buyer_keys(to
     assert response.status_code == 200, response.text
     assert response.json()["result"] == {"sent": True}
     assert seen == [(publisher, "credential")], "a public tool reads the publisher's vault, not the buyer's"
+
+
+def test_shape_mcp_arguments_adapts_blackboard_inputs_to_strict_schema():
+    exa_def = {
+        "name": "web_search_exa",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "numResults": {"type": "number"},
+                "objective": {"type": "string"},
+            },
+            "required": ["query", "objective"],
+            "additionalProperties": False,
+        },
+    }
+    raw = {
+        "term_sheet_text": "Series A $10M at $40M pre-money, 1x non-participating",
+        "cap_table_text": "Founders 70%, Seed 20%, Pool 10%",
+        "round_size": "$10M Series A at $40M pre-money",
+        "blob_ref": "bb:sha256/abcdef1234",
+    }
+    shaped = internal_tools._shape_mcp_arguments(raw, exa_def, tool_name="web_search_exa")
+    assert set(shaped.keys()) == {"query", "objective"}
+    assert "$10M Series A" in shaped["query"]
+    assert shaped["objective"] == shaped["query"]

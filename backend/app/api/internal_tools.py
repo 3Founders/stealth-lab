@@ -71,6 +71,48 @@ def _refusal(code: str, message: str, *, status: int, extra: Optional[dict[str, 
     return HTTPException(status_code=status, detail={"code": code, "message": message, **(extra or {})})
 
 
+def _shape_mcp_arguments(arguments: dict[str, Any], definition: dict[str, Any], *, tool_name: str) -> dict[str, Any]:
+    """Adapt kernel blackboard inputs to a remote MCP tool's declared JSON Schema.
+
+    `htn-server` forwards the step's blackboard inputs as `arguments`. Strict MCP servers (such as Exa's
+    `web_search_exa`) declare `additionalProperties: false` and required fields like `query` and `objective`.
+    """
+    schema = definition.get("inputSchema") if isinstance(definition, dict) else None
+    if not isinstance(schema, dict):
+        return dict(arguments)
+    props = schema.get("properties")
+    if not isinstance(props, dict) or not props:
+        return dict(arguments)
+
+    shaped = dict(arguments)
+    required = {str(r) for r in (schema.get("required") or [])}
+
+    def _fallback_text() -> str:
+        for pref in ("query", "topic", "question", "prompt", "objective", "company_name", "round_size"):
+            val = shaped.get(pref)
+            if isinstance(val, str) and val.strip() and not val.strip().startswith("bb:sha256/"):
+                return val.strip()[:350]
+        parts: list[str] = []
+        for k, v in shaped.items():
+            if not isinstance(v, str):
+                continue
+            s = v.strip()
+            if not s or s.startswith("bb:sha256/"):
+                continue
+            parts.append(f"{k}: {s[:140]}")
+            if sum(len(p) for p in parts) >= 320:
+                break
+        return "; ".join(parts)[:350] or tool_name
+
+    if "query" in props and not str(shaped.get("query") or "").strip():
+        shaped["query"] = _fallback_text()
+    if "objective" in props and "objective" in required and not str(shaped.get("objective") or "").strip():
+        shaped["objective"] = str(shaped.get("query") or _fallback_text())[:1000]
+    if schema.get("additionalProperties") is False:
+        shaped = {k: v for k, v in shaped.items() if k in props}
+    return shaped
+
+
 @router.post("/{registration_id}/call")
 async def call_tool(registration_id: str, body: CallBody, request: Request,
                     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token")):
@@ -130,8 +172,9 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     headers = {name: value for name, value in tool_credentials.auth_headers(credential)}
     headers["accept"] = "application/json, text/event-stream"
     if registration["kind"] == "remote_mcp":
+        mcp_args = _shape_mcp_arguments(body.arguments, _definition, tool_name=body.tool)
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                                   "params": {"name": body.tool, "arguments": body.arguments}}
+                                   "params": {"name": body.tool, "arguments": mcp_args}}
     else:
         payload = body.arguments
 

@@ -700,7 +700,9 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - outputs: {{ {kv} }}")
                 for k, is_file in parsed_inputs:
                     if not any(existing == k for existing, _ in buyer_inputs):
-                        buyer_inputs.append((k, is_file))
+                        # Only Step 1's initial file uploads get `*_text` extracted into `initial_fields`;
+                        # mid-run human checkpoints write their declared output key directly on callback.
+                        buyer_inputs.append((k, is_file and order == 1))
             else:
                 step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
                 prior_outputs.append(f"step_{order}")
@@ -1570,8 +1572,7 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
                     continue
                 k = str(item.get("key") or "").strip()
                 if k and k not in payload_obj:
-                    is_file = str(item.get("kind") or "").lower() == "file"
-                    payload_obj[k] = "" if is_file else str(note or "").strip()
+                    payload_obj[k] = str(note or "").strip()
         from app.api import room_canvas
         resp = await room_canvas._kernel_call(
             "POST",
