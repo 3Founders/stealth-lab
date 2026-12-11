@@ -73,6 +73,8 @@ type RunState = {
     kind?: string; order?: number; title?: string; description?: string
     /** The published form for this step (S06 §3.2), when the Way carries one. */
     form_schema?: Record<string, unknown> | null
+    /** Author-declared inputs for this paused step (needed for mid-run HITL steps omitted from pre-start `inputs`). */
+    inputs?: InputDef[] | null
   } | null
   /** This buyer's standing on this version: none | paid | used | refunded | nobody (priced, not signed in). */
   purchase?: "none" | "paid" | "used" | "refunded" | "nobody"
@@ -1132,6 +1134,7 @@ export default function WayRunPanel({
         description: runSteps.find((r) => r.n === order)?.description || "",
         kind: "step" as const,
         form_schema: null as Record<string, unknown> | null,
+        inputs: null as InputDef[] | null,
       }
     }
     const bStep = (board?.steps || []).find((bs) => String(bs.status || "").toUpperCase() === "SUSPENDED")
@@ -1144,6 +1147,7 @@ export default function WayRunPanel({
         description: runSteps.find((r) => r.n === order)?.description || "",
         kind: "step" as const,
         form_schema: null as Record<string, unknown> | null,
+        inputs: null as InputDef[] | null,
       }
     }
     return null
@@ -1862,7 +1866,13 @@ export default function WayRunPanel({
             ?? "")
           : ""
         const changes = waiting && pauseMode === "edit" ? diffLines(proposed, note) : []
-        const waitingDeclInputs = waiting?.order ? inputsForStep(waiting.order) : []
+        const waitingDeclInputs: InputDef[] =
+          Array.isArray(waiting?.inputs) && waiting.inputs.length > 0
+            ? waiting.inputs
+            : waiting?.order
+              ? inputsForStep(waiting.order)
+              : []
+        const hasStructuredWaitingForm = hasFields(waiting?.form_schema as FormSchema) || waitingDeclInputs.length > 0
         const pauseCard = waiting ? (
           <section className="dg-way-pause wr-ask" data-kind={waiting.kind || undefined}
             data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="Continue this step">
@@ -1873,10 +1883,10 @@ export default function WayRunPanel({
               </>
             ) : (
               <>
-                {/* Accept / Edit inline / Redo with note (§3.8 #2). Only meaningful when there is a prior AI draft
-                    (`proposed`) to review; on a pure human intake/action step with nothing proposed yet, skip the triad
-                    so the person just sees the step's own inputs + Continue. */}
-                {proposed.trim().length > 0 && (
+                {/* Accept / Edit inline / Redo with note (§3.8 #2). Only meaningful when reviewing a prior AI draft
+                    (`proposed`) on a free-form checkpoint; when this step declares its own structured inputs (e.g.
+                    Step 6 `focus_angles` / `exclusions`), show those exact inputs instead of the generic triad. */}
+                {proposed.trim().length > 0 && !hasStructuredWaitingForm && (
                   <div className="dg-way-triad" role="group" aria-label="What to do with this step"
                     ref={slideTriad}>
                     <button type="button" className="dg-way-triad-btn"
@@ -1904,7 +1914,7 @@ export default function WayRunPanel({
                   void resume(extra ? `${said}\n\n${extra}` : said, payload as Record<string, unknown>)
                 }}
               />
-            ) : waitingDeclInputs.length > 0 && waiting.kind !== "question" && proposed.trim().length === 0 ? (
+            ) : waitingDeclInputs.length > 0 && waiting.kind !== "question" ? (
               <form className="dg-way-pause-form" onSubmit={(e) => {
                 e.preventDefault()
                 const stepAns: Record<string, unknown> = {}

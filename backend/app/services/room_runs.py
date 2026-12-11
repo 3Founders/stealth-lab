@@ -284,11 +284,12 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
             if order > 1 and has_locator:
                 continue
         declared = r["inputs"]
-        if isinstance(declared, str):
+        while isinstance(declared, str):
             try:
                 declared = json.loads(declared)
             except ValueError:
                 declared = None
+                break
         for position, item in enumerate(declared or []):
             if not isinstance(item, Mapping):
                 continue
@@ -303,6 +304,37 @@ async def inputs_needed(pool: Any, *, submission_id: str) -> list[dict[str, Any]
                                                  step=int(r["step_order"]), index=position)
             out.append({"step": int(r["step_order"]), "step_title": r["title"], **clean})
     return out
+
+
+async def _step_declared_inputs(pool: Any, *, submission_id: str, order: int) -> tuple[list[dict[str, Any]], str]:
+    """Declared inputs and description for one step (used when a mid-run HITL checkpoint pauses)."""
+    try:
+        row = await pool.fetchrow(
+            """SELECT title, description, inputs FROM goal_submission_steps
+                WHERE submission_id = $1::uuid AND step_order = $2""",
+            str(submission_id), int(order),
+        )
+    except Exception:  # noqa: BLE001 -- older test fakes may not stub this query
+        return [], ""
+    if not row:
+        return [], ""
+    declared = row["inputs"]
+    while isinstance(declared, str):
+        try:
+            declared = json.loads(declared)
+        except ValueError:
+            declared = None
+            break
+    out: list[dict[str, Any]] = []
+    for position, item in enumerate(declared or []):
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            clean = normalize_declared_input(item, strict=False, step=int(order), index=position)
+        except ValueError:
+            clean = normalize_declared_input({"label": "input"}, strict=False, step=int(order), index=position)
+        out.append({"step": int(order), "step_title": row.get("title") or f"Step {order}", **clean})
+    return out, str(row.get("description") or "")
 
 
 def missing_required(needed: list[dict[str, Any]], supplied: Mapping[str, Any]) -> list[str]:
@@ -653,10 +685,20 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
     step_lines: list[str] = []
     total_step_budget = 0
-    # Track declared buyer inputs (key, is_file) and prior step outputs so downstream model steps
-    # receive the actual document text and user answers rather than running blind.
-    buyer_inputs: list[tuple[str, bool]] = []
+    # Track declared buyer inputs (key, is_file, required) and prior step outputs so downstream
+    # model steps receive the actual document text and user answers rather than running blind.
+    buyer_inputs: list[tuple[str, bool, bool]] = []
     prior_outputs: list[str] = []
+
+    def _path(key: str, required: bool) -> str:
+        """The kernel expression for one declared input.
+
+        `$.seed_doc?` is the optional spelling (S10 §3.9): a field the buyer may skip evaluates to
+        null instead of crashing the run with `no such path`. A required input keeps the bare
+        `$.key`, so a typo still fails loudly.
+        """
+        return f"$.{key}" if required else f"$.{key}?"
+
     for step in steps or []:
         order = int(step["step_order"])
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
@@ -681,31 +723,71 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             except ValueError:
                 raw_inputs = []
         parsed_inputs = [
-            (str(it.get("key") or "").strip(), str(it.get("kind") or "text").lower() == "file")
+            (
+                str(it.get("key") or "").strip(),
+                str(it.get("kind") or "text").lower() == "file",
+                bool(it.get("required", True)),
+            )
             for it in (raw_inputs or [])
             if isinstance(it, Mapping) and str(it.get("key") or "").strip()
         ]
-        input_keys = [k for k, _ in parsed_inputs]
+        input_keys = [k for k, _f, _r in parsed_inputs]
+
         is_tool_step = bool(loc_val) and (
             kind == "tool"
             or loc_type == "tool"
             or loc_val.lower().startswith(("tool://", "tool:"))
         )
+        # A nested Way/goal (S10 §3.10): the step runs another document in a child room, so the kernel
+        # needs an explicit `[procedure]` / `[goal]` executor and a `db://` address.
+        is_procedure_step = bool(loc_val) and (
+            loc_type == "procedure" or loc_val.lower().startswith(("db://procedures/", "db://procedure/"))
+        )
+        is_goal_step = bool(loc_val) and (
+            loc_type == "goal"
+            or loc_val.lower().startswith(("db://goals/", "db://goal/", "goal://", "goal:"))
+        )
         if kind == "human":
             step_lines.append(f"{order}. [{title}][human][human:self]")
             step_lines.append("   - assignee: buyer")
             if input_keys:
-                kv = ", ".join(f"{k}: $.{k}" for k in input_keys)
+                kv = ", ".join(f"{k}: {_path(k, req)}" for k, _f, req in parsed_inputs)
                 step_lines.append(f"   - inputs: {{ {kv} }}")
                 step_lines.append(f"   - outputs: {{ {kv} }}")
-                for k, is_file in parsed_inputs:
-                    if not any(existing == k for existing, _ in buyer_inputs):
+                for k, is_file, req in parsed_inputs:
+                    if not any(existing == k for existing, _f, _r in buyer_inputs):
                         # Only Step 1's initial file uploads get `*_text` extracted into `initial_fields`;
                         # mid-run human checkpoints write their declared output key directly on callback.
-                        buyer_inputs.append((k, is_file and order == 1))
+                        buyer_inputs.append((k, is_file and order == 1, req))
             else:
                 step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
                 prior_outputs.append(f"step_{order}")
+        elif is_procedure_step or is_goal_step:
+            executor = "procedure" if is_procedure_step else "goal"
+            prefix = "db://procedures/" if is_procedure_step else "db://goals/"
+            target = loc_val
+            if not target.lower().startswith(("db://", "goal://", "goal:")):
+                target = f"{prefix}{target.lstrip('/')}"
+            step_lines.append(f"{order}. [{title}][{executor}][{target}]")
+            step_lines.append("   - trust: PinnedDomain")
+            step_lines.append("   - max_cost_inr: 5")
+            total_step_budget += 5
+            # The child room is a fresh document: the only way it can see the buyer's answers is the
+            # inputs this step forwards. Optional ones stay optional (`$.key?`), so a child whose first
+            # step reads `$.seed_doc_text?` still runs when the buyer skipped it.
+            forwarded: dict[str, str] = {}
+            for k, is_file, req in buyer_inputs:
+                var = f"{k}_text" if is_file else k
+                forwarded[var] = _path(var, req)
+            for out_key in prior_outputs:
+                forwarded[out_key] = f"$.{out_key}"
+            if forwarded:
+                kv = ", ".join(f"{k}: {v}" for k, v in forwarded.items())
+                step_lines.append(f"   - inputs: {{ {kv} }}")
+            # `$` is the child's whole output object (its settled outputs, else its fields). Naming a
+            # single key like `$.body` would write null for a child that never had one.
+            step_lines.append(f"   - outputs: {{ step_{order}: $ }}")
+            prior_outputs.append(f"step_{order}")
         elif is_tool_step:
             if loc_val.startswith("tool://"):
                 tool_url = loc_val
@@ -720,9 +802,9 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append("   - max_cost_inr: 5")
             total_step_budget += 5
             tool_inputs: dict[str, str] = {}
-            for k, is_file in buyer_inputs:
+            for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
-                tool_inputs[var] = f"$.{var}"
+                tool_inputs[var] = _path(var, req)
             if tool_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
@@ -736,9 +818,9 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append("   - model_name: glm-5.3-flash")
             model_inputs: dict[str, str] = {}
             ctx_lines: list[str] = []
-            for k, is_file in buyer_inputs:
+            for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
-                model_inputs[var] = f"$.{var}"
+                model_inputs[var] = _path(var, req)
                 ctx_lines.append(f"{k}:\n{{{{{var}}}}}")
             for out_key in prior_outputs:
                 model_inputs[out_key] = f"$.{out_key}"
@@ -881,26 +963,24 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             mapped: Any = f"bb:sha256/{digest}"
             extracted = _extract_file_text(fname, data)
             if bare:
-                initial[f"{bare}_text"] = extracted
+                # An empty extraction is "no text", not a row: seeding `""` is exactly the pollution
+                # the optional path exists to remove (S10 §3.9).
+                if extracted.strip():
+                    initial[f"{bare}_text"] = extracted
                 initial[f"{bare}_name"] = fname
         else:
             mapped = value
         # Buyer answers arrive prefixed as `"<step>.<key>"` (e.g. `"1.topic"`), while kernel procedures
         # declare bare input names (`topic`). Seed only the bare name so the blackboard has no dead `1.*` duplicates.
-        if target_key not in initial:
+        # A blank answer is not seeded at all: an optional field the buyer skipped must be *absent*
+        # from the blackboard (the kernel reads `$.key?` as null), not present and empty.
+        if target_key not in initial and not (isinstance(mapped, str) and not mapped.strip()):
             initial[target_key] = mapped
 
-    # Seed any omitted optional intake inputs (e.g. optional `seed_doc`) as empty strings so the kernel's
-    # `auto_complete_intake` does not suspend Step 1 waiting for an optional field the buyer intentionally skipped.
+    # Omitted optional inputs are deliberately NOT seeded as empty strings (S10 §3.9). The kernel's
+    # `$.key?` makes an absent optional field a null, so `auto_complete_intake` no longer needs a fake
+    # `""` to complete Step 1 — and a fake seed polluted the Blackboard Inspector and every prompt.
     needed = await inputs_needed(pool, submission_id=str(submission_id))
-    for item in needed:
-        k = str(item.get("key") or "").strip()
-        if not k:
-            continue
-        if k not in initial:
-            initial[k] = ""
-        if str(item.get("kind") or "").lower() == "file" and f"{k}_text" not in initial:
-            initial[f"{k}_text"] = ""
 
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
@@ -1061,6 +1141,14 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
                     live["waiting"] = {"kind": "step", "order": c_order, "title": f"Step {c_order}"}
             except Exception:  # noqa: BLE001
                 pass
+        if isinstance(live.get("waiting"), dict) and live["waiting"].get("order"):
+            w_order = int(live["waiting"]["order"])
+            if not live["waiting"].get("inputs"):
+                w_inputs, w_desc = await _step_declared_inputs(pool, submission_id=submission_id, order=w_order)
+                if w_inputs:
+                    live["waiting"]["inputs"] = w_inputs
+                if w_desc and not live["waiting"].get("description"):
+                    live["waiting"]["description"] = w_desc
         kernel_state = {"waiting_tool_job": "running", "waiting_child": "running",
                         "verified": "done", "rolled_back": "failed",
                         "suspended": "waiting_human" if live.get("waiting") else "running"}.get(raw_status)
@@ -1549,8 +1637,14 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
         if isinstance(raw_step_inputs, Mapping):
             for k, v in raw_step_inputs.items():
                 m = re.match(r"^(\d+)\.(.+)$", str(k))
-                if m and int(m.group(1)) == step_num and m.group(2) not in payload_obj:
-                    payload_obj[m.group(2)] = v if not isinstance(v, Mapping) else str(v.get("name") or "")
+                if not (m and int(m.group(1)) == step_num and m.group(2) not in payload_obj):
+                    continue
+                saved = v if not isinstance(v, Mapping) else str(v.get("name") or "")
+                # A blank saved answer is not an answer: leaving the key out lets the kernel treat the
+                # optional input as absent instead of writing an empty row (S10 §3.9).
+                if isinstance(saved, str) and not saved.strip():
+                    continue
+                payload_obj[m.group(2)] = saved
         # Also populate any declared keys for this step from goal_submission_steps
         sub_id = await pool.fetchval(
             "SELECT way_submission_id::text FROM rooms WHERE id = $1::uuid", str(room_id)
@@ -1571,7 +1665,16 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
                 if not isinstance(item, Mapping):
                     continue
                 k = str(item.get("key") or "").strip()
-                if k and k not in payload_obj:
+                if not k:
+                    continue
+                # Only pass an optional input the person actually filled (S10 §3.9). Backfilling the
+                # note into `required == False` keys is how a blank optional became an empty row.
+                if not bool(item.get("required", True)):
+                    continue
+                # A note is not a file: a file key stays absent until the person uploads one.
+                if str(item.get("kind") or "").lower() == "file":
+                    continue
+                if k not in payload_obj:
                     payload_obj[k] = str(note or "").strip()
         from app.api import room_canvas
         resp = await room_canvas._kernel_call(
