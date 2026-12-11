@@ -25,6 +25,14 @@ type TaxStatus = {
   effective_tds_bps: number;
   tds_reason: string;
 };
+type PublishedWay = {
+  id: string;
+  title: string;
+  status: string;
+  price_paise: number | null;
+  earned_paise: number;
+  paid_runs: number;
+};
 type Earnings = {
   held_paise: number;
   payable_paise: number;
@@ -33,6 +41,8 @@ type Earnings = {
   paid_paise: number;
   entries: number;
   by_kind?: Record<string, KindSummary>;
+  published_ways?: PublishedWay[];
+  published_ways_count?: number;
   hold_days: number;
   min_payout_paise: number;
   thresholds?: { credits_paise: number; upi_paise: number; bank_paise: number; intl_usd_cents: number };
@@ -174,6 +184,45 @@ export default function EarningsPage() {
             {data && <Balance data={data} onChanged={load} />}
           </div>
 
+          {data && data.published_ways && data.published_ways.length > 0 && (
+            <div className="earn-card" style={{ "--e-i": 1 } as CSSProperties} aria-labelledby="ways-title">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <h2 className="h3" id="ways-title" style={{ margin: 0 }}>Your published Ways ({data.published_ways.length})</h2>
+                <Link href="/studio?tab=ways" className="small" style={link}>Manage in Studio →</Link>
+              </div>
+              <div style={{ overflowX: "auto", marginTop: 10 }}>
+                <table className="small" style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead>
+                    <tr style={{ textAlign: "left", borderBottom: "1px solid var(--rule-strong)" }}>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 500 }}>Way</th>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 500 }}>Status</th>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 500 }}>Price</th>
+                      <th style={{ padding: "6px 8px 6px 0", fontWeight: 500, textAlign: "right" }}>Paid runs</th>
+                      <th style={{ padding: "6px 0", fontWeight: 500, textAlign: "right" }}>Earned</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.published_ways.map((w) => (
+                      <tr key={w.id} style={{ borderBottom: "1px solid var(--rule)" }}>
+                        <td style={{ padding: "8px 8px 8px 0" }}>
+                          <Link href={`/way/${w.id}`} style={link}>{w.title}</Link>
+                        </td>
+                        <td style={{ padding: "8px 8px 8px 0" }} className="dim">
+                          {w.status === "ai_approved" || w.status === "approved" ? "Live" : w.status}
+                        </td>
+                        <td style={{ padding: "8px 8px 8px 0" }} className="dim">
+                          {w.price_paise && w.price_paise > 0 ? rupees(w.price_paise) : "Free / Measuring"}
+                        </td>
+                        <td style={{ padding: "8px 8px 8px 0", textAlign: "right" }}>{w.paid_runs}</td>
+                        <td style={{ padding: "8px 0", textAlign: "right", fontWeight: 500 }}>{rupees(w.earned_paise)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {data && (
             <div className="earn-card" style={{ "--e-i": 1 } as CSSProperties} aria-labelledby="sources-title">
               <h2 className="h3" id="sources-title">Earnings by source</h2>
@@ -296,7 +345,9 @@ function Balance({ data, onChanged }: { data: Earnings; onChanged: () => void })
     } finally { setBusy(null); }
   }
 
-  if (data.entries === 0) {
+  const publishedCount = data.published_ways_count ?? data.published_ways?.length ?? 0;
+
+  if (data.entries === 0 && publishedCount === 0) {
     return (
       <p className="small" style={{ marginTop: 10 }}>
         Nothing yet. Publish a Way, Tool, Public Model, or Agent — as verified runs complete, every actor&rsquo;s share accrues here automatically.{" "}
@@ -312,6 +363,11 @@ function Balance({ data, onChanged }: { data: Earnings; onChanged: () => void })
   ];
   return (
     <div style={{ display: "grid", gap: 16, marginTop: 12 }}>
+      {data.entries === 0 && publishedCount > 0 && (
+        <p className="small dim" role="status" style={{ margin: 0 }}>
+          You have {publishedCount} published {publishedCount === 1 ? "Way" : "Ways"} live. No paid runs have settled yet — as verified paid runs complete, your share accrues here automatically.
+        </p>
+      )}
       <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 16, margin: 0 }}>
         {rows.map(([label, paise, hint]) => (
           <div key={label}>

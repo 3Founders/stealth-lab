@@ -174,6 +174,38 @@ async def summary(pool: Any, creator_user_id: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         tax_status = None
 
+    published_ways: list[dict[str, Any]] = []
+    try:
+        way_rows = await pool.fetch(
+            """SELECT g.id::text AS id, g.goal_name, g.status, p.price_paise,
+                      COALESCE(SUM(CASE WHEN e.status <> 'reversed' THEN e.amount_paise ELSE 0 END), 0)::bigint AS earned_paise,
+                      COUNT(e.id) FILTER (WHERE e.status <> 'reversed')::int AS paid_runs
+                 FROM goal_submissions g
+                 LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
+                 LEFT JOIN creator_earnings e
+                        ON e.creator_user_id = $1 AND e.procedure_row_id = g.parent_procedure_id
+                WHERE g.owner_id = $1
+                  AND g.status IN ('approved', 'ai_approved', 'reviewing')
+                  AND g.hidden_at IS NULL
+                GROUP BY g.id, g.goal_name, g.status, p.price_paise, g.created_at
+                ORDER BY earned_paise DESC, g.created_at DESC
+                LIMIT 50""",
+            uid,
+        )
+        published_ways = [
+            {
+                "id": str(r["id"]),
+                "title": str(r["goal_name"] or "Untitled Way"),
+                "status": str(r["status"] or "approved"),
+                "price_paise": int(r["price_paise"]) if r["price_paise"] is not None else None,
+                "earned_paise": int(r["earned_paise"] or 0),
+                "paid_runs": int(r["paid_runs"] or 0),
+            }
+            for r in (way_rows or [])
+        ]
+    except Exception:  # noqa: BLE001
+        published_ways = []
+
     acct_dict = dict(acct) if acct else None
     if acct_dict and acct_dict.get("cooldown_until") is not None:
         acct_dict["cooldown_until"] = acct_dict["cooldown_until"].isoformat()
@@ -189,6 +221,8 @@ async def summary(pool: Any, creator_user_id: str) -> dict[str, Any]:
         "paid_paise": by.get(("paid", True), 0) + by.get(("paid", False), 0),
         "entries": sales,
         "by_kind": by_kind,
+        "published_ways": published_ways,
+        "published_ways_count": len(published_ways),
         "hold_days": HOLD_DAYS,
         "min_payout_paise": min_threshold_paise(active_rail) if acct_dict else MIN_UPI_PAYOUT_PAISE,
         "thresholds": {

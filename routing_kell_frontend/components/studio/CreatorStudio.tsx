@@ -92,8 +92,8 @@ const SUPPLY_CARDS = [
   },
   {
     href: "/account/billing",
-    title: "Billing & Sponsorships",
-    desc: "Manage prepaid credits, plans, and privacy-safe contextual sponsorships on free runs.",
+    title: "Billing & Plans",
+    desc: "Manage your plan and billing details.",
   },
 ];
 
@@ -882,7 +882,7 @@ export default function CreatorStudio() {
               <Link href="/account/models" className="st-rail-link"><span>Models</span><span aria-hidden="true">→</span></Link>
               <Link href="/account/tools" className="st-rail-link"><span>Tools & MCP</span><span aria-hidden="true">→</span></Link>
               <Link href="/account/earnings" className="st-rail-link"><span>Earnings</span><span aria-hidden="true">→</span></Link>
-              <Link href="/account/billing" className="st-rail-link"><span>Sponsorships</span><span aria-hidden="true">→</span></Link>
+              <Link href="/account/billing" className="st-rail-link"><span>Billing</span><span aria-hidden="true">→</span></Link>
               <button type="button" className="st-rail-link st-rail-guide-btn" onClick={() => setGuideOpen(true)}>
                 <span>Studio Guide &amp; Docs</span>
                 <span aria-hidden="true">?</span>
