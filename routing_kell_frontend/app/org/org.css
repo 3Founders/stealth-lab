@@ -78,3 +78,66 @@
 .org-matrix th.org-matrix-role, .org-matrix td.org-matrix-cell { text-align: center; white-space: nowrap; }
 .org-matrix td.org-matrix-cell { font-size: 16px; color: var(--ink); }
 .org-matrix td.org-matrix-cell .dim { font-size: 14px; }
+
+/* docs/design.md §§1, 2.1, 4.1 (no-stroke soft elevation) & docs/ios_animation.md §6 rule 6 (reduced motion). */
+.org-setup,
+.org-dialog {
+  border: 0;
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+.org-picker select,
+.org-picker input {
+  border: 0;
+  border-radius: 10px;
+  min-height: 44px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.org-picker select:focus,
+.org-picker input:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.org-tabs {
+  border: 0;
+  border-radius: 999px;
+  padding: 3px;
+  background: var(--paper);
+  box-shadow: var(--shadow-btn);
+}
+.org-tabs button {
+  border-radius: 999px;
+  background: transparent;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.org-chipbtn {
+  border: 0;
+  box-shadow: var(--shadow-btn);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.org-chipbtn:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.org-chipbtn:active {
+  transform: scale(.97);
+  box-shadow: var(--shadow-btn-active);
+}
+@media (prefers-reduced-motion: reduce) {
+  .org-bar-fill,
+  .org-picker select,
+  .org-picker input,
+  .org-tabs button,
+  .org-chipbtn {
+    transition: none !important;
+    animation: none !important;
+  }
+  .org-chipbtn:hover,
+  .org-chipbtn:active {
+    transform: none !important;
+  }
+}

@@ -1,9 +1,12 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import AnimatedHeading from "@/components/AnimatedHeading";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
+import { springVars } from "@/lib/chat/spring";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
+import "./earnings.css";
 
 type Payout = { id: string; amount_paise: number; status: string; created_at: string };
 type KindSummary = { paise: number; count: number };
@@ -122,6 +125,10 @@ export default function EarningsPage() {
   const [ledgerRows, setLedgerRows] = useState<LedgerRow[]>([]);
   const [activeTab, setActiveTab] = useState("all");
   const [error, setError] = useState<string | null>(null);
+  // docs/ios_animation.md §2 & §4.2: inject real spring CSS vars and wire sliding pill highlight
+  const springs = useMemo(() => springVars(), []);
+  const highlight = useSlideHighlight();
+  const slideTabs = highlight(".earn-tab", '[aria-selected="true"]');
 
   useEffect(() => {
     let live = true;
@@ -150,7 +157,7 @@ export default function EarningsPage() {
   useEffect(() => { if (session) void load(); }, [session, load]);
 
   return (
-    <>
+    <div className="earn-page" style={springs}>
       <section className="page-hero frame grid">
         <div className="marker caption" style={{ gridColumn: "1 / -1" }}><b>ACCOUNT</b></div>
         <h1 className="display"><AnimatedHeading>Your earnings</AnimatedHeading></h1>
@@ -158,19 +165,19 @@ export default function EarningsPage() {
       </section>
       <section className="frame grid" style={{ paddingBottom: 120 }}>
         <div className="profile-wrap" style={{ gridColumn: "1 / span 12", display: "grid", gap: 24 }}>
-          <div className="profile-card" aria-labelledby="earn-title">
+          <div className="earn-card" style={{ "--e-i": 0 } as CSSProperties} aria-labelledby="earn-title">
             <h2 className="h3" id="earn-title">Balance &amp; instant liquidity</h2>
             {session === undefined && <p className="small dim" role="status">Checking your session…</p>}
             {session === null && <p className="small"><Link href="/sign-in?redirect=/account/earnings" style={link}>Sign in to see your earnings</Link>.</p>}
             {session && !data && !error && <p className="small dim" role="status">Looking up your earnings…</p>}
-            {error && <p className="small" role="alert">{error} <button type="button" className="btn-line" onClick={() => void load()}><span>Try again</span></button></p>}
+            {error && <p className="small" role="alert">{error} <button type="button" className="earn-btn-secondary" onClick={() => void load()}>Try again</button></p>}
             {data && <Balance data={data} onChanged={load} />}
           </div>
 
           {data && (
-            <div className="profile-card" aria-labelledby="sources-title">
+            <div className="earn-card" style={{ "--e-i": 1 } as CSSProperties} aria-labelledby="sources-title">
               <h2 className="h3" id="sources-title">Earnings by source</h2>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+              <div className="earn-tabs" role="tablist" aria-label="Filter earnings by source" ref={slideTabs}>
                 {SOURCE_TABS.map((t) => {
                   const stat = t.key === "all" ? null : data.by_kind?.[t.key];
                   const active = activeTab === t.key;
@@ -178,14 +185,13 @@ export default function EarningsPage() {
                     <button
                       key={t.key}
                       type="button"
-                      className={active ? "btn-ink" : "btn-line"}
-                      style={{ fontSize: 13, padding: "6px 12px" }}
+                      role="tab"
+                      aria-selected={active}
+                      className="earn-tab"
                       onClick={() => setActiveTab(t.key)}
                     >
-                      <span>
-                        {t.label}
-                        {stat && stat.paise > 0 ? ` · ${rupees(stat.paise)}` : ""}
-                      </span>
+                      {t.label}
+                      {stat && stat.paise > 0 ? ` · ${rupees(stat.paise)}` : ""}
                     </button>
                   );
                 })}
@@ -223,7 +229,7 @@ export default function EarningsPage() {
           {data && <AccountCard data={data} onSaved={load} />}
 
           {toolEarnings && toolEarnings.by_tool.length > 0 && (
-            <div className="profile-card" aria-labelledby="tool-earn-title">
+            <div className="earn-card" style={{ "--e-i": 4 } as CSSProperties} aria-labelledby="tool-earn-title">
               <h2 className="h3" id="tool-earn-title">Tool call earnings (per-call)</h2>
               <p className="small dim" style={{ marginTop: 6 }}>
                 Metered calls to your published <code>per_call</code> tools ({toolEarnings.total_calls} paid calls · {rupees(toolEarnings.earned_paise)} total).
@@ -241,7 +247,7 @@ export default function EarningsPage() {
           {data && data.payouts.length > 0 && <PayoutList payouts={data.payouts} />}
         </div>
       </section>
-    </>
+    </div>
   );
 }
 
@@ -316,34 +322,33 @@ function Balance({ data, onChanged }: { data: Earnings; onChanged: () => void })
         ))}
       </dl>
 
-      <div style={{ display: "grid", gap: 8, padding: "12px 14px", borderRadius: 12, background: "var(--paper)" }}>
+      <div className="earn-meter-box">
         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
           <span>Progress to free instant UPI payout</span>
           <b>{rupees(data.payable_paise)} / {rupees(upiThreshold)}</b>
         </div>
-        <div style={{ height: 6, borderRadius: 999, background: "var(--soft)", overflow: "hidden" }}>
-          <div style={{ width: `${pct}%`, height: "100%", background: "var(--ink)", borderRadius: 999, transition: "width 280ms ease" }} />
+        <div className="earn-meter-track">
+          {/* docs/ios_animation.md §6 rule 1: GPU-only transform: scaleX(...) instead of width transition */}
+          <div className="earn-meter-fill" style={{ transform: `scaleX(${pct / 100})` }} />
         </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 6 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
           <button
             type="button"
-            className="btn-ink"
+            className="earn-btn-primary"
             disabled={busy !== null || !data.payouts_on || !data.account || data.payable_paise < upiThreshold}
             onClick={() => void doWithdraw()}
           >
-            <span>{busy === "withdraw" ? "Withdrawing…" : `Withdraw ${rupees(data.payable_paise)} now`}</span>
+            {busy === "withdraw" ? "Withdrawing…" : `Withdraw ${rupees(data.payable_paise)} now`}
           </button>
           <button
             type="button"
-            className="btn-line"
+            className="earn-btn-secondary"
             disabled={busy !== null || data.payable_paise < creditsMin}
             onClick={() => void doConvert()}
           >
-            <span>
-              {busy === "convert"
-                ? "Converting…"
-                : `Convert to keळ Run Credits (+${bonusPct}% bonus · non-withdrawable)`}
-            </span>
+            {busy === "convert"
+              ? "Converting…"
+              : `Convert to keळ Run Credits (+${bonusPct}% bonus · non-withdrawable)`}
           </button>
         </div>
         {statusMsg && <p className="small" role="status" style={{ margin: "4px 0 0" }}>{statusMsg}</p>}
@@ -384,27 +389,27 @@ function TaxCard({ data, onSaved }: { data: Earnings; onSaved: () => void }) {
   }
 
   return (
-    <div className="profile-card" aria-labelledby="tax-title">
+    <div className="earn-card" style={{ "--e-i": 2 } as CSSProperties} aria-labelledby="tax-title">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <h2 className="h3" id="tax-title" style={{ margin: 0 }}>Tax &amp; TDS ({ts?.fy_label || "India 194-O"})</h2>
-        <button type="button" className="btn-line" onClick={() => setOpen((v) => !v)}>
-          <span>{open ? "Close" : ts?.pan_verified ? "Update PAN / GSTIN" : "Add PAN (keep TDS at 0–0.1%)"}</span>
+        <button type="button" className="earn-btn-secondary" onClick={() => setOpen((v) => !v)}>
+          {open ? "Close" : ts?.pan_verified ? "Update PAN / GSTIN" : "Add PAN (keep TDS at 0–0.1%)"}
         </button>
       </div>
-      <p className="small dim" style={{ marginTop: 8 }}>
+      <p className="small dim" style={{ margin: 0 }}>
         {ts?.pan_verified
           ? `PAN verified (*****${ts.pan_last4 || ""}) · ${ts.tds_reason} · FY gross ${rupees(ts.fy_gross_paise)} · TDS withheld ${rupees(ts.fy_tds_paise)}.`
           : "No PAN on file yet. Adding your PAN keeps Section 194-O TDS at 0% up to ₹5,00,000/FY for individuals (0.1% above) instead of the 5% no-PAN statutory rate."}
       </p>
       {open && (
-        <form className="cform" onSubmit={save} style={{ marginTop: 12 }}>
+        <form className="cform" onSubmit={save} style={{ marginTop: 4 }}>
           <div className="cfield">
             <label htmlFor="t-name">Legal name (as on PAN)</label>
-            <input id="t-name" type="text" value={legalName} onChange={(e) => setLegalName(e.target.value)} required />
+            <input id="t-name" className="earn-input" type="text" value={legalName} onChange={(e) => setLegalName(e.target.value)} required />
           </div>
           <div className="cfield">
             <label htmlFor="t-entity">Entity type</label>
-            <select id="t-entity" value={entityType} onChange={(e) => setEntityType(e.target.value)}>
+            <select id="t-entity" className="earn-input" value={entityType} onChange={(e) => setEntityType(e.target.value)}>
               <option value="individual_huf">Individual / HUF (₹5L/FY 194-O exemption)</option>
               <option value="company_llp_firm">Company / LLP / Firm (0.1% from ₹1)</option>
               <option value="foreign_individual">Non-Indian Individual (W-8BEN)</option>
@@ -413,20 +418,20 @@ function TaxCard({ data, onSaved }: { data: Earnings; onSaved: () => void }) {
           </div>
           <div className="cfield">
             <label htmlFor="t-pan">PAN (10 characters)</label>
-            <input id="t-pan" type="text" maxLength={10} placeholder="ABCDE1234F" value={pan}
+            <input id="t-pan" className="earn-input" type="text" maxLength={10} placeholder="ABCDE1234F" value={pan}
               onChange={(e) => setPan(e.target.value.toUpperCase().trim())} />
           </div>
           <div className="cfield">
             <label htmlFor="t-gstin">GSTIN (optional)</label>
-            <input id="t-gstin" type="text" maxLength={15} placeholder="27ABCDE1234F1Z5" value={gstin}
+            <input id="t-gstin" className="earn-input" type="text" maxLength={15} placeholder="27ABCDE1234F1Z5" value={gstin}
               onChange={(e) => setGstin(e.target.value.toUpperCase().trim())} />
           </div>
           <div className="cluster" style={{ marginTop: 10 }}>
-            <button type="submit" className="btn-ink" disabled={busy}><span>{busy ? "Saving…" : "Save tax profile"}</span></button>
+            <button type="submit" className="earn-btn-primary" disabled={busy}>{busy ? "Saving…" : "Save tax profile"}</button>
           </div>
         </form>
       )}
-      {msg && <p className="small" role="status" style={{ marginTop: 8 }}>{msg}</p>}
+      {msg && <p className="small" role="status" style={{ marginTop: 4 }}>{msg}</p>}
     </div>
   );
 }
@@ -454,52 +459,52 @@ function AccountCard({ data, onSaved }: { data: Earnings; onSaved: () => void })
   }
 
   return (
-    <div className="profile-card" aria-labelledby="acct-title">
+    <div className="earn-card" style={{ "--e-i": 3 } as CSSProperties} aria-labelledby="acct-title">
       <h2 className="h3" id="acct-title">Where you are paid</h2>
       {data.account && !editing && (
-        <p className="small" style={{ marginTop: 10 }}>
+        <p className="small" style={{ margin: 0 }}>
           {data.account.kind === "vpa" ? "UPI" : "Bank account"}: <b>{data.account.label}</b>{" "}
-          {data.payouts_on && <button type="button" className="btn-line" onClick={() => setEditing(true)}><span>Change</span></button>}
+          {data.payouts_on && <button type="button" className="earn-btn-secondary" onClick={() => setEditing(true)}>Change</button>}
         </p>
       )}
       {!data.payouts_on && !data.account && (
-        <p className="small" style={{ marginTop: 10 }}>You can add your bank account or UPI id here once bank/UPI payouts are switched on.</p>
+        <p className="small" style={{ margin: 0 }}>You can add your bank account or UPI id here once bank/UPI payouts are switched on.</p>
       )}
       {data.payouts_on && (!data.account || editing) && (
-        <form className="cform" onSubmit={save} style={{ marginTop: 12 }}>
+        <form className="cform" onSubmit={save} style={{ marginTop: 4 }}>
           <fieldset className="cfield">
             <legend>Pay me by</legend>
             <label><input type="radio" name="kind" checked={kind === "vpa"} onChange={() => setKind("vpa")} /> UPI (₹200 min, instant)</label>{" "}
             <label><input type="radio" name="kind" checked={kind === "bank_account"} onChange={() => setKind("bank_account")} /> Bank transfer (₹500 min)</label>
           </fieldset>
           <div className="cfield"><label htmlFor="e-name">Account holder&rsquo;s name</label>
-            <input id="e-name" type="text" autoComplete="name" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} required /></div>
+            <input id="e-name" className="earn-input" type="text" autoComplete="name" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} required /></div>
           {kind === "vpa" ? (
             <div className="cfield"><label htmlFor="e-vpa">UPI id</label>
-              <input id="e-vpa" type="text" inputMode="email" placeholder="name@bank" value={vpa} onChange={(e) => setVpa(e.target.value.trim())} required /></div>
+              <input id="e-vpa" className="earn-input" type="text" inputMode="email" placeholder="name@bank" value={vpa} onChange={(e) => setVpa(e.target.value.trim())} required /></div>
           ) : (
             <>
               <div className="cfield"><label htmlFor="e-ifsc">IFSC code</label>
-                <input id="e-ifsc" type="text" maxLength={11} value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().trim())} required /></div>
+                <input id="e-ifsc" className="earn-input" type="text" maxLength={11} value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase().trim())} required /></div>
               <div className="cfield"><label htmlFor="e-acct">Account number</label>
-                <input id="e-acct" type="text" inputMode="numeric" autoComplete="off" maxLength={18} value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, ""))} required /></div>
+                <input id="e-acct" className="earn-input" type="text" inputMode="numeric" autoComplete="off" maxLength={18} value={acct} onChange={(e) => setAcct(e.target.value.replace(/\D/g, ""))} required /></div>
             </>
           )}
           <span className="hint small dim">Checked when you add it. keळ keeps only the last four digits.</span>
           <div className="cluster" style={{ marginTop: 10 }}>
-            <button type="submit" className="btn-ink" disabled={busy}><span>{busy ? "Saving…" : "Save"}</span></button>
-            {editing && <button type="button" className="btn-line" onClick={() => setEditing(false)}><span>Cancel</span></button>}
+            <button type="submit" className="earn-btn-primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+            {editing && <button type="button" className="earn-btn-secondary" onClick={() => setEditing(false)}>Cancel</button>}
           </div>
         </form>
       )}
-      {msg && <p className="small" role="status" style={{ marginTop: 8 }}>{msg}</p>}
+      {msg && <p className="small" role="status" style={{ marginTop: 4 }}>{msg}</p>}
     </div>
   );
 }
 
 function PayoutList({ payouts }: { payouts: Payout[] }) {
   return (
-    <div className="profile-card" aria-labelledby="payouts-title">
+    <div className="earn-card" style={{ "--e-i": 5 } as CSSProperties} aria-labelledby="payouts-title">
       <h2 className="h3" id="payouts-title">Payouts</h2>
       <div style={{ overflowX: "auto", marginTop: 10 }}>
         <table className="small" style={{ width: "100%", borderCollapse: "collapse" }}>

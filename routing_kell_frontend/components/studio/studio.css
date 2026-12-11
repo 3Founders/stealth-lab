@@ -1490,11 +1490,86 @@
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
+/* CatalogExplorer modal: docs/design.md §§1, 2.1, 4.1, 5 & docs/ios_animation.md §§4.2, 4.5, 5, 6. */
+.st-catalog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: color-mix(in srgb, var(--ink) 28%, transparent);
+  -webkit-backdrop-filter: blur(8px) saturate(1.15);
+  backdrop-filter: blur(8px) saturate(1.15);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: st-catalog-fade 280ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.st-catalog-sheet {
+  width: min(780px, 96vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--paper);
+  box-shadow: var(--shadow-card-hover);
+  overflow: hidden;
+  animation: st-catalog-in 360ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.st-catalog-search {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn), inset 0 0 0 1px var(--rule);
+  font: inherit;
+  font-size: 14px;
+  box-sizing: border-box;
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.st-catalog-search:focus {
+  outline: 0;
+  box-shadow: var(--shadow-btn), inset 0 0 0 2px var(--ink);
+}
+.st-catalog-search::placeholder {
+  color: var(--grey);
+}
+.st-catalog-item {
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+  display: grid;
+  gap: 8px;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.st-catalog-item:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+@keyframes st-catalog-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes st-catalog-in {
+  from { opacity: 0; transform: translateY(12px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+
 /* Fallbacks required by docs/ios_animation.md §5 & §6 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .st-nav,
   .st-insp-box {
     background: var(--surface);
+  }
+  .st-catalog-scrim {
+    background: color-mix(in srgb, var(--ink) 52%, transparent);
   }
 }
 
@@ -1505,14 +1580,26 @@
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  .st-catalog-scrim {
+    background: color-mix(in srgb, var(--ink) 58%, transparent) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .st-page *,
   .st-page *::before,
-  .st-page *::after {
+  .st-page *::after,
+  .st-catalog-scrim,
+  .st-catalog-sheet,
+  .st-catalog-search,
+  .st-catalog-item {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .st-catalog-item:hover {
+    transform: none !important;
   }
 }

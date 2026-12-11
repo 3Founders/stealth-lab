@@ -1,0 +1,231 @@
+/* /account/earnings — Slice 14 unified creator earnings surface.
+ * Design contract: docs/design.md §§1, 2.1, 4.1, 6 (no-stroke tonal elevation, canonical buttons & fields).
+ * Motion contract: docs/ios_animation.md §§2, 3, 4.2, 4.6, 4.7, 6 (springVars, Apple ease, sliding highlight,
+ * GPU-only transform/opacity animations, prefers-reduced-motion). */
+
+.earn-page {
+  --dg-micro: cubic-bezier(.22, 1, .36, 1);
+  --dg-micro-d: 180ms;
+  --dg-smooth: cubic-bezier(.32, .72, 0, 1);
+  --dg-smooth-d: 360ms;
+  --dg-apple: cubic-bezier(.32, .72, 0, 1);
+}
+
+@supports not (transition-timing-function: linear(0, 1)) {
+  .earn-page {
+    --dg-micro: cubic-bezier(.22, 1, .36, 1);
+    --dg-smooth: cubic-bezier(.32, .72, 0, 1);
+  }
+}
+
+/* Cards: docs/design.md §1 (zero 1px outer strokes, tonal --surface on --paper, --shadow-card) +
+   docs/ios_animation.md §4.6 (one-shot Apple-ease rise on transform + opacity only). */
+.earn-card {
+  display: grid;
+  gap: 14px;
+  padding: 24px 26px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink);
+  animation: earn-rise .36s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) backwards;
+  animation-delay: calc(var(--e-i, 0) * 35ms);
+  transition: box-shadow var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.earn-card:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+@keyframes earn-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Liquidity & threshold box: docs/design.md §1 tonal layering (--paper inside --surface). */
+.earn-meter-box {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+}
+.earn-meter-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+/* Progress fill: docs/ios_animation.md §6 rule 1 — animate ONLY transform: scaleX(...) (never width!). */
+.earn-meter-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ink);
+  transform-origin: left center;
+  transition: transform .36s var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
+}
+
+/* Segmented source filter strip: docs/design.md §2.1 (Segmented Control) + docs/ios_animation.md §4.2 (useSlideHighlight). */
+.earn-tabs {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: var(--shadow-btn);
+}
+.earn-tabs.dg-slide::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--hl-w, 0px);
+  height: var(--hl-h, 0px);
+  border-radius: 10px;
+  background: var(--soft);
+  opacity: var(--hl-on, 0);
+  transform: translate3d(var(--hl-x, 0px), var(--hl-y, 0px), 0);
+  pointer-events: none;
+  transition: transform 240ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)),
+    opacity 140ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
+}
+.earn-tabs[data-snap="true"].dg-slide::before {
+  transition: none;
+}
+.earn-tab {
+  position: relative;
+  z-index: 1;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  padding: 6px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.earn-tab:hover {
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+.earn-tab:active {
+  transform: scale(.97);
+}
+.earn-tab[aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Canonical buttons: docs/design.md §2.1 (Primary CTA & Secondary Action Pill) + docs/ios_animation.md §4.7. */
+.earn-btn-primary {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  min-width: 190px;
+  flex-shrink: 0;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  text-align: center;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.earn-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.earn-btn-primary:active:not(:disabled) {
+  transform: scale(.97);
+  box-shadow: var(--shadow-btn-active);
+}
+.earn-btn-primary:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.earn-btn-secondary {
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.earn-btn-secondary:hover:not(:disabled) {
+  color: var(--ink);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.earn-btn-secondary:active:not(:disabled) {
+  transform: scale(.96);
+  box-shadow: var(--shadow-btn-active);
+}
+.earn-btn-secondary:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+/* Canonical form fields: docs/design.md §4.1 (no hard borders, --paper surface, inset rule -> 2px ink focus). */
+.earn-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  font: inherit;
+  font-size: 14px;
+  box-sizing: border-box;
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.earn-input:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.earn-input::placeholder {
+  color: var(--grey);
+}
+
+/* Reduced motion: docs/ios_animation.md §6 rule 6. */
+@media (prefers-reduced-motion: reduce) {
+  .earn-card,
+  .earn-meter-fill,
+  .earn-tabs.dg-slide::before,
+  .earn-tab,
+  .earn-btn-primary,
+  .earn-btn-secondary,
+  .earn-input {
+    transition: none !important;
+    animation: none !important;
+  }
+  .earn-tab:hover,
+  .earn-tab:active,
+  .earn-btn-primary:hover,
+  .earn-btn-primary:active,
+  .earn-btn-secondary:hover,
+  .earn-btn-secondary:active {
+    transform: none !important;
+  }
+}

@@ -2066,11 +2066,11 @@ export default function WayRunPanel({
               <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
                 <input
                   type="text"
+                  className="wr-agent-input"
                   value={agentReply}
                   onChange={(e) => setAgentReply(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") sendAgentMessage() }}
                   placeholder="Message connected agents in this room…"
-                  style={{ flex: 1, minWidth: 0, fontSize: 12, padding: "6px 10px", borderRadius: 8, border: "none", background: "var(--card, #fff)" }}
                 />
                 <button type="button" className="dg-btn" onClick={sendAgentMessage} disabled={!agentReply.trim()}>
                   Send

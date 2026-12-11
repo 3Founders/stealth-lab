@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { MCP_ORIGIN } from "@/lib/connector";
 
 interface CatalogToolItem {
@@ -36,6 +37,9 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
   const [models, setModels] = useState<CatalogModelItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  // docs/ios_animation.md §4.2: sliding pill highlight for Tools & MCP | Models tab bar
+  const highlight = useSlideHighlight();
+  const slideTabs = highlight(".st-seg-btn", '[aria-selected="true"]');
 
   useEffect(() => {
     if (!open) return;
@@ -87,38 +91,15 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
       role="dialog"
       aria-modal="true"
       aria-label="Tools and Models Catalog"
+      className="st-catalog-scrim"
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 90,
-        background: "color-mix(in srgb, var(--ink) 28%, transparent)",
-        backdropFilter: "blur(6px)",
-        display: "grid",
-        placeItems: "center",
-        padding: 20,
-      }}
       data-lenis-prevent=""
     >
-      <div
-        style={{
-          width: "min(780px, 96vw)",
-          maxHeight: "84vh",
-          display: "flex",
-          flexDirection: "column",
-          gap: 14,
-          padding: 20,
-          borderRadius: 18,
-          background: "var(--paper)",
-          boxShadow: "var(--shadow-card)",
-          overflow: "hidden",
-        }}
-        data-lenis-prevent=""
-      >
+      <div className="st-catalog-sheet" data-lenis-prevent="">
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <h3 style={{ margin: 0, fontSize: 18, fontWeight: 500 }}>Catalog</h3>
-            <div className="st-seg" role="tablist" aria-label="Catalog kind">
+            <div className="st-seg" role="tablist" aria-label="Catalog kind" ref={slideTabs}>
               <button type="button" role="tab" className="st-seg-btn" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>
                 Tools &amp; MCP
               </button>
@@ -136,36 +117,16 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
         </div>
 
         <input
+          className="st-catalog-search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={tab === "tools" ? "Search 20,000+ tools (web, exa, github, linear, youtube)…" : "Search models (auto, deepseek, qwen, kimi, glm)…"}
-          style={{
-            width: "100%",
-            padding: "10px 14px",
-            border: 0,
-            borderRadius: 10,
-            background: "var(--surface)",
-            color: "var(--ink)",
-            boxShadow: "var(--shadow-btn)",
-            font: "inherit",
-            fontSize: 14,
-            boxSizing: "border-box",
-          }}
         />
 
         <div style={{ overflowY: "auto", display: "grid", gap: 10, paddingRight: 4 }} data-lenis-prevent="">
           {loading && <p className="small dim" role="status" style={{ margin: 0 }}>Searching catalog…</p>}
           {!loading && tab === "tools" && tools.map((item) => (
-            <div
-              key={`${item.server}-${item.url}`}
-              style={{
-                padding: "12px 14px",
-                borderRadius: 12,
-                background: "var(--soft)",
-                display: "grid",
-                gap: 8,
-              }}
-            >
+            <div key={`${item.server}-${item.url}`} className="st-catalog-item">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
                 <b style={{ fontSize: 14 }}>{item.title}</b>
                 <span className="small dim">{item.source === "kell_registry" ? "Kell Verified" : "MCP Catalog"}</span>
@@ -192,10 +153,8 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
           {!loading && tab === "models" && models.map((m) => (
             <div
               key={m.id}
+              className="st-catalog-item"
               style={{
-                padding: "12px 14px",
-                borderRadius: 12,
-                background: "var(--soft)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",

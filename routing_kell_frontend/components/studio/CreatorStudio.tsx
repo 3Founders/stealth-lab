@@ -1024,7 +1024,7 @@ export default function CreatorStudio() {
                               gap: 10,
                               padding: "8px 10px",
                               borderRadius: 10,
-                              background: activeQueueId === item.id ? "var(--card, #fff)" : "transparent",
+                              background: activeQueueId === item.id ? "var(--surface)" : "transparent",
                             }}
                           >
                             <div style={{ minWidth: 0 }}>
