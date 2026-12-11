@@ -60,7 +60,7 @@ class NeedsPerson(Exception):
 # ------------------------------------------------------------------------------------------------------------- fetching
 
 def raw_url(url: str) -> str:
-    """A GitHub/GitLab page link to a file -> its raw content link."""
+    """A GitHub/GitLab/Google Drive share link to a file -> its raw downloadable content link."""
     m = re.match(r"^https://github\.com/([^/]+)/([^/]+)/blob/(.+)$", url)
     if m:
         return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}"
@@ -70,6 +70,12 @@ def raw_url(url: str) -> str:
     m = re.match(r"^(https://gitlab\.com/.+?)/-/blob/(.+)$", url)
     if m:
         return f"{m.group(1)}/-/raw/{m.group(2)}"
+    m = re.match(r"^https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)(?:/.*)?$", url)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
+    m = re.match(r"^https://drive\.google\.com/open\?id=([A-Za-z0-9_-]+)", url)
+    if m:
+        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
     return url
 
 
