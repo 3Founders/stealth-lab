@@ -152,10 +152,11 @@ export function draftToProcedureMd(draft: WayDraft): string {
   const steps = draft.steps.length > 0 ? draft.steps : INITIAL_STUDIO_DRAFT.steps;
   steps.forEach((step, idx) => {
     const n = idx + 1;
-    const heading = (step.title || "").trim() || `Step ${n}`;
+    const coord = (step.coord || "").trim().replace(/\.$/, "") || String(n);
+    const heading = (step.title || "").trim() || `Step ${coord}`;
     if (step.kind === "human") {
       const target = step.assignee === "reviewer" ? "human:expert" : "human:self";
-      lines.push(`${n}. [${heading}][human][${target}]`);
+      lines.push(`${coord}. [${heading}][human][${target}]`);
       if (step.assignee === "reviewer") {
         lines.push("   - assignee: reviewer");
       } else {
@@ -173,12 +174,12 @@ export function draftToProcedureMd(draft: WayDraft): string {
     } else if (step.sub_goal?.trim()) {
       const rawSub = step.sub_goal.trim();
       if (KELL_WAY_LOCATOR_RE.test(rawSub)) {
-        lines.push(`${n}. [${heading}][procedure][${rawSub}]`);
+        lines.push(`${coord}. [${heading}][procedure][${rawSub}]`);
       } else {
         const subTarget = rawSub.startsWith("goal:") || rawSub.startsWith("procedure:")
           ? rawSub
           : `goal:${rawSub}`;
-        lines.push(`${n}. [${heading}][goal][${subTarget}]`);
+        lines.push(`${coord}. [${heading}][goal][${subTarget}]`);
       }
       if (typeof step.budget_pct === "number" && step.budget_pct > 0) {
         lines.push(`   - budget_pct: ${step.budget_pct}`);
@@ -189,18 +190,21 @@ export function draftToProcedureMd(draft: WayDraft): string {
     } else if (KELL_WAY_LOCATOR_RE.test(locatorValue(step.locator).trim())) {
       // A nested published Way (S10 §3.10): its HTTPS URL (or legacy db:// address) runs as a
       // `[procedure]` child room via the kernel's authenticated internal bridge.
-      lines.push(`${n}. [${heading}][procedure][${locatorValue(step.locator).trim()}]`);
+      lines.push(`${coord}. [${heading}][procedure][${locatorValue(step.locator).trim()}]`);
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
     } else if (/^(db:\/\/goals?\/|goal:\/\/|goal:)/i.test(locatorValue(step.locator).trim())) {
-      lines.push(`${n}. [${heading}][goal][${locatorValue(step.locator).trim()}]`);
+      lines.push(`${coord}. [${heading}][goal][${locatorValue(step.locator).trim()}]`);
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
     } else if (/^tool:(?:\/\/)?/i.test(locatorValue(step.locator).trim())) {
       const toolUri = locatorValue(step.locator).trim();
-      lines.push(`${n}. [${heading}][tool][${toolUri}]`);
+      lines.push(`${coord}. [${heading}][tool][${toolUri}]`);
+      if (step.sweep?.trim()) {
+        lines.push(`   - sweep: ${step.sweep.trim()}`);
+      }
       if (step.prompt?.trim()) {
         for (const [li, ln] of step.prompt.trim().split(/\r?\n/).entries()) {
           lines.push(li === 0 ? `   - prompt: ${ln}` : `     ${ln}`);
@@ -211,7 +215,10 @@ export function draftToProcedureMd(draft: WayDraft): string {
       }
     } else {
       const modelTarget = (step.model || "").trim() || "auto";
-      lines.push(`${n}. [${heading}][model][${modelTarget}]`);
+      lines.push(`${coord}. [${heading}][model][${modelTarget}]`);
+      if (step.sweep?.trim()) {
+        lines.push(`   - sweep: ${step.sweep.trim()}`);
+      }
       const prompt = (step.prompt || "").trim();
       if (prompt) {
         for (const [li, ln] of prompt.split(/\r?\n/).entries()) {
@@ -351,12 +358,15 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
       continue;
     }
 
-    // Numbered step: `1. [Title][kind][target]` or `1. Plain title`
-    const stepMatch = rawLine.match(/^\s*\d+\.\s+(.*)$/);
+    // Numbered or parallel-branch step: `1. [Title][kind][target]`, `2a. [Title]...`, `2a.1. [Title]...`
+    const stepMatch = rawLine.match(/^\s*(\d+[a-z]?(?:\.\d+[a-z]?)*)\.\s+(.*)$/i);
     if (stepMatch) {
       inSteps = true;
       pushCurrent();
-      const rest = stepMatch[1].trim();
+      const rawCoord = stepMatch[1].trim().toLowerCase();
+      const expectedSeq = String(steps.length + 1);
+      const customCoord = rawCoord !== expectedSeq ? rawCoord : undefined;
+      const rest = stepMatch[2].trim();
       const bracketMatch = rest.match(/^\[([^\]]*)\](?:\[([^\]]*)\])?(?:\[([^\]]*)\])?(.*)$/);
       if (bracketMatch) {
         const rawTitle = bracketMatch[1].trim();
@@ -366,9 +376,10 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         const isNestedWay = kindTok === "procedure" || KELL_WAY_LOCATOR_RE.test(targetTok);
         const isSubGoal = !isNestedWay && (kindTok === "goal" || /^(goal:|procedure:|db:\/\/goals?\/)/i.test(targetTok));
         const isTool = kindTok === "tool" || /^tool:(?:\/\/)?/i.test(targetTok);
-        const title = /^Step\s+\d+$/i.test(rawTitle) ? "" : rawTitle;
+        const title = /^Step\s+\d+[a-z]?$/i.test(rawTitle) ? "" : rawTitle;
         if (isHuman) {
           current = {
+            ...(customCoord ? { coord: customCoord } : {}),
             kind: "human",
             title,
             description: "",
@@ -377,6 +388,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           };
         } else if (isNestedWay) {
           current = {
+            ...(customCoord ? { coord: customCoord } : {}),
             kind: "automated",
             title,
             prompt: "",
@@ -386,6 +398,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           };
         } else if (isSubGoal) {
           current = {
+            ...(customCoord ? { coord: customCoord } : {}),
             kind: "automated",
             title,
             prompt: "",
@@ -394,6 +407,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           };
         } else if (isTool) {
           current = {
+            ...(customCoord ? { coord: customCoord } : {}),
             kind: "automated",
             title,
             prompt: "",
@@ -402,6 +416,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           };
         } else {
           current = {
+            ...(customCoord ? { coord: customCoord } : {}),
             kind: "automated",
             title,
             prompt: "",
@@ -411,8 +426,16 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           };
         }
       } else {
-        const title = /^Step\s+\d+$/i.test(rest) ? "" : rest;
-        current = { kind: "automated", title, prompt: "", locator: "", model: "auto", inputs: [] };
+        const title = /^Step\s+\d+[a-z]?$/i.test(rest) ? "" : rest;
+        current = {
+          ...(customCoord ? { coord: customCoord } : {}),
+          kind: "automated",
+          title,
+          prompt: "",
+          locator: "",
+          model: "auto",
+          inputs: [],
+        };
       }
       continue;
     }
@@ -441,6 +464,9 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           activeField = null;
         } else if (key === "group" || key === "context_group") {
           current.context_group = val;
+          activeField = null;
+        } else if (key === "sweep" || key === "each" || key === "for_each") {
+          current.sweep = val;
           activeField = null;
         } else if (key === "check" || key === "assert") {
           current.check = val;
@@ -925,6 +951,12 @@ D) Reusable sub-Way (child workflow) step:
    \`5. [Run the approved Way][procedure][https://kell.org.in/way/<way_id>]\`
    - The child room gets the inputs this step forwards and returns its outputs to this run.
    - Never point a Way at itself; the reviewer refuses a self-cycle.
+
+E) Parallel branches, Sweeps (fan-out), & Structural Checks:
+   - **Parallel branches:** Number concurrent sibling steps with the same integer + letter suffix (\`2a.\`, \`2b.\`, \`2c.\`). They run in parallel once \`1.\` finishes, and \`3.\` automatically waits for ALL of \`2a\`, \`2b\`, \`2c\` to complete before starting.
+   - **Sweeps (dynamic fan-out over a list):** Attach \`- sweep: $.step_2\` (or any JSON array / newline-list field) to a \`[tool]\` or \`[model]\` step. Kell automatically decomposes it into up to 25 bounded-parallel child calls (substituting \`{{item}}\` in prompts/arguments) and aggregates all results into \`$.items\` / \`$.body\` / \`$.text\`.
+   - **Structural checks:** Outputs ending in \`_json\` or \`_csv\` are automatically verified as valid JSON/CSV (plain-text model refusals fail immediately). You can also write \`- check: is_json($.out_json) and not_refusal($.out_json)\` or \`- check: is_csv($.table_csv)\`.
+   - **Images & scanned PDFs:** Declare \`(image)\` or \`(file:.pdf,.png,.jpg)\` in \`- needs:\`. Scanned / image-only PDFs are automatically rasterized to PNG pages and attached to downstream vision \`[model]\` steps.
 
    - Optional: \`## Example\` section at the bottom of \`procedure.md\` with 1 concrete, anonymized \`- <Input label>: <realistic sample value>\` per Step 1 input so Kell's sample runner can produce a sharp preview output for buyers.
 

@@ -198,12 +198,15 @@ async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
         way = await write_step_way(pool, submission_id, step, owner_id=owner_id)
         await pool.execute(
             """INSERT INTO goal_submission_steps (submission_id, step_order, kind, title, description, prompt, locator,
-                                                  goal_id, created_goal, procedure_row_id, goal_match, produces)
-               VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::uuid, $9, $10::uuid, $11::jsonb, $12::jsonb)""",
+                                                  goal_id, created_goal, procedure_row_id, goal_match, produces,
+                                                  step_coord, sweep)
+               VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::uuid, $9, $10::uuid, $11::jsonb, $12::jsonb,
+                       $13, $14)""",
             submission_id, step.order, step.kind, step.title, step.description, step.prompt,
             step.locator, way["goal_id"], way["created_goal"],     # the pool's jsonb codec encodes it; None -> NULL
             way["procedure_row_id"], json.dumps(way["goal_match"]),
-            json.dumps(step.produces) if step.produces else None)
+            json.dumps(step.produces) if step.produces else None,
+            step.coord, step.sweep)
         steps.append({**step.as_dict(), **way, "status": "reviewing"})
     return {"submission_id": submission_id, "goal_id": goal["id"], "goal_match": match, "mode": sub.mode,
             "status": "reviewing",
@@ -229,7 +232,7 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
         await conn.execute(
             """UPDATE goal_submission_steps SET kind = $2, title = $3, description = $4, prompt = $5, locator = $6::jsonb,
                       goal_id = $7::uuid, created_goal = $8, procedure_row_id = $9::uuid, goal_match = $10::jsonb,
-                      produces = $11::jsonb,
+                      produces = $11::jsonb, step_coord = $12, sweep = $13,
                       status = 'reviewing',
                       reason = '', checks = '{}', reviewer = '', reviewed_at = NULL, revision = revision + 1,
                       updated_at = now()
@@ -237,7 +240,8 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
             row["id"], step.kind, step.title, step.description, step.prompt,
             step.locator, way["goal_id"], way["created_goal"],
             way["procedure_row_id"], way["goal_match"],
-            json.dumps(step.produces) if step.produces else None)
+            json.dumps(step.produces) if step.produces else None,
+            step.coord, step.sweep)
         if row["goal_id"] and row["goal_id"] != way["goal_id"]:
             await _retire_unused_goal(conn, row["goal_id"], owner_id)
         kinds = [r["kind"] for r in await conn.fetch(
@@ -325,7 +329,7 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
     steps = await pool.fetch(
         # `inputs` is selected so an author can READ BACK what they declared. It was written but never returned, so
         # GET /v1/goals/submissions/{id} showed no inputs at all and there was no way to check a save had landed.
-        """SELECT step_order AS "order", kind, title, description, prompt, locator, produces, inputs,
+        """SELECT step_order AS "order", step_coord AS coord, sweep, kind, title, description, prompt, locator, produces, inputs,
                   goal_id::text AS goal_id,
                   procedure_row_id::text AS procedure_row_id, goal_match, status, reason, reviewer, revision, reviewed_at
            FROM goal_submission_steps WHERE submission_id = $1::uuid ORDER BY step_order""", submission_id)

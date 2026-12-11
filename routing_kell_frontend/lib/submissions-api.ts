@@ -21,6 +21,10 @@ export interface StepIn {
   prompt?: string;
   locator?: string | { type: LocatorType; value: string };
   inputs?: StepInput[];
+  /** Optional parallel/hierarchical step coordinate (e.g. "2a", "2b", "2a.1") for concurrent branches. */
+  coord?: string;
+  /** Optional declarative fan-out sweep expression (e.g. "$.queries" or "$.step_2") that decomposes this step into parallel child calls. */
+  sweep?: string;
   /** Optional exhaustive Studio/kernel authoring fields (serialized to procedure.md; stripped by cleanStep for legacy /submissions). */
   model?: string;
   context_group?: string;
@@ -50,7 +54,7 @@ export interface RefineResult {
   goal: string; description: string; mode: RefineMode; mode_label: string; mode_note: string; steps: StepIn[]; model?: string;
 }
 export interface Step {
-  order: number; kind: StepKind; title: string; description: string; prompt: string;
+  order: number; coord?: string | null; sweep?: string | null; kind: StepKind; title: string; description: string; prompt: string;
   locator: { type: LocatorType; value: string } | null; status: "reviewing" | "ai_approved" | "approved" | "rejected";
   reason: string; reviewer: string | null; revision: number;
   goal_match?: { decision?: string; goal?: string | null } | null;
@@ -155,7 +159,7 @@ export function cleanInputs(list: StepInput[] | undefined): StepInput[] | undefi
 
 export function cleanStep(s: StepIn): StepIn {
   const out: StepIn = { kind: s.kind };
-  for (const k of ["title", "description", "prompt"] as const) { const v = (s[k] || "").trim(); if (v) out[k] = v; }
+  for (const k of ["title", "description", "prompt", "coord", "sweep"] as const) { const v = (s[k] || "").trim(); if (v) out[k] = v; }
   if (s.kind === "automated") {
     const loc = typeof s.locator === "string" ? s.locator.trim() : s.locator?.value.trim() ? s.locator : undefined;
     if (loc) out.locator = typeof loc === "string" ? loc : { type: loc.type, value: loc.value.trim() };

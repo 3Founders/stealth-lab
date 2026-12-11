@@ -641,6 +641,23 @@ impl NativeHal {
         caller: Option<&'a str>,
     ) -> BoxFuture<'a, Result<AdapterOutcome, HalError>> {
         Box::pin(async move {
+            // Declarative sweep fan-out: when `- sweep: <expr>` was declared on this step,
+            // `engine.prepare` attaches `__htn_sweep_items`. Decompose dynamically into bounded
+            // parallel child invocations and aggregate their results into one structured output.
+            if let Some(items) = invocation
+                .inputs
+                .get("__htn_sweep_items")
+                .and_then(Value::as_array)
+            {
+                if matches!(
+                    invocation.executor,
+                    Executor::Mcp | Executor::Model | Executor::Http | Executor::Python
+                ) {
+                    return self
+                        .run_sweep(invocation, items, run_id, depth, caller)
+                        .await;
+                }
+            }
             // The document says what runs; the URL only says where it lives. Nothing below looks
             // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
             // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
@@ -817,22 +834,178 @@ impl NativeHal {
     /// Resolve any image blob references (`bb:sha256/<hex>` / `bb://sha256/<hex>`) or inline
     /// `data:image/...;base64,...` inputs into OpenAI-compatible multimodal `image_url` content parts
     /// on the last `role: "user"` message. Non-image inputs are untouched.
+    async fn run_sweep(
+        &self,
+        invocation: &StepInvocation,
+        items: &[Value],
+        run_id: &str,
+        depth: u32,
+        caller: Option<&str>,
+    ) -> Result<AdapterOutcome, HalError> {
+        if items.is_empty() {
+            return Err(HalError::Protocol(format!(
+                "step {}: sweep input list is empty (0 items to fan out)",
+                invocation.coord.raw_id
+            )));
+        }
+
+        const SWEEP_CONCURRENCY: usize = 5;
+        let total = items.len();
+        let per_item_budget = (invocation.max_cost_inr / (total as f64)).max(0.01);
+
+        let mut base_inputs = invocation.inputs.clone();
+        if let Some(obj) = base_inputs.as_object_mut() {
+            obj.remove("__htn_sweep_items");
+        }
+
+        let children: Vec<(usize, Value, StepInvocation)> = items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let mut child = invocation.clone();
+                child.max_cost_inr = per_item_budget;
+                child.inputs = inject_sweep_item(&base_inputs, item, idx, total, invocation.executor);
+                (idx, item.clone(), child)
+            })
+            .collect();
+
+        // Execute in bounded-concurrency batches of up to 5 in parallel without adding extra crate deps.
+        let mut sorted: Vec<(usize, Value, Result<AdapterOutcome, HalError>)> = Vec::with_capacity(total);
+        for chunk in children.chunks(SWEEP_CONCURRENCY) {
+            let run_opt = |entry: Option<(usize, Value, StepInvocation)>| async move {
+                match entry {
+                    Some((idx, item, child)) => {
+                        let res = self.dispatch_as(&child, run_id, depth, caller).await;
+                        Some((idx, item, res))
+                    }
+                    None => None,
+                }
+            };
+            let (r0, r1, r2, r3, r4) = tokio::join!(
+                run_opt(chunk.first().cloned()),
+                run_opt(chunk.get(1).cloned()),
+                run_opt(chunk.get(2).cloned()),
+                run_opt(chunk.get(3).cloned()),
+                run_opt(chunk.get(4).cloned()),
+            );
+            for slot in [r0, r1, r2, r3, r4].into_iter().flatten() {
+                sorted.push(slot);
+            }
+        }
+        sorted.sort_by_key(|(idx, _, _)| *idx);
+
+        let mut results: Vec<Value> = Vec::with_capacity(total);
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut total_cost = 0.0f64;
+        let mut text_sections: Vec<String> = Vec::new();
+
+        for (idx, item, outcome) in sorted {
+            match outcome {
+                Ok(AdapterOutcome::Suspended {
+                    callback_id,
+                    expires_at_ms,
+                }) => {
+                    // Propagate credential / auth pause immediately so the buyer can sign in and resume.
+                    return Ok(AdapterOutcome::Suspended {
+                        callback_id,
+                        expires_at_ms,
+                    });
+                }
+                Ok(AdapterOutcome::Completed { output, meter }) => {
+                    succeeded += 1;
+                    total_cost += meter.cost_inr;
+                    let snippet = output
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .or_else(|| output.get("body").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .unwrap_or_else(|| serde_json::to_string(&output).unwrap_or_default());
+                    let label = sweep_item_text(&item);
+                    text_sections.push(format!("### Item {} — {}\n{}", idx + 1, label, snippet));
+                    results.push(json!({
+                        "index": idx,
+                        "item": item,
+                        "ok": true,
+                        "result": output,
+                    }));
+                }
+                Ok(other) => {
+                    failed += 1;
+                    results.push(json!({
+                        "index": idx,
+                        "item": item,
+                        "ok": false,
+                        "error": format!("unexpected async outcome in sweep: {other:?}"),
+                    }));
+                }
+                Err(err) => {
+                    failed += 1;
+                    results.push(json!({
+                        "index": idx,
+                        "item": item,
+                        "ok": false,
+                        "error": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        if succeeded == 0 {
+            let first_err = results
+                .first()
+                .and_then(|r| r.get("error"))
+                .and_then(Value::as_str)
+                .unwrap_or("all sweep items failed");
+            return Err(HalError::Protocol(format!(
+                "step {}: sweep failed on all {total} item(s): {first_err}",
+                invocation.coord.raw_id
+            )));
+        }
+
+        let body_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string());
+        let combined_text = text_sections.join("\n\n---\n\n");
+        let output = json!({
+            "items": results,
+            "count": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "body": body_json,
+            "text": combined_text,
+        });
+        Ok(AdapterOutcome::Completed {
+            output,
+            meter: self.record(0, 0, total_cost.min(invocation.max_cost_inr)),
+        })
+    }
+
     async fn attach_image_inputs(&self, inputs: &Value, run_id: &str) -> Value {
-        const MAX_IMAGES: usize = 4;
+        const MAX_IMAGES: usize = 8;
         const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
         let Some(obj) = inputs.as_object() else {
             return inputs.clone();
         };
-        let mut data_urls: Vec<String> = Vec::new();
+        let mut candidates: Vec<(String, String)> = Vec::new();
         for (key, val) in obj {
+            match val {
+                Value::String(s) => candidates.push((key.clone(), s.trim().to_string())),
+                Value::Array(arr) => {
+                    for elem in arr {
+                        if let Some(s) = elem.as_str() {
+                            candidates.push((key.clone(), s.trim().to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut data_urls: Vec<String> = Vec::new();
+        for (key, s) in candidates {
             if data_urls.len() >= MAX_IMAGES {
                 break;
             }
-            let Some(s) = val.as_str().map(str::trim) else {
-                continue;
-            };
             if s.starts_with("data:image/") && s.contains(";base64,") {
-                data_urls.push(s.to_string());
+                data_urls.push(s);
                 continue;
             }
             let digest = s
@@ -2203,4 +2376,91 @@ fn image_mime_from_filename(name: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn sweep_item_text(item: &Value) -> String {
+    match item {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn replace_item_placeholder(val: &Value, item_str: &str) -> Value {
+    match val {
+        Value::String(s) => Value::String(s.replace("{{item}}", item_str)),
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| replace_item_placeholder(v, item_str))
+                .collect(),
+        ),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in map {
+                out.insert(k.clone(), replace_item_placeholder(v, item_str));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Inject the current sweep item into one child invocation's inputs.
+///
+/// - Replaces any `{{item}}` placeholders in strings (including chat `messages`).
+/// - For `Model` steps: if `{{item}}` was not present in the last user message, appends
+///   `Sweep item (idx+1/total): <item>` so the model always sees the item it is processing.
+/// - For `Mcp` / `Http` / `Python` steps: sets `"item"` (and `"query"` when the item is a string
+///   and no `"query"` was explicitly set, or merges object fields directly into tool arguments).
+fn inject_sweep_item(
+    base: &Value,
+    item: &Value,
+    idx: usize,
+    total: usize,
+    executor: Executor,
+) -> Value {
+    let item_str = sweep_item_text(item);
+    let mut replaced = replace_item_placeholder(base, &item_str);
+    if executor == Executor::Model {
+        let had_placeholder = serde_json::to_string(base)
+            .map(|s| s.contains("{{item}}"))
+            .unwrap_or(false);
+        if !had_placeholder {
+            if let Some(messages) = replaced.get_mut("messages").and_then(Value::as_array_mut) {
+                if let Some(user_msg) = messages
+                    .iter_mut()
+                    .rev()
+                    .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                {
+                    if let Some(text) = user_msg.get("content").and_then(Value::as_str) {
+                        let next = format!(
+                            "{text}\n\nSweep item ({} of {}):\n{item_str}",
+                            idx + 1,
+                            total
+                        );
+                        if let Some(obj) = user_msg.as_object_mut() {
+                            obj.insert("content".to_string(), Value::String(next));
+                        }
+                    }
+                }
+            }
+        }
+        return replaced;
+    }
+    if let Some(obj) = replaced.as_object_mut() {
+        obj.insert("item".to_string(), item.clone());
+        match item {
+            Value::Object(fields) => {
+                for (k, v) in fields {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+            Value::String(s) => {
+                obj.entry("query".to_string())
+                    .or_insert_with(|| Value::String(s.clone()));
+            }
+            _ => {}
+        }
+    }
+    replaced
 }

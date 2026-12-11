@@ -705,6 +705,9 @@ pub struct Step {
     /// group see each other's turns; without it every step is one isolated prompt, which is the
     /// default and the reason a step can be re-run on its own.
     pub context_group: Option<String>,
+    /// Declarative fan-out sweep expression (e.g. `$.queries` or `$.step_2`). When set, the step
+    /// dynamically decomposes into parallel child invocations (one per item) and aggregates results.
+    pub sweep: Option<String>,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -735,6 +738,7 @@ impl Step {
             system: None,
             model_name: None,
             context_group: None,
+            sweep: None,
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -776,6 +780,9 @@ impl Step {
         }
         if let Some(assert) = &self.assert {
             out.extend(projection::reads_of(assert)?);
+        }
+        if let Some(sweep) = &self.sweep {
+            out.extend(projection::reads_of(sweep)?);
         }
         // `prompt` and `system` are deliberately not scanned: a placeholder may only name a
         // declared input (see `check_prompt`), so every field a prompt can carry is already in
@@ -1038,6 +1045,9 @@ fn check_prompt(step: &Step) -> Result<()> {
     }
     for text in std::iter::once(prompt).chain(step.system.as_deref()) {
         for name in placeholders(text)? {
+            if name == "item" && step.sweep.is_some() {
+                continue;
+            }
             if !step.inputs.contains_key(&name) {
                 let declared = if step.inputs.is_empty() {
                     "it declares none".to_string()
@@ -1469,6 +1479,12 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
             "system" => step.system = Some(scalar(value)),
             "model_name" => step.model_name = Some(scalar(value)),
             "context_group" => step.context_group = Some(scalar(value)),
+            "sweep" | "each" | "for_each" => {
+                let expr = scalar(value);
+                if !expr.trim().is_empty() {
+                    step.sweep = Some(expr.trim().to_string());
+                }
+            }
             // Unknown attributes are ignored so a newer document still parses here.
             _ => {}
         }

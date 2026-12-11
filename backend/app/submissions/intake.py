@@ -48,10 +48,17 @@ class Step:
     prompt: str = ""
     locator: Optional[dict] = None              # {type, value}
     produces: Optional[list[str]] = None        # the file(s) this step hands back (db/222_step_produces.sql)
+    coord: Optional[str] = None                 # optional hierarchical/parallel coordinate e.g. "2a", "2b", "2a.1"
+    sweep: Optional[str] = None                 # optional fan-out expression e.g. "$.queries" or "$.step_2"
 
     def as_dict(self) -> dict:
-        return {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
-                "prompt": self.prompt, "locator": self.locator, "produces": self.produces}
+        out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
+               "prompt": self.prompt, "locator": self.locator, "produces": self.produces}
+        if self.coord:
+            out["coord"] = self.coord
+        if self.sweep:
+            out["sweep"] = self.sweep
+        return out
 
 
 @dataclass
@@ -188,6 +195,33 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
     raise SubmissionError(f"{where}: not a website, file, script or tool name; pass {{\"type\", \"value\"}}")
 
 
+_STEP_COORD_RE = re.compile(r"^[1-9]\d*[a-z]?(?:\.[1-9]\d*[a-z]?)*$", re.I)
+
+
+def classify_coord(raw: Any, where: str) -> Optional[str]:
+    """Optional step coordinate like `1`, `2a`, `2b`, `2a.1` for fork-join parallel branches."""
+    if raw is None or raw == "":
+        return None
+    val = str(raw).strip().rstrip(".").lower()
+    if not val:
+        return None
+    if not _STEP_COORD_RE.match(val):
+        raise SubmissionError(f"{where}: coord {raw!r} must look like '1', '2a', '2b', or '2a.1'")
+    return val
+
+
+def classify_sweep(raw: Any, where: str) -> Optional[str]:
+    """Optional fan-out sweep expression (e.g. `$.queries`, `$.step_2`) for parallel per-item execution."""
+    if raw is None or raw == "":
+        return None
+    val = str(raw).strip()
+    if not val:
+        return None
+    if len(val) > 200:
+        raise SubmissionError(f"{where}: sweep expression is too long")
+    return val
+
+
 def _title(text: str) -> str:
     first = re.split(r"(?<=[.!?])\s|\n", text.strip(), maxsplit=1)[0].strip().rstrip(".")
     return first[:120] if len(first) <= 120 else first[:117].rstrip() + "..."
@@ -234,8 +268,11 @@ def parse(payload: Any) -> Submission:
             raise SubmissionError(f"{where} has only a locator: give it a title that says what it achieves "
                                   "(e.g. \"Count the words in the text\"), which becomes the step's own goal")
         title = title or _title(description_i or prompt)
+        coord = classify_coord(raw.get("coord"), f"{where} coord")
+        sweep = classify_sweep(raw.get("sweep"), f"{where} sweep")
         steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
-                                                                                           f"{where} produces")))
+                                                                                           f"{where} produces"),
+                          coord=coord, sweep=sweep))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

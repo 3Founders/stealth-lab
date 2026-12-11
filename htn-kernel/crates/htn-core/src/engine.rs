@@ -736,14 +736,28 @@ impl Engine {
             map.insert(param.clone(), outcome.value);
         }
         let inputs = Value::Object(map);
-        if step.executor == Executor::Model {
+        let sweep_items = if let Some(sweep_expr) = step.sweep.as_deref() {
+            let ctx = EvalCtx::from_doc(doc, None);
+            let outcome = projection::eval(sweep_expr, &ctx)?;
+            Some(extract_sweep_items(&outcome.value))
+        } else {
+            None
+        };
+        let mut final_inputs = if step.executor == Executor::Model {
             // A model step always composes a chat body: `prompt` is the explicit instruction, and
             // without one the step's goal (its label) is the instruction.
             let mut body = compose_chat_body(step, &inputs);
             self.thread_the_step(step, &mut body);
-            return Ok(body);
+            body
+        } else {
+            inputs
+        };
+        if let Some(items) = sweep_items {
+            if let Some(obj) = final_inputs.as_object_mut() {
+                obj.insert("__htn_sweep_items".to_string(), Value::Array(items));
+            }
         }
-        Ok(inputs)
+        Ok(final_inputs)
     }
 
     /// `context_group`: give a model step the turns of the steps before it in the same group.
@@ -981,6 +995,29 @@ impl Engine {
             out_json.insert(key.clone(), value.clone());
         }
         let out_json = Value::Object(out_json);
+
+        // Automatic structural guard for `*_json` and `*_csv` outputs: prevents plain-text model
+        // refusals from earning a false-positive green checkmark and poisoning downstream steps.
+        for (key, value) in &outputs {
+            if key.ends_with("_json") && !projection::is_valid_json_value(value) {
+                let refutation = unknown_refutation(
+                    coord,
+                    &format!("is_json($.{key})"),
+                    &out_json,
+                    &format!("output `{key}` must be valid JSON (object or array), got plain text or refusal"),
+                );
+                return self.fail_step_with(doc, coord, refutation, now_ms);
+            }
+            if key.ends_with("_csv") && !projection::is_valid_csv_value(value) {
+                let refutation = unknown_refutation(
+                    coord,
+                    &format!("is_csv($.{key})"),
+                    &out_json,
+                    &format!("output `{key}` must be valid CSV with header and rows"),
+                );
+                return self.fail_step_with(doc, coord, refutation, now_ms);
+            }
+        }
 
         let sanitizer = self.sanitizer_for(&step.url).cloned();
         if let Some(sanitizer) = &sanitizer {
@@ -1582,4 +1619,63 @@ fn is_minimal(assert: &str, doc: &BlackboardDoc, merged: &Value, keys: &[String]
             Err(_) => true,
         }
     })
+}
+
+/// Hard cap on items fanned out by a single `- sweep:` step so one upstream list cannot trigger
+/// unbounded tool/model spend.
+pub const MAX_SWEEP_ITEMS: usize = 25;
+
+/// Normalize the result of evaluating `- sweep: <expr>` into a list of items to fan out over.
+///
+/// Supports:
+/// - JSON arrays directly (`["q1", "q2"]` or `[{"query": "a"}, ...]`)
+/// - Strings containing a JSON array (optionally wrapped in a ```json fence)
+/// - Newline- or bullet-separated text lists (`- query 1\n- query 2` or `1. query 1\n2. query 2`)
+/// - Single non-empty scalar/object wrapped as a 1-element list
+pub fn extract_sweep_items(val: &Value) -> Vec<Value> {
+    let mut items: Vec<Value> = match val {
+        Value::Null => Vec::new(),
+        Value::Array(arr) => arr.clone(),
+        Value::String(s) => {
+            let unwrapped = projection::unwrap_code_fence(s);
+            if unwrapped.is_empty() {
+                Vec::new()
+            } else if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(unwrapped) {
+                arr
+            } else if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(unwrapped) {
+                // Common LLM pattern: `{"queries": [...]}` or `{"items": [...]}`
+                map.values()
+                    .find_map(|v| v.as_array().cloned())
+                    .unwrap_or_else(|| vec![Value::Object(map)])
+            } else {
+                // Split newline/bullet/numbered list into individual strings
+                unwrapped
+                    .lines()
+                    .map(str::trim)
+                    .map(|l| {
+                        l.trim_start_matches(|c: char| c == '-' || c == '*' || c == '•')
+                            .trim()
+                    })
+                    .map(|l| {
+                        // Strip leading `1. ` or `2) `
+                        let bytes = l.as_bytes();
+                        let mut i = 0;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        if i > 0 && i < bytes.len() && (bytes[i] == b'.' || bytes[i] == b')') {
+                            l[i + 1..].trim()
+                        } else {
+                            l
+                        }
+                    })
+                    .filter(|l| !l.is_empty())
+                    .map(|l| Value::String(l.to_string()))
+                    .collect()
+            }
+        }
+        other => vec![other.clone()],
+    };
+    items.truncate(MAX_SWEEP_ITEMS);
+    items
 }

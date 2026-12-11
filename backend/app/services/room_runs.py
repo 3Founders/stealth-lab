@@ -721,6 +721,54 @@ def _use_kernel() -> bool:
     return (os.environ.get("ROOM_RUNS_USE_KERNEL") or "").strip().lower() in ("1", "on", "true", "yes")
 
 
+def _render_pdf_pages_as_png(data: bytes, *, max_pages: int = 8, dpi: int = 150) -> list[bytes]:
+    """Rasterize pages of a scanned / image-only PDF to PNG bytes for multimodal vision models.
+
+    Uses `pypdfium2` (installed transitively via `pdfplumber`) with a Pillow PNG encoder.
+    Returns an empty list on any error so plain-text / non-PDF flows are never broken.
+    """
+    if not data or data[:5] != b"%PDF-":
+        return []
+    pages_png: list[bytes] = []
+    try:
+        import io
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
+
+        doc = pdfium.PdfDocument(data)
+        try:
+            scale = max(1.0, float(dpi) / 72.0)
+            count = min(len(doc), max(1, int(max_pages)))
+            for idx in range(count):
+                page = doc[idx]
+                try:
+                    bitmap = page.render(scale=scale)
+                    pil_img = bitmap.to_pil()
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="PNG", optimize=True)
+                    pages_png.append(buf.getvalue())
+                finally:
+                    page.close()
+        finally:
+            doc.close()
+        return pages_png
+    except Exception:  # noqa: BLE001
+        log.debug("pypdfium2 PDF rasterization unavailable; trying pdfplumber fallback", exc_info=True)
+    try:
+        import io
+        import pdfplumber  # type: ignore[import-untyped]
+
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for page in pdf.pages[:max_pages]:
+                img = page.to_image(resolution=dpi).original
+                buf = io.BytesIO()
+                img.save(buf, format="PNG", optimize=True)
+                pages_png.append(buf.getvalue())
+        return pages_png
+    except Exception:  # noqa: BLE001
+        log.warning("PDF page rasterization failed; falling back to text-only extraction", exc_info=True)
+        return []
+
+
 def _extract_file_text(name: str, data: bytes, *, limit: int = 24_000) -> str:
     """Readable text from an uploaded document (PDF, Markdown, LaTeX, plain text) for kernel model steps."""
     if not data:
@@ -753,6 +801,24 @@ def _extract_file_text(name: str, data: bytes, *, limit: int = 24_000) -> str:
     return f"[binary attachment: {name} ({len(data)} bytes)]"
 
 
+def _needs_pdf_vision_fallback(name: str, data: bytes, extracted: str) -> bool:
+    """True when a PDF has little or no embedded text layer (scanned / handwritten / image-only PDF)."""
+    lower = (name or "").lower()
+    if not (lower.endswith(".pdf") or data[:5] == b"%PDF-"):
+        return False
+    stripped = (extracted or "").strip()
+    if not stripped or stripped.startswith("[PDF attachment:"):
+        return True
+    try:
+        import io
+        from pypdf import PdfReader
+
+        num_pages = max(1, len(PdfReader(io.BytesIO(data)).pages))
+    except Exception:  # noqa: BLE001
+        num_pages = 1
+    return (len(stripped) / num_pages) < 40.0
+
+
 async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str:
     """The canonical `.procedure.md` a Way runs: its published body, else its approved steps."""
     body = await pool.fetchval("SELECT body_md FROM procedures WHERE id = $1::uuid", str(parent))
@@ -761,17 +827,18 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     goal = await pool.fetchrow(
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     steps = await pool.fetch(
-        """SELECT step_order, kind, title, description, prompt, locator, inputs
+        """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs
              FROM goal_submission_steps
             WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
     step_lines: list[str] = []
     total_step_budget = 0
-    # Track declared buyer inputs (key, is_file, required) and prior step outputs so downstream
-    # model steps receive the actual document text and user answers rather than running blind.
+    # Track declared buyer inputs (key, is_file, required) and prior step outputs (stage, output_key) so
+    # downstream model steps receive the actual document text and user answers rather than running blind,
+    # while sibling parallel branches (e.g. `2a`, `2b`) do NOT try to read each other's unfinished outputs.
     buyer_inputs: list[tuple[str, bool, bool]] = []
-    prior_outputs: list[str] = []
+    prior_outputs: list[tuple[int, str, str]] = []
 
     def _path(key: str, required: bool) -> str:
         """The kernel expression for one declared input.
@@ -782,8 +849,19 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         """
         return f"$.{key}" if required else f"$.{key}?"
 
+    def _stage_of(coord_str: str, fallback: int) -> int:
+        m = re.match(r"^(\d+)", coord_str)
+        return int(m.group(1)) if m else fallback
+
     for step in steps or []:
         order = int(step["step_order"])
+        raw_coord = str(step.get("step_coord") or "").strip().rstrip(".").lower() if "step_coord" in step else ""
+        coord = raw_coord or str(order)
+        coord_slug = coord.replace(".", "_")
+        stage = _stage_of(coord, order)
+        raw_sweep = str(step.get("sweep") or "").strip() if "sweep" in step else ""
+        sweep_expr = (raw_sweep if raw_sweep.startswith("$") else f"$.{raw_sweep}") if raw_sweep else ""
+        visible_prior = [(out_key, out_label) for st, out_key, out_label in prior_outputs if st < stage]
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
         loc = step.get("locator")
@@ -834,7 +912,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             or loc_val.lower().startswith(("db://goals/", "db://goal/", "goal://", "goal:"))
         )
         if kind == "human":
-            step_lines.append(f"{order}. [{title}][human][human:self]")
+            step_lines.append(f"{coord}. [{title}][human][human:self]")
             step_lines.append("   - assignee: buyer")
             if input_keys:
                 kv = ", ".join(f"{k}: {_path(k, req)}" for k, _f, req in parsed_inputs)
@@ -846,8 +924,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                         # mid-run human checkpoints write their declared output key directly on callback.
                         buyer_inputs.append((k, is_file and order == 1, req))
             else:
-                step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
-                prior_outputs.append(f"step_{order}")
+                step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.text }}")
+                prior_outputs.append((stage, f"step_{coord_slug}", title))
         elif is_procedure_step or is_goal_step:
             executor = "procedure" if is_procedure_step else "goal"
             if is_procedure_step:
@@ -856,7 +934,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 target = loc_val
                 if not target.lower().startswith(("db://", "goal://", "goal:")):
                     target = f"db://goals/{target.lstrip('/')}"
-            step_lines.append(f"{order}. [{title}][{executor}][{target}]")
+            step_lines.append(f"{coord}. [{title}][{executor}][{target}]")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 50")
             total_step_budget += 50
@@ -878,15 +956,15 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                         var = f"{ck}_text" if str(ci.get("kind") or "").lower() == "file" else ck
                         if var not in forwarded:
                             forwarded[var] = _path(var, bool(ci.get("required", True)))
-            for out_key in prior_outputs:
+            for out_key, _out_label in visible_prior:
                 forwarded[out_key] = f"$.{out_key}"
             if forwarded:
                 kv = ", ".join(f"{k}: {v}" for k, v in forwarded.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             # `$` is the child's whole output object (its settled outputs, else its fields). Naming a
             # single key like `$.body` would write null for a child that never had one.
-            step_lines.append(f"   - outputs: {{ step_{order}: $ }}")
-            prior_outputs.append(f"step_{order}")
+            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $ }}")
+            prior_outputs.append((stage, f"step_{coord_slug}", title))
         elif is_tool_step:
             if loc_val.startswith("tool://"):
                 tool_url = loc_val
@@ -896,45 +974,63 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 tool_url = f"tool://{loc_val.lstrip('/')}"
             if "/" not in tool_url[len("tool://"):]:
                 tool_url = f"{tool_url}/run"
-            step_lines.append(f"{order}. [{title}]({tool_url})")
+            step_lines.append(f"{coord}. [{title}]({tool_url})")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 5")
             total_step_budget += 5
+            if sweep_expr:
+                step_lines.append(f"   - sweep: {sweep_expr}")
             tool_inputs: dict[str, str] = {}
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 tool_inputs[var] = _path(var, req)
+            for out_key, _out_label in visible_prior:
+                tool_inputs[out_key] = f"$.{out_key}"
             if tool_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
-            step_lines.append(f"   - outputs: {{ step_{order}: $.body }}")
-            prior_outputs.append(f"step_{order}")
+            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.body }}")
+            prior_outputs.append((stage, f"step_{coord_slug}", title))
         else:
-            step_lines.append(f"{order}. [{title}][model][{model_url}]")
+            step_lines.append(f"{coord}. [{title}][model][{model_url}]")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 10")
             total_step_budget += 10
             step_lines.append("   - model_name: glm-5.3-flash")
+            if sweep_expr:
+                step_lines.append(f"   - sweep: {sweep_expr}")
             model_inputs: dict[str, str] = {}
             ctx_lines: list[str] = []
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 model_inputs[var] = _path(var, req)
                 ctx_lines.append(f"{k}:\n{{{{{var}}}}}")
-            for out_key in prior_outputs:
+                if is_file:
+                    # Forward raw blob ref + mime + rendered scanned-PDF page blobs (all optional) so
+                    # `htn-runtime-native::attach_image_inputs` attaches photos and scanned PDF pages to vision models.
+                    model_inputs[k] = f"$.{k}?"
+                    model_inputs[f"{k}_mime"] = f"$.{k}_mime?"
+                    model_inputs[f"{k}_pages"] = f"$.{k}_pages?"
+            for out_key, out_label in visible_prior:
                 model_inputs[out_key] = f"$.{out_key}"
-                ctx_lines.append(f"{out_key}:\n{{{{{out_key}}}}}")
+                header = f"{out_key} ({out_label})" if out_label else out_key
+                ctx_lines.append(f"{header}:\n{{{{{out_key}}}}}")
             instr = str(step.get("prompt") or step.get("description") or title).strip()
             # Guard against undeclared `{{var}}` placeholders in author-written prompts: htn-core refuses
-            # any `{{name}}` not present in this step's `- inputs:` block. Keep declared ones live, and
-            # flatten undeclared ones to plain names (their content is already attached under Provided context).
+            # any `{{name}}` not present in this step's `- inputs:` block. Keep declared ones live (and
+            # `{{item}}` when sweeping), and flatten undeclared ones to plain names.
+            allowed_vars = set(model_inputs.keys()) | ({"item"} if sweep_expr else set())
             instr = re.sub(
                 r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}",
-                lambda m: m.group(0) if m.group(1) in model_inputs else m.group(1),
+                lambda m: m.group(0) if m.group(1) in allowed_vars else m.group(1),
                 instr,
             )
             if ctx_lines:
-                instr = f"{instr}\n\nProvided context:\n" + "\n\n".join(ctx_lines)
+                instr = (
+                    f"{instr}\n\nProvided context (note: prior step outputs are keyed as `step_N (<step title>)`; "
+                    f"map any `$.<name>` references in the instructions above to the matching prior step output below):\n"
+                    + "\n\n".join(ctx_lines)
+                )
             if instr:
                 step_lines.append(f"   - prompt: {json.dumps(instr)}")
             if model_inputs:
@@ -942,8 +1038,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             if loc_val:
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
-            step_lines.append(f"   - outputs: {{ step_{order}: $.text }}")
-            prior_outputs.append(f"step_{order}")
+            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.text }}")
+            prior_outputs.append((stage, f"step_{coord_slug}", title))
     doc_ceiling = max(50, total_step_budget)
     lines = [
         "---",
@@ -1078,6 +1174,27 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             mapped: Any = f"bb:sha256/{digest}"
             extracted = _extract_file_text(fname, data)
             if bare:
+                # Scanned / image-only PDF fallback: rasterize pages to PNGs so downstream multimodal
+                # `[model]` steps receive the actual page images via `attach_image_inputs`.
+                if _needs_pdf_vision_fallback(fname, data, extracted):
+                    rendered_pages = _render_pdf_pages_as_png(data)
+                    if rendered_pages:
+                        page_refs: list[str] = []
+                        for p_idx, p_bytes in enumerate(rendered_pages, start=1):
+                            p_digest = hashlib.sha256(p_bytes).hexdigest()
+                            p_name = f"{os.path.splitext(fname)[0]}_page_{p_idx}.png"
+                            files[f"{key}__page_{p_idx}"] = {
+                                "name": p_name,
+                                "_data": p_bytes,
+                                "_mime": "image/png",
+                            }
+                            page_refs.append(f"bb:sha256/{p_digest}")
+                        initial[f"{bare}_pages"] = page_refs
+                        note = (
+                            f"[Scanned PDF: {fname} — {len(rendered_pages)} page(s) rendered as PNG images "
+                            "and attached for vision inspection]"
+                        )
+                        extracted = f"{note}\n\n{extracted}".strip() if extracted and not extracted.startswith("[PDF attachment:") else note
                 # An empty extraction is "no text", not a row: seeding `""` is exactly the pollution
                 # the optional path exists to remove (S10 §3.9).
                 if extracted.strip():

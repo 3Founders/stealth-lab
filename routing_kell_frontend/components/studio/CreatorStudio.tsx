@@ -487,6 +487,8 @@ export default function CreatorStudio() {
         thumb_url?: string | null;
         hidden_at?: string | null;
         steps?: Array<{
+          coord?: string | null;
+          sweep?: string | null;
           kind?: string;
           title?: string;
           description?: string;
@@ -501,6 +503,8 @@ export default function CreatorStudio() {
       if (!origGoal) return;
       const mappedSteps = Array.isArray(orig.steps) && orig.steps.length > 0
         ? orig.steps.map((s) => ({
+            ...(s.coord ? { coord: s.coord } : {}),
+            ...(s.sweep ? { sweep: s.sweep } : {}),
             kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
             title: s.title || "",
             description: s.kind === "human" ? (s.description || "") : undefined,

@@ -694,7 +694,101 @@ fn eval_call(
             };
             Ok(Value::from(len as u64))
         }
+        "is_json" => {
+            arity(1)?;
+            let value = eval_node(&args[0], ctx, reads)?;
+            Ok(Value::Bool(is_valid_json_value(&value)))
+        }
+        "is_csv" => {
+            arity(1)?;
+            let value = eval_node(&args[0], ctx, reads)?;
+            Ok(Value::Bool(is_valid_csv_value(&value)))
+        }
+        "not_refusal" => {
+            arity(1)?;
+            let value = eval_node(&args[0], ctx, reads)?;
+            Ok(Value::Bool(!is_model_refusal(&value)))
+        }
         other => Err(KernelError::TypeMismatch(format!("unknown function `{other}`"))),
+    }
+}
+
+/// Strip an optional markdown code fence (e.g. ```` ```json ... ``` ````) around a model output.
+pub fn unwrap_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        if let Some(nl) = rest.find('\n') {
+            let body = &rest[nl + 1..];
+            if let Some(end) = body.rfind("```") {
+                return body[..end].trim();
+            }
+            return body.trim();
+        }
+    }
+    trimmed
+}
+
+/// True when `value` is a JSON object/array, or a string whose content (unwrapping any ```json fence)
+/// parses as a JSON object or array. Rejects plain-text model refusals and empty strings.
+pub fn is_valid_json_value(value: &Value) -> bool {
+    match value {
+        Value::Object(_) | Value::Array(_) => true,
+        Value::String(s) => {
+            let candidate = unwrap_code_fence(s);
+            if candidate.is_empty() {
+                return false;
+            }
+            matches!(
+                serde_json::from_str::<Value>(candidate),
+                Ok(Value::Object(_)) | Ok(Value::Array(_))
+            )
+        }
+        _ => false,
+    }
+}
+
+/// True when `value` is a non-empty CSV string with at least a header and one data row containing commas.
+pub fn is_valid_csv_value(value: &Value) -> bool {
+    let Some(s) = value.as_str() else {
+        return false;
+    };
+    let candidate = unwrap_code_fence(s);
+    let lines: Vec<&str> = candidate
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() < 2 {
+        return false;
+    }
+    let header_commas = lines[0].matches(',').count();
+    header_commas >= 1 && lines[1..].iter().any(|l| l.matches(',').count() >= 1)
+}
+
+/// Heuristic refusal detector for model outputs: catches empty strings and standard LLM inability
+/// / missing-input refusals so they cannot masquerade as completed deliverables.
+pub fn is_model_refusal(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return true;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            let markers = [
+                "i'm unable to",
+                "i am unable to",
+                "i cannot access",
+                "i cannot open",
+                "i cannot fulfill",
+                "is empty in what you've provided",
+                "no input was provided",
+                "cannot complete this step because",
+            ];
+            markers.iter().any(|m| lower.contains(m))
+        }
+        _ => false,
     }
 }
 

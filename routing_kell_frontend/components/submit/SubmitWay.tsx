@@ -541,7 +541,13 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
     <div className="sw-step-body">
       <div className="sw-step-head">
         <div className="sw-step-head-left">
-          <b>Step {n}</b>
+          <b>Step {step.coord || n}</b>
+          {step.coord && /\d+[a-z]/i.test(step.coord) && (
+            <span className="sw-step-badge sw-step-badge-reviewing" title="Runs concurrently with sibling lettered steps">Parallel</span>
+          )}
+          {step.sweep?.trim() && (
+            <span className="sw-step-badge sw-step-badge-reviewing" title={`Sweeps over ${step.sweep.trim()} in parallel`}>Sweep</span>
+          )}
           {step.review_status === "rejected" && (
             <span className="sw-step-badge sw-step-badge-rejected" role="status">Needs fix</span>
           )}
@@ -594,8 +600,14 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
             </span>
           </div>
           <details className="sw-step-opts">
-            <summary>Step options <em>(TTL, outputs, check)</em></summary>
+            <summary>Step options <em>(branch #, TTL, outputs, check)</em></summary>
             <div className="sw-step-opts-grid">
+              <input
+                aria-label={`Step coordinate or parallel branch for step ${n}`}
+                value={step.coord || ""}
+                onChange={(e) => onChange({ ...step, coord: e.target.value })}
+                placeholder="Branch #, e.g. 2a, 2b (parallel)"
+              />
               <input
                 aria-label={`Max wait TTL for step ${n}`}
                 value={step.ttl || ""}
@@ -623,8 +635,20 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
             placeholder="A prompt for kell, e.g. For each link from step 1, write its method and main result in two lines" />
           <LocatorField n={n} value={locator} onChange={(v) => onChange({ ...step, locator: v })} />
           <details className="sw-step-opts">
-            <summary>Execution options <em>(model, context group, check, outputs, sub-Way)</em></summary>
+            <summary>Execution options <em>(parallel branch, sweep fan-out, model, check, outputs, sub-Way)</em></summary>
             <div className="sw-step-opts-grid">
+              <input
+                aria-label={`Step coordinate or parallel branch for step ${n}`}
+                value={step.coord || ""}
+                onChange={(e) => onChange({ ...step, coord: e.target.value })}
+                placeholder="Branch #, e.g. 2a, 2b (runs in parallel)"
+              />
+              <input
+                aria-label={`Sweep list expression for step ${n}`}
+                value={step.sweep || ""}
+                onChange={(e) => onChange({ ...step, sweep: e.target.value })}
+                placeholder="Sweep over list, e.g. $.queries or $.step_2"
+              />
               <input
                 aria-label={`Model for step ${n}`}
                 value={step.model || ""}
