@@ -1322,6 +1322,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const [canvasOpen, setCanvasOpen] = useState(false);
   // A run's output file in the same right-hand pane: read-only, and not a document (components/chat/RunFilePanel).
   const [runFile, setRunFile] = useState<ArtifactFile | null>(null);
+  // Every output of that run, for the Canvas artifact switcher (S11 3.2); published by WayRunPanel.
+  const [runFiles, setRunFiles] = useState<ArtifactFile[]>([]);
   // "Desktop sessions": the kell desktop app's sessions, driven from here (components/chat/DesktopPanel.tsx). It shares the right-hand
   // panel with the canvas, so opening one closes the other. The dot is what waits on you (approvals, permissions).
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -1333,7 +1335,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   useEffect(() => { if (submitOpen) { setCanvasOpen(false); setDesktopOpen(false); setRunFile(null); } }, [submitOpen]);
   useEffect(() => { if (runFile) { setCanvasOpen(false); setDesktopOpen(false); setSubmitOpen(false); } }, [runFile]);
   // A file belongs to the run it came from; leaving the room closes it rather than showing another room's output.
-  useEffect(() => { setRunFile(null); }, [room]);
+  useEffect(() => { setRunFile(null); setRunFiles([]); }, [room]);
   useEffect(() => {
     const want = new URLSearchParams(window.location.search).get("panel");
     if (want === "desktop") setDesktopOpen(true);
@@ -2014,7 +2016,20 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         <ProfileWidget subject={subject} status={sync.status === "syncing" ? "Syncing" : sync.status === "offline" ? "Offline" : sync.status === "error" ? "Not syncing" : sync.live ? "Live" : "Synced"} agents={count} onSignOut={() => void signOut().then(() => { window.location.assign("/"); })} />
       </aside>
 
-      {runFile && <RunFilePanel file={runFile} onClose={() => setRunFile(null)} />}
+      {runFile && (
+        <RunFilePanel
+          file={runFile}
+          files={runFiles}
+          onSelectFile={setRunFile}
+          onClose={() => setRunFile(null)}
+          onRefineSelection={(quote, name) => {
+            // S11 3.5: the quote lands in the composer, addressed to the file it came from, and the Canvas gets out of the way.
+            const cited = quote.split("\n").map((l) => `> ${l}`).join("\n");
+            setDraft((d) => ({ text: `${cited}\n\nIn ${name}, change: `, n: d.n + 1 }));
+            setRunFile(null);
+          }}
+        />
+      )}
       {canvasOpen && (info[room]?.id && !tempRef.current.has(room)
         ? <DocPanel open={canvasOpen} onClose={() => setCanvasOpen(false)} api={dapi} roomId={info[room]!.id} socket={{ token: getAccessToken }} wantedTitle={docTitle} onContext={(c) => { canvasContextRef.current = c; }} onDocs={setDocList} onSeen={markSeen} onAsk={(t, sel) => { selectionRef.current = sel ?? ""; setDraft((d) => ({ text: t, n: d.n + 1 })); }} onQuick={(t) => void submit(t)} />
         : <CanvasPanel open={canvasOpen} onClose={() => setCanvasOpen(false)} canvases={canvases} room={room} selectedId={canvasId} onChange={storeCanvas} onSeen={(id, n) => markSeen(id, n)} />)}
@@ -2150,6 +2165,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onNothing={markNotAWay}
             onShowChat={() => setWayChatOpen(true)}
             onOpenFile={setRunFile}
+            onFilesChange={setRunFiles}
             onNotify={(kind, t, b) => notify(kind, room, t, b)}
             onOpenRoom={openCreatedWayRoom}
             onRoomActivity={() => bumpRoom(room)}

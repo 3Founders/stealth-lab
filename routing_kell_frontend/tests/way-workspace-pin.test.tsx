@@ -218,11 +218,11 @@ describe("pin / unpin", () => {
       if (u.includes("/canvas/document")) body = BOARD;
       else if (u.includes("/canvas")) body = "<html><body>ws</body></html>";
       else if (u.includes("/steps/cost")) body = { steps: mixedSteps };
-      else if (u.endsWith("/run")) body = RUN;
+      else if (u.endsWith("/run")) body = { ...RUN, submission_id: "way-hitl" };
       return { ok: true, json: async () => body, text: async () => String(body) } as unknown as Response;
     }));
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="HITL" />); });
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-hitl" title="HITL" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
     await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
 

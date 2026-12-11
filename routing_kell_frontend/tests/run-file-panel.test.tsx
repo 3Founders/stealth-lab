@@ -19,19 +19,26 @@ afterEach(() => { act(() => root?.unmount()); host?.remove(); host = null; root 
 
 const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
-async function open(file: ArtifactFile, body = "CONTENT") {
+async function renderNode(node: React.ReactNode, body: string | ((url: string) => string) = "CONTENT") {
   // jsdom has no object URLs; the panel hands images and PDFs to the page as one.
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:file", revokeObjectURL: () => undefined }));
-  const fetchMock = vi.fn(async () => ({
-    ok: true,
-    blob: async () => new Blob([body], { type: file.media_type || "text/plain" }),
-    text: async () => body,
-  }) as unknown as Response);
+  const fetchMock = vi.fn(async (url: string) => {
+    const text = typeof body === "function" ? body(url) : body;
+    return ({
+      ok: true,
+      blob: async () => new Blob([text], { type: "text/plain" }),
+      text: async () => text,
+    }) as unknown as Response;
+  });
   vi.stubGlobal("fetch", fetchMock);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-  await act(async () => { root!.render(<RunFilePanel file={file} onClose={() => {}} />); });
+  await act(async () => { root!.render(node); });
   await wait(30);
   return fetchMock;
+}
+
+async function open(file: ArtifactFile, body = "CONTENT") {
+  return renderNode(<RunFilePanel file={file} onClose={() => {}} />, body);
 }
 
 const at = (name: string, media_type?: string, extra: Partial<ArtifactFile> = {}): ArtifactFile =>
@@ -102,5 +109,95 @@ We know $e^{i\pi}+1=0$.
     const fetchMock = await open(at("archive.zip", "application/zip"), "PK");
     expect(host!.textContent).toContain("cannot be shown in the page");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Artifact Studio (S11)", () => {
+  it("switches between a run's outputs by click and [ / ]", async () => {
+    const deck = at("presentation.html", "text/html");
+    const notes = at("speaker_notes.md", "text/markdown");
+    const onSelectFile = vi.fn();
+    await renderNode(<RunFilePanel file={deck} files={[deck, notes]} onSelectFile={onSelectFile} onClose={() => {}} />, "<h1>Deck</h1>");
+
+    const chips = [...host!.querySelectorAll(".dg-rf-switch .dg-rf-chip")].map((b) => b.textContent);
+    expect(chips).toEqual(["presentation.html", "speaker_notes.md"]);
+    (host!.querySelectorAll(".dg-rf-switch .dg-rf-chip")[1] as HTMLButtonElement).click();
+    expect(onSelectFile).toHaveBeenLastCalledWith(expect.objectContaining({ name: "speaker_notes.md" }));
+
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "]" })); });
+    expect(onSelectFile).toHaveBeenLastCalledWith(expect.objectContaining({ name: "speaker_notes.md" }));
+
+    // The parent answers a selection by rendering the new file, which is what RoomView does.
+    await act(async () => { root!.render(<RunFilePanel file={notes} files={[deck, notes]} onSelectFile={onSelectFile} onClose={() => {}} />); });
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "[" })); });
+    expect(onSelectFile).toHaveBeenLastCalledWith(expect.objectContaining({ name: "presentation.html" }));
+  });
+
+  it("copies the raw source, not the rendered view", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await open(at("talk.md", "text/markdown"), "# The talk\n\nSparse routing.");
+
+    const copy = [...host!.querySelectorAll(".dg-canvas-tools button")].find((b) => b.textContent === "Copy") as HTMLButtonElement;
+    await act(async () => { copy.click(); });
+    await wait(10);
+    expect(writeText).toHaveBeenCalledWith("# The talk\n\nSparse routing.");
+    expect([...host!.querySelectorAll(".dg-canvas-tools button")].map((b) => b.textContent)).toContain("✓ Copied");
+  });
+
+  it("shows a unified diff when a retried step has an earlier version", async () => {
+    const v1 = at("report.md", "text/markdown", { url: "/v1/goals/runs/run-1/artifacts/report.md?v=1" });
+    const v2 = at("report.md", "text/markdown", { url: "/v1/goals/runs/run-1/artifacts/report.md?v=2" });
+    await renderNode(
+      <RunFilePanel file={v2} versions={[v1, v2]} onClose={() => {}} />,
+      (url) => (url.includes("v=1") ? "old line" : "new line"),
+    );
+    expect(host!.textContent).toContain("v2 / 2");
+
+    const diff = [...host!.querySelectorAll(".dg-cv-switch button")].find((b) => b.textContent === "Diff") as HTMLButtonElement;
+    await act(async () => { diff.click(); });
+    await wait(30);
+
+    const kinds = [...host!.querySelectorAll(".dg-rf-diff-line")].map((l) => l.getAttribute("data-kind"));
+    expect(kinds).toContain("del");
+    expect(kinds).toContain("add");
+  });
+
+  it("turns a text selection into a Refine hand-off", async () => {
+    (Range.prototype as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+      ({ left: 10, top: 20, width: 80, height: 16, right: 90, bottom: 36, x: 10, y: 20, toJSON: () => ({}) } as DOMRect);
+    const onRefineSelection = vi.fn();
+    await renderNode(
+      <RunFilePanel file={at("talk.md", "text/markdown")} onRefineSelection={onRefineSelection} onClose={() => {}} />,
+      "Sparse routing is the point.",
+    );
+
+    const p = host!.querySelector(".dg-canvas-doc p")!;
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    await act(async () => { host!.querySelector(".dg-canvas-body")!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true })); });
+
+    const pill = host!.querySelector(".dg-rf-refine")!;
+    expect(pill.textContent).toContain("Refine in step");
+    await act(async () => { (pill.querySelector("button") as HTMLButtonElement).click(); });
+    expect(onRefineSelection).toHaveBeenCalledWith("Sparse routing is the point.", "talk.md");
+  });
+
+  it("renders a Source view with line numbers and a wrap toggle", async () => {
+    await open(at("deck.html", "text/html"), "<h1>Hello</h1>");
+    const source = [...host!.querySelectorAll(".dg-cv-switch button")].find((b) => b.textContent === "Source") as HTMLButtonElement;
+    await act(async () => { source.click(); });
+    await wait(30);
+
+    const src = host!.querySelector(".dg-src")!;
+    expect(src.querySelectorAll(".dg-src-line").length).toBe(1);
+    expect(src.querySelector(".dg-src-no")!.textContent).toBe("1");
+    const wrap = [...src.querySelectorAll("button")].find((b) => b.textContent === "Wrap lines") as HTMLButtonElement;
+    expect(src.getAttribute("data-wrap")).toBe("true");
+    await act(async () => { wrap.click(); });
+    expect(src.getAttribute("data-wrap")).toBeNull();
   });
 });

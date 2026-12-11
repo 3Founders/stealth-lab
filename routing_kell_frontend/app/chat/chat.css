@@ -3205,3 +3205,154 @@ span.dg-replyq { cursor: default; }
   .dg-human-card, .dg-human-dot { animation: none; transition: none; }
   .dg-human-card:hover { transform: none; }
 }
+
+/* =====================================================================================================================
+   S11 — the Artifact Studio (docs/blinkit/slice11spec.md). Zero 1px strokes: chips, buttons, segmented pills and cards
+   are tonal layers (--surface / --paper / --soft) with --shadow-btn / --shadow-card, and motion is transform/opacity
+   only, disabled under prefers-reduced-motion.
+   ===================================================================================================================== */
+
+/* --- PanelShell: fullscreen, a quiet divider, and a grab handle that appears when you reach for it --- */
+.dg-canvas-wrap[data-fullscreen="true"] { inset: 0; width: 100vw !important; max-width: none; z-index: 60;
+  transform: none !important; box-shadow: none; background: var(--paper);
+  transition: width .3s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)), inset .3s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+.dg-canvas-wrap[data-fullscreen="true"] .dg-canvas-resizer { display: none; }
+.dg-canvas-wrap[data-fullscreen="true"] .dg-canvas { box-shadow: none; }
+.dg-canvas-resizer { width: 8px; border-left: 0; background: transparent; transition: none; }
+.dg-canvas-resizer span { left: -2px; right: -2px; }
+.dg-canvas-grab { position: absolute; top: 50%; left: 50%; width: 4px; height: 40px; border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 20%, transparent); pointer-events: none;
+  transform: translate(-50%, -50%) scaleY(.55); opacity: 0;
+  transition: opacity .18s ease, transform .2s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+.dg-canvas-resizer:hover .dg-canvas-grab, .dg-canvas-resizer:focus-visible .dg-canvas-grab,
+.dg-canvas-wrap[data-dragging] .dg-canvas-grab { opacity: 1; transform: translate(-50%, -50%) scaleY(1); }
+.dg-canvas { box-shadow: var(--shadow-card); }
+
+/* --- RunFilePanel: head, artifact strip, segmented switch, versions, diff, refine pill --- */
+.dg-cv-kind { border: 0; background: color-mix(in srgb, currentColor 8%, transparent); border-radius: 999px; padding: 2px 8px; }
+.dg-cv-switch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.dg-cv-switch .dg-cv-chip { background: transparent; padding: 3px 9px; border-radius: 6px; }
+.dg-canvas-tools > .dg-cv-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--yellow) 52%, transparent); }
+.dg-cv-switch .dg-cv-chip[aria-pressed="true"] { background: var(--surface); box-shadow: var(--shadow-btn); }
+.dg-rf-switch { display: flex; gap: 6px; padding: 0 10px 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: none; }
+.dg-rf-switch::-webkit-scrollbar { display: none; }
+.dg-rf-chip { flex: 0 0 auto; max-width: 230px; border: 0; border-radius: 999px; padding: 4px 12px;
+  font: inherit; font-size: 12px; line-height: 1.5; background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--grey); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background-color .16s ease, color .16s ease, transform .16s var(--dg-apple, ease); }
+.dg-rf-chip:hover { background: color-mix(in srgb, currentColor 12%, transparent); color: var(--ink); }
+.dg-rf-chip:active { transform: scale(.97); }
+.dg-rf-chip[aria-selected="true"] { background: color-mix(in srgb, var(--yellow) 52%, transparent); color: var(--ink);
+  box-shadow: var(--shadow-btn); }
+.dg-rf-versions { display: inline-flex; align-items: center; gap: 4px; }
+.dg-rf-version { font-size: 12px; color: var(--grey); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dg-rf-diff { margin: 0; height: 100%; overflow: auto; padding: 8px 0; overscroll-behavior: contain;
+  font: 400 12.5px/1.6 "Cascadia Mono", ui-monospace, Consolas, monospace; }
+.dg-rf-diff-line { display: flex; gap: 8px; padding: 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dg-rf-diff-line > span { flex: none; width: 1ch; opacity: .5; text-align: center; user-select: none; }
+.dg-rf-diff-line[data-kind="add"] { background: color-mix(in srgb, #2e9e5b 16%, transparent); }
+.dg-rf-diff-line[data-kind="del"] { background: color-mix(in srgb, #b3261e 13%, transparent); }
+.dg-rf-refine { position: absolute; z-index: 30; transform: translateX(-50%); display: inline-flex; align-items: center;
+  gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-card);
+  animation: dg-rf-pop .16s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.dg-rf-refine button { border: 0; border-radius: 7px; padding: 5px 10px; font: inherit; font-size: 12px;
+  background: transparent; color: inherit; cursor: pointer; white-space: nowrap; transition: background-color .15s; }
+.dg-rf-refine button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.dg-rf-refine button:first-child { background: var(--yellow); color: #171717; font-weight: 600; }
+.dg-rf-refine button:first-child:hover { background: color-mix(in srgb, var(--yellow) 82%, #fff); }
+@keyframes dg-rf-pop { from { opacity: 0; transform: translateX(-50%) translateY(4px) scale(.96); } to { opacity: 1; transform: translateX(-50%); } }
+.dg-canvas-file[data-view="source"], .dg-canvas-file[data-view="diff"] { padding: 0; overflow: hidden; }
+.dg-canvas-file[data-kind="csv"] { padding: 0; overflow: hidden; }
+
+/* --- HtmlViewer: clean page, one slim bar, a page error that does not hide the page --- */
+.dg-hv { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.dg-hv-bar { flex: none; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 10px;
+  background: color-mix(in srgb, currentColor 4%, transparent); }
+.dg-hv-seg { display: inline-flex; gap: 1px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, currentColor 7%, transparent); }
+.dg-hv-seg button, .dg-hv-btn { font: inherit; font-size: 12px; border: 0; border-radius: 6px; background: transparent;
+  color: inherit; cursor: pointer; padding: 3px 9px; transition: background-color .15s, transform .15s; }
+.dg-hv-seg button[aria-pressed="true"] { background: var(--surface); box-shadow: var(--shadow-btn); }
+.dg-hv-seg button:hover:not([aria-pressed="true"]), .dg-hv-btn:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.dg-hv-seg button:active, .dg-hv-btn:active { transform: scale(.94); }
+.dg-hv-seg button:disabled { opacity: .4; cursor: default; }
+.dg-hv-zoom { min-width: 46px; font-variant-numeric: tabular-nums; }
+.dg-hv-btn { display: inline-grid; place-items: center; width: 28px; height: 26px; padding: 0; }
+.dg-hv-error { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 12px; font-size: 12.5px;
+  background: color-mix(in srgb, #b97700 16%, transparent); color: var(--ink); }
+.dg-hv-error > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-hv-error button { border: 0; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; padding: 2px 4px; border-radius: 5px; }
+.dg-hv-stage { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center;
+  background: color-mix(in srgb, currentColor 6%, transparent); overscroll-behavior: contain; }
+.dg-hv-sheet { position: relative; overflow: hidden; max-width: 100%; height: 100%; transition: width .25s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+.dg-hv-frame { display: block; transform-origin: top left; border: 0; background: #fff; }
+@media (prefers-reduced-motion: reduce) { .dg-hv-sheet, .dg-rf-chip, .dg-canvas-grab, .dg-canvas-wrap[data-fullscreen="true"] { transition: none; } .dg-rf-refine { animation: none; } }
+
+/* --- CSV: sticky head, sortable columns, right-aligned numbers, row filter, TSV copy --- */
+.dg-csv { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.dg-csv-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+.dg-csv-find { flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 6px 10px; border: 0; border-radius: 8px;
+  background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; outline: none; }
+.dg-csv-find:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--yellow) 65%, transparent); }
+.dg-csv-count { flex: none; font-size: 12px; color: var(--grey); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dg-csv .dg-way-viewtable { flex: 1; min-height: 0; max-height: none; border: 0; border-radius: 0; }
+.dg-csv table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+.dg-csv th, .dg-csv td { padding: 0; border: 0; white-space: nowrap; }
+.dg-csv thead th { position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left;
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, currentColor 16%, transparent); }
+.dg-csv-th { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600;
+  text-align: left; padding: 8px 10px; cursor: pointer; white-space: nowrap; }
+.dg-csv-th:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+.dg-csv th[data-sort="asc"] .dg-csv-th::after { content: " ↑"; opacity: .7; }
+.dg-csv th[data-sort="desc"] .dg-csv-th::after { content: " ↓"; opacity: .7; }
+.dg-csv td { padding: 7px 10px; box-shadow: inset 0 -1px 0 color-mix(in srgb, currentColor 8%, transparent); }
+.dg-csv [data-num] { text-align: right; font-variant-numeric: tabular-nums; }
+.dg-csv tbody tr:hover td { background: color-mix(in srgb, currentColor 4%, transparent); }
+
+/* --- Source: line-number gutter, wrap toggle, line filter --- */
+.dg-src { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.dg-src-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; }
+.dg-src-body { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 6px 0 24px; overscroll-behavior: contain;
+  font: 400 12.5px/1.6 "Cascadia Mono", ui-monospace, Consolas, monospace; }
+.dg-src-line { display: flex; align-items: flex-start; gap: 12px; padding: 0 14px 0 0; }
+.dg-src-no { flex: none; width: 4.5ch; padding-right: 10px; text-align: right; color: var(--grey); opacity: .7;
+  user-select: none; font-variant-numeric: tabular-nums; }
+.dg-src-line code { flex: 1; min-width: 0; white-space: pre; tab-size: 2; }
+.dg-src[data-wrap] .dg-src-line code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dg-tk-t { color: var(--cobalt); }
+.dg-tk-c { color: var(--grey); font-style: italic; }
+
+/* --- Markdown: reading measure + a Contents pill --- */
+.dg-prose { position: relative; }
+.dg-prose .dg-md { max-width: 68ch; margin-inline: auto; }
+.dg-toc { margin: 0 0 14px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, currentColor 4%, transparent); }
+.dg-toc summary { cursor: pointer; font-size: 12.5px; font-weight: 600; list-style: none; }
+.dg-toc summary::-webkit-details-marker { display: none; }
+.dg-toc summary::before { content: "≡"; margin-right: 8px; opacity: .6; }
+.dg-toc ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.dg-toc button { border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; text-align: left;
+  padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.dg-toc button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+
+/* --- LaTeX Beamer: slide cards, outline, speaker notes --- */
+.dg-tex-deck { display: grid; gap: 16px; max-width: 52em; margin: 0 auto; }
+.dg-tex-outline { position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+  padding: 8px 0; background: color-mix(in srgb, var(--surface) 86%, transparent);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.dg-tex-outline button { border: 0; border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px;
+  background: color-mix(in srgb, currentColor 7%, transparent); color: inherit; cursor: pointer; }
+.dg-tex-outline button:hover { background: color-mix(in srgb, currentColor 13%, transparent); }
+.dg-tex-outline-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--grey); padding: 0 6px; }
+.dg-tex-frame { position: relative; border-radius: 14px; padding: 26px 30px 20px; background: var(--surface);
+  box-shadow: var(--shadow-card); min-height: 200px; }
+.dg-tex-frame-no { position: absolute; top: 12px; right: 16px; font-size: 11px; color: var(--grey);
+  font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.dg-tex-frame-title { margin: 0 0 14px; font-family: var(--tex-serif); font-size: 1.5em; line-height: 1.25; font-weight: 700; }
+.dg-tex-frame-body { font-size: 15.5px; line-height: 1.6; }
+.dg-tex-frame-body > .dg-tex-blk:first-child { margin-top: 0; }
+.dg-tex-note { margin-top: 16px; font-size: 13px; color: var(--text-2); }
+.dg-tex-note summary { cursor: pointer; font-size: 12px; color: var(--grey); }
+.dg-tex-note p { margin: 6px 0 0; }
+@media (max-width: 700px) { .dg-tex-frame { padding: 20px 18px 16px; } .dg-tex-frame-title { font-size: 1.25em; } }
+@media (prefers-reduced-transparency: reduce) { .dg-tex-outline { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); } }
+

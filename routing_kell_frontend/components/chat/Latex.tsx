@@ -1,7 +1,7 @@
 "use client";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { Fragment, useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, type ReactNode } from "react";
 import { parseLatex, type Block, type Inline, type LatexDoc, type MathRenderer } from "@/lib/chat/latex";
 
 /**
@@ -117,11 +117,116 @@ function Blks({ bs, doc, inline }: { bs: Block[]; doc: LatexDoc; inline?: boolea
   return bs.map((b, i) => (inline && b.t === "p" && i === 0 ? <span key={i}><Inl nodes={b.c} doc={doc} /></span> : <Blk key={i} b={b} doc={doc} />));
 }
 
+/* ------------------------------------------------------------------------------------------------ Beamer decks */
+type Slide = { title: string; body: string; notes: string[] };
+type Outline = { kind: "section" | "slide"; title: string; slide?: number };
+
+/** The text of the `{...}` group that starts at `s[i]`, and the index just after it. Escaped braces do not count. */
+function group(s: string, i: number): [string, number] | null {
+  if (s[i] !== "{") return null;
+  let depth = 0;
+  for (let j = i; j < s.length; j += 1) {
+    if (s[j] === "\\") { j += 1; continue; }
+    if (s[j] === "{") depth += 1;
+    else if (s[j] === "}" && --depth === 0) return [s.slice(i + 1, j), j + 1];
+  }
+  return null;
+}
+
+/** Beamer is a document made of `\begin{frame}` blocks. Reading them as one flowing paper loses the slides, so they are split here:
+ *  the preamble (macros, \title) is kept for every slide, `\note{...}` is lifted out, and what Beamer adds on top of LaTeX
+ *  (blocks, columns, \pause, \alert) is reduced to what the page reader understands. */
+export function splitBeamer(text: string): { preamble: string; slides: Slide[]; outline: Outline[] } | null {
+  if (!/\\begin\{frame\}/.test(text)) return null;
+  const src = text.replace(/\r\n?/g, "\n").replace(/(^|[^\\])%.*$/gm, "$1");
+  const d = src.indexOf("\\begin{document}");
+  const preamble = d >= 0 ? src.slice(0, d) : "";
+  const body = d >= 0 ? src.slice(d) : src;
+  const slides: Slide[] = [];
+  const outline: Outline[] = [];
+  const re = /\\begin\{frame\}|\\section\*?\{([^}]*)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) {
+    if (m[1] !== undefined) { outline.push({ kind: "section", title: m[1].trim() }); continue; }
+    const end = body.indexOf("\\end{frame}", re.lastIndex);
+    if (end < 0) break;
+    let inner = body.slice(re.lastIndex, end);
+    re.lastIndex = end + "\\end{frame}".length;
+    let title = "";
+    inner = inner.replace(/^\s*(\[[^\]]*\]|<[^>]*>)*/, "");
+    const lead = inner.match(/^\s*/)![0].length;
+    const g = group(inner, lead);
+    if (g) { title = g[0]; inner = inner.slice(g[1]); const sub = group(inner, inner.match(/^\s*/)![0].length); if (sub) inner = inner.slice(sub[1]); }
+    const ft = inner.match(/\\frametitle\s*\{/);
+    if (ft && ft.index !== undefined) {
+      const fg = group(inner, ft.index + ft[0].length - 1);
+      if (fg) { if (!title) title = fg[0]; inner = inner.slice(0, ft.index) + inner.slice(fg[1]); }
+    }
+    const notes: string[] = [];
+    for (;;) {                                           // lift every \note{...} out of the slide
+      const n = inner.match(/\\note\s*(\[[^\]]*\])?\s*\{/);
+      if (!n || n.index === undefined) break;
+      const ng = group(inner, n.index + n[0].length - 1);
+      if (!ng) break;
+      notes.push(ng[0].trim());
+      inner = inner.slice(0, n.index) + inner.slice(ng[1]);
+    }
+    inner = inner
+      .replace(/\\titlepage\b/g, "\\maketitle")
+      .replace(/\\(pause|centering|vfill|vspace\*?\{[^}]*\}|framebreak)\b/g, "")
+      .replace(/\\alert\s*\{/g, "\\textbf{")
+      .replace(/\\begin\{(?:block|alertblock|exampleblock)\}\s*\{([^}]*)\}/g, "\n\n\\textbf{$1}\n\n")
+      .replace(/\\end\{(?:block|alertblock|exampleblock)\}/g, "\n\n")
+      .replace(/\\(?:begin|end)\{columns\}(\[[^\]]*\])?/g, "\n\n")
+      .replace(/\\begin\{column\}(\[[^\]]*\])?\s*\{[^}]*\}/g, "\n\n")
+      .replace(/\\end\{column\}/g, "\n\n")
+      .replace(/\\column\s*\{[^}]*\}/g, "\n\n");
+    slides.push({ title: title.trim(), body: inner.trim(), notes });
+    outline.push({ kind: "slide", title: title.trim() || `Slide ${slides.length}`, slide: slides.length - 1 });
+  }
+  return slides.length ? { preamble, slides, outline } : null;
+}
+
+function BeamerDeck({ deck }: { deck: NonNullable<ReturnType<typeof splitBeamer>> }) {
+  const root = useRef<HTMLDivElement>(null);
+  const cards = useMemo(() => deck.slides.map((s) => {
+    const source = `${deck.preamble}\n\\begin{document}\n${s.body}\n\\end{document}`;
+    try { return { doc: parseLatex(source, typeset), source }; } catch { return { doc: null, source }; }
+  }), [deck]);
+  const jump = (i: number) => root.current?.querySelector<HTMLElement>(`[data-slide="${i}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  return (
+    <div className="dg-tex-deck" ref={root}>
+      {deck.outline.length >= 3 && (
+        <nav className="dg-tex-outline" aria-label="Slides">
+          {deck.outline.map((o, i) => o.kind === "section"
+            ? <span key={i} className="dg-tex-outline-sec">{o.title}</span>
+            : <button key={i} type="button" onClick={() => jump(o.slide!)}>{(o.slide ?? 0) + 1}. {o.title}</button>)}
+        </nav>
+      )}
+      {deck.slides.map((s, i) => (
+        <section key={i} className="dg-tex-frame" data-slide={i} aria-label={s.title || `Slide ${i + 1}`}>
+          <span className="dg-tex-frame-no">{i + 1} / {deck.slides.length}</span>
+          {s.title && <h3 className="dg-tex-frame-title">{s.title}</h3>}
+          <div className="dg-tex-frame-body">
+            {cards[i].doc ? <Blks bs={cards[i].doc!.blocks} doc={cards[i].doc!} /> : <pre className="dg-md-pre"><code>{s.body}</code></pre>}
+          </div>
+          {s.notes.length > 0 && (
+            <details className="dg-tex-note"><summary>Speaker notes</summary>{s.notes.map((n, k) => <p key={k}>{n}</p>)}</details>
+          )}
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export default function Latex({ text }: { text: string }) {
+  const deck = useMemo(() => { try { return splitBeamer(text); } catch { return null; } }, [text]);
   const doc = useMemo(() => {
+    if (deck) return null;
     try { return parseLatex(text, typeset); } catch { return null; }
-  }, [text]);
+  }, [text, deck]);
   if (!text.trim()) return null;
+  if (deck) return <article className="dg-tex" lang="en"><BeamerDeck deck={deck} /></article>;
   if (!doc) return <pre className="dg-md-pre"><code>{text}</code></pre>;
   return (
     <article className="dg-tex" lang="en">

@@ -1,7 +1,7 @@
 # Slice S11 — World-Class Canvas UI/UX Overhaul (Artifact Studio, Clean HTML/LaTeX/CSV Viewers & Refine Loop)
 
 **Last edited:** 2026-12-11
-**Status:** ⬜ **Spec ready** *(depends on S02, S09, S10; design contract in [`docs/design.md`](../design.md) & [`docs/ios_animation.md`](../ios_animation.md))*
+**Status:** ✅ **Shipped (2026-12-11)** — smart-width/fullscreen `PanelShell`, Artifact Studio toolbar + multi-artifact switcher + version/Diff, clean `HtmlViewer` (viewport/zoom/error banner), Beamer/CSV/Source/Markdown viewers and the selection-to-Refine pill. Tests: `html-viewer.test.tsx`, `panel-shell.test.tsx`, `run-file-panel.test.tsx`, `latex.test.ts`.
 
 ## 1. Goal & Measurable Success Criteria
 
