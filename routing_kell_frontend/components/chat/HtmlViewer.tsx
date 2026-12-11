@@ -160,7 +160,11 @@ export default function HtmlViewer({ html, title, onViewSource }: {
           <iframe
             ref={frame} key={`${title}:${reloads}`} title={title} className="dg-canvas-frame dg-hv-frame" srcDoc={pageDoc(html)} onLoad={focusOnLoad}
             sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer"
-            style={{ width: logicalW, height: logicalH, transform: `scale(${scale})` }}
+            style={
+              viewport === "fit" && zoom === 100
+                ? { width: "100%", height: "100%" }
+                : { width: logicalW, height: logicalH, transform: `scale(${scale})` }
+            }
           />
         </div>
       </div>

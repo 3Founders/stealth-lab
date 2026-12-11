@@ -153,18 +153,26 @@ export const ERROR_SHIM = `<script>(function(){
     }
   },{passive:false});
 
-  window.addEventListener("DOMContentLoaded",function(){
+  document.addEventListener("click",function(e){
     var slides=getSlides();
-    if(slides.length>1){
-      var prevBtn=document.getElementById("prev")||document.querySelector("[data-prev], .prev-slide");
-      var nextBtn=document.getElementById("next")||document.querySelector("[data-next], .next-slide");
-      if(prevBtn) prevBtn.addEventListener("click",function(){setTimeout(function(){var b=activeIndex(slides);reportDeck();},40)});
-      if(nextBtn) nextBtn.addEventListener("click",function(){setTimeout(function(){var b=activeIndex(slides);reportDeck();},40)});
-    }
-    reportDeck();
-  });
+    if(slides.length<=1){setTimeout(reportDeck,60);return;}
+    var btn=e.target&&e.target.closest?e.target.closest("button, a, [role='button']"):null;
+    if(!btn){setTimeout(reportDeck,60);return;}
+    var id=(btn.id||"").toLowerCase();
+    var cls=(typeof btn.className==="string"?btn.className:"").toLowerCase();
+    var aria=(btn.getAttribute("aria-label")||"").toLowerCase();
+    var txt=(btn.textContent||"").trim().toLowerCase();
+    var isPrev=id==="prev"||id==="prevbtn"||id.indexOf("prev")>=0||btn.hasAttribute("data-prev")||cls.indexOf("prev")>=0||aria.indexOf("prev")>=0||txt==="←"||txt==="‹"||txt==="prev"||txt==="previous";
+    var isNext=id==="next"||id==="nextbtn"||id.indexOf("next")>=0||btn.hasAttribute("data-next")||cls.indexOf("next")>=0||aria.indexOf("next")>=0||txt==="→"||txt==="›"||txt==="next";
+    if(!isPrev&&!isNext){setTimeout(reportDeck,60);return;}
+    var before=activeIndex(slides);
+    setTimeout(function(){
+      if(activeIndex(slides)===before){stepDeck(isNext?1:-1);}
+      else{reportDeck();}
+    },35);
+  },true);
+  window.addEventListener("DOMContentLoaded",function(){reportDeck();});
   window.addEventListener("load",function(){setTimeout(reportDeck,120);});
-  window.addEventListener("click",function(){setTimeout(reportDeck,60);},true);
 })();</script>`;
 
 /** Close an unclosed trailing <script> tag from a token-truncated LLM HTML output so the DOM stays intact. */

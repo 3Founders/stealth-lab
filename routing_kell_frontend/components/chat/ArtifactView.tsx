@@ -260,11 +260,20 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   onViewSource?: () => void;
 }) {
   const kind: ArtifactKind = artifactKind(file);
-  const [state, setState] = useState<State>({ src: "", text: "", error: null });
+  const hasInline = typeof file.inlineText === "string";
+  const [state, setState] = useState<State>(() => ({
+    src: "",
+    text: hasInline ? file.inlineText! : "",
+    error: null,
+  }));
 
   useEffect(() => {
     // A file that cannot be shown in a page is not fetched at all: Download is the honest next step.
     if (kind === "binary") return;
+    if (typeof file.inlineText === "string") {
+      setState({ src: "", text: file.inlineText, error: null });
+      return;
+    }
     let gone = false;
     let url = "";
     setState({ src: "", text: "", error: null });

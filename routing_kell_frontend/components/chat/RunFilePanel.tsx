@@ -323,7 +323,7 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
            onScroll={() => quote && setQuote(null)}>
         <div className="dg-canvas-file" ref={fileBox} tabIndex={-1} data-kind={kind} data-view={view}>
           {view === "rendered" ? (
-            <ArtifactView file={active} variant="canvas" onViewSource={() => setView("source")} />
+            <ArtifactView key={`${active.url}:${active.name}`} file={active} variant="canvas" onViewSource={() => setView("source")} />
           ) : view === "diff" ? (
             diff === null ? (
               <p className="dg-way-note" aria-busy="true">Comparing versions…</p>
