@@ -307,7 +307,7 @@ export function RefutationCard({ refutation, onJump }: { refutation: Refutation;
  * the workspace source. It creates no state of its own: `board` is `snapshot_json()` and every action goes through the
  * same `setField` the deck's pin uses, so the two views can never disagree.
  */
-function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, roomId }: {
+function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, onOpenFile, roomId }: {
   board: TrialDocument | null
   boardLoaded: boolean
   hasRun: boolean
@@ -320,6 +320,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
   onEditing: (next: { key: string; text: string } | null) => void
   onField: (key: string, value: unknown, pinned?: boolean) => Promise<void>
   onReload: () => void
+  onOpenFile?: (file: FileOut) => void
   roomId?: string
 }) {
   const [source, setSource] = useState<string | null>(null)
@@ -451,8 +452,10 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
             <tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Written by</th><th scope="col">Pin</th></tr>
           </thead>
           <tbody>
-            {fields.map(([key, f]) => {
+            {fields.map(([key, f], fi) => {
               const shown = displayFieldValue(key, f.value)
+              const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
+              const wsCanvasDoc = onOpenFile ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
               return (
               <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                 <th scope="row">
@@ -476,6 +479,13 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                       <button type="button" className="dg-way-swap" disabled={busy}
                         onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
                       <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
+                    </div>
+                  ) : wsCanvasDoc && onOpenFile ? (
+                    <div className="dg-way-filerow">
+                      <span className="dg-way-fname">{wsCanvasDoc.name}</span>
+                      <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
+                        Open in Canvas
+                      </button>
                     </div>
                   ) : (
                     <span className="dg-way-ws-value" title={renderValue(f.value)}
@@ -1942,7 +1952,7 @@ export default function WayRunPanel({
         <WorkspaceInspector board={board} boardLoaded={boardLoaded} hasRun={Boolean(view?.run?.run_id)}
           fallbackInputs={runInputs} fallbackSteps={runSteps} fallbackOutputs={outputs}
           revision={board?.revision} busy={busy} editing={editing}
-          onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
+          onEditing={setEditing} onField={setField} onReload={() => void load()} onOpenFile={onOpenFile} roomId={roomId} />
       </div>
       {pane === "human" && (() => {
         const boardStepFor = (order: number) =>

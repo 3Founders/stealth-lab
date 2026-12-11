@@ -9,7 +9,7 @@
  * Self-contained is the point: inline CSS and JS, pictures as data: URLs, no external scripts (the sandbox blocks the page
  * from reading this tab, not from the network, so the joiner kit tells agents to keep it self-contained).
  */
-export const MAX_ARTIFACT_CHARS = 8000;
+export const MAX_ARTIFACT_CHARS = 200000;
 
 export interface Artifact {
   title: string;
