@@ -79,11 +79,12 @@ describe("a run's file is rendered as what it is", () => {
     expect(cells).toEqual(["x, y", 'he said "hi"']);
   });
 
-  it("JSON is pretty-printed", async () => {
+  it("JSON is rendered as an interactive tree", async () => {
     await show({ ...base, name: "d.json", media_type: "application/json" }, '{"a":1,"b":[2,3]}');
-    const text = host!.querySelector(".dg-way-viewsrc")!.textContent || "";
-    expect(text).toContain('"a": 1');
-    expect(text).toContain("\n");           // laid out, not one line
+    const text = host!.querySelector(".kc-json-tree")!.textContent || "";
+    expect(text).toContain("a");
+    expect(text).toContain("1");
+    expect(host!.textContent).toContain("Collapse all");
   });
 
   it("plain text is shown as it is", async () => {

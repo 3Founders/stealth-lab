@@ -1,0 +1,288 @@
+/* Unified Canvas & Output Viewer styles (docs/design.md no-stroke elevation + docs/ios_animation.md motion). */
+
+.kc-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kc-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kc-badge {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--soft, #fff1a8);
+  color: var(--ink, #171717);
+}
+
+.kc-meta {
+  font-size: 12.5px;
+  color: var(--text-2, #55554f);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Canonical no-stroke secondary action pill (docs/design.md §2.1) */
+.kc-pill {
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 13px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  background: var(--surface, #ffffff);
+  color: var(--text-2, #55554f);
+  box-shadow: var(--shadow-btn, 0 1px 2px rgba(23, 23, 23, 0.08), 0 4px 12px rgba(23, 23, 23, 0.06));
+  cursor: pointer;
+  transition:
+    transform var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    box-shadow var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    color var(--dg-micro-d, 180ms) ease;
+}
+.kc-pill:hover:not(:disabled) {
+  color: var(--ink, #171717);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover, 0 2px 5px rgba(23, 23, 23, 0.11), 0 8px 20px rgba(23, 23, 23, 0.09));
+}
+.kc-pill:active:not(:disabled) {
+  transform: scale(0.96);
+  box-shadow: var(--shadow-btn-active, 0 1px 2px rgba(23, 23, 23, 0.1));
+}
+.kc-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Segmented control with iOS sliding pill (docs/design.md §2.1 + docs/ios_animation.md) */
+.kc-seg {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--surface, #ffffff);
+  box-shadow: var(--shadow-btn, 0 1px 2px rgba(23, 23, 23, 0.08), 0 4px 12px rgba(23, 23, 23, 0.06));
+}
+.kc-seg-btn {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--text-2, #55554f);
+  cursor: pointer;
+  transition:
+    color var(--dg-micro-d, 180ms) ease,
+    transform var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1));
+}
+.kc-seg-btn[aria-selected="true"] {
+  color: var(--ink, #171717);
+  background: var(--soft, #fff1a8);
+}
+.kc-seg.dg-slide .kc-seg-btn[aria-selected="true"] {
+  background: transparent;
+}
+.kc-seg-btn:active {
+  transform: scale(0.97);
+}
+
+/* Soft-elevated canvas surface (no 1px border) */
+.kc-surface {
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface, #ffffff);
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(23, 23, 23, 0.04), 0 8px 24px rgba(23, 23, 23, 0.05));
+  overflow: hidden;
+  transition:
+    opacity 220ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)),
+    transform 220ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
+}
+.kc-surface-pad {
+  padding: 20px 22px;
+  max-height: 560px;
+  overflow: auto;
+}
+.kc-surface-tall {
+  max-height: calc(100vh - 140px);
+}
+
+/* Interactive JSON Tree (react-json-view-lite themed to warm parchment/obsidian) */
+.kc-json {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kc-json-tree {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface, #ffffff);
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(23, 23, 23, 0.04), 0 8px 24px rgba(23, 23, 23, 0.05));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow: auto;
+  max-height: 540px;
+  color: var(--ink, #171717);
+}
+.kc-json-container { margin: 0; padding: 0; }
+.kc-json-child { margin: 0 0 0 16px; padding: 0; list-style: none; }
+.kc-json-label { color: var(--cobalt, #193a70); font-weight: 600; margin-right: 6px; }
+.kc-json-str { color: #16794f; }
+.kc-json-num { color: #b45309; }
+.kc-json-bool { color: #7c3aed; font-weight: 600; }
+.kc-json-null { color: var(--grey, #777773); font-style: italic; }
+.kc-json-punct { color: var(--grey, #777773); }
+.kc-json-btn { cursor: pointer; user-select: none; margin-right: 4px; color: var(--grey, #777773); }
+
+/* Rich Markdown rendered via react-markdown + remark-gfm + rehype-katex */
+.kc-md {
+  color: var(--ink, #171717);
+  font-size: 14.5px;
+  line-height: 1.65;
+}
+.kc-md h1, .kc-md h2, .kc-md h3 {
+  margin: 1.15em 0 0.45em;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+}
+.kc-md h1:first-child, .kc-md h2:first-child { margin-top: 0; }
+.kc-md p { margin: 0.6em 0; }
+.kc-md ul, .kc-md ol { margin: 0.6em 0; padding-left: 1.4em; }
+.kc-md table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 13.5px;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-btn, 0 1px 2px rgba(23, 23, 23, 0.06));
+}
+.kc-md th, .kc-md td {
+  padding: 8px 12px;
+  text-align: left;
+}
+.kc-md thead th {
+  background: var(--paper, #f8f6ef);
+  font-weight: 600;
+}
+.kc-md tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--ink, #171717) 3%, transparent);
+}
+.kc-md pre {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--paper, #f8f6ef);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.kc-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+.kc-md blockquote {
+  margin: 0.8em 0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--paper, #f8f6ef);
+  color: var(--text-2, #55554f);
+}
+
+/* PDF Canvas stage */
+.kc-pdf {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.kc-pdf-stage {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--paper, #f8f6ef);
+  max-height: 600px;
+  overflow: auto;
+}
+.kc-pdf-canvas {
+  border-radius: 8px;
+  box-shadow: var(--shadow-card, 0 1px 2px rgba(23, 23, 23, 0.06), 0 8px 24px rgba(23, 23, 23, 0.08));
+  background: #ffffff;
+}
+
+/* iOS Sheet Fullscreen Canvas Modal (docs/ios_animation.md) */
+@keyframes kc-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes kc-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.kc-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(21, 20, 15, 0.48);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  animation: kc-backdrop-in 220ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+
+.kc-modal-sheet {
+  width: min(1200px, 96vw);
+  max-height: 94vh;
+  background: var(--paper, #f8f6ef);
+  border: 0;
+  border-radius: 20px;
+  padding: 18px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: kc-sheet-in 320ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kc-pill,
+  .kc-seg-btn,
+  .kc-surface,
+  .kc-modal-backdrop,
+  .kc-modal-sheet {
+    transition: none;
+    animation: none;
+  }
+}

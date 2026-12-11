@@ -5,10 +5,18 @@
 // A `.md`/`.txt` whose text is a JSON reply is drawn as the document the step declared (asDocument), the same rule the
 // server applies, so the canvas never shows the envelope as prose.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import Papa from "papaparse";
+import { JsonView, allExpanded, collapseAllNested } from "react-json-view-lite";
+import ReactMarkdown from "react-markdown";
+import rehypeKatex from "rehype-katex";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import "katex/dist/katex.min.css";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";
-import Markdown from "@/components/chat/Markdown";
+import PdfViewer from "@/components/chat/PdfViewer";
 import { artifactKind, asDocument, fetchArtifact, isBinaryKind, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
+import "@/components/chat/artifact-canvas.css";
 
 /* ------------------------------------------------------------------------------------------------ CSV */
 const NUM = /^\(?[-+]?[$€£₹]?\s?[\d,]*\.?\d+%?\)?$/;
@@ -77,25 +85,75 @@ export function CsvTable({ text }: { text: string }) {
 }
 
 function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-      continue;
-    }
-    if (ch === '"') { quoted = true; continue; }
-    if (ch === ",") { row.push(cell); cell = ""; continue; }
-    if (ch === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; continue; }
-    if (ch !== "\r") cell += ch;
+  const parsed = Papa.parse<string[]>(text, { skipEmptyLines: true });
+  return (parsed.data || [])
+    .map((row) => (Array.isArray(row) ? row.map((c) => String(c ?? "")) : []))
+    .filter((r) => r.some((c) => c.trim().length > 0));
+}
+
+const JSON_STYLES = {
+  container: "kc-json-container",
+  basicChildStyle: "kc-json-child",
+  childFieldsContainer: "kc-json-child",
+  label: "kc-json-label",
+  clickableLabel: "kc-json-label",
+  nullValue: "kc-json-null",
+  undefinedValue: "kc-json-null",
+  stringValue: "kc-json-str",
+  booleanValue: "kc-json-bool",
+  numberValue: "kc-json-num",
+  otherValue: "kc-json-str",
+  punctuation: "kc-json-punct",
+  collapseIcon: "kc-json-btn",
+  expandIcon: "kc-json-btn",
+  collapsedContent: "kc-json-punct",
+  noQuotesForStringValues: false,
+  quotesForFieldNames: false,
+  ariaLables: { collapseJson: "Collapse", expandJson: "Expand" },
+  stringifyStringValues: false,
+};
+
+export function JsonTree({ text }: { text: string }) {
+  const [expandAll, setExpandAll] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const parsed = useMemo(() => {
+    try { return { ok: true as const, value: JSON.parse(text) }; }
+    catch { return { ok: false as const, value: null }; }
+  }, [text]);
+
+  if (!parsed.ok || parsed.value === null || typeof parsed.value !== "object") {
+    return <pre className="dg-way-viewsrc"><code>{text}</code></pre>;
   }
-  if (cell.length || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter((r) => r.some((c) => c.trim().length > 0));
+
+  const copyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(parsed.value, null, 2));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch { /* clipboard blocked */ }
+  };
+
+  return (
+    <div className="kc-json">
+      <div className="kc-toolbar">
+        <div className="kc-toolbar-group">
+          <button type="button" className="kc-pill" onClick={() => setExpandAll((v) => !v)}>
+            {expandAll ? "Collapse all" : "Expand all"}
+          </button>
+          <button type="button" className="kc-pill" onClick={() => void copyJson()}>
+            {copied ? "✓ Copied" : "Copy JSON"}
+          </button>
+        </div>
+      </div>
+      <div className="kc-json-tree">
+        <JsonView
+          data={parsed.value}
+          shouldExpandNode={expandAll ? allExpanded : collapseAllNested}
+          style={JSON_STYLES}
+        />
+      </div>
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------------------------------------ Source */
@@ -183,7 +241,11 @@ function MarkdownDoc({ text }: { text: string }) {
           <ul>{heads.map((h, i) => <li key={i}><button type="button" onClick={() => jump(h)}>{h}</button></li>)}</ul>
         </details>
       )}
-      <Markdown text={text} />
+      <div className="kc-md">
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+          {text}
+        </ReactMarkdown>
+      </div>
     </div>
   );
 }
@@ -238,7 +300,7 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   }
   if (kind === "pdf") {
     return state.src
-      ? <embed className="dg-way-viewpdf" src={state.src} type="application/pdf" title={file.name} />
+      ? <PdfViewer src={state.src} title={file.name} />
       : <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
   }
   // A video or a voice-over plays in place (S02 §3.7). The bytes come from the licence-checked route as a Blob, so the
@@ -262,7 +324,7 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   if (kind === "markdown") {
     return variant === "canvas"
       ? <div className="dg-canvas-doc" tabIndex={0} aria-label={file.name}><MarkdownDoc text={doc} /></div>
-      : <div className="dg-way-slide-out"><Markdown text={doc} /></div>;
+      : <div className="dg-way-slide-out kc-md"><ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>{doc}</ReactMarkdown></div>;
   }
   if (kind === "latex") {
     return variant === "canvas"
@@ -270,12 +332,6 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
       : <div className="dg-way-slide-out"><Latex text={state.text} /></div>;
   }
   if (kind === "csv") return <CsvTable text={state.text} />;
-  if (kind === "json") {
-    try {
-      return <pre className="dg-way-viewsrc"><code>{JSON.stringify(JSON.parse(state.text), null, 2)}</code></pre>;
-    } catch {
-      return <pre className="dg-way-viewsrc"><code>{state.text}</code></pre>;   // not valid JSON: show it as it came
-    }
-  }
+  if (kind === "json") return <JsonTree text={state.text} />;
   return <pre className="dg-way-viewsrc"><code>{doc}</code></pre>;
 }

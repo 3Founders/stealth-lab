@@ -52,9 +52,9 @@ All buttons across the application must converge onto the **four canonical roles
 Every file below renders `<button>` controls and must adopt the 4 canonical no-stroke shadow roles above (migrated in `S10`):
 
 * **Chat & Way Room (`components/chat/`):**
-  `WayRunPanel.tsx` *(canonical reference)*, `RoomView.tsx`, `RoomRail.tsx`, `RunFilePanel.tsx`, `RunName.tsx`, `Composer.tsx`, `DocPanel.tsx`, `CanvasPanel.tsx`, `DesktopPanel.tsx`, `MemoryPanel.tsx`, `SubmitPanel.tsx`, `SettingsDialog.tsx`, `AddAgentDialog.tsx`, `ManageRooms.tsx`, `HamburgerMenu.tsx`, `SearchPalette.tsx`, `NotificationBell.tsx`, `MessageActions.tsx`, `MessageText.tsx`, `FileCard.tsx`, `FilePick.tsx`, `HtmlViewer.tsx`, `Markdown.tsx`, `ModesIntro.tsx`, `OnboardButton.tsx`, `ProfileWidget.tsx`.
+  `WayRunPanel.tsx` *(canonical reference)*, `RoomView.tsx`, `RoomRail.tsx`, `RunFilePanel.tsx`, `ArtifactView.tsx`, `PdfViewer.tsx`, `artifact-canvas.css`, `RunName.tsx`, `Composer.tsx`, `DocPanel.tsx`, `CanvasPanel.tsx`, `DesktopPanel.tsx`, `MemoryPanel.tsx`, `SubmitPanel.tsx`, `SettingsDialog.tsx`, `AddAgentDialog.tsx`, `ManageRooms.tsx`, `HamburgerMenu.tsx`, `SearchPalette.tsx`, `NotificationBell.tsx`, `MessageActions.tsx`, `MessageText.tsx`, `FileCard.tsx`, `FilePick.tsx`, `HtmlViewer.tsx`, `Markdown.tsx`, `ModesIntro.tsx`, `OnboardButton.tsx`, `ProfileWidget.tsx`.
 * **Ways, Discovery & Trial (`components/way/`, `components/trial/`, `app/task/`, `app/way/`, `app/trial/`):**
-  `WayPage.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
+  `WayPage.tsx`, `SampleOutputCanvas.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
 * **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
   `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`, `.st-guide-close`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
 * **Docs (`app/docs/`, `components/DocsSidebar.tsx`):**
