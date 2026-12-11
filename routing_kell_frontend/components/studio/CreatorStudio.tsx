@@ -192,7 +192,15 @@ export default function CreatorStudio() {
   const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
-  const [forkSource, setForkSource] = useState<{ id: string; goal: string; mode: "fork" | "extend" } | null>(null);
+  const [forkSource, setForkSource] = useState<{
+    id: string;
+    goal: string;
+    mode: "fork" | "extend" | "listing";
+    status?: string;
+    description?: string;
+    thumb_url?: string | null;
+    hidden_at?: string | null;
+  } | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
@@ -300,11 +308,12 @@ export default function CreatorStudio() {
     setMdStatus(`Loaded ${filename} (${parsed.steps.length} ${parsed.steps.length === 1 ? "step" : "steps"}).`);
   }, [draft]);
 
-  const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend") => {
+  const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend" | "listing") => {
     setEditingId(undefined);
     setEditingListingId(undefined);
     prevTab.current = "create";
     setTab("create");
+    setDocKind("procedure");
     try {
       const token = await getAccessToken();
       const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(sourceId)}`, {
@@ -315,6 +324,9 @@ export default function CreatorStudio() {
         id?: string;
         goal_name?: string;
         description?: string;
+        status?: string;
+        thumb_url?: string | null;
+        hidden_at?: string | null;
         steps?: Array<{
           kind?: string;
           title?: string;
@@ -347,16 +359,44 @@ export default function CreatorStudio() {
         forked_from_id: sourceId,
         steps,
       };
-      setForkSource({ id: sourceId, goal: origGoal, mode });
+      setForkSource({
+        id: sourceId,
+        goal: origGoal,
+        mode,
+        status: orig.status,
+        description: orig.description || "",
+        thumb_url: orig.thumb_url ?? null,
+        hidden_at: orig.hidden_at ?? null,
+      });
       setDraft(nextDraft);
       setProcedureMd(draftToProcedureMd(nextDraft));
       setGoalMd(draftToGoalMd(nextDraft));
       setMdStatus(
         mode === "extend"
           ? `Extending "${origGoal}" — all ${mappedSteps.length} steps loaded + a new step appended at the end.`
-          : `Forked "${origGoal}" — linked via a FORKED_FROM procedure edge (same Goal).`,
+          : `Loaded "${origGoal}" into the editor — edit procedure.md or steps directly, extend with new steps, or edit its listing.`,
       );
     } catch { /* ignore fetch errors */ }
+  }, []);
+
+  const switchForkSubMode = useCallback((nextMode: "fork" | "extend" | "listing") => {
+    setForkSource((prev) => {
+      if (!prev) return prev;
+      if (nextMode === "extend" && prev.mode !== "extend") {
+        setDraft((d) => {
+          const last = d.steps[d.steps.length - 1];
+          const lastIsBlank = last && !last.title?.trim() && !last.prompt?.trim() && !last.description?.trim() && !last.locator;
+          const steps = lastIsBlank
+            ? d.steps
+            : [...d.steps, { kind: "automated" as const, title: "", prompt: "", locator: "", inputs: [] }];
+          const next = { ...d, steps };
+          setProcedureMd(draftToProcedureMd(next));
+          setGoalMd(draftToGoalMd(next));
+          return next;
+        });
+      }
+      return { ...prev, mode: nextMode };
+    });
   }, []);
 
   const appendTexPdfSteps = useCallback(() => {
@@ -680,25 +720,99 @@ export default function CreatorStudio() {
                   </div>
                 </div>
 
-                {isSplit ? (
+                {forkSource && (
+                  <div className="st-fork-banner" role="status" style={{ marginBottom: 14 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
+                      <span>
+                        Editing <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link>
+                        {forkSource.mode === "listing"
+                          ? " · update description, visibility, or thumbnail without re-review."
+                          : " · changes publish as a linked fork (original stays live)."}
+                      </span>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                        <div className="st-seg" role="tablist" aria-label="Edit or fork mode">
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={forkSource.mode === "fork"}
+                            className="st-seg-btn"
+                            onClick={() => switchForkSubMode("fork")}
+                          >
+                            Edit / Fork
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={forkSource.mode === "extend"}
+                            className="st-seg-btn"
+                            onClick={() => switchForkSubMode("extend")}
+                          >
+                            Extend (+ steps)
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={forkSource.mode === "listing"}
+                            className="st-seg-btn"
+                            onClick={() => switchForkSubMode("listing")}
+                          >
+                            Edit listing
+                          </button>
+                        </div>
+                        {forkSource.mode === "extend" && (
+                          <button type="button" className="st-btn" onClick={appendTexPdfSteps}>
+                            + Add .tex → PDF steps
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="st-btn"
+                          onClick={() => {
+                            const targetId = forkSource.id;
+                            setForkSource(null);
+                            setEditingListingId(undefined);
+                            setEditingId(targetId);
+                            switchTab("ways");
+                          }}
+                        >
+                          Review &amp; Run →
+                        </button>
+                        <button
+                          type="button"
+                          className="st-btn"
+                          onClick={() => { setForkSource(null); setDraft((d) => ({ ...d, forked_from_id: undefined })); }}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {forkSource?.mode === "listing" ? (
+                  <WayListingEditor
+                    way={
+                      ways.find((w) => w.id === forkSource.id) || {
+                        id: forkSource.id,
+                        goal_name: forkSource.goal,
+                        description: forkSource.description || draft.description || "",
+                        status: (forkSource.status as SubmissionRow["status"]) || "approved",
+                        mode: "human_ai",
+                        steps: draft.steps.length,
+                        rejected: 0,
+                        thumb_url: forkSource.thumb_url ?? null,
+                        hidden_at: forkSource.hidden_at ?? null,
+                        created_at: new Date().toISOString(),
+                      }
+                    }
+                    api={api}
+                    onSaved={() => void loadWays()}
+                    onExtend={() => switchForkSubMode("extend")}
+                    onClose={() => switchForkSubMode("fork")}
+                  />
+                ) : isSplit ? (
                   <div className="st-split">
                     <div className="st-split-pane" ref={formPaneScroll.attach} data-lenis-prevent>
-                      {forkSource && (
-                        <div className="st-fork-banner" role="status">
-                          <span>
-                            {forkSource.mode === "extend" ? "Extending" : "Forking from"}{" "}
-                            <Link href={`/way/${encodeURIComponent(forkSource.id)}`}><b>{forkSource.goal}</b></Link> · recorded as a <code>FORKED_FROM</code> procedure edge (original stays live; only set <code>Specializes:</code> if narrowing the Goal).
-                          </span>
-                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                            {forkSource.mode === "extend" && (
-                              <button type="button" className="st-btn" onClick={appendTexPdfSteps}>
-                                + Add .tex → PDF steps
-                              </button>
-                            )}
-                            <button type="button" className="st-btn" onClick={() => { setForkSource(null); setDraft((d) => ({ ...d, forked_from_id: undefined })); }}>Dismiss</button>
-                          </div>
-                        </div>
-                      )}
                       <div className="st-import-row">
                         <FilePick
                           as="text"
@@ -953,30 +1067,12 @@ export default function CreatorStudio() {
                               </div>
                               <div className="st-way-actions">
                                 <span className="st-status" data-state={row.status}>{row.status.replace("_", " ")}</span>
-                                {isAccepted && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="st-btn"
-                                      onClick={() => void loadWayIntoEditor(row.id, "extend")}
-                                    >
-                                      Extend (+ steps)
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="st-btn"
-                                      onClick={() => { setEditingId(undefined); setEditingListingId(row.id); }}
-                                    >
-                                      Edit listing
-                                    </button>
-                                  </>
-                                )}
                                 <button
                                   type="button"
                                   className="st-btn"
-                                  onClick={() => { setEditingListingId(undefined); setEditingId(row.id); }}
+                                  onClick={() => void loadWayIntoEditor(row.id, "fork")}
                                 >
-                                  Review &amp; Run →
+                                  Edit / Fork
                                 </button>
                                 <button
                                   type="button"
