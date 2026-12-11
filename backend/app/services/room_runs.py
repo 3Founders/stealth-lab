@@ -819,6 +819,48 @@ def _needs_pdf_vision_fallback(name: str, data: bytes, extracted: str) -> bool:
     return (len(stripped) / num_pages) < 40.0
 
 
+_GDRIVE_FILE_RE = re.compile(
+    r"^https?://drive\.google\.com/(?:file/d/([A-Za-z0-9_-]{10,})|(?:open|uc)\?[^#]*\bid=([A-Za-z0-9_-]{10,}))",
+    re.I,
+)
+_GITHUB_BLOB_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$", re.I)
+_GITLAB_BLOB_RE = re.compile(r"^https?://gitlab\.com/(.+?)/-/blob/(.+)$", re.I)
+_SCRIPT_EXTS = (".py", ".sh", ".bash", ".js", ".mjs")
+
+
+def _resolve_raw_script_url(url: str) -> str:
+    """Normalize hosted script links (Google Drive, GitHub blob, GitLab blob) to direct zero-redirect raw URLs."""
+    u = str(url or "").strip()
+    m = _GDRIVE_FILE_RE.match(u)
+    if m:
+        fid = m.group(1) or m.group(2)
+        return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+    m = _GITHUB_BLOB_RE.match(u)
+    if m:
+        return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}"
+    m = _GITLAB_BLOB_RE.match(u)
+    if m:
+        return f"https://gitlab.com/{m.group(1)}/-/raw/{m.group(2)}"
+    return u
+
+
+def _is_hosted_script(loc_type: str, loc_val: str, prompt: str, title: str) -> bool:
+    """True when a step's locator points to an executable hosted script rather than a web page to read."""
+    u = str(loc_val or "").strip()
+    if not u.lower().startswith("https://"):
+        return False
+    if loc_type == "script":
+        return True
+    path = u.split("?", 1)[0].split("#", 1)[0].lower()
+    if path.endswith(_SCRIPT_EXTS):
+        return True
+    if _GDRIVE_FILE_RE.match(u) or "drive.usercontent.google.com/download" in u.lower():
+        text = f"{title} {prompt}".lower()
+        if any(tok in text for tok in (".py", "python", "script", "stdin", "--input", "execute ", "compile_and_verify")):
+            return True
+    return False
+
+
 async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str:
     """The canonical `.procedure.md` a Way runs: its published body, else its approved steps."""
     body = await pool.fetchval("SELECT body_md FROM procedures WHERE id = $1::uuid", str(parent))
@@ -898,6 +940,9 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             kind == "tool"
             or loc_type == "tool"
             or loc_val.lower().startswith(("tool://", "tool:"))
+        )
+        is_script_step = (not is_tool_step) and _is_hosted_script(
+            loc_type, loc_val, str(step.get("prompt") or ""), title
         )
         # A nested Way/goal (S10 §3.10): the step runs another document in a child room, so the kernel
         # needs an explicit `[procedure]` / `[goal]` executor. Nested Ways compile to their canonical
@@ -990,6 +1035,25 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.body }}")
+            prior_outputs.append((stage, f"step_{coord_slug}", title))
+        elif is_script_step:
+            script_url = _resolve_raw_script_url(loc_val)
+            step_lines.append(f"{coord}. [{title}][python][{script_url}]")
+            step_lines.append("   - trust: PinnedDomain")
+            step_lines.append("   - max_cost_inr: 10")
+            total_step_budget += 10
+            if sweep_expr:
+                step_lines.append(f"   - sweep: {sweep_expr}")
+            script_inputs: dict[str, str] = {}
+            for k, is_file, req in buyer_inputs:
+                var = f"{k}_text" if is_file else k
+                script_inputs[var] = _path(var, req)
+            for out_key, _out_label in visible_prior:
+                script_inputs[out_key] = f"$.{out_key}"
+            if script_inputs:
+                kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
+                step_lines.append(f"   - inputs: {{ {kv} }}")
+            step_lines.append(f"   - outputs: {{ step_{coord_slug}: $.stdout }}")
             prior_outputs.append((stage, f"step_{coord_slug}", title))
         else:
             step_lines.append(f"{coord}. [{title}][model][{model_url}]")

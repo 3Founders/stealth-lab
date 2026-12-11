@@ -48,7 +48,7 @@ MODE_FIELD = "x-stealthlab-mode"
 CHAT_MAX_CHARS = 2_000_000
 MAX_MESSAGES = 5000
 MAX_TOOLS = 128
-DEFAULT_MAX_TOKENS = 4096
+DEFAULT_MAX_TOKENS = 16384
 ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
 # Sampling and format controls that are forwarded as given (type-checked below). Everything not listed is dropped.
 _NUMBERS = ("temperature", "top_p", "presence_penalty", "frequency_penalty")
