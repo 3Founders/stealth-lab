@@ -8,7 +8,7 @@ import { companyLinks } from "@/lib/social-links";
 
 // Only routes and anchors that exist in this build.
 const cols: Array<{ h: string; items: string[][] }> = [
-  { h: "Product", items: [["Ways", "/"], ["Creator Studio", "/studio"], ["Docs", "/docs"], ["Pricing", "/pricing"]] },
+  { h: "Product", items: [["Ways", "/"], ["Creator Studio", "/studio"], ["Docs", "/docs"]] },
   {
     h: "How to use",
     items: [
