@@ -142,8 +142,13 @@ Attach a public script URL via `- locator:`. Kell automatically resolves **GitHu
 
 ---
 
-### E. Parallel Fan-Out Sweep (`- sweep:`)
-Run any automated step in parallel over every element of an upstream JSON array, injecting each element as `{{item}}`:
+### E. Parallelism: Fork-Join Branches, Multi-Step Chains & Fan-Out Sweeps
+Kell's Rust kernel executes parallel branches concurrently (`InvokeParallelBatch`, up to 8 concurrent steps per batch) with strict sibling isolation and automatic join barriers:
+
+1. **Parallel sibling fork-join (`2a.`, `2b.` → `3.`):** Lettered steps sharing a stage number run concurrently and cannot read each other's unfinished outputs; the next numbered step (`3.`) waits for every `2*` branch to finish and receives all their outputs.
+2. **Multi-step parallel pipelines (`2a.` → `2a.1.` beside `2b.` → `2b.1.` → `3.`):** Dotted sub-coordinates run sequentially *within* their branch (`2a.1` sees `2a`'s output) while staying concurrent with and isolated from sibling track `2b` / `2b.1` until the join barrier (`3.`).
+3. **Parallel chunking for long deliverables:** Split large multi-chapter LaTeX or HTML documents across parallel siblings (`5a.` Sections 1–5, `5b.` Sections 6–10) to avoid single-turn truncation, then stitch/compile in Step `6.`.
+4. **Declarative fan-out sweep (`- sweep:` + `{{item}}`):** Run any automated step in parallel over every element of an upstream JSON array, injecting each element as `{{item}}` and aggregating all results into `- outputs:`:
 
 ```markdown
 3. [Fetch and summarize each competitor URL][model][auto]
