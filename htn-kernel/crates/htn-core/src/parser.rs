@@ -361,7 +361,7 @@ impl Executor {
             "PYTHON" | "PY" => Some(Executor::Python),
             "MCP" => Some(Executor::Mcp),
             "STDIO" => Some(Executor::Stdio),
-            "A2A" => Some(Executor::A2a),
+            "A2A" | "AGENT" => Some(Executor::A2a),
             "LANGSERVE" => Some(Executor::Langserve),
             "WEBMCP" => Some(Executor::Webmcp),
             "HUMAN" => Some(Executor::Human),
@@ -708,6 +708,10 @@ pub struct Step {
     /// Declarative fan-out sweep expression (e.g. `$.queries` or `$.step_2`). When set, the step
     /// dynamically decomposes into parallel child invocations (one per item) and aggregates results.
     pub sweep: Option<String>,
+    /// Optional headless coding-agent harness (e.g. `auto`, `pi`, `opencode`, `dsh`, `kell-loop`).
+    /// When set on a `model` step, `native_hal` executes the step inside a sandboxed harness with
+    /// shell, git, and full-internet tools instead of a single stateless chat completion.
+    pub harness: Option<String>,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -739,6 +743,7 @@ impl Step {
             model_name: None,
             context_group: None,
             sweep: None,
+            harness: None,
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -1483,6 +1488,13 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
                 let expr = scalar(value);
                 if !expr.trim().is_empty() {
                     step.sweep = Some(expr.trim().to_string());
+                }
+            }
+            "harness" | "agent_harness" => {
+                let val = scalar(value);
+                let trimmed = val.trim().to_ascii_lowercase();
+                if !trimmed.is_empty() && trimmed != "none" {
+                    step.harness = Some(trimmed);
                 }
             }
             // Unknown attributes are ignored so a newer document still parses here.

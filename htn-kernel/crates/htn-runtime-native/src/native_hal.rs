@@ -1102,6 +1102,15 @@ impl NativeHal {
         invocation: &StepInvocation,
         run_id: &str,
     ) -> Result<AdapterOutcome, HalError> {
+        if let Some(harness) = invocation
+            .inputs
+            .get("__htn_harness")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("none"))
+        {
+            return self.run_harness_agent(invocation, harness, run_id).await;
+        }
         if let Some(scripted) = self.scripted(&invocation.url) {
             return Ok(AdapterOutcome::Completed {
                 output: scripted,
@@ -1166,6 +1175,120 @@ impl NativeHal {
     /// names an allowlisted server id rather than a command line. `HTN_SCRIPT_RUNNER_URL` is a
     /// service that takes `{language, script, stdin}` and answers `{exit_code, stdout, stderr}`,
     /// which is the shape Agent37's exec already returns.
+    /// Execute a `[model]` step that declared `- harness: <name>` (e.g. `pi`, `opencode`, `auto`,
+    /// `kell-loop`) inside Kell's ephemeral sandbox agent runner with shell, git, and full-internet
+    /// tools, routing all LLM turns through Kell's scoped gateway.
+    async fn run_harness_agent(
+        &self,
+        invocation: &StepInvocation,
+        harness: &str,
+        run_id: &str,
+    ) -> Result<AdapterOutcome, HalError> {
+        let agent_url = std::env::var("HTN_SANDBOX_AGENT_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.script_runner.as_deref().map(|u| {
+                    if let Some(prefix) = u.strip_suffix("/run") {
+                        format!("{prefix}/agent")
+                    } else if let Some(prefix) = u.strip_suffix("/run/") {
+                        format!("{prefix}/agent")
+                    } else {
+                        format!("{}/agent", u.trim_end_matches('/'))
+                    }
+                })
+            });
+        let Some(endpoint) = agent_url else {
+            return Err(HalError::Protocol(format!(
+                "step `{}` requested harness `{harness}`, but neither HTN_SANDBOX_AGENT_URL nor \
+                 HTN_SCRIPT_RUNNER_URL is configured",
+                invocation.coord.raw_id
+            )));
+        };
+
+        let model = invocation
+            .inputs
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_string();
+        let prompt = invocation
+            .inputs
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|msgs| {
+                msgs.iter()
+                    .rev()
+                    .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                    .and_then(|m| {
+                        m.get("content").and_then(|c| match c {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Array(parts) => Some(
+                                parts
+                                    .iter()
+                                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            ),
+                            _ => None,
+                        })
+                    })
+            })
+            .unwrap_or_default();
+
+        let body = json!({
+            "harness": harness,
+            "model": model,
+            "prompt": prompt,
+            "inputs": { "run_id": run_id, "coord": invocation.coord.raw_id },
+            "network": "public_only",
+            "max_turns": 12,
+            "timeout_s": 180,
+        });
+        let headers: Vec<(String, String)> = self
+            .script_runner_token
+            .as_ref()
+            .map(|token| vec![("X-HTN-Internal-Token".to_string(), token.clone())])
+            .unwrap_or_default();
+
+        self.note(format!("harness:{harness}:{model}"));
+        let response = http::post_json(&self.client, &endpoint, &body, &headers).await?;
+        if !(200..=299).contains(&response.status) {
+            return Err(HalError::Protocol(format!(
+                "the sandbox agent runner ({harness}) answered {}: {}",
+                response.status, response.body
+            )));
+        }
+        let exit_code = response
+            .body
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if exit_code != 0 {
+            let stderr = response
+                .body
+                .get("stderr")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            return Err(HalError::Protocol(format!(
+                "harness `{harness}` exited with status {exit_code}: {}",
+                if stderr.is_empty() { "no stderr" } else { stderr }
+            )));
+        }
+        let mut output = response.body;
+        if let Some(stdout) = output.get("stdout").and_then(Value::as_str).map(str::to_string) {
+            if let Some(obj) = output.as_object_mut() {
+                obj.entry("text".to_string()).or_insert(Value::String(stdout));
+            }
+        }
+        Ok(AdapterOutcome::Completed {
+            output,
+            meter: self.record(0, 0, invocation.max_cost_inr),
+        })
+    }
+
     async fn run_python(
         &self,
         invocation: &StepInvocation,

@@ -1091,12 +1091,31 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.stdout')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+        elif loc_type == "agent" and loc_val:
+            step_lines.append(f"{coord}. [{title}][agent][{loc_val}]")
+            step_lines.append("   - trust: PinnedDomain")
+            step_lines.append("   - max_cost_inr: 25")
+            total_step_budget += 25
+            agent_inputs: dict[str, str] = {}
+            for k, is_file, req in buyer_inputs:
+                var = f"{k}_text" if is_file else k
+                agent_inputs[var] = _path(var, req)
+            for out_key, _out_label in visible_prior:
+                agent_inputs[out_key] = f"$.{out_key}"
+            if agent_inputs:
+                kv = ", ".join(f"{k}: {v}" for k, v in agent_inputs.items())
+                step_lines.append(f"   - inputs: {{ {kv} }}")
+            step_lines.append(f"   - outputs: {_out_clause('$.body')}")
+            prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
         else:
             step_lines.append(f"{coord}. [{title}][model][{model_url}]")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 10")
             total_step_budget += 10
             step_lines.append("   - model_name: glm-5.3-flash")
+            raw_harness = str(step.get("harness") or "").strip().lower() if "harness" in step else ""
+            if raw_harness and raw_harness != "none":
+                step_lines.append(f"   - harness: {raw_harness}")
             if sweep_expr:
                 step_lines.append(f"   - sweep: {sweep_expr}")
             model_inputs: dict[str, str] = {}

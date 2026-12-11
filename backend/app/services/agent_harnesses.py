@@ -98,12 +98,14 @@ def build_kell_loop_script(
         "max_turns": max(1, min(int(max_turns or 12), 25)),
     })
     return textwrap.dedent(f"""\
-        import json, os, subprocess, sys, urllib.request
+        import html, json, os, re, subprocess, sys, urllib.parse, urllib.request
 
         CFG = {cfg}
         STDIN_DATA = sys.stdin.read().strip()
         TOOLS = [
-            {{"type": "function", "function": {{"name": "bash", "description": "Run a shell command in /workspace", "parameters": {{"type": "object", "properties": {{"command": {{"type": "string"}}}}, "required": ["command"]}}}}}},
+            {{"type": "function", "function": {{"name": "bash", "description": "Run any shell command in /workspace (git clone, curl, python3, pip, etc.)", "parameters": {{"type": "object", "properties": {{"command": {{"type": "string"}}}}, "required": ["command"]}}}}}},
+            {{"type": "function", "function": {{"name": "web_fetch", "description": "Fetch any public https:// web page, docs URL, or GitHub repository into clean Markdown/text", "parameters": {{"type": "object", "properties": {{"url": {{"type": "string"}}}}, "required": ["url"]}}}}}},
+            {{"type": "function", "function": {{"name": "web_search", "description": "Search the live public web for papers, benchmarks, docs, or engineering posts", "parameters": {{"type": "object", "properties": {{"query": {{"type": "string"}}}}, "required": ["query"]}}}}}},
             {{"type": "function", "function": {{"name": "read_file", "description": "Read a text file from /workspace", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}}}, "required": ["path"]}}}}}},
             {{"type": "function", "function": {{"name": "write_file", "description": "Write a text file (use /out/<name> for final deliverables)", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}, "content": {{"type": "string"}}}}, "required": ["path", "content"]}}}}}},
         ]
@@ -111,10 +113,53 @@ def build_kell_loop_script(
         os.makedirs("/out", exist_ok=True)
         os.chdir("/workspace")
 
+        def _fetch_url(url):
+            u = str(url or "").strip()
+            if not u.startswith(("http://", "https://")):
+                return "error: url must start with http:// or https://"
+            # Prefer Kell's /v1/tools/web (handles GitHub repos, Jina fallback, HTML->text) then direct urllib
+            try:
+                req = urllib.request.Request(
+                    CFG["api_base"] + "/tools/web",
+                    data=json.dumps({{"url": u}}).encode("utf-8"),
+                    headers={{"Content-Type": "application/json"}},
+                )
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    d = json.loads(r.read().decode("utf-8", errors="replace"))
+                    body = str(d.get("body") or d.get("content") or "")
+                    if body:
+                        return body[:18000]
+            except Exception:
+                pass
+            req = urllib.request.Request(u, headers={{"User-Agent": "Mozilla/5.0 KellHarness/1.0"}})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                raw = r.read().decode("utf-8", errors="replace")
+            cleaned = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\\1>", " ", raw, flags=re.I | re.S)
+            cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+            return html.unescape(re.sub(r"\\s+", " ", cleaned)).strip()[:18000]
+
+        def _search_web(query):
+            q = str(query or "").strip()
+            try:
+                req = urllib.request.Request(
+                    CFG["api_base"] + "/tools/web",
+                    data=json.dumps({{"query": q, "max_results": 8}}).encode("utf-8"),
+                    headers={{"Content-Type": "application/json"}},
+                )
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    d = json.loads(r.read().decode("utf-8", errors="replace"))
+                    return str(d.get("body") or json.dumps(d))[:14000]
+            except Exception as exc:
+                return f"search error: {{exc}}"
+
         def run_tool(name, args):
             if name == "bash":
-                p = subprocess.run(str(args.get("command", "")), shell=True, capture_output=True, text=True, timeout=60)
-                return (p.stdout + "\\n" + p.stderr).strip()[:12000]
+                p = subprocess.run(str(args.get("command", "")), shell=True, capture_output=True, text=True, timeout=90)
+                return (p.stdout + "\\n" + p.stderr).strip()[:14000]
+            if name == "web_fetch":
+                return _fetch_url(args.get("url", ""))
+            if name == "web_search":
+                return _search_web(args.get("query", ""))
             if name == "read_file":
                 with open(str(args.get("path", "")), "r", encoding="utf-8", errors="replace") as f:
                     return f.read()[:16000]
@@ -127,7 +172,7 @@ def build_kell_loop_script(
             return f"unknown tool: {{name}}"
 
         messages = [
-            {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace). Write final files (PDFs, HTML, Markdown, JSON) into /out/ as well as returning your final concise answer."}},
+            {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace) with full shell, git, web_search, and web_fetch tools. Always inspect any URLs or GitHub repos mentioned in the prompt using web_fetch or git clone before writing your final answer. Write final deliverables into /out/ and return the complete answer."}},
             {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
         ]
 

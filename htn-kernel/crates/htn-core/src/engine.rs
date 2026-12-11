@@ -757,6 +757,13 @@ impl Engine {
                 obj.insert("__htn_sweep_items".to_string(), Value::Array(items));
             }
         }
+        if let Some(harness) = step.harness.as_deref() {
+            if !harness.is_empty() && harness != "none" {
+                if let Some(obj) = final_inputs.as_object_mut() {
+                    obj.insert("__htn_harness".to_string(), Value::String(harness.to_string()));
+                }
+            }
+        }
         Ok(final_inputs)
     }
 
