@@ -500,12 +500,13 @@
 .dg-side h2 { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: var(--grey); font-weight: 400; margin: 10px 6px 4px; line-height: 1.2; }
 .dg-room { transition: background-color var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro), transform var(--dg-micro-d) var(--dg-micro); font: inherit; width: 100%; max-width: 100%; text-align: left; background: transparent; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; color: var(--ink); display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
 .dg-room-label { flex: 1 1 0%; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit !important; }
-.dg-room-live { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+.dg-room-live { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; font-size: 11px; font-weight: 600;
   padding: 2px 7px; border-radius: 999px; white-space: nowrap; line-height: 1.2;
   background: color-mix(in srgb, var(--cobalt, #3b5bdb) 14%, transparent); color: var(--cobalt, #3b5bdb) !important; }
-.dg-room-live i { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: dg-blink 1.4s ease-in-out infinite; }
+.dg-room-live[data-state="running"] { padding: 0; width: 14px; height: 14px; background: transparent; }
+.dg-room-live i { width: 7px; height: 7px; border-radius: 999px; background: currentColor; animation: dg-blink 1.4s ease-in-out infinite; }
 .dg-room-live[data-state="waiting"] { background: color-mix(in srgb, var(--yellow, #f5c518) 38%, transparent); color: var(--ink) !important; }
-.dg-room-live[data-state="waiting"] i { animation: none; }
+.dg-room-live[data-state="waiting"] i { width: 6px; height: 6px; animation: none; }
 @media (prefers-reduced-motion: reduce) { .dg-room-live i { animation: none; } }
 .dg-room-text { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: inherit !important; }
 .dg-room:hover .dg-room-label:has(.dg-room-text[data-overflow="on"]),

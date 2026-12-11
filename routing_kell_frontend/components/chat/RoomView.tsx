@@ -1927,8 +1927,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 {/* A room that runs a Way is an execution room: it opens on the step-by-step page, not the chat. Marked
                     in the list so the two kinds are told apart before opening one (owner, 2026-11-26). */}
                 {roomRunState[r] === "running" ? (
-                  <span className="dg-room-live" data-state="running" role="status" title="Run in progress">
-                    <i aria-hidden="true" />Running
+                  <span className="dg-room-live" data-state="running" role="status" aria-label="Running" title="Run in progress">
+                    <i aria-hidden="true" />
                   </span>
                 ) : roomRunState[r] === "waiting_human" ? (
                   <span className="dg-room-live" data-state="waiting" title="Waiting for your input">
