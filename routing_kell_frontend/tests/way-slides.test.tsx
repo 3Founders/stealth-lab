@@ -105,12 +105,9 @@ describe("a Way run is a step rail beside the chosen page", () => {
 
   it("Previous and Next move one page at a time and stop at the ends", async () => {
     await mount();
-    // After the last step comes the Results page, and that is the end.
-    await act(async () => { pager()[1].click(); });
-    expect(current()?.getAttribute("aria-label")).toBe("What this run produced");
-    expect(pager()[1].disabled).toBe(true);
-    await act(async () => { pager()[0].click(); });
+    // Starts on the last step, which is the end of the deck (no trailing empty Results page).
     expect(slideTitle()).toBe("Build the slides");
+    expect(pager()[1].disabled).toBe(true);
     await act(async () => { pager()[0].click(); });
     expect(slideTitle()).toBe("Draft the argument");
     await act(async () => { pager()[0].click(); });
@@ -202,10 +199,9 @@ describe("a Way run is a step rail beside the chosen page", () => {
     sandbox: { provider: "agent37", state: "ended" },
   };
 
-  it("starts with what the run was given and ends with what it produced", async () => {
+  it("starts with what the run was given and ends on the last step (no extra Results page)", async () => {
     await mount(RUN, RICH);
-    expect(extras().map((t) => t.querySelector(".wr-label")?.textContent)).toEqual(["Results · 2 files"]);
-    expect(items()[items().length - 1]).toBe(extras()[0]);
+    expect(extras()).toHaveLength(0);
     await act(async () => { tabs()[0].click(); });
     const given = current()!.textContent || "";
     expect(given).toContain("A 12-minute NeurIPS talk on sparse routing");
@@ -260,13 +256,10 @@ describe("a Way run is a step rail beside the chosen page", () => {
     expect(current()!.textContent).not.toContain("The outline");
   });
 
-  it("the results page lists every file and says the run ran in a sandbox", async () => {
+  it("does not add a trailing Results page after the last step", async () => {
     await mount(RUN, RICH);
-    await act(async () => { extras()[0].click(); });
-    const page = current()!;
-    expect([...page.querySelectorAll(".wr-files .dg-way-fname")].map((e) => e.textContent)).toEqual(["outline.md", "talk_deck.md"]);
-    expect(page.textContent).not.toContain("Agent37 sandbox");
-    expect(page.textContent).toContain("Your answers");
+    expect(extras()).toHaveLength(0);
+    expect(slideTitle()).toBe("Build the slides");
   });
 
   it("says the run's text could not be read when that call fails, instead of pretending nothing was written", async () => {

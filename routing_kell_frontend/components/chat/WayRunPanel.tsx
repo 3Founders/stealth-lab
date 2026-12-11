@@ -1412,11 +1412,7 @@ export default function WayRunPanel({
       })}
     </ul>
   )
-  const hasResults = !showAgain && Boolean(view?.run?.run_id) && (finished || files.length > 0 || refused.length > 0)
-  const pages: Page[] = [
-    ...steps.map((s) => ({ key: `s${s.order}`, kind: "step" as const, step: s })),
-    ...(hasResults ? [{ key: "results", kind: "results" as const }] : []),
-  ]
+  const pages: Page[] = steps.map((s) => ({ key: `s${s.order}`, kind: "step" as const, step: s }))
   // "Run it" means "show me the form": open the step that carries it, not the last run's last step.
   useEffect(() => {
     if (!showAgain || formStep == null) return
