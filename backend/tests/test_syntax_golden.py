@@ -168,3 +168,39 @@ async def test_room_runs_intra_branch_vs_sibling_visibility():
     assert "step_2a" in s_2a1, f"2a.1 must see intra-branch predecessor step_2a:\n{s_2a1}"
     assert "step_2a" not in s_2b, f"Sibling 2b must NOT depend on 2a:\n{s_2b}"
     assert "step_2a" in s_3 and "step_2a_1" in s_3 and "step_2b" in s_3, f"Join step 3 must see all branches:\n{s_3}"
+
+
+def test_project_kernel_deduplicates_writes_and_maps_parallel_hitl_order():
+    """Verify Room output projection never doubles HTML/LaTeX deliverables and maps HITL coord to true 1-based step index."""
+    from app.execution.way_runs import project_kernel
+
+    html_deck = "<!DOCTYPE html><html><body><h1>Executive Deck</h1></body></html>"
+    snap = {
+        "status": "SUSPENDED",
+        "steps": [
+            {"coord": "1", "label": "Intake", "status": "DONE", "writes": ["topic"]},
+            {"coord": "2a", "label": "Kell Web", "status": "DONE", "writes": ["step_2a", "kell_web_results"]},
+            {"coord": "2b", "label": "Exa Search", "status": "DONE", "writes": []},  # test fallback to step_2b!
+            {"coord": "3", "label": "Deck", "status": "DONE", "writes": ["step_3", "executive_deck_html"]},
+            {"coord": "4", "label": "Mid-run HITL", "status": "SUSPENDED", "writes": []},
+        ],
+        "fields": {
+            "step_2a": {"display": "Kell results"},
+            "kell_web_results": {"display": "Kell results"},
+            "step_2b": {"display": "Exa results"},
+            "step_3": {"display": html_deck},
+            "executive_deck_html": {"display": html_deck},
+        },
+        "pause": {"kind": "human", "coord": "4", "callback_id": "cb-123"},
+    }
+    run: dict = {}
+    project_kernel(run, snap)
+
+    by_coord = {o["coord"]: o["output"] for o in run["outputs"]}
+    assert by_coord["2a"] == "Kell results", f"Duplicate writes must be deduplicated: {by_coord['2a']!r}"
+    assert by_coord["2b"] == "Exa results", "Missing writes must fall back to step_2b"
+    assert by_coord["3"] == html_deck, "HTML deliverable must appear ONCE, never doubled!"
+    # Because 2a and 2b are 2 steps, coord "4" is at 1-based index 5 (not 4)!
+    assert run["waiting"]["order"] == 5, f"Expected waiting.order=5 for coord '4', got {run['waiting']}"
+    assert run["waiting"]["coord"] == "4"
+

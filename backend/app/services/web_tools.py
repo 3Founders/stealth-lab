@@ -219,17 +219,63 @@ async def search_web(query: str, *, max_results: int = 8) -> dict[str, Any]:
                 results = []
 
         if not results:
-            # Fallback to Jina Search (`s.jina.ai`) if DDG rate-limited the datacenter IP
+            # Fallback 1: Hacker News Algolia API (keyless, datacenter-friendly, strong technical/systems coverage)
             try:
-                jr = await client.get(
-                    f"https://s.jina.ai/{quote(q, safe='')}",
-                    headers={"User-Agent": UA, "Accept": "text/plain"},
+                hn = await client.get(
+                    "https://hn.algolia.com/api/v1/search",
+                    params={"query": q, "tags": "story", "hitsPerPage": lim},
+                    headers={"User-Agent": UA},
                 )
-                if jr.status_code < 400 and jr.text.strip():
-                    via = "jina_search"
-                    text = jr.text.strip()[:20_000]
-                    return {"query": q, "results": [], "count": 0, "via": via, "body": text}
-            except httpx.HTTPError:
+                if hn.status_code < 400:
+                    hits = (hn.json() or {}).get("hits") or []
+                    for h in hits:
+                        u = str(h.get("url") or "").strip()
+                        if not u and h.get("objectID"):
+                            u = f"https://news.ycombinator.com/item?id={h['objectID']}"
+                        t = str(h.get("title") or "").strip()
+                        if u and t:
+                            pts = h.get("points") or 0
+                            cmts = h.get("num_comments") or 0
+                            results.append({
+                                "title": t[:200],
+                                "url": u,
+                                "snippet": f"HN discussion ({pts} pts, {cmts} comments)"[:400],
+                            })
+                        if len(results) >= lim:
+                            break
+                    if results:
+                        via = "hn_algolia"
+            except (httpx.HTTPError, ValueError):
+                results = []
+
+        if len(results) < min(3, lim):
+            # Fallback 2: Wikipedia Search API (keyless, datacenter-friendly)
+            try:
+                wk = await client.get(
+                    "https://en.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "list": "search",
+                        "srsearch": q,
+                        "srlimit": max(3, lim - len(results)),
+                        "format": "json",
+                    },
+                    headers={"User-Agent": UA},
+                )
+                if wk.status_code < 400:
+                    hits = ((wk.json() or {}).get("query") or {}).get("search") or []
+                    for h in hits:
+                        t = str(h.get("title") or "").strip()
+                        if not t:
+                            continue
+                        u = f"https://en.wikipedia.org/wiki/{quote(t.replace(' ', '_'))}"
+                        snip = html.unescape(re.sub(r"<[^>]+>", "", str(h.get("snippet") or ""))).strip()
+                        results.append({"title": t[:200], "url": u, "snippet": snip[:400]})
+                        if len(results) >= lim:
+                            break
+                    if results and via == "duckduckgo_lite":
+                        via = "wikipedia"
+            except (httpx.HTTPError, ValueError):
                 pass
 
     formatted = "\n\n".join(

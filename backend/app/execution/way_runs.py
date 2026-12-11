@@ -2037,26 +2037,36 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
     failed_error = ""
     for i, step in enumerate(steps, 1):
         tag = str(step.get("status") or "").upper()
+        step_coord = str(step.get("coord") or step.get("id") or i).strip()
+        coord_slug = step_coord.replace(".", "_")
         detail = step.get("detail") if isinstance(step.get("detail"), Mapping) else {}
         text = str(detail.get("output") or detail.get("text") or "")
         if not text and tag in ("DONE", "SKIPPED"):
             parts: list[str] = []
-            for key in (step.get("writes") or []):
-                entry = fields.get(str(key))
+            seen_vals: set[str] = set()
+            write_keys = [str(k) for k in (step.get("writes") or []) if k]
+            if not write_keys:
+                fallback_key = f"step_{coord_slug}"
+                if fallback_key in fields:
+                    write_keys = [fallback_key]
+            for key in write_keys:
+                entry = fields.get(key)
                 if isinstance(entry, Mapping):
                     val = entry.get("display")
                     if val is None or val == "":
                         raw_val = entry.get("value")
                         val = json.dumps(raw_val, ensure_ascii=False) if isinstance(raw_val, (dict, list)) else ("" if raw_val is None else str(raw_val))
-                    if val and not str(val).startswith("bb:sha256/"):
-                        parts.append(str(val))
+                    sval = str(val or "").strip()
+                    if sval and not sval.startswith("bb:sha256/") and sval not in seen_vals:
+                        seen_vals.add(sval)
+                        parts.append(sval)
             text = "\n\n".join(parts)
         if text:
-            outputs.append({"order": i, "title": step.get("label") or f"Step {i}", "output": text})
+            outputs.append({"order": i, "coord": step_coord, "title": step.get("label") or f"Step {i}", "output": text})
         state = ("produced" if tag in ("DONE", "SKIPPED") else
                  "failed" if tag in ("FAILED", "ROLLED_BACK") else
                  "started" if tag == "RUNNING" else "queued")
-        record = {"order": i, "title": step.get("label") or "", "state": state, "attempt": 1,
+        record = {"order": i, "coord": step_coord, "title": step.get("label") or "", "state": state, "attempt": 1,
                   "source": "kernel"}
         if tag in ("FAILED", "ROLLED_BACK"):
             failed_error = str(detail.get("message") or detail.get("error") or detail.get("reason") or "")
@@ -2082,9 +2092,13 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
     raw_status = str(snap.get("room_status") or snap.get("status") or "").upper()
     if kind == "human":
         run["status"] = "waiting_human"
-        order = int(coord.split(".")[0]) if coord.split(".")[0].isdigit() else 1
-        label = next((s.get("label") for s in steps if str(s.get("coord")) == coord), "")
-        run["waiting"] = {"kind": "review", "order": order, "title": str(label or f"Step {order}"),
+        matched_idx = next(
+            (idx for idx, s in enumerate(steps, 1) if str(s.get("coord") or s.get("id") or "") == coord),
+            None,
+        )
+        order = matched_idx if matched_idx is not None else (int(coord.split(".")[0]) if coord.split(".")[0].isdigit() else 1)
+        label = next((s.get("label") for s in steps if str(s.get("coord") or s.get("id") or "") == coord), "")
+        run["waiting"] = {"kind": "review", "order": order, "coord": coord, "title": str(label or f"Step {order}"),
                           "callback_id": pause.get("callback_id")}
     elif kind == "tool_job":
         run["status"] = "running"
