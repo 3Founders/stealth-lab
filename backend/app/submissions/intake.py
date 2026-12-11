@@ -50,6 +50,7 @@ class Step:
     produces: Optional[list[str]] = None        # the file(s) this step hands back (db/222_step_produces.sql)
     coord: Optional[str] = None                 # optional hierarchical/parallel coordinate e.g. "2a", "2b", "2a.1"
     sweep: Optional[str] = None                 # optional fan-out expression e.g. "$.queries" or "$.step_2"
+    harness: Optional[str] = None               # optional headless agent harness e.g. "auto", "pi", "opencode", "dsh"
 
     def as_dict(self) -> dict:
         out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
@@ -58,6 +59,8 @@ class Step:
             out["coord"] = self.coord
         if self.sweep:
             out["sweep"] = self.sweep
+        if self.harness:
+            out["harness"] = self.harness
         return out
 
 
@@ -222,6 +225,20 @@ def classify_sweep(raw: Any, where: str) -> Optional[str]:
     return val
 
 
+def classify_harness(raw: Any, where: str) -> Optional[str]:
+    """Optional headless agent harness (`auto`, `pi`, `opencode`, `dsh`, `claude-code`, `codex`, `openhands`, `kell-loop`)."""
+    if raw is None or raw == "":
+        return None
+    from app.services.agent_harnesses import ALLOWED_HARNESSES
+
+    val = str(raw).strip().lower()
+    if not val or val == "none":
+        return None
+    if val not in ALLOWED_HARNESSES:
+        raise SubmissionError(f"{where}: unknown harness {raw!r}; use one of {', '.join(sorted(ALLOWED_HARNESSES))}")
+    return val
+
+
 def _title(text: str) -> str:
     first = re.split(r"(?<=[.!?])\s|\n", text.strip(), maxsplit=1)[0].strip().rstrip(".")
     return first[:120] if len(first) <= 120 else first[:117].rstrip() + "..."
@@ -270,9 +287,10 @@ def parse(payload: Any) -> Submission:
         title = title or _title(description_i or prompt)
         coord = classify_coord(raw.get("coord"), f"{where} coord")
         sweep = classify_sweep(raw.get("sweep"), f"{where} sweep")
+        harness = classify_harness(raw.get("harness"), f"{where} harness")
         steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
                                                                                            f"{where} produces"),
-                          coord=coord, sweep=sweep))
+                          coord=coord, sweep=sweep, harness=harness))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

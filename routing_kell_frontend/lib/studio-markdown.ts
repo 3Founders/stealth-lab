@@ -215,7 +215,9 @@ export function draftToProcedureMd(draft: WayDraft): string {
       }
     } else {
       const modelTarget = (step.model || "").trim() || "auto";
-      lines.push(`${coord}. [${heading}][model][${modelTarget}]`);
+      const harnessTok = (step.harness || "").trim().toLowerCase();
+      const harnessTag = harnessTok && harnessTok !== "none" ? `[${harnessTok}]` : "";
+      lines.push(`${coord}. [${heading}][model][${modelTarget}]${harnessTag}`);
       if (step.sweep?.trim()) {
         lines.push(`   - sweep: ${step.sweep.trim()}`);
       }
@@ -367,14 +369,16 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
       const expectedSeq = String(steps.length + 1);
       const customCoord = rawCoord !== expectedSeq ? rawCoord : undefined;
       const rest = stepMatch[2].trim();
-      const bracketMatch = rest.match(/^\[([^\]]*)\](?:\[([^\]]*)\])?(?:\[([^\]]*)\])?(.*)$/);
+      const bracketMatch = rest.match(/^\[([^\]]*)\](?:\[([^\]]*)\])?(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?(.*)$/);
       if (bracketMatch) {
         const rawTitle = bracketMatch[1].trim();
         const kindTok = (bracketMatch[2] || "").trim().toLowerCase();
         const targetTok = (bracketMatch[3] || "").trim();
+        const harnessTok = (bracketMatch[4] || "").trim().toLowerCase();
         const isHuman = kindTok === "human" || /^human:/i.test(targetTok);
         const isNestedWay = kindTok === "procedure" || KELL_WAY_LOCATOR_RE.test(targetTok);
         const isSubGoal = !isNestedWay && (kindTok === "goal" || /^(goal:|procedure:|db:\/\/goals?\/)/i.test(targetTok));
+        const isAgent = kindTok === "agent";
         const isTool = kindTok === "tool" || /^tool:(?:\/\/)?/i.test(targetTok);
         const title = /^Step\s+\d+[a-z]?$/i.test(rawTitle) ? "" : rawTitle;
         if (isHuman) {
@@ -405,7 +409,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
             sub_goal: targetTok,
             inputs: [],
           };
-        } else if (isTool) {
+        } else if (isTool || isAgent) {
           current = {
             ...(customCoord ? { coord: customCoord } : {}),
             kind: "automated",
@@ -422,6 +426,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
             prompt: "",
             locator: "",
             model: targetTok || "auto",
+            ...(harnessTok && harnessTok !== "none" ? { harness: harnessTok } : {}),
             inputs: [],
           };
         }
@@ -461,6 +466,10 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         } else if (key === "sandbox") {
           const sb = parseSandbox(val);
           if (sb) current.sandbox = sb;
+          activeField = null;
+        } else if (key === "harness") {
+          const h = val.trim().toLowerCase();
+          if (h && h !== "none") current.harness = h;
           activeField = null;
         } else if (key === "group" || key === "context_group") {
           current.context_group = val;

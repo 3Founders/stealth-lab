@@ -682,6 +682,21 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
                 onChange={(e) => onChange({ ...step, model: e.target.value })}
                 placeholder="Model (default: auto, or pin model id)"
               />
+              <select
+                aria-label={`Agent harness for step ${n}`}
+                value={step.harness || "none"}
+                onChange={(e) => onChange({ ...step, harness: e.target.value === "none" ? undefined : e.target.value })}
+              >
+                <option value="none">Harness: None (single-turn)</option>
+                <option value="auto">Harness: Auto (Pi)</option>
+                <option value="pi">Harness: Pi</option>
+                <option value="opencode">Harness: OpenCode</option>
+                <option value="dsh">Harness: DeepSeek (dsh)</option>
+                <option value="kell-loop">Harness: Kell Loop</option>
+                <option value="claude-code">Harness: Claude Code</option>
+                <option value="codex">Harness: Codex</option>
+                <option value="openhands">Harness: OpenHands</option>
+              </select>
               <input
                 aria-label={`Context group for step ${n}`}
                 value={step.context_group || ""}

@@ -27,6 +27,8 @@ export interface StepIn {
   sweep?: string;
   /** Optional exhaustive Studio/kernel authoring fields (serialized to procedure.md; stripped by cleanStep for legacy /submissions). */
   model?: string;
+  /** Optional headless agent harness (`none` | `auto` | `pi` | `opencode` | `dsh` | `kell-loop` | `claude-code` | `codex` | `openhands`). */
+  harness?: string;
   context_group?: string;
   check?: string;
   outputs?: string;

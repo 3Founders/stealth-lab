@@ -86,3 +86,42 @@ async def exec_script(
             repo_spec=body.repo_spec)
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+class AgentExecRequest(BaseModel):
+    harness: str = Field(default="auto", max_length=40)
+    model: str = Field(default="auto", max_length=120)
+    prompt: str = Field(min_length=1, max_length=60_000)
+    stdin: Any = None
+    max_turns: int = Field(default=12, ge=1, le=25)
+    timeout_s: int = Field(default=180, ge=10, le=600)
+    network: Literal["deny-all", "github", "public_only"] = "public_only"
+    provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None
+    data_class: Literal["standard", "strict_zdr"] = "standard"
+
+
+@router.post("/agent")
+async def exec_agent(
+    body: AgentExecRequest,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Run a model-agnostic + harness-agnostic headless agent inside a Kell sandbox (Slice 13)."""
+    _require_token(x_htn_internal_token)
+    from app.services import agent_harnesses
+
+    try:
+        return await agent_harnesses.run_agent(
+            harness=body.harness,
+            model=body.model,
+            prompt=body.prompt,
+            inputs=body.stdin,
+            network=body.network,
+            provider=body.provider,
+            data_class=body.data_class,
+            max_turns=body.max_turns,
+            timeout_s=body.timeout_s,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except providers.SandboxError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc

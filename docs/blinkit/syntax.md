@@ -65,21 +65,36 @@ Every step uses a coordinate followed by **3 bracket tags**:
 
 ---
 
-### B. AI Model Step (`[model]`)
+### B. AI Model Step (`[model]`) — With Optional Headless Agent Harness
 Use `auto` (Kell's default managed model; zero keys required) or a model ID from `https://mcp.kell.org.in/v1/models/catalog`.
 
+To give a step an autonomous sandboxed coding/research loop (`bash`, `read`, `write`, `edit`, `git`, Kell MCP tools), add an optional **4th bracket** (`[<harness>]`) or `- harness:` property:
+
 ```markdown
-2. [Synthesize executive brief][model][auto]
-   - prompt: Write a cited 5-section brief using the user's topic and prior step outputs.
+2. [Inspect repo and compile PDF][model][auto][pi]
+   - prompt: Clone the repo, read its experiments, search related papers, and compile /out/report.pdf.
+   - network: public_only
    - group: synthesis
    - outputs: brief_html
    - produces: brief.html
    - check: $.brief_html != ''
 ```
 
+- **Supported harnesses:** `none` (default single-turn), `auto` (resolves to `pi`), `pi` (minimalist 4-tool harness), `opencode`, `dsh` (DeepSeek Harness), `kell-loop` (zero-install pure-Python fallback), `claude-code`, `codex`, `openhands`.
 - **Canvas rendering:** Markdown (`*_md`), standalone single-file HTML (`*_html`), LaTeX (`*_tex`), JSON (`*_json`), and CSV (`*_csv`) render natively in Kell's Canvas.
 - **Long deliverables:** For large multi-chapter LaTeX or HTML documents (6+ sections), split synthesis across parallel branches (`6a.`, `6b.`) and merge/compile in a final step.
-- **Rule:** Never put `- do:` on a `[model]` step. `[model]` steps have no direct internet or shell access — place a `[tool]` or hosted script step before them.
+- **Rule:** Never put `- do:` on a `[model]` step. Single-turn `[model]` steps (without a harness) have no direct internet or shell access — add a `[tool]` step, hosted script, or `[<harness>]`.
+
+---
+
+### B2. External Complex Agent Step (`[agent][<endpoint>]`)
+Delegate a step to an external autonomous agent (with its own complex harness, memory, and internal tools) speaking **A2A** (`/.well-known/agent-card.json` → `tasks/send`) or HTTPS JSON:
+
+```markdown
+3. [Run specialist diligence agent][agent][https://agent.example.com/a2a]
+   - prompt: Perform full technical due diligence on the target repo and market brief.
+   - outputs: diligence_report_md
+```
 
 ---
 

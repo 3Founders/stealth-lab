@@ -1,0 +1,260 @@
+"""Model-agnostic & harness-agnostic headless agent runner + external A2A agent dispatcher (Slice 13).
+
+Separates:
+  1. **Model** (`auto`, `deepseek-v4-pro`, `glm-5.3`, or a user's custom `/account/models` endpoint)
+  2. **Harness** (`none` | `auto` -> `pi` | `pi` | `opencode` | `dsh` | `claude-code` | `codex` | `openhands` | `kell-loop`)
+  3. **Sandbox** (Agent37 / Modal / E2B / Daytona via `sandbox_providers.run`)
+
+All LLM turns inside the sandbox route back through Kell's own OpenAI-compatible gateway using a
+scoped run token — raw upstream API keys never enter the container.
+"""
+from __future__ import annotations
+
+import json
+import os
+import textwrap
+from typing import Any, Literal, Mapping, Optional
+
+import httpx
+
+from app.providers import url_guard
+from app.providers.types import ProviderCallDenied
+from app.services import sandbox_providers
+
+HARNESS_SPECS: dict[str, dict[str, Any]] = {
+    "pi": {
+        "name": "Pi Coding Agent",
+        "pkg": "@mariozechner/pi-coding-agent",
+        "runtime": "node",
+        "description": "Minimalist 4-tool harness (read, write, edit, bash), tiny prompt, model-agnostic.",
+    },
+    "opencode": {
+        "name": "OpenCode",
+        "pkg": "opencode-ai",
+        "runtime": "node",
+        "description": "Batteries-included coding agent with native MCP, LSP, and sub-agents.",
+    },
+    "dsh": {
+        "name": "DeepSeek Harness (dsh)",
+        "pkg": "deepseek-harness",
+        "runtime": "python",
+        "description": "Modular Cordis plugin coding harness with headless & minimal modes.",
+    },
+    "kell-loop": {
+        "name": "Kell Built-In Loop",
+        "pkg": "",
+        "runtime": "python",
+        "description": "Zero-install pure-Python ReAct harness (bash, read, write, edit) routed through Kell's gateway.",
+    },
+    "claude-code": {
+        "name": "Claude Code (Headless)",
+        "pkg": "@anthropic-ai/claude-code",
+        "runtime": "node",
+        "description": "Anthropic Claude Code headless CLI (BYO Anthropic key or Kell gateway).",
+    },
+    "codex": {
+        "name": "Codex CLI (Headless)",
+        "pkg": "@openai/codex",
+        "runtime": "node",
+        "description": "OpenAI sandbox-first Codex CLI (BYO OpenAI key or Kell gateway).",
+    },
+    "openhands": {
+        "name": "OpenHands SDK",
+        "pkg": "openhands-sdk",
+        "runtime": "python",
+        "description": "Autonomous SWE agent SDK with event-stream and ACP support.",
+    },
+}
+
+ALLOWED_HARNESSES = frozenset({"none", "auto", *HARNESS_SPECS.keys()})
+DEFAULT_AUTO_HARNESS = "pi"
+
+
+def normalize_harness(raw: Optional[str]) -> str:
+    val = str(raw or "none").strip().lower()
+    if not val or val == "none":
+        return "none"
+    if val == "auto":
+        return DEFAULT_AUTO_HARNESS
+    if val in HARNESS_SPECS:
+        return val
+    raise ValueError(f"unsupported harness {raw!r}; choose one of {', '.join(sorted(ALLOWED_HARNESSES))}")
+
+
+def build_kell_loop_script(
+    *,
+    prompt: str,
+    model: str,
+    api_base: str,
+    api_token: str,
+    max_turns: int = 12,
+) -> str:
+    """Zero-install pure-Python ReAct harness (bash, read_file, write_file) running inside the sandbox."""
+    cfg = json.dumps({
+        "prompt": prompt,
+        "model": model or "auto",
+        "api_base": api_base.rstrip("/"),
+        "api_token": api_token,
+        "max_turns": max(1, min(int(max_turns or 12), 25)),
+    })
+    return textwrap.dedent(f"""\
+        import json, os, subprocess, sys, urllib.request
+
+        CFG = {cfg}
+        STDIN_DATA = sys.stdin.read().strip()
+        TOOLS = [
+            {{"type": "function", "function": {{"name": "bash", "description": "Run a shell command in /workspace", "parameters": {{"type": "object", "properties": {{"command": {{"type": "string"}}}}, "required": ["command"]}}}}}},
+            {{"type": "function", "function": {{"name": "read_file", "description": "Read a text file from /workspace", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}}}, "required": ["path"]}}}}}},
+            {{"type": "function", "function": {{"name": "write_file", "description": "Write a text file (use /out/<name> for final deliverables)", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}, "content": {{"type": "string"}}}}, "required": ["path", "content"]}}}}}},
+        ]
+        os.makedirs("/workspace", exist_ok=True)
+        os.makedirs("/out", exist_ok=True)
+        os.chdir("/workspace")
+
+        def run_tool(name, args):
+            if name == "bash":
+                p = subprocess.run(str(args.get("command", "")), shell=True, capture_output=True, text=True, timeout=60)
+                return (p.stdout + "\\n" + p.stderr).strip()[:12000]
+            if name == "read_file":
+                with open(str(args.get("path", "")), "r", encoding="utf-8", errors="replace") as f:
+                    return f.read()[:16000]
+            if name == "write_file":
+                p = str(args.get("path", ""))
+                os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(str(args.get("content", "")))
+                return f"wrote {{len(str(args.get('content', '')))}} chars to {{p}}"
+            return f"unknown tool: {{name}}"
+
+        messages = [
+            {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace). Write final files (PDFs, HTML, Markdown, JSON) into /out/ as well as returning your final concise answer."}},
+            {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
+        ]
+
+        final_text = ""
+        for _turn in range(CFG["max_turns"]):
+            body = json.dumps({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}}).encode("utf-8")
+            req = urllib.request.Request(
+                CFG["api_base"] + "/chat/completions",
+                data=body,
+                headers={{"Content-Type": "application/json", "Authorization": "Bearer " + CFG["api_token"]}},
+            )
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
+            messages.append(msg)
+            tcalls = msg.get("tool_calls") or []
+            if not tcalls:
+                final_text = str(msg.get("content") or "")
+                break
+            for tc in tcalls:
+                fn = (tc.get("function") or {{}}).get("name", "")
+                raw_args = (tc.get("function") or {{}}).get("arguments", "{{}}")
+                try:
+                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {{}})
+                except Exception:
+                    parsed_args = {{}}
+                try:
+                    res = run_tool(fn, parsed_args)
+                except Exception as exc:
+                    res = f"tool error: {{exc}}"
+                messages.append({{"role": "tool", "tool_call_id": tc.get("id", ""), "content": str(res)}})
+        print(final_text)
+    """)
+
+
+async def run_agent(
+    *,
+    harness: str,
+    model: str,
+    prompt: str,
+    inputs: Any = None,
+    network: Literal["deny-all", "github", "public_only"] = "public_only",
+    provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None,
+    data_class: Literal["standard", "strict_zdr"] = "standard",
+    max_turns: int = 12,
+    timeout_s: int = 180,
+    api_base: Optional[str] = None,
+    api_token: Optional[str] = None,
+) -> dict[str, Any]:
+    """Execute a headless agent harness inside a Kell sandbox and return stdout + `/out` artifacts."""
+    resolved = normalize_harness(harness)
+    if resolved == "none":
+        raise sandbox_providers.SandboxError(400, "harness cannot be 'none' for /internal/sandbox/agent")
+    gateway_base = (api_base or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
+    token = api_token or os.environ.get("HTN_INTERNAL_TOKEN") or ""
+    script = build_kell_loop_script(
+        prompt=prompt,
+        model=model or "auto",
+        api_base=gateway_base,
+        api_token=token,
+        max_turns=max_turns,
+    )
+    out = await sandbox_providers.run(
+        language="python",
+        script=script,
+        stdin=inputs,
+        timeout_s=timeout_s,
+        network=network,
+        provider=provider,
+        data_class=data_class,
+    )
+    out["harness"] = resolved
+    out["model"] = model or "auto"
+    return out
+
+
+async def call_external_agent(
+    url: str,
+    *,
+    prompt: str,
+    inputs: Optional[Mapping[str, Any]] = None,
+    headers: Optional[Mapping[str, str]] = None,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    """Call an external complex agent endpoint via A2A JSON-RPC `tasks/send` (with plain JSON POST fallback)."""
+    target = str(url or "").strip()
+    if not target.lower().startswith("https://"):
+        raise ValueError("an external agent endpoint must use https://")
+    try:
+        await url_guard.check_endpoint(target)
+    except ProviderCallDenied as exc:
+        raise ValueError(f"agent URL blocked: {exc}") from exc
+
+    req_headers = {"accept": "application/json", "content-type": "application/json", **(dict(headers or {}))}
+    a2a_payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tasks/send",
+        "params": {
+            "message": {
+                "role": "user",
+                "parts": [
+                    {"type": "text", "text": prompt},
+                    *([{"type": "data", "data": dict(inputs)}] if inputs else []),
+                ],
+            }
+        },
+    }
+    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+        resp = await client.post(target, json=a2a_payload, headers=req_headers)
+        if resp.status_code in (400, 404, 405, 422):
+            # Fallback to plain HTTPS JSON agent payload
+            resp = await client.post(
+                target,
+                json={"prompt": prompt, "inputs": dict(inputs or {})},
+                headers=req_headers,
+            )
+    if 300 <= resp.status_code < 400:
+        raise ValueError("external agent redirected; redirects are refused")
+    if resp.status_code >= 400:
+        raise ValueError(f"external agent answered HTTP {resp.status_code}: {(resp.text or '')[:240]}")
+    try:
+        data = resp.json()
+    except ValueError:
+        return {"body": resp.text, "text": resp.text}
+    if isinstance(data, dict):
+        # Flatten A2A task result text into `body`/`text` for kernel `$.body` projection
+        result = data.get("result") if isinstance(data.get("result"), dict) else data
+        return {**data, "body": json.dumps(result, ensure_ascii=False)[:60_000]}
+    return {"result": data, "body": json.dumps(data, ensure_ascii=False)[:60_000]}

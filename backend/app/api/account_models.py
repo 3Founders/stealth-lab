@@ -176,12 +176,18 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
             or query in str(m["notes"]).lower()
         ]
 
+    from app.services.agent_harnesses import HARNESS_SPECS
+
     providers = [
         {"provider": p["provider"], "name": p["name"], "base_url": p["base_url"]}
         for p in presets.PRESETS
         if p.get("provider") != "openrouter"
     ]
-    return {"models": items[:lim], "providers": providers, "total": len(items)}
+    harnesses = [
+        {"id": hid, "name": spec["name"], "runtime": spec["runtime"], "description": spec["description"]}
+        for hid, spec in HARNESS_SPECS.items()
+    ]
+    return {"models": items[:lim], "providers": providers, "harnesses": harnesses, "total": len(items)}
 
 
 @probe_router.post("/probe")
