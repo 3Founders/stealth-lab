@@ -362,7 +362,7 @@ function ListingsSection({ data, busy, setBusy, reload, setError }: {
             <select className="mdl-input" value={form.visibility}
               onChange={(e) => setForm((f) => ({ ...f, visibility: e.target.value as "private" | "public" }))}>
               <option value="private">Private (only my runs)</option>
-              <option value="public">Public (for my Ways)</option>
+              <option value="public">Public (list in catalog &amp; Ways)</option>
             </select>
           </label>
         </div>

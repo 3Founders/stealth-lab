@@ -31,6 +31,8 @@ const PRESETS: Array<{ label: string; url: string; kind: "remote_mcp" | "https";
   { label: "Linear", url: "https://mcp.linear.app/mcp", kind: "remote_mcp" },
   { label: "Notion", url: "https://mcp.notion.com/mcp", kind: "remote_mcp" },
   { label: "Google Drive", url: "https://drivemcp.googleapis.com/mcp/v1", kind: "remote_mcp" },
+  { label: "Browserbase MCP", url: "https://mcp.browserbase.com/mcp", kind: "remote_mcp", signupUrl: "https://www.browserbase.com" },
+  { label: "Cloudflare Browser", url: "https://api.cloudflare.com/client/v4", kind: "https", signupUrl: "https://dash.cloudflare.com" },
   { label: "Explee API", url: "https://api.explee.com/openapi.json", kind: "https" },
 ];
 

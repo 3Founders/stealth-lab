@@ -77,7 +77,7 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
     except Exception as exc:  # noqa: BLE001 -- every guard refusal is the caller's 422
         raise HTTPException(422, f"that URL is not allowed: {exc}")
 
-    out: dict[str, Any] = {"kind": "remote_mcp", "name": "", "description": "", "auth_mode": "auto_oauth",
+    out: dict[str, Any] = {"kind": "remote_mcp", "protocol": "remote_mcp", "name": "", "description": "", "auth_mode": "auto_oauth",
                            "oauth_issuer": "", "scopes": [], "tools_count": 0, "tools": [], "openapi_url": ""}
     parts = urlsplit(url)
     origin = f"{parts.scheme}://{parts.netloc}"
@@ -115,10 +115,22 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
                     out["name"] = str(prm["resource_name"])
                 break
 
+        # 1b) `/.well-known/mcp.json` (MCP Server Card) — enriches name/description before tools/list.
+        try:
+            mcp_card = await _json_get(client, f"{origin}/.well-known/mcp.json")
+        except httpx.HTTPError:
+            mcp_card = None
+        if isinstance(mcp_card, dict):
+            if mcp_card.get("name") and not out["name"]:
+                out["name"] = str(mcp_card["name"])[:120]
+            if mcp_card.get("description") and not out["description"]:
+                out["description"] = str(mcp_card["description"])[:300]
+
         # 2) Remote MCP.
         try:
             tools = await asyncio.wait_for(tool_registry.fetch_manifest(url, "remote_mcp"), timeout=5.0)
             out["kind"] = "remote_mcp"
+            out["protocol"] = "remote_mcp"
             out["tools_count"] = len(tools)
             out["tools"] = [
                 {"name": str(t.get("name") or ""), "description": str(t.get("description") or "")[:140]}
@@ -127,13 +139,14 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
             ]
             out["name"] = out["name"] or (tools[0].get("name", "") if tools else "")
             return out
-        except Exception:  # noqa: BLE001 -- not an MCP endpoint (or it needs a sign-in): try OpenAPI
+        except Exception:  # noqa: BLE001 -- not an MCP endpoint (or it needs a sign-in): try other protocols
             pass
 
         # 2b) Kell plain HTTPS manifest (`GET url` -> `{"tools": [...]}`).
         try:
             https_tools = await asyncio.wait_for(tool_registry.fetch_manifest(url, "https"), timeout=5.0)
             out["kind"] = "https"
+            out["protocol"] = "https_manifest"
             out["tools_count"] = len(https_tools)
             out["tools"] = [
                 {"name": str(t.get("name") or ""), "description": str(t.get("description") or "")[:140]}
@@ -143,21 +156,63 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
             out["auth_mode"] = out["auth_mode"] if out["oauth_issuer"] else "none"
             out["name"] = out["name"] or (https_tools[0].get("name", "") if https_tools else "")
             return out
-        except Exception:  # noqa: BLE001 -- not a Kell HTTPS manifest: try OpenAPI
+        except Exception:  # noqa: BLE001 -- not a Kell HTTPS manifest: try A2A / OpenAPI / GraphQL
             pass
 
-        # 3) OpenAPI / Swagger, direct or well-known.
+        # 2c) A2A Agent Card (`/.well-known/agent-card.json` or `/.well-known/agent.json`).
+        for target in (f"{origin}/.well-known/agent-card.json", f"{origin}/.well-known/agent.json"):
+            try:
+                card = await _json_get(client, target)
+            except httpx.HTTPError:
+                card = None
+            if isinstance(card, dict) and (isinstance(card.get("skills"), list) or card.get("protocolVersion")):
+                skills = [s for s in (card.get("skills") or []) if isinstance(s, dict) and (s.get("id") or s.get("name"))]
+                out.update({
+                    "kind": "https",
+                    "protocol": "a2a",
+                    "name": str(card.get("name") or out["name"] or "")[:120],
+                    "description": str(card.get("description") or "")[:300],
+                    "auth_mode": "bearer" if card.get("authentication") else "none",
+                    "tools_count": len(skills),
+                    "tools": [
+                        {
+                            "name": str(s.get("id") or s.get("name"))[:80],
+                            "description": str(s.get("description") or s.get("name") or "")[:140],
+                        }
+                        for s in skills[:16]
+                    ],
+                })
+                return out
+
+        # 3) OpenAPI / Swagger / `/.well-known/agents.json`.
         candidates = [url]
-        if not url.endswith(("/openapi.json", "/swagger.json")):
-            candidates += [f"{origin}/openapi.json", f"{url.rstrip('/')}/openapi.json"]
+        if not url.endswith(("/openapi.json", "/swagger.json", "/agents.json")):
+            candidates += [f"{origin}/.well-known/agents.json", f"{origin}/openapi.json", f"{url.rstrip('/')}/openapi.json"]
         for target in candidates:
             try:
                 spec = await _json_get(client, target)
             except httpx.HTTPError:
                 spec = None
+            if isinstance(spec, dict) and isinstance(spec.get("flows"), list):
+                flows = [f for f in spec["flows"] if isinstance(f, dict) and f.get("id")]
+                out.update({
+                    "kind": "https",
+                    "protocol": "agents_json",
+                    "name": str((spec.get("api") or {}).get("title") or out["name"] or "")[:120],
+                    "description": str((spec.get("api") or {}).get("description") or "")[:300],
+                    "openapi_url": target,
+                    "auth_mode": "api_key_header",
+                    "tools_count": len(flows),
+                    "tools": [
+                        {"name": str(f["id"])[:80], "description": str(f.get("description") or "")[:140]}
+                        for f in flows[:16]
+                    ],
+                })
+                return out
             if isinstance(spec, dict) and ("openapi" in spec or "swagger" in spec):
                 info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
-                out.update({"kind": "https", "name": str(info.get("title") or out["name"] or ""),
+                out.update({"kind": "https", "protocol": "openapi",
+                            "name": str(info.get("title") or out["name"] or ""),
                             "description": str(info.get("description") or "")[:300],
                             "openapi_url": target, "auth_mode": "api_key_header"})
                 paths = spec.get("paths")
@@ -192,6 +247,34 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
                         if isinstance(first, dict) and first.get("type") == "http" and first.get("scheme") == "bearer":
                             out["auth_mode"] = "bearer"
                 return out
+
+        # 4) GraphQL introspection (when URL looks like GraphQL or answers a lightweight __schema query).
+        try:
+            gql = await client.post(
+                url,
+                json={"query": "{ __schema { queryType { fields { name description } } } }"},
+                headers={"accept": "application/json", "content-type": "application/json"},
+            )
+            if gql.status_code == 200:
+                gdata = gql.json()
+                fields = (((gdata or {}).get("data") or {}).get("__schema") or {}).get("queryType", {}).get("fields")
+                if isinstance(fields, list) and fields:
+                    out.update({
+                        "kind": "https",
+                        "protocol": "graphql",
+                        "auth_mode": "bearer",
+                        "tools_count": len(fields),
+                        "tools": [
+                            {"name": str(f.get("name") or "")[:80], "description": str(f.get("description") or "")[:140]}
+                            for f in fields[:16]
+                            if isinstance(f, dict) and f.get("name")
+                        ],
+                    })
+                    return out
+        except Exception:  # noqa: BLE001 -- not GraphQL
+            pass
+
+    out["protocol"] = "plain_rest"
 
     if out["oauth_issuer"]:
         out["auth_mode"] = "auto_oauth"
@@ -331,6 +414,61 @@ async def approve_registration(registration_id: str, request: Request,
         return await tool_registry.approve(_pool(request), principal.subject, registration_id)
     except tool_registry.ToolError as exc:
         raise _refuse(exc) from exc
+
+
+class TestToolBody(BaseModel):
+    tool: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/registrations/{registration_id}/test")
+async def test_registration(registration_id: str, body: TestToolBody, request: Request,
+                            principal: AuthContext = Depends(require_authenticated_user)):
+    """Owner-only dry-run call against a registered tool (Slice 12.1) so creators can verify it inline."""
+    import time
+    from app.providers import url_guard
+
+    pool = _pool(request)
+    try:
+        reg = await tool_registry._owned(pool, principal.subject, registration_id)
+    except tool_registry.ToolError as exc:
+        raise _refuse(exc) from exc
+
+    url = str(reg["url"])
+    try:
+        await url_guard.check_endpoint(url)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=422, detail={"code": "TOOL_URL_BLOCKED", "message": str(exc)}) from exc
+
+    cred = await tool_credentials.usable(pool, principal.subject, reg)
+    headers = {name: value for name, value in tool_credentials.auth_headers(cred)} if cred else {}
+    headers["accept"] = "application/json, text/event-stream"
+    if reg["kind"] == "remote_mcp":
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": body.tool, "arguments": body.arguments},
+        }
+    else:
+        payload = body.arguments
+
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+    except httpx.HTTPError as exc:
+        return {"ok": False, "status": 502, "latency_ms": int((time.perf_counter() - started) * 1000),
+                "preview": f"Unreachable: {exc.__class__.__name__}"}
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    raw_preview = (resp.text or "")[:600]
+    return {
+        "ok": 200 <= resp.status_code < 300,
+        "status": resp.status_code,
+        "latency_ms": latency_ms,
+        "preview": raw_preview,
+    }
 
 
 @router.post("/registrations/{registration_id}/check")

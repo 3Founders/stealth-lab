@@ -172,12 +172,15 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   const [probeResult, setProbeResult] = useState<{
     url: string;
     kind: "remote_mcp" | "https";
+    protocol: string;
     name: string;
     oauth_issuer: string;
     auth_mode: string;
     tools_count: number;
     tools: Array<{ name: string; description?: string }>;
   } | null>(null);
+  const [lastRegistered, setLastRegistered] = useState<{ id: string; tool: string; label: string } | null>(null);
+  const [testBusy, setTestBusy] = useState(false);
   const [selectedAction, setSelectedAction] = useState("");
   const [manualAction, setManualAction] = useState("run");
   const [manualDesc, setManualDesc] = useState("");
@@ -252,6 +255,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
       });
       const data = (await res.json().catch(() => ({}))) as {
         kind?: string;
+        protocol?: string;
         name?: string;
         oauth_issuer?: string;
         auth_mode?: string;
@@ -273,6 +277,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
       setProbeResult({
         url,
         kind: discovered.length > 0 && data.kind === "remote_mcp" ? "remote_mcp" : probedKind,
+        protocol: String(data.protocol || (discovered.length > 0 ? data.kind || "remote_mcp" : "plain_rest")),
         name: String(data.name || ""),
         oauth_issuer: String(data.oauth_issuer || ""),
         auth_mode: String(data.auth_mode || "none"),
@@ -330,6 +335,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         currentProbe = {
           url,
           kind: discovered.length > 0 && pd.kind === "remote_mcp" ? "remote_mcp" : "https",
+          protocol: String(discovered.length > 0 ? pd.kind || "remote_mcp" : "plain_rest"),
           name: String(pd.name || ""),
           oauth_issuer: String(pd.oauth_issuer || ""),
           auth_mode: String(pd.auth_mode || "none"),
@@ -412,15 +418,47 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         const uri = `tool:${slug}/${chosenTool}`;
         onChange(uri);
         setProbeResult(null);
+        setLastRegistered({ id: regBody.id, tool: chosenTool, label });
         setRegMsg({ tone: "ok", text: `Registered & approved ${label}, attached ${chosenTool}.${credNote}` });
       } else {
         onChange(`tool:${slug}/`);
+        setLastRegistered(null);
         setRegMsg({ tone: "ok", text: `Registered ${label}.${credNote} Complete sign-in in Tools if it requires OAuth, then pick its action.` });
       }
     } catch (err) {
       setRegMsg({ tone: "bad", text: err instanceof Error ? err.message : "Could not reach tool endpoint." });
     } finally {
       setRegBusy(false);
+    }
+  };
+
+  const runDryTest = async () => {
+    if (!lastRegistered || testBusy) return;
+    setTestBusy(true);
+    try {
+      const token = await getAccessToken();
+      if (!token) return;
+      const res = await fetch(`${MCP_ORIGIN}/v1/tools/registrations/${encodeURIComponent(lastRegistered.id)}/test`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ tool: lastRegistered.tool, arguments: {} }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: number; latency_ms?: number; preview?: string };
+      if (data.ok) {
+        setRegMsg({
+          tone: "ok",
+          text: `Test passed (${data.status} · ${data.latency_ms ?? 0}ms): ${(data.preview || "OK").slice(0, 140)}`,
+        });
+      } else {
+        setRegMsg({
+          tone: "bad",
+          text: `Test returned HTTP ${data.status ?? res.status} (${data.latency_ms ?? 0}ms): ${(data.preview || "check auth or input schema").slice(0, 140)}`,
+        });
+      }
+    } catch (err) {
+      setRegMsg({ tone: "bad", text: err instanceof Error ? err.message : "Test call failed." });
+    } finally {
+      setTestBusy(false);
     }
   };
 
@@ -479,7 +517,19 @@ export default function LocatorField({ n, value, onChange, disabled }: {
               <div className="sw-tool-probe-head">
                 <span>
                   {probeResult && probeResult.url === trimmed
-                    ? `${probeResult.kind === "remote_mcp" ? "Remote MCP" : "HTTPS API"} · ${probeResult.tools.length > 0 ? `${probeResult.tools.length} actions discovered` : "Plain REST / Webhook"}${probeResult.oauth_issuer ? " · OAuth ready" : ""}`
+                    ? `${
+                        probeResult.protocol === "a2a"
+                          ? "A2A Agent"
+                          : probeResult.protocol === "graphql"
+                            ? "GraphQL"
+                            : probeResult.protocol === "openapi"
+                              ? "OpenAPI"
+                              : probeResult.protocol === "agents_json"
+                                ? "Agents.json"
+                                : probeResult.kind === "remote_mcp"
+                                  ? "Remote MCP"
+                                  : "HTTPS API"
+                      } · ${probeResult.tools.length > 0 ? `${probeResult.tools.length} actions discovered` : "Plain REST / Webhook"}${probeResult.oauth_issuer ? " · OAuth ready" : ""}`
                     : "Unregistered endpoint — probe & register inline:"}
                 </span>
                 <button
@@ -626,7 +676,19 @@ export default function LocatorField({ n, value, onChange, disabled }: {
             </div>
           )}
           {regMsg && (
-            <p className="sw-tool-reg-msg" data-tone={regMsg.tone} role="status">{regMsg.text}</p>
+            <div className="sw-tool-reg-msg" data-tone={regMsg.tone} role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <span>{regMsg.text}</span>
+              {lastRegistered && regMsg.tone === "ok" && (
+                <button
+                  type="button"
+                  className="sw-tool-probe-btn"
+                  disabled={disabled || testBusy}
+                  onClick={() => void runDryTest()}
+                >
+                  {testBusy ? "Testing…" : "Test Call"}
+                </button>
+              )}
+            </div>
           )}
           <input
             aria-label={`Search tools and MCP servers for step ${n}`}
