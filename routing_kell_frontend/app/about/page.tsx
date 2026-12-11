@@ -9,29 +9,29 @@ import FilmPlayer from "@/components/FilmPlayer";
 import DesktopInstall from "@/components/DesktopInstall";
 
 const rail = [
-  { id: "top", label: "What kell is" },
+  { id: "top", label: "Services as code" },
   { id: "how", label: "How it works" },
-  { id: "make", label: "Publish a Way" },
+  { id: "make", label: "Startups as code" },
   { id: "desktop", label: "Desktop app" },
   { id: "rooms", label: "Rooms" },
   { id: "coding", label: "Coding agents" },
   { id: "use", label: "Use it" },
 ];
 
-// How a Way gets done, in the order a buyer meets it.
+// How a service runs, in the order a buyer meets it.
 const how = [
-  ["Find a Way", "Search the published Ways by what you want done. Each one says what it produces, shows a sample and its reviews."],
-  ["Pay for one run", "One payment buys one run, from \u20b929. The price is set from what the Way really costs to run, not typed by anyone."],
-  ["It runs", "On the website in its own sandbox, or on your computer with the desktop app. A step that needs you asks, and you can add anything mid-run."],
-  ["Checked before you pay", "Two independent judges read every AI step. You are charged only if the result passes; otherwise you get a free retry, and a refund if it fails twice."],
+  ["Pick a service", "Search published Ways by the finished deliverable you need. Each one shows real sample outputs, required inputs, and verified reviews."],
+  ["Pay per verified outcome", "One payment buys one finished run, priced transparently from real execution cost — not hourly retainers or seat licenses."],
+  ["Models, tools & experts together", "Runs in an isolated room on the web or desktop, combining live APIs, code, AI models, and human-in-the-loop checkpoints when judgment matters."],
+  ["Verified before settlement", "Independent checks verify the deliverable before you pay. If a run fails, you get a free retry — and a refund if it fails twice."],
 ];
 
-// What a creator gets.
+// What a builder gets — turning specialist services into composable software.
 const make = [
-  ["Write it once", "Describe the result and the steps that get there. kell reviews each step and tells you what to fix."],
-  ["Your steps stay yours", "Buyers see your description, a sample and reviews. Only you see the steps."],
-  ["Priced for you", "kell measures what your Way costs to run and prices it to cover that, your share, tax and fees."],
-  ["Earn from every run", "25% of what kell receives for each run that passes the quality check, held 7 days, then paid out."],
+  ["Codify your service once", "Turn your playbook, live tools, models, and review gates into runnable software in Creator Studio."],
+  ["Compose toward startups as code", "Services can invoke other approved services, external APIs, and domain experts — turning whole company functions into composable software."],
+  ["Your IP stays yours", "Buyers see your description, live sample outcomes, and reviews. Your underlying steps and prompts stay private."],
+  ["Earn from every verified run", "kell prices runs automatically from real cost and pays creators 25% of net receipts on every run that passes verification."],
 ];
 
 const Marker = ({ n, label }: { n: string; label: string }) => (
@@ -80,17 +80,17 @@ export default function About() {
     <>
       <SectionRail ids={rail} />
 
-      {/* WHAT KELL IS (owner, 2026-12-05: "the main focus should be on our tasks thing") */}
+      {/* WHAT KELL IS: Services as Code -> Startups as Code */}
       <section id="top" className="hero frame grid" aria-labelledby="h-hero">
         <h1 id="h-hero" className="display">
-          <span className="ln" style={{ "--d": "0ms" } as React.CSSProperties}><span>Get the task <span className="hl">done</span>,</span></span>
-          <span className="ln l2" style={{ "--d": "90ms" } as React.CSSProperties}><span>not just started.</span></span>
+          <span className="ln" style={{ "--d": "0ms" } as React.CSSProperties}><span>Services as <span className="hl">code</span>,</span></span>
+          <span className="ln l2" style={{ "--d": "90ms" } as React.CSSProperties}><span>outcomes on demand.</span></span>
         </h1>
         <Reveal className="hero-sub stack" delay={250}>
-          <p className="lead">kell is a marketplace of Ways: tested procedures that turn what you give them into a finished result. Pay per run, and only for a result that passes kell&rsquo;s quality check.</p>
+          <p className="lead">kell turns specialist work into verifiable, outcome-priced software &mdash; <strong>Services as Code</strong>, built toward <strong>Startups as Code</strong>. Run a finished service in one click, and pay only for a result that passes verification.</p>
           <div className="close-links close-links-2" style={{ marginTop: 8 }}>
-            <Link href="/">Browse Ways <span>→</span></Link>
-            <Link href="/submit">Publish a Way <span>→</span></Link>
+            <Link href="/task">Browse Services <span>→</span></Link>
+            <Link href="/studio">Build in Studio <span>→</span></Link>
           </div>
         </Reveal>
         <InteractiveLogo />
@@ -101,9 +101,9 @@ export default function About() {
 
       {/* 01 HOW IT WORKS */}
       <section id="how" className="section frame grid" aria-labelledby="h-how">
-        <Marker n="01" label="HOW IT WORKS" />
+        <Marker n="01" label="SERVICES AS SOFTWARE" />
         <Reveal className="statement">
-          <h2 id="h-how" className="h1">Pick a Way, give it your task. <span className="dim">Pay only for a result that passes.</span></h2>
+          <h2 id="h-how" className="h1">Buy a verified outcome, <span className="dim">not hours or raw chat prompts.</span></h2>
         </Reveal>
         <div className="cells">
           {how.map(([t, d], i) => (
@@ -115,11 +115,11 @@ export default function About() {
         </div>
       </section>
 
-      {/* 02 PUBLISH A WAY */}
+      {/* 02 STARTUPS AS CODE */}
       <section id="make" className="section frame grid" aria-labelledby="h-make">
-        <Marker n="02" label="PUBLISH A WAY" />
+        <Marker n="02" label="STARTUPS AS CODE" />
         <Reveal className="statement">
-          <h2 id="h-make" className="h1">Know how to get something done? <span className="dim">Publish it as a Way and earn from every run.</span></h2>
+          <h2 id="h-make" className="h1">Turn expertise into software. <span className="dim">Ship a service as code &mdash; and compose entire startups from it.</span></h2>
         </Reveal>
         <div className="cells">
           {make.map(([t, d], i) => (
@@ -130,7 +130,7 @@ export default function About() {
           ))}
         </div>
         <div className="close-links close-links-2">
-          <Link href="/submit">Submit a Way <span>→</span></Link>
+          <Link href="/studio">Open Creator Studio <span>→</span></Link>
           <Link href="/docs#publish">How publishing works <span>→</span></Link>
         </div>
       </section>
