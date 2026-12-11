@@ -33,6 +33,8 @@ class _FakePool:
     async def fetchrow(self, query, *args):
         if "FROM goal_submissions g" in query:
             return self._row
+        if "FROM procedures" in query:
+            return None
         return {"goal_name": "Child Way"}
 
     async def fetchval(self, query, *args):
@@ -71,3 +73,43 @@ def test_internal_way_endpoint_auth_and_delivery(monkeypatch):
     assert r_ok.status_code == 200
     assert "text/markdown" in r_ok.headers["content-type"]
     assert "# Child Way" in r_ok.text
+
+
+def test_public_way_endpoint_free_vs_paid_vs_missing():
+    # Free public Way -> 200 text/markdown without any auth header
+    app_free = FastAPI()
+    app_free.include_router(internal_ways.public_router)
+    app_free.state.pool = _FakePool(
+        {
+            "submission_id": "0002529e-2c95-464a-8fce-e961cb690fee",
+            "parent_id": "11111111-1111-1111-1111-111111111111",
+            "price_paise": 0,
+        },
+        "# Free Public Way\n\n## Steps\n1. [Step][model][https://mcp.kell.org.in/v1/chat/completions]\n",
+    )
+    r_free = TestClient(app_free).get("/v1/ways/0002529e-2c95-464a-8fce-e961cb690fee/procedure.md")
+    assert r_free.status_code == 200
+    assert "text/markdown" in r_free.headers["content-type"]
+    assert "# Free Public Way" in r_free.text
+
+    # Paid public Way -> 402 Payment Required (protects creator prompts)
+    app_paid = FastAPI()
+    app_paid.include_router(internal_ways.public_router)
+    app_paid.state.pool = _FakePool(
+        {
+            "submission_id": "9fde556a-8738-4412-bfc8-417fce5d4ff8",
+            "parent_id": "22222222-2222-2222-2222-222222222222",
+            "price_paise": 29900,
+        },
+        "# Paid Way\n",
+    )
+    r_paid = TestClient(app_paid).get("/v1/ways/9fde556a-8738-4412-bfc8-417fce5d4ff8/procedure.md")
+    assert r_paid.status_code == 402
+    assert r_paid.json()["detail"]["code"] == "WAY_PAID_SOURCE_PROTECTED"
+
+    # Private / missing Way -> 404 Not Found
+    app_missing = FastAPI()
+    app_missing.include_router(internal_ways.public_router)
+    app_missing.state.pool = _FakePool(None, None)
+    r_missing = TestClient(app_missing).get("/v1/ways/does-not-exist/procedure.md")
+    assert r_missing.status_code == 404

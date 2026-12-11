@@ -567,6 +567,8 @@ EXEMPT_PATH_PREFIXES = (
     # checks the shared secret and refuses closed when it is unset. Without
     # this the kernel's tool call would be 401'd for lacking a user session.
     "/v1/internal/",
+    # Open-web `.procedure.md` for free public Ways (paid Ways return 402, private Ways return 404).
+    "/v1/ways/",
 )
 
 

@@ -111,3 +111,97 @@ async def get_way_procedure(
         status_code=404,
         detail={"code": "WAY_NOT_AVAILABLE", "message": f"way {target} is not available to this run"},
     )
+
+
+public_router = APIRouter(prefix="/v1/ways", tags=["ways"])
+
+
+@public_router.get("/{way_id}/procedure.md")
+async def get_public_way_procedure(way_id: str, request: Request) -> PlainTextResponse:
+    """Open-web `.procedure.md` endpoint for free, public Ways (S10 §3.10 Option 2).
+
+    - Free + public + approved Way -> 200 `text/markdown; charset=utf-8` (usable by curl, external
+      agents, and external kernels).
+    - Paid + public + approved Way -> 402 Payment Required (protects creator IP; still runnable as
+      a nested Way inside Kell via `/v1/internal/ways/{way_id}/procedure.md`).
+    - Private, unapproved, hidden, or unknown Way -> 404 Not Found (no enumeration).
+    """
+    pool = _pool(request)
+    target = (way_id or "").strip()
+    if not target:
+        raise HTTPException(status_code=404, detail={"code": "WAY_NOT_FOUND", "message": "empty way id"})
+
+    row = await pool.fetchrow(
+        """SELECT g.id::text AS submission_id,
+                  g.parent_procedure_id::text AS parent_id,
+                  COALESCE(p.price_paise, 0) AS price_paise
+             FROM goal_submissions g
+             JOIN procedures p ON p.id = g.parent_procedure_id
+            WHERE (g.id::text = $1 OR g.parent_procedure_id::text = $1)
+              AND g.status IN ('approved', 'ai_approved')
+              AND g.hidden_at IS NULL
+              AND p.t_invalid IS NULL
+              AND p.availability = 'active'
+              AND p.visibility = 'public'
+            ORDER BY (g.id::text = $1) DESC, g.created_at DESC
+            LIMIT 1""",
+        target,
+    )
+    if row is not None:
+        if int(row["price_paise"] or 0) > 0:
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "WAY_PAID_SOURCE_PROTECTED",
+                    "message": (
+                        "This is a paid Way, so its raw procedure.md is not publicly downloadable. "
+                        f"Reference https://kell.org.in/way/{target} inside a Kell workflow to run it."
+                    ),
+                },
+            )
+        doc = await room_runs._kernel_document(
+            pool,
+            submission_id=str(row["submission_id"]),
+            parent=str(row["parent_id"]),
+        )
+        return PlainTextResponse(
+            doc,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=60"},
+        )
+
+    proc = await pool.fetchrow(
+        """SELECT body_md, COALESCE(price_paise, 0) AS price_paise
+             FROM procedures
+            WHERE id::text = $1
+              AND t_invalid IS NULL
+              AND availability = 'active'
+              AND approval_status IN ('approved', 'ai_approved')
+              AND visibility = 'public'
+              AND body_md IS NOT NULL
+              AND btrim(body_md) <> ''
+            LIMIT 1""",
+        target,
+    )
+    if proc is not None:
+        if int(proc["price_paise"] or 0) > 0:
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "WAY_PAID_SOURCE_PROTECTED",
+                    "message": (
+                        "This is a paid Way, so its raw procedure.md is not publicly downloadable. "
+                        f"Reference https://kell.org.in/way/{target} inside a Kell workflow to run it."
+                    ),
+                },
+            )
+        return PlainTextResponse(
+            str(proc["body_md"]),
+            media_type="text/markdown; charset=utf-8",
+            headers={"Cache-Control": "public, max-age=60"},
+        )
+
+    raise HTTPException(
+        status_code=404,
+        detail={"code": "WAY_NOT_FOUND", "message": f"way {target} was not found"},
+    )

@@ -253,6 +253,7 @@ app.include_router(account_models.probe_router)
 app.include_router(tools.router)
 app.include_router(internal_tools.router)
 app.include_router(internal_ways.router)
+app.include_router(internal_ways.public_router)
 # The Human Review Queue (S06): the queue, the claim/answer routes and the verification slots.
 app.include_router(review.router)
 app.include_router(review.admin)
