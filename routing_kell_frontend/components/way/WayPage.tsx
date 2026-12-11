@@ -23,6 +23,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
+import SampleOutputCanvas, { type SampleRunData } from "@/components/way/SampleOutputCanvas";
 import { useRouter } from "next/navigation";
 import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
@@ -88,14 +89,7 @@ export type Submission = {
   /** The artefact this version produces (docs/procedure_outputs.md). The bytes live in object storage; this is a
    *  locator plus metadata. Absent = nothing published yet, which the page says rather than hiding the section. */
   output?: WayOutput | null;
-  sample_run?: {
-    run_id: string;
-    inputs: Record<string, string>;
-    output_kind: "html" | "latex" | "markdown";
-    preview: string;
-    html?: string;
-    finished_at?: string | null;
-  } | null;
+  sample_run?: SampleRunData | null;
   /** Others like this, for the rail at the foot of the page — the "more like this" a video site would show. */
   similar?: WaySibling[];
   /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the text tile stands in. */
@@ -721,28 +715,8 @@ export function WayCard({ way }: { way: Submission }) {
               </dl>
             </div>
           )}
-          {way.sample_run.html ? (
-            <div>
-              <p className="kwm-small kwm-muted" style={{ margin: "0 0 8px", fontWeight: 600 }}>
-                Live sample outcome (HTML)
-              </p>
-              <iframe
-                title={`${way.goal_name} — sample outcome`}
-                srcDoc={way.sample_run.html}
-                sandbox="allow-scripts"
-                referrerPolicy="no-referrer"
-                style={{ width: "100%", height: 520, border: 0, borderRadius: 12, background: "#fff", boxShadow: "var(--shadow-card)" }}
-              />
-            </div>
-          ) : way.sample_run.preview && (
-            <div>
-              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>
-                Outcome excerpt ({way.sample_run.output_kind.toUpperCase()})
-              </p>
-              <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
-                {way.sample_run.preview}{way.sample_run.preview.length >= 900 ? "…" : ""}
-              </p>
-            </div>
+          {(way.sample_run.content || way.sample_run.html || way.sample_run.preview) && (
+            <SampleOutputCanvas title={way.goal_name} sample={way.sample_run} />
           )}
         </section>
       )}

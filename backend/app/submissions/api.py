@@ -526,25 +526,39 @@ async def _sample_run_outcome(
         return None
     kind = "markdown"
     html_doc = ""
+    raw_content = final_text
     m_html = re.search(r"```html\s*\n([\s\S]*?)```", final_text, re.I)
+    m_tex = re.search(r"```(?:latex|tex)\s*\n([\s\S]*?)```", final_text, re.I)
+    m_json = re.search(r"```json\s*\n([\s\S]*?)```", final_text, re.I)
+    m_csv = re.search(r"```csv\s*\n([\s\S]*?)```", final_text, re.I)
     html_cand = m_html.group(1).strip() if m_html else final_text
+    tex_cand = m_tex.group(1).strip() if m_tex else final_text
     if re.match(r"^\s*(?:<!doctype\s+html\b|<html\b)", html_cand, re.I):
         kind = "html"
         html_doc = html_cand[:120_000]
-    elif re.match(r"^\s*(?:```(?:latex|tex)\s*)?\\documentclass\b", final_text):
+        raw_content = html_doc
+    elif re.match(r"^\s*\\documentclass\b", tex_cand):
         kind = "latex"
-    preview = final_text if kind == "markdown" else ""
+        raw_content = tex_cand[:120_000]
+    elif m_json or (final_text.startswith(("{", "[")) and final_text.endswith(("}", "]"))):
+        kind = "json"
+        raw_content = (m_json.group(1).strip() if m_json else final_text)[:120_000]
+    elif m_csv:
+        kind = "csv"
+        raw_content = m_csv.group(1).strip()[:120_000]
+    else:
+        raw_content = final_text[:120_000]
+    preview = raw_content if kind != "html" else ""
     if kind == "html":
         plain = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>", " ", html_doc, flags=re.I)
         plain = re.sub(r"<[^>]+>", " ", plain)
         preview = re.sub(r"\s+", " ", plain).strip()
-    elif kind == "latex":
-        preview = final_text
     return {
         "run_id": live["id"],
         "inputs": clean_inputs,
         "output_kind": kind,
         "preview": preview[:900],
+        "content": raw_content,
         **({"html": html_doc} if html_doc else {}),
         "finished_at": live["finished_at"].isoformat() if hasattr(live["finished_at"], "isoformat") else live["finished_at"],
     }
