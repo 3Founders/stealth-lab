@@ -87,14 +87,17 @@ def build_kell_loop_script(
     model: str,
     api_base: str,
     api_token: str,
+    api_auth_header: str = "Authorization",
     max_turns: int = 12,
 ) -> str:
-    """Zero-install pure-Python ReAct harness (bash, read_file, write_file) running inside the sandbox."""
+    """Zero-install pure-Python ReAct harness (bash, web_fetch, web_search, read_file, write_file) running inside the sandbox."""
     cfg = json.dumps({
         "prompt": prompt,
         "model": model or "auto",
         "api_base": api_base.rstrip("/"),
+        "tools_base": (os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/"),
         "api_token": api_token,
+        "api_auth_header": api_auth_header or "Authorization",
         "max_turns": max(1, min(int(max_turns or 12), 25)),
     })
     return textwrap.dedent(f"""\
@@ -120,7 +123,7 @@ def build_kell_loop_script(
             # Prefer Kell's /v1/tools/web (handles GitHub repos, Jina fallback, HTML->text) then direct urllib
             try:
                 req = urllib.request.Request(
-                    CFG["api_base"] + "/tools/web",
+                    CFG["tools_base"] + "/tools/web",
                     data=json.dumps({{"url": u}}).encode("utf-8"),
                     headers={{"Content-Type": "application/json"}},
                 )
@@ -142,7 +145,7 @@ def build_kell_loop_script(
             q = str(query or "").strip()
             try:
                 req = urllib.request.Request(
-                    CFG["api_base"] + "/tools/web",
+                    CFG["tools_base"] + "/tools/web",
                     data=json.dumps({{"query": q, "max_results": 8}}).encode("utf-8"),
                     headers={{"Content-Type": "application/json"}},
                 )
@@ -179,10 +182,12 @@ def build_kell_loop_script(
         final_text = ""
         for _turn in range(CFG["max_turns"]):
             body = json.dumps({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}}).encode("utf-8")
+            auth_hdr = CFG.get("api_auth_header") or "Authorization"
+            auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
             req = urllib.request.Request(
                 CFG["api_base"] + "/chat/completions",
                 data=body,
-                headers={{"Content-Type": "application/json", "Authorization": "Bearer " + CFG["api_token"]}},
+                headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
             )
             with urllib.request.urlopen(req, timeout=90) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -227,12 +232,25 @@ async def run_agent(
     if resolved == "none":
         raise sandbox_providers.SandboxError(400, "harness cannot be 'none' for /internal/sandbox/agent")
     gateway_base = (api_base or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
-    token = api_token or os.environ.get("HTN_INTERNAL_TOKEN") or ""
+    auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
+    token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
+    resolved_model = model or "auto"
+    if not token and os.environ.get("DEEPINFRA_KEY"):
+        gateway_base = "https://api.deepinfra.com/v1/openai"
+        auth_header = "Authorization"
+        token = os.environ["DEEPINFRA_KEY"].strip()
+        model_map = {
+            "auto": "zai-org/GLM-5.3-Flash",
+            "glm-5.3-flash": "zai-org/GLM-5.3-Flash",
+            "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        }
+        resolved_model = model_map.get(resolved_model.lower(), resolved_model)
     script = build_kell_loop_script(
         prompt=prompt,
-        model=model or "auto",
+        model=resolved_model,
         api_base=gateway_base,
         api_token=token,
+        api_auth_header=auth_header,
         max_turns=max_turns,
     )
     out = await sandbox_providers.run(
