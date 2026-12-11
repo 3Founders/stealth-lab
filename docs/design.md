@@ -126,16 +126,22 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
 
 ---
 
-## 5. Official Popover Menu & Alerts Panel Format
+## 5. Official Liquid Glass Menu & Popover Format
 
-Floating menus and notification panels use **no-stroke soft elevation** (`border: 0; border-radius: 14px; background: var(--dg-glass-strong, var(--surface)); box-shadow: var(--shadow-card-hover)`) with `useSlideHighlight` (`.dg-slide::before`) on menu items and `dg-pop` / `--dg-micro` transitions (`prefers-reduced-motion` guarded). Trigger buttons (`.dg-burger`) use `border: 0; box-shadow: var(--shadow-btn)` with a `--yellow` unread count pill (`.dg-burger-dot`).
+Floating menus, navigation panels, command palettes, and notification panels use the shared **Liquid Glass** surface tokens defined in [`app/globals.css`](../routing_kell_frontend/app/globals.css) (`--liquid-glass-sheen`, `--liquid-glass-bg`, `--liquid-glass-bg-strong`, `--liquid-glass-blur`, `--liquid-glass-shadow`, `--liquid-glass-hl`):
+* **Layered blurry gradient + specular rim:** `border: 0; border-radius: 16px; background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong); -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur); box-shadow: var(--liquid-glass-shadow);` (concentric `10px` radius on inner items).
+* **Sliding highlight:** Menus use `useSlideHighlight` (`.dg-slide::before` in `chat.css`, `.kell-slide::before` in `globals.css`) with `--liquid-glass-hl` on the Apple ease (`240ms cubic-bezier(.32, .72, 0, 1)`), keeping row entrances opacity-only so transformed rows never misplace the highlight.
+* **Triggers:** `.dg-burger` and `.account-trigger` use zero-stroke pill/rounded elevation (`border: 0; box-shadow: var(--shadow-btn)`).
+* **Fallbacks (`docs/ios_animation.md` §§5–6):** Every Liquid Glass surface ships with `@supports not (backdrop-filter)` opaque fallback, `@media (prefers-reduced-transparency: reduce)` (`background: var(--surface) !important; backdrop-filter: none !important`), and `@media (prefers-reduced-motion: reduce)`.
 
-### 5.1 Complete Inventory of Menu & Alerts Surfaces in `routing_kell_frontend/`
+### 5.1 Complete Inventory of Liquid Glass Menu & Alerts Surfaces in `routing_kell_frontend/`
 
-* **Chat Room Header Menu & Notifications (`components/chat/`):**
-  [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop` in [`app/chat/chat.css`](../routing_kell_frontend/app/chat/chat.css)), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`).
-* **Global Header Menu (`components/`):**
-  [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx), [`Header.tsx`](../routing_kell_frontend/components/Header.tsx).
+* **Global Header & Account Menus (`components/`, `app/globals.css`):**
+  [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
+* **Chat Room Menus, Palettes & Notifications (`components/chat/`, `app/chat/chat.css`):**
+  [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop`), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx) (`.dg-mentions`), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx) (`.dg-search`).
+* **Creator Studio Sheets (`components/studio/`, `components/studio/studio.css`):**
+  [`CatalogExplorer.tsx`](../routing_kell_frontend/components/studio/CatalogExplorer.tsx) (`.st-catalog-sheet`).
 
 ---
 

@@ -30,6 +30,14 @@
   --shadow-btn-active: 0 1px 2px rgba(23, 23, 23, .10);
   --shadow-card: 0 1px 2px rgba(23, 23, 23, .04), 0 8px 24px rgba(23, 23, 23, .05);
   --shadow-card-hover: 0 3px 8px rgba(23, 23, 23, .07), 0 14px 32px rgba(23, 23, 23, .08);
+  /* Liquid Glass menu surface tokens (docs/design.md §5, docs/ios_animation.md §5):
+     layered blurry warm-parchment gradient + specular inset rim + soft elevation, zero 1px border. */
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .62) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(255, 255, 255, .82) 0%, rgba(248, 246, 239, .66) 54%, rgba(255, 241, 168, .26) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(255, 255, 255, .88) 0%, rgba(248, 246, 239, .76) 56%, rgba(255, 241, 168, .30) 100%);
+  --liquid-glass-blur: blur(24px) saturate(1.75) brightness(1.03);
+  --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), inset 1px 0 0 rgba(255, 255, 255, .55), 0 18px 46px rgba(23, 23, 23, .14), 0 4px 12px rgba(23, 23, 23, .07);
+  --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .94) 0%, rgba(255, 226, 112, .86) 100%);
   color-scheme: light;
 }
 
@@ -49,6 +57,12 @@
   --shadow-btn-active: 0 1px 2px rgba(0, 0, 0, .50);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .05);
   --shadow-card-hover: 0 4px 10px rgba(0, 0, 0, .45), 0 16px 36px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .08);
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .11) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .78) 0%, rgba(28, 27, 22, .70) 56%, rgba(58, 53, 18, .34) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .86) 0%, rgba(30, 29, 23, .78) 58%, rgba(58, 53, 18, .38) 100%);
+  --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
+  --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
+  --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -62,6 +76,12 @@
     --wash-5: rgba(255, 255, 255, .05);
     --wash-6: rgba(255, 255, 255, .05);
     --wash-94: rgba(30, 29, 23, .94);
+    --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .11) 0%, rgba(255, 255, 255, 0) 62%);
+    --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .78) 0%, rgba(28, 27, 22, .70) 56%, rgba(58, 53, 18, .34) 100%);
+    --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .86) 0%, rgba(30, 29, 23, .78) 58%, rgba(58, 53, 18, .38) 100%);
+    --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
+    --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
+    --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
     color-scheme: dark;
   }
 }
@@ -116,27 +136,51 @@ main, footer { position: relative; z-index: 1; }
 .marker::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
 .rule { border: 0; border-top: 1px solid var(--rule); margin: 0; }
 
-/* account menu (header) */
-.avatar { border-radius: 50%; object-fit: cover; display: block; background: var(--soft); border: 1px solid var(--rule); flex: none; }
+/* account menu (header) — Liquid Glass surface + zero-stroke pill trigger */
+.avatar { border-radius: 50%; object-fit: cover; display: block; background: var(--soft); border: 0; flex: none; }
 .account-wrap { position: relative; }
 .account-trigger {
-  display: inline-flex; align-items: center; gap: 8px; background: none; border: 1px solid var(--rule-strong);
+  display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 0;
+  box-shadow: var(--shadow-btn);
   border-radius: 999px; padding: 4px 12px 4px 4px; cursor: pointer; font: inherit; font-size: 15px; color: var(--ink);
+  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease), background-color 160ms var(--ease);
 }
-.account-trigger:hover { background: var(--soft); }
+.account-trigger:hover { background: var(--surface); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.account-trigger:active { transform: scale(.97); box-shadow: var(--shadow-btn-active); }
 .account-trigger .caret { font-size: 9px; color: var(--grey); margin-left: 2px; }
 @media (max-width: 820px) { .account-trigger .account-name { display: none; } .account-trigger { padding: 4px; border-radius: 50%; gap: 0; } }
 .account-menu {
-  position: absolute; top: calc(100% + 8px); right: 0; background: var(--paper); border: 1px solid var(--rule-strong);
-  border-radius: 10px; min-width: 200px; padding: 6px; display: grid; box-shadow: 0 10px 28px rgba(23,23,23,.1); z-index: 60;
+  position: absolute; top: calc(100% + 8px); right: 0;
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur);
+  border: 0; border-radius: 16px; min-width: 216px; padding: 6px; display: grid; gap: 1px;
+  box-shadow: var(--liquid-glass-shadow); z-index: 60;
 }
 .account-menu a, .account-menu button {
-  display: block; width: 100%; text-align: left; padding: 9px 10px; border-radius: 6px;
-  background: none; border: 0; color: var(--ink); cursor: pointer;
-  font-family: var(--font); font-weight: 400; font-size: 16px;
+  position: relative; display: block; width: 100%; text-align: left; padding: 9px 12px; border-radius: 10px;
+  background: transparent; border: 0; color: var(--ink); cursor: pointer;
+  font-family: var(--font); font-weight: 400; font-size: 15.5px;
 }
-.account-menu a:hover, .account-menu button:hover { background: var(--soft); }
-.account-menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; }
+.account-menu a:hover, .account-menu button:hover,
+.account-menu a:focus-visible, .account-menu button:focus-visible { background: var(--soft); outline: none; }
+.account-menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 6px; }
+
+/* Shared iOS sliding highlight for site-wide menus (AccountMenu, mobile nav-panel). Mirrors .dg-slide in chat.css. */
+.kell-slide { position: relative; isolation: isolate; }
+.kell-slide::before {
+  content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none;
+  width: var(--hl-w, 0); height: var(--hl-h, 0); border-radius: 10px;
+  background: var(--liquid-glass-hl, var(--yellow));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .52), 0 2px 8px rgba(23, 23, 23, .08);
+  transform: translate(var(--hl-x, 0), var(--hl-y, 0)); opacity: var(--hl-on, 0);
+  transition: transform 240ms cubic-bezier(.32, .72, 0, 1), opacity 140ms ease;
+}
+.kell-slide[data-snap]::before { transition: none; }
+.kell-slide > a:hover, .kell-slide > a:focus-visible,
+.kell-slide > button:hover, .kell-slide > button:focus-visible {
+  background: transparent !important; color: var(--on-yellow, #171717);
+}
+@media (prefers-reduced-motion: reduce) { .kell-slide::before { transition: none; } }
 
 /* back button: a labelled pill (an arrow alone was easy to miss), 44px tall, clear of the nav */
 .back-btn {
@@ -157,8 +201,10 @@ main, footer { position: relative; z-index: 1; }
 .nav-wrap { position: sticky; top: 14px; z-index: 50; margin-top: 14px; height: 0; }
 .nav {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; position: relative;
-  padding: 6px 8px 6px 16px; border: 1px solid var(--rule); border-radius: 12px;
-  background: var(--nav-bg); backdrop-filter: blur(6px);
+  padding: 6px 8px 6px 16px; border: 0; border-radius: 16px;
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg);
+  -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur);
+  box-shadow: var(--liquid-glass-shadow);
 }
 .logo { display: inline-flex; align-items: center; }
 .logo img { height: 54px; width: auto; margin-block: -4px; display: block; }
@@ -182,9 +228,15 @@ main, footer { position: relative; z-index: 1; }
   .nav { display: flex; justify-content: space-between; }
   .nav-links, .nav .btn-ink.desk { display: none; }
   .menu-btn { display: inline-flex; }
-  .nav-panel { position: absolute; top: calc(100% + 8px); left: 0; right: 0; background: var(--paper); border: 1px solid var(--rule); border-radius: 12px; padding: 8px 18px 14px; display: grid; }
-  .nav-panel a { padding: 14px 0; border-bottom: 1px solid var(--rule); font-size: 22px; font-weight: 400; }
-  .nav-panel a:last-child { border: 0; }
+  .nav-panel {
+    position: absolute; top: calc(100% + 8px); left: 0; right: 0;
+    background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+    -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur);
+    border: 0; border-radius: 16px; padding: 8px; display: grid; gap: 2px;
+    box-shadow: var(--liquid-glass-shadow);
+    transform-origin: top center; animation: acct-in .24s cubic-bezier(.32, .72, 0, 1) both;
+  }
+  .nav-panel a { position: relative; padding: 12px 14px; border-radius: 10px; border: 0; font-size: 19px; font-weight: 400; }
 }
 @media (min-width: 821px) { .nav-panel { display: none; } }
 
@@ -843,8 +895,31 @@ main, footer { position: relative; z-index: 1; }
 .doc-sec pre, .prose pre, .avatar {
   border-color: transparent; box-shadow: var(--sh-float);
 }
-.nav, .nav-panel, .account-menu { background-color: var(--nav-bg); }
-.nav { -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); }
+.nav, .nav-panel, .account-menu {
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur);
+  box-shadow: var(--liquid-glass-shadow);
+}
+.nav { background: var(--liquid-glass-sheen), var(--liquid-glass-bg); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --liquid-glass-sheen: none;
+    --liquid-glass-bg: var(--paper);
+    --liquid-glass-bg-strong: var(--surface);
+  }
+  .nav, .nav-panel, .account-menu { background: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme="dark"] {
+    --liquid-glass-sheen: none;
+    --liquid-glass-bg: var(--surface);
+    --liquid-glass-bg-strong: var(--surface);
+  }
+  .nav, .nav-panel, .account-menu {
+    background: var(--surface) !important;
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  }
+}
 .kc .card, .kc .notice, .kc .pane, .profile-card, .models-way, .models-kell, .org-code { background-color: var(--glass); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2); }
 .kc .notice[data-tone="bad"] { background-color: var(--surface); }
 .org-banner { background: rgba(253, 236, 234, .85); box-shadow: 0 6px 16px rgba(179, 38, 30, .15); }
@@ -890,21 +965,20 @@ main, footer { position: relative; z-index: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .hero-actions .btn-ink { animation: none; } }
 
-/* Account dropdown: it grows out of the trigger and fades, the items follow one after another, the caret turns, and it eases out when closed. */
-.account-menu { transform-origin: top right; animation: acct-in .22s var(--ease) both; }
+/* Account dropdown: grows out of the trigger on Apple ease; rows fade in opacity-only so useSlideHighlight never misplaces the highlight. */
+.account-menu { transform-origin: top right; animation: acct-in .24s cubic-bezier(.32, .72, 0, 1) both; }
 .account-menu[data-closing="true"] { animation: acct-out .14s ease-in both; pointer-events: none; }
-.account-menu > * { animation: acct-item .26s var(--ease) both; }
-.account-menu > *:nth-child(2) { animation-delay: 30ms; } .account-menu > *:nth-child(3) { animation-delay: 60ms; } .account-menu > *:nth-child(4) { animation-delay: 90ms; }
-.account-menu > *:nth-child(5) { animation-delay: 120ms; } .account-menu > *:nth-child(6) { animation-delay: 150ms; } .account-menu > *:nth-child(n+7) { animation-delay: 180ms; }
+.account-menu > * { animation: acct-item .22s cubic-bezier(.32, .72, 0, 1) both; }
+.account-menu > *:nth-child(2) { animation-delay: 22ms; } .account-menu > *:nth-child(3) { animation-delay: 44ms; } .account-menu > *:nth-child(4) { animation-delay: 66ms; }
+.account-menu > *:nth-child(5) { animation-delay: 88ms; } .account-menu > *:nth-child(6) { animation-delay: 110ms; } .account-menu > *:nth-child(n+7) { animation-delay: 132ms; }
 .account-menu[data-closing="true"] > * { animation: none; }
-.account-trigger .caret { display: inline-block; transition: transform .22s var(--ease); }
+.account-trigger .caret { display: inline-block; transition: transform .22s cubic-bezier(.32, .72, 0, 1); }
 .account-trigger .caret[data-open="true"] { transform: rotate(180deg); }
-.account-menu a, .account-menu button { transition: background-color .18s var(--ease), transform .18s var(--ease); }
-.account-menu a:hover, .account-menu button:hover { transform: translateX(2px); }
+.account-menu a, .account-menu button { transition: color .16s ease; }
 @keyframes acct-in { from { opacity: 0; transform: translateY(-8px) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes acct-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-6px) scale(.97); } }
-@keyframes acct-item { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .account-menu, .account-menu > *, .account-trigger .caret { animation: none !important; transition: none; } .account-menu a:hover, .account-menu button:hover { transform: none; } }
+@keyframes acct-item { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .account-menu, .account-menu > *, .account-trigger .caret, .nav-panel { animation: none !important; transition: none; } }
 
 /* Pricing: Plus is the recommended pass. It is raised, carries a plain "Recommended" label, and comes first on a phone. */
 .plan-ladder .plan-plus { transform: translateY(-8px); box-shadow: 0 18px 44px rgba(0, 0, 0, .16), 0 2px 8px rgba(0, 0, 0, .09) !important; background: linear-gradient(135deg, rgba(255, 210, 31, .16), rgba(255, 241, 168, .3)), var(--glass) !important; }

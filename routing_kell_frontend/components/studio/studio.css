@@ -1531,8 +1531,10 @@
   padding: 20px;
   border: 0;
   border-radius: 18px;
-  background: var(--paper);
-  box-shadow: var(--shadow-card-hover);
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  -webkit-backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  box-shadow: var(--liquid-glass-shadow, var(--shadow-card-hover));
   overflow: hidden;
   animation: st-catalog-in 360ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
 }
@@ -1584,7 +1586,8 @@
 /* Fallbacks required by docs/ios_animation.md §5 & §6 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .st-nav,
-  .st-insp-box {
+  .st-insp-box,
+  .st-catalog-sheet {
     background: var(--surface);
   }
   .st-catalog-scrim {
@@ -1594,7 +1597,8 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .st-nav,
-  .st-insp-box {
+  .st-insp-box,
+  .st-catalog-sheet {
     background: var(--surface) !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;

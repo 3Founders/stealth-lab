@@ -7,6 +7,7 @@ import DevicePhoto, { useDevicePhoto } from "@/components/DevicePhoto";
 import { getSession, signOut } from "@/lib/session";
 import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 import { orgAdminEnabled } from "@/lib/org-admin";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 
 /**
  * Header account menu (V1 identity spec §20). The avatar never navigates
@@ -27,6 +28,8 @@ export default function AccountMenu({ username }: { username: string }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const firstItemRef = useRef<HTMLAnchorElement>(null);
+  const slide = useSlideHighlight();
+  const slideMenuRef = slide('a[role="menuitem"], button[role="menuitem"]');
   const router = useRouter();
   const [subject, setSubject] = useState<string | null>(null);
   useEffect(() => { let live = true; getSession().then((x) => { if (live) setSubject(x?.subject ?? null); }); return () => { live = false; }; }, []);
@@ -75,7 +78,13 @@ export default function AccountMenu({ username }: { username: string }) {
         <span className="caret" data-open={open && !closing ? "true" : undefined} aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="account-menu" data-closing={closing ? "true" : undefined} role="menu" aria-label="Account" ref={menuRef}>
+        <div
+          className="account-menu kell-slide"
+          data-closing={closing ? "true" : undefined}
+          role="menu"
+          aria-label="Account"
+          ref={(el) => { menuRef.current = el; slideMenuRef(el); }}
+        >
           {PROJECT_SYNC_ENABLED && <Link href="/account" role="menuitem" onClick={() => setOpen(false)}>Projects</Link>}
           <Link ref={firstItemRef} href="/account/profile" role="menuitem" onClick={() => setOpen(false)}>Profile</Link>
           <Link href="/account/connections" role="menuitem" onClick={() => setOpen(false)}>Connected apps</Link>

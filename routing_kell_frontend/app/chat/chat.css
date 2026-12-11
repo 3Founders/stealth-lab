@@ -931,9 +931,22 @@ body:has(.dg-shell) { overscroll-behavior: none; }
 .dg-page .btn-ink, .dg-page .dg-jump { border: 0; box-shadow: var(--dg-lift); }
 .dg-page .btn-ink:hover:not(:disabled), .dg-page .dg-jump:hover { box-shadow: var(--dg-lift-hover); }
 .dg-page .dg-breaker[aria-pressed="true"] { background: var(--dg-glass-strong); color: #b3261e; }
-.dg-page .dg-menu-pop, .dg-page .dg-bell-pop, .dg-page .dg-mentions, .dg-page .dg-form, .dg-page .dg-me, .dg-page .dg-set-frame, .dg-page .dg-manage-frame {
-  background: var(--dg-glass-strong); border: 1px solid var(--dg-edge);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25); backdrop-filter: blur(16px) saturate(1.25);
+/* Liquid Glass upgrade for chat floating menus, popovers, mention lists, notification panels, and command search. */
+.dg-page .dg-menu-pop, .dg-page .dg-bell-pop, .dg-page .dg-mentions, .dg-page .dg-onboard-menu, .dg-page .dg-search {
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  border: 0;
+  border-radius: 16px;
+  -webkit-backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  box-shadow: var(--liquid-glass-shadow, var(--dg-float));
+}
+.dg-page .dg-menu-pop > button, .dg-page .dg-menu-pop > a,
+.dg-page .dg-onboard-menu > button, .dg-page .dg-mentions > li {
+  border-radius: 10px;
+}
+.dg-page .dg-form, .dg-page .dg-me, .dg-page .dg-set-frame, .dg-page .dg-manage-frame {
+  background: var(--dg-glass-strong); border: 0;
+  -webkit-backdrop-filter: blur(18px) saturate(1.35); backdrop-filter: blur(18px) saturate(1.35);
   box-shadow: var(--dg-float);
 }
 .dg-page .dg-form { box-shadow: var(--dg-lift); }
@@ -952,7 +965,8 @@ body:has(.dg-shell) { overscroll-behavior: none; }
 .dg-page { --dg-r-btn: 6px; --dg-r-pop: 8px; --dg-r-dialog: 10px; --dg-brand-w: 132px; }
 .dg-page .btn-line, .dg-page .dg-add, .dg-page .dg-mini, .dg-page .dg-breaker, .dg-page .dg-stop, .dg-page .dg-burger, .dg-page .dg-menu,
 .dg-page .dg-rooms-btn, .dg-page .dg-set-x, .dg-page .dg-manage-x, .dg-page .back-btn--inline, .dg-page .dg-composer button { border-radius: var(--dg-r-btn); }
-.dg-page .dg-menu-pop, .dg-page .dg-bell-pop, .dg-page .dg-mentions, .dg-page .dg-form, .dg-page .dg-me { border-radius: var(--dg-r-pop); }
+.dg-page .dg-form, .dg-page .dg-me { border-radius: var(--dg-r-pop); }
+.dg-page .dg-menu-pop, .dg-page .dg-bell-pop, .dg-page .dg-mentions, .dg-page .dg-onboard-menu { border-radius: 16px; }
 .dg-page .dg-set-frame, .dg-page .dg-manage-frame { border-radius: var(--dg-r-dialog); }
 .dg-page .dg-room, .dg-page .dg-set-nav button, .dg-page .dg-manage-nav button, .dg-page .dg-menu-pop button { border-radius: var(--dg-r-btn); }
 .dg-page .dg-form input, .dg-page .dg-newroom input, .dg-page .dg-as select { border-radius: var(--dg-r-btn); }
@@ -1424,7 +1438,7 @@ span.dg-replyq { cursor: default; }
   .dg-page .dg-menu-pop, .dg-page .dg-bell-pop, .dg-page .dg-mentions, .dg-page .dg-onboard-menu, .dg-page .dg-search, .dg-page .dg-form, .dg-page .dg-me,
   .dg-page .dg-head, .dg-page .dg-composer textarea, .dg-page .dg-set-frame, .dg-page .dg-manage-frame, .dg-page .btn-line, .dg-page .dg-room[aria-current="page"],
   .dg-page .back-btn--inline, .dg-page .dg-burger, .dg-page .dg-close {
-    -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background-color: var(--surface) !important;
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background: var(--surface) !important;
   }
 }
 /* People who ask for less motion get menus that open at once. */
@@ -1498,7 +1512,9 @@ span.dg-replyq { cursor: default; }
 .dg-pop .dg-slide { position: relative; }
 .dg-slide::before {
   content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none;
-  width: var(--hl-w, 0); height: var(--hl-h, 0); border-radius: var(--dg-r-btn, 6px); background: var(--yellow);
+  width: var(--hl-w, 0); height: var(--hl-h, 0); border-radius: 10px;
+  background: var(--liquid-glass-hl, var(--yellow));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .48), 0 2px 8px rgba(23, 23, 23, .08);
   transform: translate(var(--hl-x, 0), var(--hl-y, 0)); opacity: var(--hl-on, 0);
   transition: transform 240ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)), opacity 140ms ease;
 }

@@ -8,6 +8,7 @@ import { track } from "@/lib/analytics";
 import { getMyProfile } from "@/lib/kel-api";
 import { getSession, onSessionChange } from "@/lib/session";
 import AccountMenu from "@/components/AccountMenu";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { adminSignInUrl } from "@/lib/admin-link";
 import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 
@@ -29,6 +30,7 @@ export default function Header() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [aboutInView, setAboutInView] = useState(false);
+  const slide = useSlideHighlight();
   // Read only after mount (Supabase's session read is async) -- starts
   // signed-out, then reflects the real session once known. Never more
   // than a display convenience: every gated page still gates on the
@@ -151,7 +153,7 @@ export default function Header() {
             {open ? "Close" : "Menu"}
           </button>
           {open && (
-            <nav id="nav-panel" aria-label="Mobile" className="nav-panel">
+            <nav id="nav-panel" aria-label="Mobile" className="nav-panel kell-slide" ref={slide("a", '[aria-current="page"]')}>
               {navLinks.map(item)}
               {signedIn ? (
                 <>
