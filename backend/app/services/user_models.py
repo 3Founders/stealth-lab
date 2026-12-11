@@ -340,8 +340,9 @@ async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str =
                     context_tokens: Optional[int] = None, input_per_mtok: Optional[float] = None,
                     output_per_mtok: Optional[float] = None,
                     provider_key: Optional[str] = None,
+                    base_url: Optional[str] = None,
                     visibility: str = "private") -> dict[str, Any]:
-    """A model this person brought. Both prices or neither: one of them is `unpriced`, which cannot price a Way."""
+    """A model this person brought (from any OpenAI-compatible company, keyed or keyless)."""
     model = (model or "").strip()
     if not model:
         raise UserModelError("the model id is empty")
@@ -354,22 +355,39 @@ async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str =
         raise UserModelError("a price cannot be negative")
     if context_tokens is not None and context_tokens <= 0:
         raise UserModelError("context must be a positive number of tokens")
+    clean_base = check_base_url("custom", base_url) if (base_url and str(base_url).strip()) else None
     if provider_key is not None:
         owned = await pool.fetchval("SELECT 1 FROM user_provider_keys WHERE id = $1::uuid AND owner_id = $2 "
                                     "AND revoked_at IS NULL", str(provider_key), str(owner_id))
         if not owned:
             raise UserModelError("that key is not one of yours", 404)
-    row = await pool.fetchrow(
-        """INSERT INTO custom_model_listings
-             (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok, visibility)
-           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9)
-           ON CONFLICT (owner_id, model) DO UPDATE SET
-             provider_key = EXCLUDED.provider_key, display_name = EXCLUDED.display_name,
-             context_tokens = EXCLUDED.context_tokens, input_per_mtok = EXCLUDED.input_per_mtok,
-             output_per_mtok = EXCLUDED.output_per_mtok, visibility = EXCLUDED.visibility, revoked_at = NULL
-           RETURNING *""",
-        uuid7_str(), str(owner_id), provider_key, model, (display_name or "").strip()[:120], context_tokens,
-        input_per_mtok, output_per_mtok, vis)
+    try:
+        row = await pool.fetchrow(
+            """INSERT INTO custom_model_listings
+                 (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok,
+                  visibility, base_url)
+               VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10)
+               ON CONFLICT (owner_id, model) DO UPDATE SET
+                 provider_key = EXCLUDED.provider_key, display_name = EXCLUDED.display_name,
+                 context_tokens = EXCLUDED.context_tokens, input_per_mtok = EXCLUDED.input_per_mtok,
+                 output_per_mtok = EXCLUDED.output_per_mtok, visibility = EXCLUDED.visibility,
+                 base_url = COALESCE(EXCLUDED.base_url, custom_model_listings.base_url),
+                 revoked_at = NULL
+               RETURNING *""",
+            uuid7_str(), str(owner_id), provider_key, model, (display_name or "").strip()[:120], context_tokens,
+            input_per_mtok, output_per_mtok, vis, clean_base)
+    except Exception:  # noqa: BLE001 -- pre-274 DB fallback without base_url column
+        row = await pool.fetchrow(
+            """INSERT INTO custom_model_listings
+                 (id, owner_id, provider_key, model, display_name, context_tokens, input_per_mtok, output_per_mtok, visibility)
+               VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9)
+               ON CONFLICT (owner_id, model) DO UPDATE SET
+                 provider_key = EXCLUDED.provider_key, display_name = EXCLUDED.display_name,
+                 context_tokens = EXCLUDED.context_tokens, input_per_mtok = EXCLUDED.input_per_mtok,
+                 output_per_mtok = EXCLUDED.output_per_mtok, visibility = EXCLUDED.visibility, revoked_at = NULL
+               RETURNING *""",
+            uuid7_str(), str(owner_id), provider_key, model, (display_name or "").strip()[:120], context_tokens,
+            input_per_mtok, output_per_mtok, vis)
     return public_model(row)
 
 
@@ -591,6 +609,38 @@ async def resolve_for_run(pool: Any, *, run_id: str, model: str,
             await _check_run_cap(pool, run_id=run_id, key=key, model=model)
             return RunModel(tier=tier, key=key, listing=listing,
                             reason=f"{tier} key {key.key_hint or key.id}")
+    elif listing and listing.get("base_url"):
+        # Slice 17: Any brand-new OpenAI-compatible company (keyless vLLM/Modal endpoint or freshly auto-probed
+        # `https://api.turbofire.ai/v1::model` in `procedure.md`) routes via `listing['base_url']` through keळ's
+        # governed gateway without needing to be in `KNOWN_HOSTS` or `PRESETS`.
+        listing_base = str(listing["base_url"]).strip().rstrip("/")
+        is_public_verified = (
+            str(listing.get("visibility") or "private") == "public"
+            and str(listing.get("trust_tier") or "creator_attested") in ("verified", "creator_attested", "drift_pending")
+        )
+        if not is_public_verified and (not row or not row.owner_id or str(listing.get("owner_id") or "") != row.owner_id):
+            raise UserModelError(
+                "that custom model endpoint is a private unverified draft belonging to another creator", 403)
+        synth_key = StoredKey(
+            id=f"keyless:{listing['id']}",
+            owner_id=str(listing.get("owner_id") or ""),
+            provider="custom",
+            base_url=listing_base,
+            label=str(listing.get("display_name") or _host(listing_base) or "custom"),
+            scope="runs",
+            way_row_id=None,
+            per_run_cap_paise=None,
+            daily_spend_cap_paise=None,
+            auth_url=None,
+            destination_host=_host(listing_base) or None,
+            key_hint="keyless",
+        )
+        return RunModel(
+            tier="creator" if is_public_verified else "byo",
+            key=synth_key,
+            listing=listing,
+            reason=f"custom endpoint {listing_base}",
+        )
     # No listing: a person's own key may still serve their own run for this model when the platform
     # connection that offers it speaks to the same provider. A key for another provider is not used.
     if row and row.owner_id and (platform_provider or platform_destination_host):
@@ -634,4 +684,6 @@ class UserKeyResolver:
         key_id = ref.partition(":")[2]
         if not key_id:
             raise UserModelError("a user key reference is empty")
+        if key_id.startswith("keyless:"):
+            return ""
         return await open_key(self._pool, key_id=key_id)

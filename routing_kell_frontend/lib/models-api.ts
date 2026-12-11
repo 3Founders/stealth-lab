@@ -85,6 +85,7 @@ export type ListingInput = {
   input_per_mtok?: number | null;
   output_per_mtok?: number | null;
   provider_key?: string | null;
+  base_url?: string | null;
   visibility?: "private" | "public";
 };
 

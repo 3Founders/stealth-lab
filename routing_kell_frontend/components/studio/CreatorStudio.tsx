@@ -4,6 +4,7 @@ import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
 import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
 import CatalogExplorer from "@/components/studio/CatalogExplorer";
+import EndpointVerificationModal from "@/components/studio/EndpointVerificationModal";
 import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
@@ -452,6 +453,44 @@ export default function CreatorStudio() {
     setDocKind("procedure");
     setMdStatus(`Loaded ${queue.length} procedure files — click any to edit or submit all at once.`);
   }, [handleUploadFile]);
+
+  const [verifyDraftEndpoint, setVerifyDraftEndpoint] = useState<{
+    kind: "tool" | "model";
+    url: string;
+    modelId?: string;
+    host: string;
+  } | null>(null);
+
+  const rawCustomEndpoints = useMemo(() => {
+    const out: Array<{ kind: "tool" | "model"; url: string; modelId?: string; host: string }> = [];
+    const seen = new Set<string>();
+    for (const st of draft.steps || []) {
+      const m = (st.model || "").trim();
+      if (/^https?:\/\//i.test(m)) {
+        const [rawBase, rawModel] = m.includes("::") ? m.split("::", 2) : [m, ""];
+        const cleanUrl = rawBase.trim();
+        const key = `model:${cleanUrl}:${rawModel.trim()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          let host = cleanUrl;
+          try { host = new URL(cleanUrl).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+          out.push({ kind: "model", url: cleanUrl, modelId: rawModel.trim() || undefined, host });
+        }
+      }
+      const locVal = typeof st.locator === "string" ? st.locator.trim() : (st.locator?.value || "").trim();
+      const locType = typeof st.locator === "string" ? "" : st.locator?.type || "";
+      if (locType === "tool" && /^https?:\/\//i.test(locVal)) {
+        const key = `tool:${locVal}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          let host = locVal;
+          try { host = new URL(locVal).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+          out.push({ kind: "tool", url: locVal, host });
+        }
+      }
+    }
+    return out;
+  }, [draft.steps]);
 
   const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "listing") => {
     setEditingId(undefined);
@@ -1121,6 +1160,27 @@ export default function CreatorStudio() {
                         <GithubImportDialog defaultMode="publish_way" />
                       </div>
                       <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
+                      {rawCustomEndpoints.length > 0 && (
+                        <div className="st-verify-alert" data-tone="ok" style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <span style={{ fontSize: 13 }}>
+                              <b>Custom endpoint{rawCustomEndpoints.length === 1 ? "" : "s"} detected in procedure.md</b> — auto-probed on submit; connect an API key or verify Passport anytime:
+                            </span>
+                          </div>
+                          <div className="st-preset-row">
+                            {rawCustomEndpoints.map((ep) => (
+                              <button
+                                key={`${ep.kind}:${ep.url}:${ep.modelId || ""}`}
+                                type="button"
+                                className="st-btn"
+                                onClick={() => setVerifyDraftEndpoint(ep)}
+                              >
+                                Connect &amp; Verify {ep.host}{ep.modelId ? ` (${ep.modelId})` : ""}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                       <SubmitWay
                         api={api}
                         hideTabs
@@ -1412,6 +1472,15 @@ export default function CreatorStudio() {
           </main>
         </div>
       )}
+
+      <EndpointVerificationModal
+        open={Boolean(verifyDraftEndpoint)}
+        initialKind={verifyDraftEndpoint?.kind || "model"}
+        initialUrl={verifyDraftEndpoint?.url || ""}
+        initialModelId={verifyDraftEndpoint?.modelId || ""}
+        initialLabel={verifyDraftEndpoint?.host || ""}
+        onClose={() => setVerifyDraftEndpoint(null)}
+      />
 
       <dialog
         ref={guideDialogRef}

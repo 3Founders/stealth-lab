@@ -120,6 +120,25 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
             reason = probe.get("error") or probe.get("code") or "endpoint probe failed"
             hint = probe.get("hint") or ""
             return f"tool endpoint {raw!r} rejected: {reason}" + (f" ({hint})" if hint else "")
+        # Slice 17: auto-upsert an `unreviewed` draft registration so any new company's MCP/HTTPS endpoint
+        # pasted into `procedure.md` is immediately saved for private draft testing & 1-click Studio verification.
+        if owner_id and hasattr(pool, "execute"):
+            try:
+                from urllib.parse import urlparse
+                from app.utils.ids import uuid7_str
+
+                host = (urlparse(raw).hostname or "custom-tool").replace("www.", "")
+                kind_detected = str(probe.get("kind") or "remote_mcp")
+                await pool.execute(
+                    """INSERT INTO tool_registrations
+                         (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise,
+                          manifest_sha256, trust_tier)
+                       VALUES ($1::uuid, $2, $3, $4, $5, 'private', 'free', 0, '', 'unreviewed')
+                       ON CONFLICT (owner_id, url) DO NOTHING""",
+                    uuid7_str(), str(owner_id), host[:120], kind_detected, raw,
+                )
+            except Exception:  # noqa: BLE001 -- best-effort draft upsert
+                pass
         return None
 
     rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
@@ -341,12 +360,16 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                 problems.append(why)
 
     # Slice 17: Validate custom model handles & raw `https://` model endpoints in `[model][...]`
+    # Works for ANY OpenAI-compatible company (e.g. `https://api.turbofire.ai/v1::turbo-70b`).
     step_model = str(step.get("model") or step.get("model_name") or "").strip()
     if step_model and step_model.lower() != "auto":
         if step_model.lower().startswith(("http://", "https://")):
             from app.services import endpoint_vetting
 
-            base_url = step_model.split("::", 1)[0].strip()
+            if "::" in step_model:
+                base_url, model_slug = (part.strip() for part in step_model.split("::", 1))
+            else:
+                base_url, model_slug = step_model.strip(), ""
             probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
             if not probe.get("ok"):
                 problems.append(
@@ -354,6 +377,26 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                 )
             else:
                 notes.append(f"unverified_endpoint:model:{base_url}")
+                # Auto-upsert an `unreviewed` private draft listing so the gateway knows `base_url`
+                # immediately (keyless endpoints work on first run; keyed ones prompt for a key in Studio).
+                if owner_id and hasattr(pool, "execute"):
+                    try:
+                        from urllib.parse import urlparse
+                        from app.utils.ids import uuid7_str
+
+                        host = (urlparse(base_url).hostname or "custom-model").replace("www.", "")
+                        resolved_slug = model_slug or ((probe.get("models") or [host])[0])
+                        await pool.execute(
+                            """INSERT INTO custom_model_listings
+                                 (id, owner_id, model, display_name, visibility, base_url, trust_tier)
+                               VALUES ($1::uuid, $2, $3, $4, 'private', $5, 'unreviewed')
+                               ON CONFLICT (owner_id, model) DO UPDATE
+                                 SET base_url = COALESCE(custom_model_listings.base_url, EXCLUDED.base_url),
+                                     revoked_at = NULL""",
+                            uuid7_str(), str(owner_id), resolved_slug[:200], host[:120], base_url.rstrip("/"),
+                        )
+                    except Exception:  # noqa: BLE001 -- best-effort draft upsert
+                        pass
         elif hasattr(pool, "fetchrow"):
             try:
                 q_row = await pool.fetchrow(

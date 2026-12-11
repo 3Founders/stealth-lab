@@ -54,6 +54,7 @@ class ModelIn(BaseModel):
     input_per_mtok: Optional[float] = Field(default=None, ge=0)
     output_per_mtok: Optional[float] = Field(default=None, ge=0)
     provider_key: Optional[str] = Field(default=None, max_length=64)
+    base_url: Optional[str] = Field(default=None, max_length=300)
     visibility: str = Field(default="private", max_length=16)
 
 
@@ -388,7 +389,7 @@ async def add_model(body: ModelIn, request: Request, principal: AuthContext = De
             _pool(request), owner_id=principal.subject, model=body.model, display_name=body.display_name,
             context_tokens=body.context_tokens, input_per_mtok=body.input_per_mtok,
             output_per_mtok=body.output_per_mtok, provider_key=body.provider_key,
-            visibility=body.visibility)
+            base_url=body.base_url, visibility=body.visibility)
     except user_models.UserModelError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

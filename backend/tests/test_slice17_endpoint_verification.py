@@ -313,3 +313,42 @@ def test_hinoki_preset_no_openrouter_and_step_model_intake():
     assert sub.steps[0].harness == "pi"
     assert sub.steps[0].as_dict()["model"] == "hinoki/hinoki-1"
 
+
+@pytest.mark.asyncio
+async def test_arbitrary_unknown_company_endpoint_resolves_without_preset():
+    from app.services import user_models
+
+    # Any brand-new company (e.g. TurboFire) not in KNOWN_HOSTS or PRESETS passes base_url validation
+    assert user_models.check_base_url("turbofire", "https://api.turbofire.ai/v1/") == "https://api.turbofire.ai/v1"
+
+    class _FakePool:
+        async def fetchrow(self, sql: str, *args):
+            if "FROM way_runs" in sql:
+                return {"owner_id": "creator-1", "procedure_row_id": "00000000-0000-0000-0000-000000000099"}
+            return None
+
+        async def fetch(self, sql: str, *args):
+            if "FROM custom_model_listings" in sql:
+                return [{
+                    "id": "00000000-0000-0000-0000-000000000077",
+                    "owner_id": "creator-1",
+                    "model": "turbo-70b",
+                    "display_name": "TurboFire",
+                    "base_url": "https://api.turbofire.ai/v1",
+                    "provider_key": None,
+                    "visibility": "public",
+                    "trust_tier": "verified",
+                }]
+            return []
+
+    resolved = await user_models.resolve_for_run(
+        _FakePool(),
+        run_id="run-00000000-0000-0000-0000-000000000001",
+        model="turbo-70b",
+    )
+    assert resolved.tier == "creator"
+    assert resolved.key is not None
+    assert resolved.key.base_url == "https://api.turbofire.ai/v1"
+    assert await user_models.UserKeyResolver(_FakePool()).resolve(f"userkey:{resolved.key.id}") == ""
+
+

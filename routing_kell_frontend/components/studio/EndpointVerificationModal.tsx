@@ -49,6 +49,7 @@ export default function EndpointVerificationModal({
   open,
   initialKind = "tool",
   initialUrl = "",
+  initialModelId = "",
   initialEndpointId = null,
   initialStep = 1,
   initialLabel = "",
@@ -58,6 +59,7 @@ export default function EndpointVerificationModal({
   open: boolean;
   initialKind?: EndpointKind;
   initialUrl?: string;
+  initialModelId?: string;
   initialEndpointId?: string | null;
   initialStep?: 1 | 2 | 3;
   initialLabel?: string;
@@ -108,11 +110,12 @@ export default function EndpointVerificationModal({
     setStep(initialStep);
     setRegisteredId(initialEndpointId);
     if (initialUrl) setUrl(initialUrl);
+    if (initialModelId) setModelId(initialModelId);
     if (initialLabel) setLabel(initialLabel);
     setError(null);
     setSmokeStatus(null);
     setChallenge(null);
-  }, [open, initialKind, initialUrl, initialEndpointId, initialStep, initialLabel]);
+  }, [open, initialKind, initialUrl, initialModelId, initialEndpointId, initialStep, initialLabel]);
 
   useEffect(() => {
     if (!open) return;
@@ -258,6 +261,7 @@ export default function EndpointVerificationModal({
             input_per_mtok: pricingModel === "per_call" ? Number(inputPerMtok || 0) : null,
             output_per_mtok: pricingModel === "per_call" ? Number(outputPerMtok || 0) : null,
             provider_key: providerKeyId,
+            base_url: url.trim().replace(/\/+$/, "") || null,
             visibility,
           }),
         });

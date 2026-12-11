@@ -348,6 +348,7 @@ function UnifiedAddModelWizard({
         input_per_mtok: num(inputPerMtok),
         output_per_mtok: num(outputPerMtok),
         provider_key: keyId,
+        base_url: baseUrl.trim() || null,
         visibility,
       });
       setApiKey("");
