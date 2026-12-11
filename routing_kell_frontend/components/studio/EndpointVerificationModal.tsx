@@ -64,7 +64,7 @@ export default function EndpointVerificationModal({
   initialStep?: 1 | 2 | 3;
   initialLabel?: string;
   onClose: () => void;
-  onPublished?: () => void;
+  onPublished?: (info?: { kind: EndpointKind; handle: string; url: string }) => void;
 }) {
   const [kind, setKind] = useState<EndpointKind>(initialKind);
   const [step, setStep] = useState<1 | 2 | 3>(initialStep);
@@ -334,7 +334,11 @@ export default function EndpointVerificationModal({
         return;
       }
       setTrustTier(body.trust_tier || "creator_attested");
-      onPublished?.();
+      onPublished?.({
+        kind,
+        handle: kind === "model" ? modelId.trim() || label.trim() : label.trim(),
+        url: url.trim(),
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Attestation failed");
     } finally {

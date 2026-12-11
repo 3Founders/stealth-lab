@@ -1480,6 +1480,24 @@ export default function CreatorStudio() {
         initialModelId={verifyDraftEndpoint?.modelId || ""}
         initialLabel={verifyDraftEndpoint?.host || ""}
         onClose={() => setVerifyDraftEndpoint(null)}
+        onPublished={(info) => {
+          if (!verifyDraftEndpoint || !info?.handle || verifyDraftEndpoint.kind !== "model") return;
+          const targetBase = verifyDraftEndpoint.url.replace(/\/+$/, "").toLowerCase();
+          const targetModel = (verifyDraftEndpoint.modelId || "").toLowerCase();
+          const nextSteps = (draft.steps || []).map((st) => {
+            const raw = (st.model || "").trim();
+            if (!/^https?:\/\//i.test(raw)) return st;
+            const [b, m] = raw.includes("::") ? raw.split("::", 2) : [raw, ""];
+            if (b.trim().replace(/\/+$/, "").toLowerCase() === targetBase && (!targetModel || m.trim().toLowerCase() === targetModel)) {
+              return { ...st, model: info.handle };
+            }
+            return st;
+          });
+          const nextDraft = { ...draft, steps: nextSteps };
+          setDraft(nextDraft);
+          setProcedureMd(draftToProcedureMd(nextDraft));
+          setMdStatus(`Verified & replaced ${verifyDraftEndpoint.host} with catalog model "${info.handle}" across all matching steps.`);
+        }}
       />
 
       <dialog

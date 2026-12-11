@@ -352,3 +352,57 @@ async def test_arbitrary_unknown_company_endpoint_resolves_without_preset():
     assert await user_models.UserKeyResolver(_FakePool()).resolve(f"userkey:{resolved.key.id}") == ""
 
 
+@pytest.mark.asyncio
+async def test_review_deduplicates_repeated_custom_model_and_canonicalizes_catalog(monkeypatch):
+    from app.submissions import review
+
+    probe_calls = 0
+
+    async def fake_probe(url: str, *, kind_hint=None, client=None, **_kw):
+        nonlocal probe_calls
+        probe_calls += 1
+        return {"ok": True, "endpoint_kind": "model", "url": url, "models": ["hinoki-offensive"]}
+
+    monkeypatch.setattr(endpoint_vetting, "auto_probe_endpoint", fake_probe)
+
+    # Case 1: Brand-new endpoint repeated across 3 steps -> probed ONCE, canonicalized to `hinoki-offensive`
+    class _NewPool:
+        def __init__(self):
+            self.upserts = 0
+
+        async def fetchrow(self, _sql: str, *_args):
+            return None
+
+        async def execute(self, _sql: str, *_args):
+            self.upserts += 1
+
+    pool_new = _NewPool()
+    cache: dict = {}
+    step_tmpl = {
+        "kind": "automated",
+        "title": "Audit codebase",
+        "prompt": "Check authentication and state transitions.",
+        "model": "https://inference.hinoki.security/v1::hinoki-offensive",
+    }
+    r1 = await review.check_step(pool_new, step_tmpl, owner_id="u1", endpoint_cache=cache)
+    r2 = await review.check_step(pool_new, step_tmpl, owner_id="u1", endpoint_cache=cache)
+    r3 = await review.check_step(pool_new, step_tmpl, owner_id="u1", endpoint_cache=cache)
+    assert r1["ok"] and r2["ok"] and r3["ok"]
+    assert r1["canonical_model"] == r2["canonical_model"] == r3["canonical_model"] == "hinoki-offensive"
+    assert probe_calls == 1
+    assert pool_new.upserts == 1
+
+    # Case 2: Already in catalog -> 0 probes, immediately replaced with catalog model name
+    class _CatalogPool:
+        async def fetchrow(self, sql: str, *_args):
+            if "FROM custom_model_listings" in sql:
+                return {"model": "hinoki-offensive", "trust_tier": "verified", "quarantine_reason": None}
+            return None
+
+    r_cat = await review.check_step(_CatalogPool(), step_tmpl, owner_id="u2", endpoint_cache={})
+    assert r_cat["ok"]
+    assert r_cat["canonical_model"] == "hinoki-offensive"
+    assert probe_calls == 1  # no extra probe!
+
+
+

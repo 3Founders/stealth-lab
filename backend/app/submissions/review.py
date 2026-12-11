@@ -104,24 +104,57 @@ async def _reachable(url: str, client: Optional[httpx.AsyncClient] = None) -> Op
 
 
 async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
-                         client: Optional[httpx.AsyncClient] = None) -> Optional[str]:
+                         client: Optional[httpx.AsyncClient] = None,
+                         endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None) -> Optional[str]:
     """None when kell's gateway can run this tool for a person; else why not (Slice 17).
 
     Drops uncurated 20k `tool_cards` fallback: accepts only live callable `tool_registrations`
     (platform or creator-verified/owned, never `quarantined`), built-in gateway tools, or a raw
-    `https://` tool endpoint URL that passes `endpoint_vetting.auto_probe_endpoint` (SSRF + MCPTox scan).
+    `https://` tool endpoint URL (checked against existing catalog first, deduplicated per procedure,
+    then auto-probed via `endpoint_vetting.auto_probe_endpoint`).
     """
     raw = str(value or "").strip()
     if raw.lower().startswith(("http://", "https://")):
+        norm_url = raw.rstrip("/").lower()
+        ck = ("tool", norm_url)
+        if endpoint_cache is not None and ck in endpoint_cache:
+            return endpoint_cache[ck].get("error")
+
+        # 1) Always check existing catalog first before probing
+        if hasattr(pool, "fetchrow"):
+            try:
+                existing = await pool.fetchrow(
+                    """SELECT id::text AS id, disabled_at, COALESCE(trust_tier, 'creator_attested') AS trust_tier
+                         FROM tool_registrations
+                        WHERE lower(rtrim(url, '/')) = $1
+                          AND disabled_at IS NULL
+                          AND (visibility = 'public' OR owner_id = $2)
+                        ORDER BY (visibility = 'public') DESC, approved_at DESC NULLS LAST
+                        LIMIT 1""",
+                    norm_url, str(owner_id or ""),
+                )
+                if existing is not None:
+                    err = (
+                        f"tool endpoint {raw!r} is quarantined; re-verify it in Studio"
+                        if str(existing.get("trust_tier") or "") == "quarantined"
+                        else None
+                    )
+                    if endpoint_cache is not None:
+                        endpoint_cache[ck] = {"error": err, "already_in_catalog": True}
+                    return err
+            except Exception:  # noqa: BLE001
+                pass
+
         from app.services import endpoint_vetting
 
         probe = await endpoint_vetting.auto_probe_endpoint(raw, client=client)
         if not probe.get("ok"):
             reason = probe.get("error") or probe.get("code") or "endpoint probe failed"
             hint = probe.get("hint") or ""
-            return f"tool endpoint {raw!r} rejected: {reason}" + (f" ({hint})" if hint else "")
-        # Slice 17: auto-upsert an `unreviewed` draft registration so any new company's MCP/HTTPS endpoint
-        # pasted into `procedure.md` is immediately saved for private draft testing & 1-click Studio verification.
+            err = f"tool endpoint {raw!r} rejected: {reason}" + (f" ({hint})" if hint else "")
+            if endpoint_cache is not None:
+                endpoint_cache[ck] = {"error": err}
+            return err
         if owner_id and hasattr(pool, "execute"):
             try:
                 from urllib.parse import urlparse
@@ -139,6 +172,8 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                 )
             except Exception:  # noqa: BLE001 -- best-effort draft upsert
                 pass
+        if endpoint_cache is not None:
+            endpoint_cache[ck] = {"error": None, "already_in_catalog": False}
         return None
 
     rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
@@ -294,8 +329,9 @@ def _locator(raw: Any) -> dict:
 
 
 async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClient] = None,
-                     submission_id: str = "", owner_id: str = "") -> dict:
-    """-> {"ok": bool, "problems": [...], "notes": [...]} for one step."""
+                     submission_id: str = "", owner_id: str = "",
+                     endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None) -> dict:
+    """-> {"ok": bool, "problems": [...], "notes": [...], "canonical_model"?: str} for one step."""
     from app.services.screening import redact_document_text
     from app.services.untrusted import scan_for_injection
 
@@ -321,7 +357,7 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
         if why:
             problems.append(why)
     elif kind == "tool":
-        why = await _tool_runnable(pool, value, owner_id=owner_id, client=client)
+        why = await _tool_runnable(pool, value, owner_id=owner_id, client=client, endpoint_cache=endpoint_cache)
         if why:
             problems.append(why)
         elif value.lower().startswith(("http://", "https://")):
@@ -359,44 +395,94 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
             if why:
                 problems.append(why)
 
-    # Slice 17: Validate custom model handles & raw `https://` model endpoints in `[model][...]`
-    # Works for ANY OpenAI-compatible company (e.g. `https://api.turbofire.ai/v1::turbo-70b`).
+    # Slice 17: Validate custom model handles & raw `https://` model endpoints in `[model][...]`.
+    # 1) Always check our catalog first & canonicalize to the clean model name if already registered.
+    # 2) Deduplicate identical endpoints repeated across multiple steps in the same procedure (`endpoint_cache`).
+    canonical_model: Optional[str] = None
     step_model = str(step.get("model") or step.get("model_name") or "").strip()
     if step_model and step_model.lower() != "auto":
         if step_model.lower().startswith(("http://", "https://")):
-            from app.services import endpoint_vetting
-
             if "::" in step_model:
                 base_url, model_slug = (part.strip() for part in step_model.split("::", 1))
             else:
                 base_url, model_slug = step_model.strip(), ""
-            probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
-            if not probe.get("ok"):
-                problems.append(
-                    f"custom model endpoint {base_url!r} rejected: {probe.get('error') or probe.get('code')}"
-                )
+            norm_base = base_url.rstrip("/").lower()
+            ck = ("model", norm_base, model_slug.lower())
+
+            if endpoint_cache is not None and ck in endpoint_cache:
+                cached = endpoint_cache[ck]
+                if cached.get("error"):
+                    problems.append(str(cached["error"]))
+                else:
+                    canonical_model = cached.get("canonical_model")
+                    if not cached.get("already_in_catalog"):
+                        notes.append(f"unverified_endpoint:model:{base_url}")
             else:
-                notes.append(f"unverified_endpoint:model:{base_url}")
-                # Auto-upsert an `unreviewed` private draft listing so the gateway knows `base_url`
-                # immediately (keyless endpoints work on first run; keyed ones prompt for a key in Studio).
-                if owner_id and hasattr(pool, "execute"):
+                # 1) Check existing catalog first (custom_model_listings + user_provider_keys)
+                existing_row = None
+                if hasattr(pool, "fetchrow"):
                     try:
+                        existing_row = await pool.fetchrow(
+                            """SELECT m.model, COALESCE(m.trust_tier, 'creator_attested') AS trust_tier, m.quarantine_reason
+                                 FROM custom_model_listings m
+                                 LEFT JOIN user_provider_keys k ON k.id = m.provider_key
+                                WHERE m.revoked_at IS NULL
+                                  AND (m.visibility = 'public' OR m.owner_id = $3)
+                                  AND lower(rtrim(COALESCE(m.base_url, k.base_url, ''), '/')) = $1
+                                  AND ($2 = '' OR lower(m.model) = lower($2))
+                                ORDER BY (m.visibility = 'public') DESC, m.created_at DESC
+                                LIMIT 1""",
+                            norm_base, model_slug, str(owner_id or ""),
+                        )
+                    except Exception:  # noqa: BLE001
+                        existing_row = None
+
+                if existing_row is not None:
+                    if str(existing_row.get("trust_tier") or "") == "quarantined":
+                        err = (
+                            f"model {existing_row['model']!r} is quarantined "
+                            f"({existing_row.get('quarantine_reason') or 'failed verification'}); re-verify it in Studio"
+                        )
+                        problems.append(err)
+                        if endpoint_cache is not None:
+                            endpoint_cache[ck] = {"error": err}
+                    else:
+                        canonical_model = str(existing_row["model"])
+                        if endpoint_cache is not None:
+                            endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": True}
+                else:
+                    from app.services import endpoint_vetting
+
+                    probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
+                    if not probe.get("ok"):
+                        err = f"custom model endpoint {base_url!r} rejected: {probe.get('error') or probe.get('code')}"
+                        problems.append(err)
+                        if endpoint_cache is not None:
+                            endpoint_cache[ck] = {"error": err}
+                    else:
                         from urllib.parse import urlparse
-                        from app.utils.ids import uuid7_str
 
                         host = (urlparse(base_url).hostname or "custom-model").replace("www.", "")
                         resolved_slug = model_slug or ((probe.get("models") or [host])[0])
-                        await pool.execute(
-                            """INSERT INTO custom_model_listings
-                                 (id, owner_id, model, display_name, visibility, base_url, trust_tier)
-                               VALUES ($1::uuid, $2, $3, $4, 'private', $5, 'unreviewed')
-                               ON CONFLICT (owner_id, model) DO UPDATE
-                                 SET base_url = COALESCE(custom_model_listings.base_url, EXCLUDED.base_url),
-                                     revoked_at = NULL""",
-                            uuid7_str(), str(owner_id), resolved_slug[:200], host[:120], base_url.rstrip("/"),
-                        )
-                    except Exception:  # noqa: BLE001 -- best-effort draft upsert
-                        pass
+                        canonical_model = resolved_slug[:200]
+                        notes.append(f"unverified_endpoint:model:{base_url}")
+                        if owner_id and hasattr(pool, "execute"):
+                            try:
+                                from app.utils.ids import uuid7_str
+
+                                await pool.execute(
+                                    """INSERT INTO custom_model_listings
+                                         (id, owner_id, model, display_name, visibility, base_url, trust_tier)
+                                       VALUES ($1::uuid, $2, $3, $4, 'private', $5, 'unreviewed')
+                                       ON CONFLICT (owner_id, model) DO UPDATE
+                                         SET base_url = COALESCE(custom_model_listings.base_url, EXCLUDED.base_url),
+                                             revoked_at = NULL""",
+                                    uuid7_str(), str(owner_id), canonical_model, host[:120], base_url.rstrip("/"),
+                                )
+                            except Exception:  # noqa: BLE001 -- best-effort draft upsert
+                                pass
+                        if endpoint_cache is not None:
+                            endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": False}
         elif hasattr(pool, "fetchrow"):
             try:
                 q_row = await pool.fetchrow(
@@ -414,7 +500,10 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                     )
             except Exception:  # noqa: BLE001 -- pre-274 DB or test stub
                 pass
-    return {"ok": not problems, "problems": problems, "notes": notes}
+    out = {"ok": not problems, "problems": problems, "notes": notes}
+    if canonical_model:
+        out["canonical_model"] = canonical_model
+    return out
 
 
 # ------------------------------------------------------------------------------------------------------------ reviewer
@@ -743,9 +832,24 @@ async def review_submission(pool: Any, submission_id: str, *, client: Optional[h
         raise LookupError(f"no submission {submission_id}")
     pending = [s for s in await _steps(pool, submission_id) if s["status"] == "reviewing"]
     checked: dict[int, dict] = {}
+    # Deduplicate identical custom model/tool endpoints repeated across steps in one procedure.
+    endpoint_cache: dict[tuple[str, ...], dict[str, Any]] = {}
     for s in pending:
-        checked[s["order"]] = await check_step(pool, s, client=client, submission_id=str(sub["id"]),
-                                               owner_id=str(sub.get("owner_id") or ""))
+        res = await check_step(pool, s, client=client, submission_id=str(sub["id"]),
+                               owner_id=str(sub.get("owner_id") or ""),
+                               endpoint_cache=endpoint_cache)
+        checked[s["order"]] = res
+        if res.get("ok") and res.get("canonical_model"):
+            # Replace raw `https://host/v1::model` with the single canonical catalog model name on the step row.
+            try:
+                await pool.execute(
+                    "UPDATE goal_submission_steps SET model_name = $2 WHERE id = $1",
+                    s["id"], str(res["canonical_model"]),
+                )
+                s["model_name"] = str(res["canonical_model"])
+                s["model"] = str(res["canonical_model"])
+            except Exception:  # noqa: BLE001
+                pass
     for s in pending:                             # a failed check decides the step without the model
         c = checked[s["order"]]
         if not c["ok"]:
