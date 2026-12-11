@@ -473,11 +473,14 @@ export default function CreatorStudio() {
       if (!res.ok) return;
       const orig = (await res.json()) as {
         id?: string;
+        parent_procedure_id?: string | null;
         goal_name?: string;
         description?: string;
         status?: string;
         thumb_url?: string | null;
         hidden_at?: string | null;
+        can_edit_thumbnail?: boolean;
+        inputs?: Array<{ key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }>;
         steps?: Array<{
           coord?: string | null;
           sweep?: string | null;
@@ -493,8 +496,13 @@ export default function CreatorStudio() {
       };
       const origGoal = (orig.goal_name || "").trim();
       if (!origGoal) return;
-      const mappedSteps = Array.isArray(orig.steps) && orig.steps.length > 0
-        ? orig.steps.map((s) => ({
+      const isCrossUserFork = !Array.isArray(orig.steps) || orig.steps.length === 0;
+      const nestedTargetId = (orig.parent_procedure_id || orig.id || sourceId).replace(/^proc-/, "");
+      const nestedWayUrl = `https://kell.org.in/way/${nestedTargetId}`;
+      const publicInputs = Array.isArray(orig.inputs) ? orig.inputs : [];
+
+      const mappedSteps = !isCrossUserFork
+        ? orig.steps!.map((s) => ({
             ...(s.coord ? { coord: s.coord } : {}),
             ...(s.sweep ? { sweep: s.sweep } : {}),
             kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
@@ -515,14 +523,42 @@ export default function CreatorStudio() {
             review_status: s.status,
             review_reason: s.reason || "",
           }))
-        : INITIAL_STUDIO_DRAFT.steps;
+        : [
+            {
+              kind: "human" as const,
+              title: `Provide inputs for ${origGoal}`,
+              description: `Supply the inputs required to run "${origGoal}" and any extra instructions for your customized fork.`,
+              assignee: "buyer" as const,
+              inputs: publicInputs.length > 0
+                ? publicInputs
+                : [{ key: "request", label: "Your request or input", kind: "text" as const, required: true }],
+            },
+            {
+              kind: "automated" as const,
+              title: `Run ${origGoal}`,
+              prompt: `Delegate core execution to the approved Way "${origGoal}" as a nested child room and return its full output.`,
+              locator: nestedWayUrl,
+              sub_goal: nestedWayUrl,
+              outputs: "upstream_output",
+              inputs: [],
+            },
+            {
+              kind: "automated" as const,
+              title: `Customize & refine output from ${origGoal}`,
+              prompt: `Using the user's inputs and the output returned by "${origGoal}" in Step 2, refine, tailor, and format the final deliverable.`,
+              model: "auto",
+              outputs: "final_deliverable_md",
+              inputs: [],
+            },
+          ];
       const steps = mappedSteps;
+      const cleanForkId = /^[0-9a-f-]{36}$/i.test(sourceId) ? sourceId : undefined;
       const nextDraft: WayDraft = {
         ...INITIAL_STUDIO_DRAFT,
-        goal: origGoal,
+        goal: isCrossUserFork ? `${origGoal} (Fork)` : origGoal,
         description: orig.description || "",
-        specializes: "",
-        forked_from_id: sourceId,
+        specializes: isCrossUserFork ? origGoal : "",
+        forked_from_id: cleanForkId,
         steps,
       };
       setForkSource({
@@ -538,7 +574,9 @@ export default function CreatorStudio() {
       setProcedureMd(draftToProcedureMd(nextDraft));
       setGoalMd(draftToGoalMd(nextDraft));
       setMdStatus(
-        `Loaded "${origGoal}" into the editor — edit procedure.md or steps directly.`,
+        isCrossUserFork
+          ? `Forked "${origGoal}" as a composable Way — original steps stay private to its creator, so Step 2 invokes it as a nested Way. Add steps before or after it!`
+          : `Loaded "${origGoal}" into the editor — edit procedure.md or steps directly.`,
       );
     } catch { /* ignore fetch errors */ }
   }, []);
