@@ -147,3 +147,46 @@ The prompt in `routing_kell_frontend/lib/studio-markdown.ts` instructs Gemini / 
 - **Convert every user correction or mistake from the chat** into an explicit guardrail or `- check:` assertion in the step where it matters.
 - **Exhaustively preserve** every real requirement (data sources, tool boundaries, calculations, schemas, citations, output format) in the **most concise** form possible (typically 3–7 crisp steps, zero filler).
 - Output **ONLY** two fenced Markdown code blocks: `procedure.md` and `goal.md`.
+
+---
+
+## 7. Inputs Syntax & Supported Outputs (Hand-Editing `procedure.md`)
+
+### 7.1 Declaring Inputs (`- needs:`)
+Declare inputs on `[human]` steps using `- needs:` (comma-separated items). Never put `- needs:` on `[tool]` or `[model]` steps.
+
+```markdown
+1. [Provide research inputs][human][human:self]
+   - assignee: buyer
+   - do: Enter your topic, pick a depth, and optionally attach a seed paper.
+   - needs: Research topic, Seed paper (file:.pdf,.md,.txt, optional), Target audience (optional)
+   - outputs: intake
+```
+
+- **Plain text (required):** `Research topic` → key `research_topic`, `kind: "text"`, `required: true`
+- **Optional field:** `Target audience (optional)` → `required: false` (compiles to `$.target_audience?` so leaving it blank evaluates to `null` instead of failing)
+- **File upload:** `Seed paper (file:.pdf,.md,.txt)` → `kind: "file"`, `accept: ".pdf,.md,.txt"`
+- **Optional file upload:** `Seed paper (file:.pdf,.md,.txt, optional)` → `kind: "file"`, `required: false`
+- **Leading vs mid-run `[human]` steps:**
+  - A `[human]` step **before** the first automated step populates the upfront **Start Run** form.
+  - A `[human]` step **after** an automated step pauses the run mid-flight (HITL checkpoint) and renders its own `- needs:` fields inline.
+- **All 8 normalized input kinds supported in Studio / API (`backend/app/services/room_runs.py::INPUT_KINDS`):**
+  `text`, `file`, `choice` (single select), `multi` (multi-select), `url`, `repo` (GitHub `owner/repo`), `number` (`min`/`max`/`step_by`), `json`.
+- **How inputs reach downstream steps:**
+  - Text inputs → `$.<key>` (or `$.<key>?` if optional)
+  - Step 1 file uploads → extracted text is injected into `$.<key>_text` (or `$.<key>_text?` if optional)
+  - Nested Ways (`[procedure]`) → child Way inputs automatically bubble up into the parent's Start Run form and forward into the child room's blackboard.
+
+### 7.2 Supported Outputs (`- outputs:` & `- produces:`)
+Each automated step writes its result to the blackboard via `- outputs: <snake_case_key>` and can optionally name a downloadable artifact via `- produces: <filename>` (plain filename only, no paths):
+
+| Output Format | How to Trigger (`- produces:` / content) | How Kell Renders It (Room Canvas & `/way/{id}` Sample Canvas) |
+|---|---|---|
+| **Interactive HTML** | `- produces: report.html` (or output starts with `<!DOCTYPE html>` / `<html>` or ````html` fence) | Auto-opens in a sandboxed `<iframe>` (`sandbox="allow-scripts"`) with **Preview \| Source**, **Copy**, and **Expand**. Supports self-contained slide decks, dashboards, and memos. |
+| **LaTeX & Beamer Decks** | `- produces: deck.tex` (or output starts with `\documentclass` or ````latex` / ````tex` fence) | Auto-opens in native `<Latex />` renderer (KaTeX equations, sections, citations, and Beamer slide frames) with **Preview \| Source** toggle. |
+| **Markdown + Math** | `- produces: brief.md` (default text format) | Rendered via `<Markdown />` with GFM tables, headings, fenced code blocks, clickable `https://` citations, and KaTeX math (`$...$`, `$$...$$`). |
+| **CSV (Tabular Data)** | `- produces: model.csv` (or ````csv` fence) | Rendered as a clean formatted HTML table in Sample Canvas + downloadable `.csv` artifact. |
+| **JSON (Structured Data)** | `- produces: audit.json` (or valid JSON object/array / ````json` fence) | Pretty-printed structured JSON viewer + directly queryable by downstream `- check:` assertions (e.g. `$.runway_months > 0`). |
+| **PDF / Binary Artifacts** | Returned by an async render tool (e.g. PDF/video generator) or script step producing `.pdf` / `.png` / `.mp4` | Stored as sealed content-addressed blobs (`bb://sha256/<hex>`), downloadable from the room and rendered via the Way page artifact viewer. |
+
+- **Verification gate (`- check:`):** Add `- check: $.<output_key> != ''` (or a numeric/boolean assertion like `$.margin_pct >= 60`) on any step or in `goal.md` under `## Verify`. Failed checks produce a typed `RefutationCard`.
