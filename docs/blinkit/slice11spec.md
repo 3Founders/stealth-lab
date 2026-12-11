@@ -100,3 +100,40 @@ Elevate Kell's right-hand Canvas (`PanelShell`, `RunFilePanel`, `ArtifactView`, 
 4. **Format Viewers:** `Latex.tsx` renders `\begin{frame}{...}` Beamer decks as clean slide cards with KaTeX math and collapsible `\note{...}`; `CsvTable` sorts columns, filters rows, and copies TSV; `Source` renders line numbers and word-wrap toggle.
 5. **Refine Loop:** Selecting text in Canvas Markdown/Source shows the floating `Refine in step →` pill and forwards the quoted text to `onRefineSelection`.
 6. **Build & Design Gate:** `npx tsc --noEmit`, `npx vitest run`, and `npm run build` all pass cleanly; zero `1px` outer strokes on Canvas buttons/cards, and `prefers-reduced-motion` disables transitions.
+
+
+---
+
+## 4. Creator Tool, Script, MCP & Model Onboarding (Zero-Friction Authoring)
+
+A creator authoring a Way in `procedure.md` or `/studio` must never have to leave the editor, paste raw API keys into Markdown, or memorize reverse-DNS UUIDs to wire scripts, MCP servers, HTTPS/REST endpoints, or models.
+
+### 4.1 Two-Layer Tool Naming & Catalog Discovery
+- **Human-friendly layer (`procedure.md` & `/studio`):** Single-colon aliases (`tool:exa/web_search_exa`, `tool:<slug>/<action>`). Never expose raw UUIDs (`tool://<uuid>/...`) in authored procedures when a clean slug or catalog name exists.
+- **Canonical pinned layer (Kell Gateway & `htn-kernel`):** Every call resolves to a `tool_registrations` row (`manifest_sha256` + `tool_manifest_pins` + host-bound encrypted credentials) or an unambiguous `tool_cards` server (`ai.exa/exa`). Collisions return exact disambiguation choices rather than failing silently.
+- **Public machine-readable discovery for external AI assistants (ChatGPT, Gemini, Claude, Cursor):**
+  - `GET /v1/tools/catalog?q=<query>&limit=12` — searches Kell's 20,000+ live `tool_cards` catalog.
+  - `GET /v1/models/catalog?q=<query>&limit=25` — serves Kell's built-in `SEED` models, platform defaults, and non-OpenRouter provider presets (no OpenRouter dependency).
+  - `GET https://kell.org.in/llms.txt` — concise `llms.txt` index pointing external AI assistants to both catalog endpoints, `procedure.md` / `goal.md` syntax, script hosting rules, `(image)` multimodal input syntax, and optional `## Example` sample inputs.
+
+### 4.2 Inline Probe & Register in `/studio` (`LocatorField.tsx`)
+When a creator pastes any `https://...` URL into a step's `Tool / MCP` field in `/studio`:
+1. **Probe (`POST /v1/tools/probe`):** Auto-detects Remote MCP (`tools/list`), OpenAPI/Swagger JSON/YAML, or Plain REST / Webhook, and returns the discovered tool names immediately.
+2. **Inline Auth Mode Selector:**
+   - `Public / No auth` (`visibility: "public"`, `pricing_model: "free"`)
+   - `Buyer brings key / OAuth` (`visibility: "public"`, `pricing_model: "byo_only"`)
+   - `Creator seals key` (`visibility: "public"`, `pricing_model: "free"` + masked API key sealed immediately via `POST /v1/tools/{id}/credentials` — never written into `procedure.md`)
+3. **Inline Async 202 Toggle:** `Sync` vs `Async 202 (long-running poll)` (`execution_mode: "sync" | "async_poll"`) for slow render/media/deep jobs.
+4. **Plain REST / Webhook Fallback:** When a pasted HTTPS URL has no MCP manifest or OpenAPI spec, the inline card exposes a compact `Action name + description` form that registers `kind: "https"` with `manual_tools` and pins it in `tool_manifest_pins` (with `auto_approve: true` for the owner's own registration).
+5. **1-Click Attach:** Registers, pins, seals credentials (if supplied), and rewrites the step locator in place to `tool:<slug>/<action>`.
+
+### 4.3 Scripts, Images, and `/account/tools` Presets
+- **Scripts:** Hosted publicly on GitHub, GitHub Gist, GitLab, or Google Drive (`- locator:`), auto-normalized to raw code, executed in isolated sandboxes (`- network: deny-all | github | public_only`, `- sandbox: agent37 | modal | e2b | daytona`).
+- **Multimodal Image Inputs:** Declared via `(image)` or `(file:.png,.jpg,.jpeg,.webp,.gif)` in `- needs:`, stored with real image MIME types, and forwarded by `htn-kernel` (`NativeHal::run_model`) as OpenAI-compatible `image_url` content parts.
+- **1-Click Tool Presets (`/account/tools`):** Exa AI, Parallel, Monid, Composio MCP Gateway, Hugging Face MCP, GitHub MCP, Slack, Linear, Notion, Google Drive, and Explee API.
+
+### 4.4 Acceptance Criteria
+1. `GET /v1/models/catalog` returns `HTTP 200` with Kell's `SEED` models & provider presets (without OpenRouter).
+2. `GET /llms.txt` returns `HTTP 200` (`text/plain`) referencing `/v1/tools/catalog`, `/v1/models/catalog`, and exact `procedure.md` syntax.
+3. `POST /v1/tools/registrations` accepts `manual_tools` + `auto_approve` for plain HTTPS REST/webhook tools, enforces `url_guard`, pins `tool_manifest_pins`, and passes `verify_call`.
+4. `/studio` `LocatorField` renders inline **Probe**, discovered tool chips, Auth Mode selector, Async 202 toggle, and Plain REST fallback with zero `1px` outer strokes (`docs/design.md`) and `--dg-apple` transitions (`docs/ios_animation.md`).

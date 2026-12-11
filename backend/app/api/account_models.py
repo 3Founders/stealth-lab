@@ -99,6 +99,60 @@ async def add_key(body: KeyIn, request: Request, principal: AuthContext = Depend
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
+@probe_router.get("/catalog")
+async def models_catalog(q: str = "", limit: int = 25):
+    """Public searchable model catalog for Studio and external LLM assistants (ChatGPT, Gemini, Claude).
+
+    Serves Kell's built-in `auto` alias, the curated `model_catalog` entries, and non-OpenRouter
+    OpenAI-compatible provider presets so authors and agents can pick valid `[model][<id>]` handles.
+    """
+    from app.providers import model_catalog, presets
+
+    query = (q or "").strip().lower()
+    lim = max(1, min(int(limit or 25), 50))
+
+    items: list[dict[str, Any]] = [
+        {
+            "id": "auto",
+            "name": "Kell Auto (Default)",
+            "family": "kell",
+            "tier": "default",
+            "origin": "PLATFORM",
+            "context_tokens": None,
+            "handle": "[model][auto]",
+            "notes": "Uses Kell's default managed model; buyers need zero API keys.",
+        }
+    ]
+    for entry in model_catalog.load_catalog():
+        items.append({
+            "id": entry.model,
+            "name": entry.model,
+            "family": entry.family,
+            "tier": entry.tier or "standard",
+            "origin": entry.origin,
+            "context_tokens": entry.context_tokens,
+            "handle": f"[model][{entry.model}]",
+            "notes": entry.notes,
+        })
+
+    if query:
+        items = [
+            m for m in items
+            if query in m["id"].lower()
+            or query in m["name"].lower()
+            or query in m["family"].lower()
+            or query in str(m["tier"]).lower()
+            or query in str(m["notes"]).lower()
+        ]
+
+    providers = [
+        {"provider": p["provider"], "name": p["name"], "base_url": p["base_url"]}
+        for p in presets.PRESETS
+        if p.get("provider") != "openrouter"
+    ]
+    return {"models": items[:lim], "providers": providers, "total": len(items)}
+
+
 @probe_router.post("/probe")
 async def probe_models(body: ProbeIn, principal: AuthContext = Depends(require_authenticated_user)):
     """`{base_url}` -> `{base_url, destination_host, models, auth_required}` (S10 3.6).

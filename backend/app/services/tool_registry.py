@@ -163,8 +163,10 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
                    visibility: str = "private", pricing_model: str = "free",
                    unit_price_paise: int = 0, execution_mode: str = "sync",
                    async_timeout_sec: int = 300, webhook_secret: str = "",
-                   auth_url: Optional[str] = None) -> dict[str, Any]:
-    """Fetch the manifest and store the registration **unapproved**. Nothing can run from it yet."""
+                   auth_url: Optional[str] = None,
+                   manual_tools: Optional[list[dict[str, Any]]] = None,
+                   auto_approve: bool = False) -> dict[str, Any]:
+    """Fetch the manifest (or validate creator-declared plain REST `manual_tools`) and store the registration."""
     kind = str(kind or "").strip().lower()
     if kind not in KINDS:
         raise ToolError("kind must be 'remote_mcp' or 'https'")
@@ -204,7 +206,16 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
     except (TypeError, ValueError) as exc:
         raise ToolError("async_timeout_sec must be a whole number of seconds") from exc
 
-    tools = await fetch_manifest(url, kind)          # refuses before anything is stored
+    if manual_tools:
+        if kind != "https":
+            raise ToolError("manual_tools is only supported for plain HTTPS REST/webhook endpoints (kind='https')")
+        try:
+            await url_guard.check_endpoint(url)
+        except ProviderCallDenied as exc:
+            raise ToolError(str(exc), status=422, code="TOOL_URL_BLOCKED") from exc
+        tools = _clean_tools(manual_tools)
+    else:
+        tools = await fetch_manifest(url, kind)          # refuses before anything is stored
     digest = manifest_sha256(tools)
     rid = str(uuid7())
     sealed_secret = None
@@ -228,9 +239,24 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
            RETURNING id::text AS id, url, auth_url, manifest_sha256, approved_at""",
         rid, owner_id, label, kind, url, visibility, pricing_model, price, digest,
         execution_mode, timeout, sealed_secret, auth_url or None)
+    approved_iso: Optional[str] = None
+    if auto_approve:
+        async with pool.acquire() as conn:                 # type: ignore[attr-defined]
+            async with conn.transaction():
+                await conn.execute("DELETE FROM tool_manifest_pins WHERE registration_id = $1::uuid", row["id"])
+                for tool in tools:
+                    await conn.execute(
+                        """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                           VALUES ($1::uuid, $2, $3)""",
+                        row["id"], str(tool["name"]), definition_sha256(tool))
+                approved_row = await conn.fetchrow(
+                    """UPDATE tool_registrations SET manifest_sha256 = $2, approved_at = now()
+                        WHERE id = $1::uuid RETURNING approved_at""", row["id"], digest)
+                if approved_row and approved_row["approved_at"]:
+                    approved_iso = approved_row["approved_at"].isoformat()
     return {"id": row["id"], "url": row["url"], "auth_url": row["auth_url"],
             "manifest_sha256": row["manifest_sha256"],
-            "approved_at": None, "execution_mode": execution_mode, "async_timeout_sec": timeout,
+            "approved_at": approved_iso, "execution_mode": execution_mode, "async_timeout_sec": timeout,
             "tools": [{"name": t["name"], "definition_sha256": definition_sha256(t)}
                       for t in tools]}
 
@@ -361,7 +387,23 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
     if registration["approved_at"] is None:
         raise ToolError("this tool has not been approved", status=403, code="TOOL_UNAPPROVED")
 
-    tools = await fetch_manifest(registration["url"], registration["kind"])
+    try:
+        tools = await fetch_manifest(registration["url"], registration["kind"])
+    except ToolError as exc:
+        # Plain POST-only HTTPS REST/webhook endpoints (registered via `manual_tools`) do not serve a GET manifest.
+        # When the requested tool name is explicitly pinned in `tool_manifest_pins` and the URL still passes
+        # `url_guard`, allow the call using the pinned name.
+        if registration["kind"] == "https" and exc.code in ("TOOL_UNREACHABLE", "TOOL_MANIFEST_INVALID"):
+            pin = await pool.fetchval(
+                "SELECT definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid AND tool_name = $2",
+                registration["id"], str(tool_name))
+            if pin is not None:
+                try:
+                    await url_guard.check_endpoint(registration["url"])
+                except ProviderCallDenied as guard_exc:
+                    raise ToolError(str(guard_exc), status=422, code="TOOL_URL_BLOCKED") from guard_exc
+                return registration, {"name": str(tool_name), "inputSchema": {"type": "object"}}
+        raise
     live_digest = manifest_sha256(tools)
     if live_digest != registration["manifest_sha256"]:
         raise ToolError("the tool server's manifest changed since it was approved",

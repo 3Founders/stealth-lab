@@ -971,6 +971,11 @@ A cited 1-page competitive memo covering positioning, pricing, and key different
    - check: $.brief_md != ''
 \`\`\`
 
+=== LIVE CATALOGS (IF YOU HAVE WEB/FETCH ACCESS) ===
+- Tool catalog (20,000+ live MCP tools): https://mcp.kell.org.in/v1/tools/catalog?q=<query>
+- Model catalog (Kell \`auto\` + curated models): https://mcp.kell.org.in/v1/models/catalog?q=<query>
+- Syntax index: https://kell.org.in/llms.txt
+
 === YOUR TASK ===
 FIRST, audit our conversation above (and any notes below) to verify whether it uses or produced ANY:
 1. **Reusable scripts** (\`.py\`, \`.sh\`, or \`.js\`) that should be hosted (GitHub, GitHub Gist, GitLab, or public Google Drive) and linked via \`- locator:\`, OR

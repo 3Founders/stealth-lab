@@ -160,6 +160,22 @@ export default function LocatorField({ n, value, onChange, disabled }: {
   const [regs, setRegs] = useState<DiscoveredToolReg[]>([]);
   const [toolQuery, setToolQuery] = useState("");
   const [catalogItems, setCatalogItems] = useState<Array<{ server: string; slug: string; title: string; tools: string[] }>>([]);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeResult, setProbeResult] = useState<{
+    url: string;
+    kind: "remote_mcp" | "https";
+    name: string;
+    oauth_issuer: string;
+    auth_mode: string;
+    tools_count: number;
+    tools: Array<{ name: string; description?: string }>;
+  } | null>(null);
+  const [selectedAction, setSelectedAction] = useState("");
+  const [manualAction, setManualAction] = useState("run");
+  const [manualDesc, setManualDesc] = useState("");
+  const [authChoice, setAuthChoice] = useState<"none" | "byo" | "creator_key">("none");
+  const [creatorSecret, setCreatorSecret] = useState("");
+  const [execMode, setExecMode] = useState<"sync" | "async_poll">("sync");
   const [regBusy, setRegBusy] = useState(false);
   const [regMsg, setRegMsg] = useState<{ tone: "ok" | "bad"; text: string } | null>(null);
   const [ways, setWays] = useState<WayOption[]>([]);
@@ -202,7 +218,77 @@ export default function LocatorField({ n, value, onChange, disabled }: {
     return () => { alive = false; };
   }, [kind]);
 
-  const probeAndRegister = async (rawUrl: string) => {
+  useEffect(() => {
+    if (probeResult && probeResult.url !== trimmed) {
+      setProbeResult(null);
+      setSelectedAction("");
+    }
+  }, [trimmed, probeResult]);
+
+  const runProbe = async (rawUrl: string) => {
+    const url = rawUrl.trim();
+    if (!/^https:\/\//i.test(url)) return;
+    setProbeBusy(true);
+    setRegMsg(null);
+    try {
+      const token = await getAccessToken();
+      if (!token) {
+        setRegMsg({ tone: "bad", text: "Sign in first to probe & register a tool." });
+        return;
+      }
+      const res = await fetch(`${MCP_ORIGIN}/v1/tools/probe`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        kind?: string;
+        name?: string;
+        oauth_issuer?: string;
+        auth_mode?: string;
+        tools_count?: number;
+        tools?: Array<{ name: string; description?: string }>;
+        detail?: string;
+      };
+      if (!res.ok) {
+        setRegMsg({ tone: "bad", text: typeof data.detail === "string" ? data.detail : `Probe failed (${res.status}).` });
+        return;
+      }
+      const discovered = Array.isArray(data.tools) ? data.tools.filter((t) => t?.name) : [];
+      const probedKind: "remote_mcp" | "https" = data.kind === "https" || discovered.length === 0 ? "https" : "remote_mcp";
+      let defaultAction = "run";
+      try {
+        const seg = new URL(url).pathname.split("/").filter(Boolean).pop() || "run";
+        defaultAction = seg.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48) || "run";
+      } catch { /* ignore */ }
+      setProbeResult({
+        url,
+        kind: discovered.length > 0 && data.kind === "remote_mcp" ? "remote_mcp" : probedKind,
+        name: String(data.name || ""),
+        oauth_issuer: String(data.oauth_issuer || ""),
+        auth_mode: String(data.auth_mode || "none"),
+        tools_count: Number(data.tools_count || discovered.length || 0),
+        tools: discovered,
+      });
+      if (discovered.length > 0) {
+        setSelectedAction(discovered[0].name);
+      } else {
+        setSelectedAction("");
+        setManualAction(defaultAction);
+      }
+      if (data.oauth_issuer) {
+        setAuthChoice("byo");
+      } else if (data.auth_mode === "none") {
+        setAuthChoice("none");
+      }
+    } catch (err) {
+      setRegMsg({ tone: "bad", text: err instanceof Error ? err.message : "Could not reach tool endpoint." });
+    } finally {
+      setProbeBusy(false);
+    }
+  };
+
+  const registerAndAttach = async (rawUrl: string) => {
     const url = rawUrl.trim();
     if (!/^https:\/\//i.test(url)) return;
     setRegBusy(true);
@@ -214,29 +300,64 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         return;
       }
       const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-      const probeRes = await fetch(`${MCP_ORIGIN}/v1/tools/probe`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ url }),
-      });
-      const probeData = probeRes.ok
-        ? ((await probeRes.json()) as { kind?: string; name?: string; tools_count?: number })
-        : {};
+      let currentProbe = probeResult && probeResult.url === url ? probeResult : null;
+      if (!currentProbe) {
+        const probeRes = await fetch(`${MCP_ORIGIN}/v1/tools/probe`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ url }),
+        });
+        const pd = probeRes.ok
+          ? ((await probeRes.json().catch(() => ({}))) as {
+              kind?: string;
+              name?: string;
+              oauth_issuer?: string;
+              auth_mode?: string;
+              tools_count?: number;
+              tools?: Array<{ name: string; description?: string }>;
+            })
+          : {};
+        const discovered = Array.isArray(pd.tools) ? pd.tools.filter((t) => t?.name) : [];
+        currentProbe = {
+          url,
+          kind: discovered.length > 0 && pd.kind === "remote_mcp" ? "remote_mcp" : "https",
+          name: String(pd.name || ""),
+          oauth_issuer: String(pd.oauth_issuer || ""),
+          auth_mode: String(pd.auth_mode || "none"),
+          tools_count: Number(pd.tools_count || discovered.length || 0),
+          tools: discovered,
+        };
+      }
+
       let hostLabel = "Custom tool";
       try { hostLabel = new URL(url).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
-      const label = (probeData.name || hostLabel).slice(0, 120);
-      const regKind = probeData.kind === "https" ? "https" : "remote_mcp";
+      const label = (currentProbe.name || hostLabel).slice(0, 120);
+      const isPlainRest = currentProbe.tools.length === 0;
+      const cleanManualAction = (manualAction.trim() || "run").replace(/[^a-zA-Z0-9_.-]+/g, "_").slice(0, 80);
+      const regKind: "remote_mcp" | "https" = isPlainRest ? "https" : currentProbe.kind;
+      const pricingModel = authChoice === "byo" ? "byo_only" : "free";
+
+      const payload: Record<string, unknown> = {
+        label,
+        kind: regKind,
+        url,
+        visibility: "private",
+        pricing_model: pricingModel,
+        execution_mode: execMode,
+        auto_approve: true,
+      };
+      if (isPlainRest) {
+        payload.manual_tools = [{
+          name: cleanManualAction,
+          description: manualDesc.trim() || `POST ${url}`,
+          inputSchema: { type: "object" },
+        }];
+      }
 
       const regRes = await fetch(`${MCP_ORIGIN}/v1/tools/registrations`, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          label,
-          kind: regKind,
-          url,
-          visibility: "private",
-          pricing_model: "free",
-        }),
+        body: JSON.stringify(payload),
       });
       const regBody = (await regRes.json().catch(() => ({}))) as {
         id?: string;
@@ -250,18 +371,42 @@ export default function LocatorField({ n, value, onChange, disabled }: {
         setRegMsg({ tone: "bad", text: msg });
         return;
       }
+
+      let credNote = "";
+      if (authChoice === "creator_key" && creatorSecret.trim()) {
+        const credRes = await fetch(`${MCP_ORIGIN}/v1/tools/${encodeURIComponent(regBody.id)}/credentials`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            secret: creatorSecret.trim(),
+            kind: "header",
+            header_name: "Authorization",
+            header_prefix: "Bearer ",
+          }),
+        });
+        if (credRes.ok) {
+          setCreatorSecret("");
+          credNote = " Key sealed.";
+        } else {
+          credNote = " Registered, but key could not be saved — add it in Tools.";
+        }
+      }
+
       const fresh = await loadDiscoveredTools(true);
       setRegs(fresh);
       const matched = fresh.find((r) => r.id === regBody.id);
-      const firstTool = regBody.tools?.[0]?.name || matched?.tools?.[0]?.name;
+      const chosenTool = isPlainRest
+        ? cleanManualAction
+        : (selectedAction || regBody.tools?.[0]?.name || matched?.tools?.[0]?.name);
       const slug = (label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-")[0] || regBody.id);
-      if (firstTool) {
-        const uri = `tool:${slug}/${firstTool}`;
+      if (chosenTool) {
+        const uri = `tool:${slug}/${chosenTool}`;
         onChange(uri);
-        setRegMsg({ tone: "ok", text: `Registered ${label} and attached ${firstTool}.` });
+        setProbeResult(null);
+        setRegMsg({ tone: "ok", text: `Registered & approved ${label}, attached ${chosenTool}.${credNote}` });
       } else {
         onChange(`tool:${slug}/`);
-        setRegMsg({ tone: "ok", text: `Registered ${label}. Complete sign-in in Tools if it requires OAuth, then pick its action.` });
+        setRegMsg({ tone: "ok", text: `Registered ${label}.${credNote} Complete sign-in in Tools if it requires OAuth, then pick its action.` });
       }
     } catch (err) {
       setRegMsg({ tone: "bad", text: err instanceof Error ? err.message : "Could not reach tool endpoint." });
@@ -321,16 +466,133 @@ export default function LocatorField({ n, value, onChange, disabled }: {
       {kind === "tool" && (
         <div className="sw-tool-picker">
           {isRawHttpsToolUrl && (
-            <div className="sw-tool-inline-reg">
-              <span>Unregistered URL — probe &amp; register it directly from Studio:</span>
-              <button
-                type="button"
-                className="sw-tool-reg-btn"
-                disabled={disabled || regBusy}
-                onClick={() => void probeAndRegister(trimmed)}
-              >
-                {regBusy ? "Probing…" : "Probe & Register"}
-              </button>
+            <div className="sw-tool-probe-card">
+              <div className="sw-tool-probe-head">
+                <span>
+                  {probeResult && probeResult.url === trimmed
+                    ? `${probeResult.kind === "remote_mcp" ? "Remote MCP" : "HTTPS API"} · ${probeResult.tools.length > 0 ? `${probeResult.tools.length} actions discovered` : "Plain REST / Webhook"}${probeResult.oauth_issuer ? " · OAuth ready" : ""}`
+                    : "Unregistered endpoint — probe & register inline:"}
+                </span>
+                <button
+                  type="button"
+                  className="sw-tool-probe-btn"
+                  disabled={disabled || probeBusy || regBusy}
+                  onClick={() => void runProbe(trimmed)}
+                >
+                  {probeBusy ? "Probing…" : probeResult && probeResult.url === trimmed ? "Re-probe" : "Probe"}
+                </button>
+              </div>
+
+              {probeResult && probeResult.url === trimmed && probeResult.tools.length > 0 && (
+                <div className="sw-tool-probe-section">
+                  <span className="sw-tool-probe-label">Pick action to attach</span>
+                  <div className="sw-tool-chips" role="list" aria-label="Discovered actions">
+                    {probeResult.tools.map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        className="sw-tool-chip"
+                        data-active={selectedAction === t.name || undefined}
+                        disabled={disabled || regBusy}
+                        onClick={() => setSelectedAction(t.name)}
+                        title={t.description || t.name}
+                      >
+                        <span>{t.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {probeResult && probeResult.url === trimmed && probeResult.tools.length === 0 && (
+                <div className="sw-tool-probe-section">
+                  <span className="sw-tool-probe-label">No MCP/OpenAPI manifest — register as plain HTTPS POST</span>
+                  <div className="sw-tool-probe-row">
+                    <input
+                      aria-label={`Action name for step ${n}`}
+                      value={manualAction}
+                      disabled={disabled || regBusy}
+                      placeholder="Action name (e.g. run, generate_video)"
+                      onChange={(e) => setManualAction(e.target.value)}
+                    />
+                    <input
+                      aria-label={`Action description for step ${n}`}
+                      value={manualDesc}
+                      disabled={disabled || regBusy}
+                      placeholder="Short description (optional)"
+                      onChange={(e) => setManualDesc(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="sw-tool-probe-controls">
+                <div className="sw-tool-probe-group">
+                  <span className="sw-tool-probe-label">Auth</span>
+                  <div className="sw-seg" role="radiogroup" aria-label={`Auth mode for step ${n}`}>
+                    {([
+                      ["none", "Public"],
+                      ["byo", "Buyer key / OAuth"],
+                      ["creator_key", "Creator key"],
+                    ] as const).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        role="radio"
+                        aria-checked={authChoice === val}
+                        disabled={disabled || regBusy}
+                        onClick={() => setAuthChoice(val)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sw-tool-probe-group">
+                  <span className="sw-tool-probe-label">Mode</span>
+                  <div className="sw-seg" role="radiogroup" aria-label={`Execution mode for step ${n}`}>
+                    {([
+                      ["sync", "Sync"],
+                      ["async_poll", "Async 202"],
+                    ] as const).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        role="radio"
+                        aria-checked={execMode === val}
+                        disabled={disabled || regBusy}
+                        onClick={() => setExecMode(val)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {authChoice === "creator_key" && (
+                <input
+                  type="password"
+                  autoComplete="off"
+                  aria-label={`Creator API key for step ${n}`}
+                  value={creatorSecret}
+                  disabled={disabled || regBusy}
+                  placeholder="Paste Bearer API key (sealed encrypted, never shown again)…"
+                  onChange={(e) => setCreatorSecret(e.target.value)}
+                />
+              )}
+
+              <div className="sw-tool-probe-foot">
+                <button
+                  type="button"
+                  className="sw-tool-reg-btn"
+                  disabled={disabled || regBusy || probeBusy}
+                  onClick={() => void registerAndAttach(trimmed)}
+                >
+                  {regBusy ? "Registering…" : "Register & Attach"}
+                </button>
+              </div>
             </div>
           )}
           {regMsg && (

@@ -45,6 +45,8 @@ class RegisterBody(BaseModel):
     execution_mode: str = Field(default="sync", pattern="^(sync|async_poll|async_webhook)$")
     async_timeout_sec: int = Field(default=300, ge=5, le=3600)
     webhook_secret: str = ""
+    manual_tools: Optional[list[dict[str, Any]]] = None
+    auto_approve: bool = False
 
 
 class ProbeBody(BaseModel):
@@ -76,7 +78,7 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
         raise HTTPException(422, f"that URL is not allowed: {exc}")
 
     out: dict[str, Any] = {"kind": "remote_mcp", "name": "", "description": "", "auth_mode": "auto_oauth",
-                           "oauth_issuer": "", "scopes": [], "tools_count": 0, "openapi_url": ""}
+                           "oauth_issuer": "", "scopes": [], "tools_count": 0, "tools": [], "openapi_url": ""}
     parts = urlsplit(url)
     origin = f"{parts.scheme}://{parts.netloc}"
 
@@ -118,9 +120,30 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
             tools = await asyncio.wait_for(tool_registry.fetch_manifest(url, "remote_mcp"), timeout=5.0)
             out["kind"] = "remote_mcp"
             out["tools_count"] = len(tools)
+            out["tools"] = [
+                {"name": str(t.get("name") or ""), "description": str(t.get("description") or "")[:140]}
+                for t in tools[:16]
+                if t.get("name")
+            ]
             out["name"] = out["name"] or (tools[0].get("name", "") if tools else "")
             return out
         except Exception:  # noqa: BLE001 -- not an MCP endpoint (or it needs a sign-in): try OpenAPI
+            pass
+
+        # 2b) Kell plain HTTPS manifest (`GET url` -> `{"tools": [...]}`).
+        try:
+            https_tools = await asyncio.wait_for(tool_registry.fetch_manifest(url, "https"), timeout=5.0)
+            out["kind"] = "https"
+            out["tools_count"] = len(https_tools)
+            out["tools"] = [
+                {"name": str(t.get("name") or ""), "description": str(t.get("description") or "")[:140]}
+                for t in https_tools[:16]
+                if t.get("name")
+            ]
+            out["auth_mode"] = out["auth_mode"] if out["oauth_issuer"] else "none"
+            out["name"] = out["name"] or (https_tools[0].get("name", "") if https_tools else "")
+            return out
+        except Exception:  # noqa: BLE001 -- not a Kell HTTPS manifest: try OpenAPI
             pass
 
         # 3) OpenAPI / Swagger, direct or well-known.
@@ -139,6 +162,29 @@ async def probe_tool(body: ProbeBody, principal: AuthContext = Depends(require_a
                             "openapi_url": target, "auth_mode": "api_key_header"})
                 paths = spec.get("paths")
                 out["tools_count"] = len(paths) if isinstance(paths, dict) else 0
+                if isinstance(paths, dict):
+                    oa_tools: list[dict[str, str]] = []
+                    for p_path, methods in paths.items():
+                        if not isinstance(methods, dict):
+                            continue
+                        for method, op in methods.items():
+                            if method.lower() not in ("get", "post", "put", "patch", "delete") or not isinstance(op, dict):
+                                continue
+                            op_name = str(op.get("operationId") or "").strip()
+                            if not op_name:
+                                slug = "".join(c if c.isalnum() else "_" for c in str(p_path).strip("/")).strip("_")
+                                op_name = f"{method.lower()}_{slug or 'call'}"
+                            oa_tools.append({
+                                "name": op_name[:80],
+                                "description": str(op.get("summary") or op.get("description") or "")[:140],
+                            })
+                            if len(oa_tools) >= 16:
+                                break
+                        if len(oa_tools) >= 16:
+                            break
+                    out["tools"] = oa_tools
+                    if oa_tools:
+                        out["tools_count"] = len(oa_tools)
                 if isinstance(spec.get("components"), dict):
                     schemes = (spec["components"].get("securitySchemes") or {})
                     if isinstance(schemes, dict) and schemes:
@@ -175,7 +221,7 @@ async def create_registration(body: RegisterBody, request: Request,
             visibility=body.visibility, pricing_model=body.pricing_model,
             unit_price_paise=body.unit_price_paise, execution_mode=body.execution_mode,
             async_timeout_sec=body.async_timeout_sec, webhook_secret=body.webhook_secret,
-            auth_url=body.auth_url)
+            auth_url=body.auth_url, manual_tools=body.manual_tools, auto_approve=body.auto_approve)
     except tool_registry.ToolError as exc:
         raise _refuse(exc) from exc
 

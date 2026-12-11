@@ -20,6 +20,8 @@ const PRESETS: Array<{ label: string; url: string; kind: "remote_mcp" | "https";
   { label: "Exa AI", url: "https://mcp.exa.ai/mcp", kind: "remote_mcp", signupUrl: "https://dashboard.exa.ai" },
   { label: "Parallel", url: "https://mcp.parallel.ai/mcp", kind: "remote_mcp", signupUrl: "https://platform.parallel.ai/signup" },
   { label: "Monid", url: "https://mcp.monid.ai/v1", kind: "remote_mcp", signupUrl: "https://app.monid.ai/access/api-keys" },
+  { label: "Composio MCP", url: "https://mcp.composio.dev/mcp", kind: "remote_mcp", signupUrl: "https://app.composio.dev" },
+  { label: "Hugging Face MCP", url: "https://huggingface.co/mcp", kind: "remote_mcp", signupUrl: "https://huggingface.co/settings/tokens" },
   { label: "GitHub MCP", url: "https://api.githubcopilot.com/mcp/", kind: "remote_mcp" },
   { label: "Slack", url: "https://mcp.slack.com/mcp", kind: "remote_mcp" },
   { label: "Linear", url: "https://mcp.linear.app/mcp", kind: "remote_mcp" },

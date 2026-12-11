@@ -50,6 +50,7 @@ from app.services.authn import install_actor_middleware
 #: prefixes; the canvas router is matched below because its prefix (`/v1/rooms/`) is shared with routes this
 #: module must not touch.
 USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/models/probe",
+                 "/v1/models/catalog",
                  "/v1/tools",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
                  "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
