@@ -9,7 +9,6 @@ const rail = [
   { id: "top", label: "Services as code" },
   { id: "how", label: "How it works" },
   { id: "make", label: "Startups as code" },
-  { id: "desktop", label: "Desktop app" },
 ];
 
 // How a service runs, in the order a user meets it.
@@ -75,7 +74,7 @@ export default function About() {
       </section>
 
       {/* 02 STARTUPS AS CODE */}
-      <section id="make" className="section frame grid" aria-labelledby="h-make">
+      <section id="make" className="section close frame grid" aria-labelledby="h-make">
         <Marker n="02" label="STARTUPS AS CODE" />
         <Reveal className="statement">
           <h2 id="h-make" className="h1">Turn expertise into software. <span className="dim">Ship a service as code &mdash; and compose entire startups from it.</span></h2>
@@ -92,18 +91,6 @@ export default function About() {
           <Link href="/studio">Open Creator Studio <span>→</span></Link>
           <Link href="/docs#publish">How publishing works <span>→</span></Link>
         </div>
-      </section>
-
-      {/* 03 DESKTOP APP */}
-      <section id="desktop" className="section close frame grid" aria-labelledby="h-desktop">
-        <Marker n="03" label="ALSO FROM KELL · DESKTOP APP" />
-        <Reveal className="statement">
-          <h2 id="h-desktop" className="h1">Run Ways on your own computer. <span className="dim">For less, alongside your rooms and your coding agent.</span></h2>
-        </Reveal>
-        <Reveal className="cache-copy stack">
-          <p className="lead">kell for Windows runs a Way in its own folder on your machine, so it costs less than on the website. Every run is listed under Executions, step by step, with its files.</p>
-          <p>The same app holds your rooms and your coding agent, with one sign-in, and it updates itself.</p>
-        </Reveal>
       </section>
     </>
   );
