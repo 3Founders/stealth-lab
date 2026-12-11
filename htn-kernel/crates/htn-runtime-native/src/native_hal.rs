@@ -2961,4 +2961,41 @@ mod wire_prune_tests {
         assert_eq!(rb_cap, 170_000);
         assert!(mask_text_observation("short", 1000) == "short");
     }
+
+    #[test]
+    fn budget_chat_wire_body_preserves_utf8_system_and_images_under_stress() {
+        let head_marker = "HEAD_MARKER_keळ_∑∫αβ_🚀";
+        let tail_marker = "TAIL_STOPPING_SIGNAL_ERROR_42_✅";
+        let filler = "केळ_context_chunk_∑∫αβ_🚀_".repeat(4_000); // > 100 KB multibyte UTF-8
+        let big_user_text = format!("{head_marker}\n{filler}\n{tail_marker}");
+        let img_data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
+
+        let mut body = json!({
+            "model": "glm-5.3-flash",
+            "messages": [
+                { "role": "system", "content": "CRITICAL_SYSTEM_PROMPT_NEVER_DROP" },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": big_user_text },
+                        { "type": "image_url", "image_url": { "url": img_data } }
+                    ]
+                }
+            ]
+        });
+
+        let masked = budget_chat_wire_body(&mut body, 24_000);
+        assert!(masked, "oversized multibyte payload must be masked");
+
+        let msgs = body["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["content"], "CRITICAL_SYSTEM_PROMPT_NEVER_DROP");
+
+        let parts = msgs[1]["content"].as_array().unwrap();
+        let text_out = parts[0]["text"].as_str().unwrap();
+        assert!(text_out.contains(head_marker), "65% head must preserve opening context");
+        assert!(text_out.contains(tail_marker), "35% tail must preserve stopping signal");
+        assert!(text_out.contains("KELL CONTEXT MASKED"), "explicit masking banner must be present");
+        assert_eq!(parts[1]["type"], "image_url", "multimodal image part must never be stripped");
+        assert_eq!(parts[1]["image_url"]["url"], img_data);
+    }
 }

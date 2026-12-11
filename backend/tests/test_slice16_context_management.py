@@ -141,3 +141,57 @@ def test_chat_routes_body_caps_differentiate_service_and_browser():
     assert cr.MAX_SERVICE_BODY_BYTES >= 6 * 1024 * 1024
     assert cr.MAX_BODY_BYTES >= 512 * 1024
     assert cr.MAX_SERVICE_BODY_BYTES > cr.MAX_BODY_BYTES
+
+
+def test_scanned_blank_pdf_is_handled_gracefully():
+    """Scanned/image-only PDFs with 0 extracted text must not crash PageIndex or page slicing."""
+    pdf = _make_sample_pdf(["", ""])
+    idx = pi.build_pdf_index(pdf, filename="scanned.pdf")
+    assert idx["kind"] == "pdf"
+    assert idx["total_pages"] == 2
+    assert idx["total_chars"] == 0
+    assert len(idx["page_map"]) == 2
+
+    sliced = pi.read_pdf_pages(pdf, start_page=1, end_page=2)
+    assert sliced["total_pages"] == 2
+    assert len(sliced["pages"]) == 2
+    assert sliced["truncated"] is False
+
+
+def test_read_pdf_pages_enforces_max_chars_truncation_flag():
+    block = "\n".join(f"Line {i:02d}: structured context observation data" for i in range(1, 20))
+    pdf = _make_sample_pdf([block, block, block])
+    res = pi.read_pdf_pages(pdf, start_page=1, end_page=3, max_chars=400)
+    assert res["truncated"] is True
+    total_returned = sum(p["chars"] for p in res["pages"])
+    assert total_returned <= 420
+
+
+def test_multibyte_utf8_text_index_and_slicing():
+    """Devanagari, LaTeX math symbols, and emojis must slice cleanly with zero UTF-8 corruption."""
+    md = "\n".join(
+        ["# keळ — सन्दर्भ सूचकांक 🚀"]
+        + [f"Equation {i}: ∑∫αβ ≤ γ (keळ)" for i in range(1, 50)]
+        + ["## परिणाम ✅"]
+        + [f"Result {i}: ₹{i * 10} · 99.4% accuracy" for i in range(1, 30)]
+    ).encode("utf-8")
+    idx = pi.build_text_index(md, filename="multibyte.md", lines_per_page=40)
+    assert idx["total_pages"] == 2
+    assert any("keळ" in t["title"] for t in idx["toc_tree"])
+    assert any("परिणाम" in t["title"] for t in idx["toc_tree"])
+
+    p2 = pi.read_text_pages(md, start_page=2, end_page=2, lines_per_page=40)
+    assert "परिणाम ✅" in p2["pages"][0]["text"]
+    assert "₹" in p2["pages"][0]["text"]
+
+
+def test_chat_routes_structured_413_error_shape():
+    """Verify chat_routes exposes structured 413 error helper/metadata for kernel retry."""
+    import inspect
+    from app.mcp_server import chat_routes as cr
+
+    src = inspect.getsource(cr)
+    assert "request_too_large" in src
+    assert "max_bytes" in src
+    assert "received_bytes" in src
+

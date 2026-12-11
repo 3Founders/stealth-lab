@@ -52,6 +52,8 @@ max_cost_inr: 60
    - trust: PinnedDomain
    - max_cost_inr: 10
    - model_name: glm-5.3-flash
+   - context: compact
+   - max_input_kb: 64
    - prompt: "Check whether the brief below actually names real files/algorithms from the GitHub repo and real facts from the web page without claiming it cannot browse or access repos. Answer PASS or FAIL on line 1, followed by 2 concise bullets.\\n\\n{{step_1}}"
    - inputs: { step_1: $.step_1 }
    - outputs: { step_2: $.text, verdict_md: $.text }
