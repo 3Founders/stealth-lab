@@ -957,12 +957,18 @@ A cited 1-page competitive memo covering positioning, pricing, and key different
 \`\`\`
 
 === YOUR TASK ===
-FIRST, check whether our conversation above produced any reusable script (\`.py\`, \`.sh\`, or \`.js\`):
-- **If YES (scripts exist in this chat):** DO NOT output \`procedure.md\` yet. Ask me ONE short question:
-  *"This chat produced script(s) (<list filenames>). Would you like to host them (GitHub, GitHub Gist, GitLab, or public Google Drive) so Kell executes your exact script deterministically via \`- locator:\`?"*
-  - If I reply **YES**, give me 2-line instructions (upload the file publicly to GitHub / Gist / GitLab or Google Drive "Anyone with the link" and paste the link(s) here — Kell automatically resolves GitHub blob, Gist, GitLab blob, and Google Drive share links to raw code). Once I paste the link(s), output ONLY the two fenced Markdown code blocks (\`procedure.md\` with \`- locator: <my_link>\`, then \`goal.md\`).
-  - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / \`[tool]\` steps, then \`goal.md\`).
-- **If NO scripts exist in this chat:** Immediately distill our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
+FIRST, audit our conversation above (and any notes below) to verify whether it uses or produced ANY:
+1. **Reusable scripts** (\`.py\`, \`.sh\`, or \`.js\`) that should be hosted (GitHub, GitHub Gist, GitLab, or public Google Drive) and linked via \`- locator:\`, OR
+2. **External tools / MCP servers / custom APIs / custom model endpoints** that need to be registered in Kell (\`/account/tools\`, \`/account/models\`, or inline **Probe & Register** in \`/studio\`).
+
+- **If YES (scripts and/or external tools need hosting or registration):** DO NOT output \`procedure.md\` yet. List each script and/or external tool you found and ask me ONE short question:
+  *"I found these script(s) / tool(s) in our chat: <list them>. Would you like to host the script(s) (GitHub, Gist, GitLab, or public Google Drive) and/or provide registered Kell \`tool:<id>/<name>\` or endpoint URLs so Kell runs them deterministically?"*
+  - If I reply **YES**, give concise 2-line instructions:
+    1. **Scripts:** upload publicly to GitHub / Gist / GitLab or Google Drive ("Anyone with the link") and paste the link(s) — Kell automatically resolves GitHub blob, Gist, GitLab blob, and Google Drive share links to raw code.
+    2. **Tools / Custom Endpoints:** register the MCP/OpenAPI/REST URL in Kell (\`/studio\` **Probe & Register** or \`/account/tools\`) and paste the \`tool:<registration_id>/<tool_name>\` handle (or HTTPS URL).
+    Once I reply with the links/handles, output ONLY the two fenced Markdown code blocks (\`procedure.md\` with those exact \`- locator:\` / \`tool:\` entries, then \`goal.md\`).
+  - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / placeholder \`tool:<service>/<action>\` steps, then \`goal.md\`).
+- **If NO scripts or external tools need hosting/registration:** Immediately distill our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
 
 Extra context / workflow notes (optional if distilling the conversation above):
 `;
