@@ -3567,3 +3567,151 @@ span.dg-replyq { cursor: default; }
   .wr-sub-item[data-status="running"] .wr-sub-mark i { animation: none; }
   .wr-agent-input { transition: none; }
 }
+
+/* Rooms sidebar multi-select: docs/design.md §§1, 2.1, 4.1, 5 & docs/ios_animation.md §§4.1, 4.5, 4.7, 6. */
+.dg-rooms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 4px;
+}
+.dg-rooms-head h2 {
+  margin-bottom: 0;
+}
+.dg-rooms-select-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--grey);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    color var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    background-color var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.dg-rooms-select-btn:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.dg-rooms-select-btn:active {
+  transform: scale(0.96);
+}
+.dg-rooms-select-btn[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+}
+
+.dg-room[data-selected="true"] {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+.dg-room-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  color: var(--paper);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 28%, transparent);
+  animation: dg-check-in 220ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+  transition:
+    background-color var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    transform var(--dg-snappy-d, 220ms) var(--dg-snappy, cubic-bezier(.22, 1, .36, 1));
+}
+.dg-room-check[data-checked="true"] {
+  background: var(--ink);
+  box-shadow: none;
+  transform: scale(1.04);
+}
+@keyframes dg-check-in {
+  from { opacity: 0; transform: translateX(-6px) scale(0.84); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.dg-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 6px 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+  animation: dg-bulk-in 260ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+@keyframes dg-bulk-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+.dg-bulk-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.dg-bulk-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.dg-bulk-btn {
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+  cursor: pointer;
+  transition:
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
+    opacity var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
+}
+.dg-bulk-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-btn-hover);
+}
+.dg-bulk-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.dg-bulk-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+.dg-bulk-danger {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-rooms-select-btn,
+  .dg-room-check,
+  .dg-bulk-bar,
+  .dg-bulk-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+  .dg-rooms-select-btn:active,
+  .dg-bulk-btn:hover,
+  .dg-bulk-btn:active,
+  .dg-room-check[data-checked="true"] {
+    transform: none !important;
+  }
+}

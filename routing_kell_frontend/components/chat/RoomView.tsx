@@ -228,6 +228,10 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const [newRoom, setNewRoom] = useState<string | null>(null);
   const [newRoomError, setNewRoomError] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
+  const [lastSelectedRoom, setLastSelectedRoom] = useState<string | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [panelHidden, setPanelHidden] = useState(false); // wide screens: the room list can be closed to give the chat the whole window
   const controllers = useRef(new Map<string, AbortController>());
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -1495,7 +1499,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
    * dialog that asked, and the room stays: removing it here first would let the next sync add it back, which is exactly
    * what made deletions look like they did nothing.
    */
-  const deleteRoom = async (r: string): Promise<{ ok: boolean; error?: string }> => {
+  const deleteRoom = async (r: string, opts?: { skipConfirm?: boolean }): Promise<{ ok: boolean; error?: string }> => {
     if (roomListRef.current.rooms.length <= 1 || !roomListRef.current.rooms.includes(r)) {
       return { ok: false, error: "You need at least one other room before you can remove this one." };
     }
@@ -1522,7 +1526,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     const ask = sid
       ? owner ? `Delete ${r} for everyone? Its history is removed from your account and from everyone you invited. This can't be undone.` : `Leave ${r}? It is removed from your account.`
       : `Remove ${r}? Its saved history on this device is deleted too.`;
-    if ((has || sid) && !window.confirm(ask)) return { ok: false };
+    if (!opts?.skipConfirm && (has || sid) && !window.confirm(ask)) return { ok: false };
     if (sid) {
       try { if (owner) await rapi.deleteRoom(sid); else await rapi.removeMember(sid, subject); }
       catch (err) {
@@ -1553,6 +1557,77 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
     setInfo((p) => { const { [r]: _i, ...others } = p; return others; }); // eslint-disable-line @typescript-eslint/no-unused-vars
     setRoomList((l) => withoutRoom(l, r));       // functional: a room added during the server call is kept
     return { ok: true };
+  };
+
+  useEffect(() => {
+    if (!selectMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectMode(false);
+        setSelectedRooms([]);
+        setLastSelectedRoom(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode]);
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedRooms([]);
+        setLastSelectedRoom(null);
+      }
+      return !prev;
+    });
+  };
+
+  const toggleRoomSelection = (target: string, shiftKey: boolean) => {
+    if (shiftKey && lastSelectedRoom && sortedRooms.includes(lastSelectedRoom)) {
+      const a = sortedRooms.indexOf(lastSelectedRoom);
+      const b = sortedRooms.indexOf(target);
+      if (a !== -1 && b !== -1) {
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        const slice = sortedRooms.slice(lo, hi + 1);
+        setSelectedRooms((prev) => Array.from(new Set([...prev, ...slice])));
+        setLastSelectedRoom(target);
+        return;
+      }
+    }
+    setSelectedRooms((prev) =>
+      prev.includes(target) ? prev.filter((x) => x !== target) : [...prev, target]
+    );
+    setLastSelectedRoom(target);
+  };
+
+  const deleteSelectedRooms = async () => {
+    if (bulkDeleting) return;
+    const valid = selectedRooms.filter((r) => roomListRef.current.rooms.includes(r));
+    if (valid.length === 0) return;
+    const maxRemovable = Math.max(0, roomListRef.current.rooms.length - 1);
+    if (maxRemovable === 0) {
+      note("You need at least one room in your sidebar.", room);
+      return;
+    }
+    const targets = valid.slice(0, maxRemovable);
+    const keptNote = valid.length > targets.length ? " (1 room will be kept so your sidebar is never empty.)" : "";
+    const label = targets.length === 1 ? `"${shownName(targets[0])}"` : `${targets.length} rooms`;
+    if (!window.confirm(`Delete or leave ${label}? This can't be undone.${keptNote}`)) return;
+    setBulkDeleting(true);
+    try {
+      for (const r of targets) {
+        if (roomListRef.current.rooms.length <= 1) break;
+        const res = await deleteRoom(r, { skipConfirm: true });
+        if (res.ok) {
+          roomListRef.current = withoutRoom(roomListRef.current, r);
+        }
+      }
+    } finally {
+      setBulkDeleting(false);
+      setSelectedRooms([]);
+      setLastSelectedRoom(null);
+      setSelectMode(false);
+    }
   };
 
   // ---- your data
@@ -1889,11 +1964,24 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         <button type="button" className="dg-side-search" onClick={() => { setSearchOpen(true); setMenuOpen(false); }}>
           <span>Search</span><kbd>Ctrl K</kbd>
         </button>
-        <h2>Rooms</h2>
-        <ul className="dg-rooms" ref={roomsUlRef}>
+        <div className="dg-rooms-head">
+          <h2>Rooms</h2>
+          {sortedRooms.length > 1 && (
+            <button
+              type="button"
+              className="dg-rooms-select-btn"
+              onClick={toggleSelectMode}
+              aria-pressed={selectMode}
+            >
+              {selectMode ? "Done" : "Select"}
+            </button>
+          )}
+        </div>
+        <ul className="dg-rooms" ref={roomsUlRef} data-selecting={selectMode ? "true" : undefined}>
           {sortedRooms.map((r) => {
             const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
             const active = r === room;
+            const isSelected = selectMode && selectedRooms.includes(r);
             const isFresh = Boolean(freshRooms[r] && Date.now() - freshRooms[r] < 2000);
             const measureTitle = (btn: HTMLElement | null) => {
               const wrap = btn?.querySelector<HTMLElement>(".dg-room-label");
@@ -1915,24 +2003,41 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
               <button
                 type="button"
                 className="dg-room"
-                aria-current={active ? "page" : undefined}
+                aria-current={!selectMode && active ? "page" : undefined}
+                aria-pressed={selectMode ? isSelected : undefined}
+                data-selected={isSelected ? "true" : undefined}
                 ref={active ? measureTitle : undefined}
                 onMouseEnter={(e) => {
                   measureTitle(e.currentTarget);
-                  if (!active && info[r]?.kind === "execution") {
+                  if (!selectMode && !active && info[r]?.kind === "execution") {
                     const rid = info[r]?.id || engineRef.current?.roomId(r);
                     if (rid) prefetchWayRoom(rid, info[r]?.way_id || undefined);
                   }
                 }}
                 onFocus={() => {
-                  if (!active && info[r]?.kind === "execution") {
+                  if (!selectMode && !active && info[r]?.kind === "execution") {
                     const rid = info[r]?.id || engineRef.current?.roomId(r);
                     if (rid) prefetchWayRoom(rid, info[r]?.way_id || undefined);
                   }
                 }}
-                onClick={() => chooseRoom(r)}
-                title={label}
+                onClick={(e) => {
+                  if (selectMode) {
+                    toggleRoomSelection(r, e.shiftKey);
+                  } else {
+                    chooseRoom(r);
+                  }
+                }}
+                title={selectMode ? `${isSelected ? "Deselect" : "Select"} ${label} (Shift+click for range)` : label}
               >
+                {selectMode && (
+                  <span className="dg-room-check" data-checked={isSelected ? "true" : undefined} aria-hidden="true">
+                    {isSelected && (
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M2.2 6.3 4.8 8.9 9.8 3.3" />
+                      </svg>
+                    )}
+                  </span>
+                )}
                 <span className="dg-room-label">
                   <span className="dg-room-text">{label}</span>
                 </span>
@@ -1950,12 +2055,44 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                   <span className="dg-room-kind" title="Runs a Way: steps, not a chat">steps</span>
                 ) : null}
                 {tempRef.current.has(r) && <span className="dg-badge">not saved</span>}
-                {r !== room && (info[r]?.unread ?? 0) > 0 && <span className="dg-unread" aria-label={`${info[r]!.unread} unread`}>{info[r]!.unread > 99 ? "99+" : info[r]!.unread}</span>}
+                {!selectMode && r !== room && (info[r]?.unread ?? 0) > 0 && <span className="dg-unread" aria-label={`${info[r]!.unread} unread`}>{info[r]!.unread > 99 ? "99+" : info[r]!.unread}</span>}
               </button>
             </li>
             );
           })}
         </ul>
+        {selectMode && (
+          <div className="dg-bulk-bar" role="region" aria-label="Selected rooms actions">
+            <span className="dg-bulk-count">
+              {selectedRooms.length === 0 ? "Select rooms" : `${selectedRooms.length} selected`}
+            </span>
+            <div className="dg-bulk-acts">
+              <button
+                type="button"
+                className="dg-bulk-btn"
+                disabled={bulkDeleting}
+                onClick={() => {
+                  const selectable = sortedRooms.slice(0, Math.max(0, sortedRooms.length - 1));
+                  if (selectedRooms.length >= selectable.length && selectable.length > 0) {
+                    setSelectedRooms([]);
+                  } else {
+                    setSelectedRooms(selectable);
+                  }
+                }}
+              >
+                {selectedRooms.length >= Math.max(1, sortedRooms.length - 1) ? "Clear" : "All"}
+              </button>
+              <button
+                type="button"
+                className="dg-bulk-btn dg-bulk-danger"
+                disabled={selectedRooms.length === 0 || bulkDeleting}
+                onClick={() => void deleteSelectedRooms()}
+              >
+                {bulkDeleting ? "Removing…" : `Delete${selectedRooms.length ? ` (${selectedRooms.length})` : ""}`}
+              </button>
+            </div>
+          </div>
+        )}
         {newRoom !== null && (
           <form className="dg-newroom-inline" onSubmit={(e) => {
             e.preventDefault();
