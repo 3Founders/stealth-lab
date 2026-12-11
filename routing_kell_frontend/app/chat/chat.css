@@ -916,15 +916,16 @@ body:has(.dg-shell) { overscroll-behavior: none; }
   --dg-lift: 0 8px 22px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .09); --dg-lift-hover: 0 12px 28px rgba(0, 0, 0, .18), 0 2px 5px rgba(0, 0, 0, .1);
   --dg-float: 0 20px 52px rgba(0, 0, 0, .22), 0 3px 10px rgba(0, 0, 0, .12); }
 .dg-page .btn-line, .dg-page .dg-add, .dg-page .dg-mini, .dg-page .dg-breaker, .dg-page .dg-stop, .dg-page .dg-burger, .dg-page .dg-menu,
-.dg-page .dg-rooms-btn, .dg-page .dg-set-x, .dg-page .dg-manage-x {
-  background: var(--dg-glass); border: 1px solid var(--dg-edge); color: var(--ink);
-  -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
-  box-shadow: var(--dg-lift); border-radius: 10px;
-  transition: transform var(--dg-micro-d) var(--dg-micro), box-shadow var(--dg-micro-d) var(--dg-micro), background-color var(--dg-micro-d) var(--dg-micro);
+.dg-page .dg-rooms-btn, .dg-page .dg-set-x, .dg-page .dg-manage-x, .dg-page .dg-way-swap {
+  background: var(--liquid-glass-btn-bg, var(--dg-glass)); border: 0; color: var(--ink);
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  box-shadow: var(--liquid-glass-btn-shadow, var(--dg-lift)); border-radius: 10px;
+  transition: transform var(--dg-micro-d) var(--dg-micro), box-shadow var(--dg-micro-d) var(--dg-micro);
 }
 .dg-page .btn-line:hover:not(:disabled), .dg-page .dg-add:hover:not(:disabled), .dg-page .dg-mini:hover:not(:disabled), .dg-page .dg-breaker:hover:not(:disabled),
-.dg-page .dg-stop:hover, .dg-page .dg-burger:hover, .dg-page .dg-menu:hover, .dg-page .dg-rooms-btn:hover, .dg-page .dg-set-x:hover, .dg-page .dg-manage-x:hover {
-  background: var(--dg-glass-strong); box-shadow: var(--dg-lift-hover); transform: translateY(-1px);
+.dg-page .dg-stop:hover, .dg-page .dg-burger:hover, .dg-page .dg-menu:hover, .dg-page .dg-rooms-btn:hover, .dg-page .dg-set-x:hover, .dg-page .dg-manage-x:hover, .dg-page .dg-way-swap:hover {
+  background: var(--liquid-glass-btn-bg-hover, var(--dg-glass-strong)); box-shadow: var(--liquid-glass-btn-shadow-hover, var(--dg-lift-hover)); transform: translateY(-1px);
 }
 .dg-page .btn-line:active:not(:disabled), .dg-page .dg-add:active, .dg-page .dg-mini:active:not(:disabled), .dg-page .dg-burger:active { transform: none; box-shadow: var(--dg-lift); }
 .dg-page .dg-danger { color: #b3261e; }

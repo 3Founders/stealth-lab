@@ -83,25 +83,26 @@ export default function TaskPage() {
           <button className="btn-ink" type="submit">Search</button>
         </form>
 
-        <div className="task-chips" aria-label="Try">
-          {EXAMPLES.map((example) => (
-            <button key={example} type="button" onClick={() => { setQuery(example); load(example); }}>
-              {example}
-            </button>
-          ))}
-        </div>
+        {!asked && !activeGoal && (
+          <div className="task-chips" aria-label="Try">
+            {EXAMPLES.map((example) => (
+              <button key={example} type="button" onClick={() => { setQuery(example); load(example); }}>
+                {example}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {/* The Goals a search lands on, before the Ways that achieve them (S05 §3.6). A Goal is what a person
-            means; the Ways are one answer to it. Clicking one searches it, so the Ways below become its Ways. */}
-        {(publicWays.goals.length > 0 || activeGoal) && (
-          <div className="task-goals" aria-label="Goals">
-            {activeGoal && (
+        {/* After a search, default suggestions go away and are replaced by the active search chip + live matching Goals. */}
+        {(asked || activeGoal || publicWays.goals.length > 0) && (
+          <div className="task-goals" aria-label="Search filters and matching Goals">
+            {(activeGoal || asked) && (
               <span className="task-goal task-goal-active" role="status">
-                <span>{activeGoal.name || "Goal"}</span>
+                <span>{activeGoal ? activeGoal.name || "Goal" : `“${asked}”`}</span>
                 <button
                   type="button"
                   className="task-goal-clear"
-                  aria-label="Clear goal filter"
+                  aria-label="Clear search"
                   onClick={() => { setQuery(""); load(""); }}
                 >
                   ×
@@ -133,15 +134,15 @@ export default function TaskPage() {
           </div>
           {publicWays.state === "loading" && <p className="route-note" role="status">Searching the published Ways…</p>}
           {publicWays.state === "error" && <p className="route-note">The catalogue could not be reached.</p>}
-          {publicWays.state === "ok" && publicWays.fallback && asked && (
-            <p className="route-fallback-note" role="status">
-              No exact matches for “{asked}” — showing related Ways.
-            </p>
-          )}
-          {publicWays.state === "ok" && publicWays.ways.length === 0 && !publicWays.fallback && (
-            <p className="route-note">
-              No published Way matches {asked ? `“${asked}”` : "that"} yet. Try fewer words, or one of the suggestions above.
-            </p>
+          {publicWays.state === "ok" && publicWays.ways.length === 0 && (
+            <div className="route-note" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <span>No published Way matches {asked ? `“${asked}”` : "that"} yet.</span>
+              {asked && (
+                <button type="button" className="btn-line" onClick={() => { setQuery(""); load(""); }}>
+                  Show all Ways
+                </button>
+              )}
+            </div>
           )}
           {publicWays.ways.length > 0 && (
             <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "28px 24px", marginTop: 16, alignItems: "stretch" }}>

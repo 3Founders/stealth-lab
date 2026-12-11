@@ -241,8 +241,19 @@
   cursor: pointer;
   transition: transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro), background-color var(--sw-micro-d) var(--sw-micro), color var(--sw-micro-d) var(--sw-micro);
 }
-.sw .btn-line.sw-btn { background: var(--surface); color: var(--text-2); border: 0; box-shadow: var(--shadow-btn); }
-.sw .btn-line.sw-btn:hover:not(:disabled) { color: var(--ink); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.sw .btn-line.sw-btn {
+  background: var(--liquid-glass-btn-bg, var(--surface));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  color: var(--text-2); border: 0;
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
+}
+.sw .btn-line.sw-btn:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--liquid-glass-btn-bg-hover, var(--surface));
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover));
+  transform: translateY(-1px);
+}
 .sw .btn-ink.sw-btn {
   min-height: 44px;
   min-width: 190px;

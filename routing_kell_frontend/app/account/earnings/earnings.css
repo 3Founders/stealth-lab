@@ -163,18 +163,21 @@
   padding: 9px 16px;
   border: 0;
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--liquid-glass-btn-bg, var(--surface));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
   color: var(--text-2);
-  box-shadow: var(--shadow-btn);
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
   cursor: pointer;
-  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
-    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1)),
-    color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    color var(--dg-micro-d, 160ms) ease;
 }
 .earn-btn-secondary:hover:not(:disabled) {
   color: var(--ink);
+  background: var(--liquid-glass-btn-bg-hover, var(--surface));
   transform: translateY(-1px);
-  box-shadow: var(--shadow-btn-hover);
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover));
 }
 .earn-btn-secondary:active:not(:disabled) {
   transform: scale(.96);

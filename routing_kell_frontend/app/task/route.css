@@ -227,21 +227,49 @@
 .task-search input:focus-visible { outline: 0; }
 .task-search input::placeholder { color: var(--grey); }
 .task-search .btn-ink { flex: none; border-radius: 999px; padding: 8px 18px; font-size: 15px; }
-.task-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; max-width: 760px; }
-.task-chips button { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px;
-  background: none; color: var(--grey); cursor: pointer; }
-.task-chips button:hover, .task-chips button:focus-visible { color: var(--ink); border-color: var(--ink); }
+.task-chips { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; max-width: 760px; margin-inline: auto; justify-content: center; }
+.task-chips button {
+  font: inherit; font-size: 13px; padding: 5px 14px; border: 0; border-radius: 999px;
+  background: var(--liquid-glass-btn-bg, var(--surface));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
+  color: var(--text-2); cursor: pointer;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    color 160ms ease;
+}
+.task-chips button:hover, .task-chips button:focus-visible {
+  color: var(--ink); background: var(--liquid-glass-btn-bg-hover, var(--surface));
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover)); transform: translateY(-1px);
+}
+.task-chips button:active { transform: scale(.96); }
 
-/* Goals, above the Ways (S05 3.6). A Goal is what a person means; a Way is one way to achieve it, so the Goals are
-   the narrower answer and sit first. The entrance is transform/opacity only and the whole animation is switched off
-   by the global prefers-reduced-motion rule. */
-.task-goals { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;
-  animation: task-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.22, 1, .36, 1)) both; }
-.task-goal { display: inline-flex; align-items: baseline; gap: 8px; padding: 7px 14px; border: 1px solid var(--rule-strong);
-  border-radius: 999px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 14px;
-  transition: transform var(--dg-micro-d, .2s) var(--dg-micro, ease), border-color var(--dg-micro-d, .2s) var(--dg-micro, ease); }
-.task-goal:hover, .task-goal:focus-visible { border-color: var(--ink); transform: translateY(-1px); }
+/* Goals, above the Ways (S05 3.6). Entrance is transform/opacity only and disabled under prefers-reduced-motion. */
+.task-goals { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; max-width: 760px; margin-inline: auto; justify-content: center;
+  animation: task-rise var(--dg-smooth-d, .42s) var(--dg-smooth, cubic-bezier(.32, .72, 0, 1)) both; }
+.task-goal {
+  display: inline-flex; align-items: baseline; gap: 8px; padding: 6px 14px; border: 0;
+  border-radius: 999px;
+  background: var(--liquid-glass-btn-bg, var(--surface));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
+  color: var(--ink); text-decoration: none; font-size: 14px;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1));
+}
+.task-goal:hover, .task-goal:focus-visible {
+  background: var(--liquid-glass-btn-bg-hover, var(--surface));
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover)); transform: translateY(-1px);
+}
+.task-goal:active { transform: scale(.96); }
 .task-goal small { color: var(--grey); font-size: 12px; }
+@media (prefers-reduced-transparency: reduce) {
+  .task-chips button, .task-goal {
+    background: var(--surface) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  }
+}
 @keyframes task-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 

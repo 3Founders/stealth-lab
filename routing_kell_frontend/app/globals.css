@@ -38,6 +38,12 @@
   --liquid-glass-blur: blur(24px) saturate(1.75) brightness(1.03);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), inset 1px 0 0 rgba(255, 255, 255, .55), 0 18px 46px rgba(23, 23, 23, .14), 0 4px 12px rgba(23, 23, 23, .07);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .94) 0%, rgba(255, 226, 112, .86) 100%);
+  /* Liquid Glass button / pill tokens (docs/design.md §2.1 & §5.1) */
+  --liquid-glass-btn-bg: linear-gradient(160deg, rgba(255, 255, 255, .86) 0%, rgba(248, 246, 239, .68) 100%);
+  --liquid-glass-btn-bg-hover: linear-gradient(160deg, rgba(255, 255, 255, .95) 0%, rgba(255, 241, 168, .42) 100%);
+  --liquid-glass-btn-blur: blur(14px) saturate(1.55);
+  --liquid-glass-btn-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), 0 1px 2px rgba(23, 23, 23, .08), 0 4px 12px rgba(23, 23, 23, .06);
+  --liquid-glass-btn-shadow-hover: inset 0 1px 0.5px rgba(255, 255, 255, .96), inset 0 -1px 0.5px rgba(23, 23, 23, .06), 0 2px 5px rgba(23, 23, 23, .11), 0 8px 20px rgba(23, 23, 23, .09);
   color-scheme: light;
 }
 
@@ -63,6 +69,11 @@
   --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
+  --liquid-glass-btn-bg: linear-gradient(160deg, rgba(48, 46, 38, .82) 0%, rgba(30, 29, 23, .72) 100%);
+  --liquid-glass-btn-bg-hover: linear-gradient(160deg, rgba(58, 55, 44, .88) 0%, rgba(58, 53, 18, .44) 100%);
+  --liquid-glass-btn-blur: blur(14px) saturate(1.5);
+  --liquid-glass-btn-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .16), inset 0 -1px 0.5px rgba(0, 0, 0, .38), 0 1px 2px rgba(0, 0, 0, .45), 0 6px 16px rgba(0, 0, 0, .35);
+  --liquid-glass-btn-shadow-hover: inset 0 1px 0.5px rgba(255, 255, 255, .22), inset 0 -1px 0.5px rgba(0, 0, 0, .42), 0 2px 6px rgba(0, 0, 0, .55), 0 10px 24px rgba(0, 0, 0, .45);
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -82,6 +93,11 @@
     --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
     --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
     --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
+    --liquid-glass-btn-bg: linear-gradient(160deg, rgba(48, 46, 38, .82) 0%, rgba(30, 29, 23, .72) 100%);
+    --liquid-glass-btn-bg-hover: linear-gradient(160deg, rgba(58, 55, 44, .88) 0%, rgba(58, 53, 18, .44) 100%);
+    --liquid-glass-btn-blur: blur(14px) saturate(1.5);
+    --liquid-glass-btn-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .16), inset 0 -1px 0.5px rgba(0, 0, 0, .38), 0 1px 2px rgba(0, 0, 0, .45), 0 6px 16px rgba(0, 0, 0, .35);
+    --liquid-glass-btn-shadow-hover: inset 0 1px 0.5px rgba(255, 255, 255, .22), inset 0 -1px 0.5px rgba(0, 0, 0, .42), 0 2px 6px rgba(0, 0, 0, .55), 0 10px 24px rgba(0, 0, 0, .45);
     color-scheme: dark;
   }
 }
@@ -140,12 +156,14 @@ main, footer { position: relative; z-index: 1; }
 .avatar { border-radius: 50%; object-fit: cover; display: block; background: var(--soft); border: 0; flex: none; }
 .account-wrap { position: relative; }
 .account-trigger {
-  display: inline-flex; align-items: center; gap: 8px; background: var(--surface); border: 0;
-  box-shadow: var(--shadow-btn);
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--liquid-glass-btn-bg);
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur); backdrop-filter: var(--liquid-glass-btn-blur);
+  border: 0; box-shadow: var(--liquid-glass-btn-shadow);
   border-radius: 999px; padding: 4px 12px 4px 4px; cursor: pointer; font: inherit; font-size: 15px; color: var(--ink);
-  transition: transform 160ms var(--ease), box-shadow 160ms var(--ease), background-color 160ms var(--ease);
+  transition: transform 160ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)), box-shadow 160ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1));
 }
-.account-trigger:hover { background: var(--surface); box-shadow: var(--shadow-btn-hover); transform: translateY(-1px); }
+.account-trigger:hover { background: var(--liquid-glass-btn-bg-hover); box-shadow: var(--liquid-glass-btn-shadow-hover); transform: translateY(-1px); }
 .account-trigger:active { transform: scale(.97); box-shadow: var(--shadow-btn-active); }
 .account-trigger .caret { font-size: 9px; color: var(--grey); margin-left: 2px; }
 @media (max-width: 820px) { .account-trigger .account-name { display: none; } .account-trigger { padding: 4px; border-radius: 50%; gap: 0; } }
@@ -904,21 +922,42 @@ main, footer { position: relative; z-index: 1; }
   box-shadow: var(--liquid-glass-shadow);
 }
 .nav { background: var(--liquid-glass-sheen), var(--liquid-glass-bg); }
+/* Global secondary/action pill buttons adopt Liquid Glass tokens (docs/design.md §2.1 & §5.1) */
+.btn-line, .back-btn, .copy, .oauth-btn {
+  border: 0;
+  background: var(--liquid-glass-btn-bg);
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur);
+  backdrop-filter: var(--liquid-glass-btn-blur);
+  box-shadow: var(--liquid-glass-btn-shadow);
+}
+.btn-line:hover:not(:disabled), .back-btn:hover, .copy:hover, .oauth-btn:hover:not(:disabled) {
+  background: var(--liquid-glass-btn-bg-hover);
+  box-shadow: var(--liquid-glass-btn-shadow-hover);
+  transform: translateY(-1px);
+}
+.btn-line:active:not(:disabled), .back-btn:active, .copy:active, .oauth-btn:active:not(:disabled) {
+  transform: scale(.96);
+  box-shadow: var(--shadow-btn-active);
+}
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
     --liquid-glass-sheen: none;
     --liquid-glass-bg: var(--paper);
     --liquid-glass-bg-strong: var(--surface);
+    --liquid-glass-btn-bg: var(--surface);
+    --liquid-glass-btn-bg-hover: var(--soft);
   }
-  .nav, .nav-panel, .account-menu { background: var(--surface); }
+  .nav, .nav-panel, .account-menu, .account-trigger, .btn-line, .back-btn, .copy, .oauth-btn { background: var(--surface); }
 }
 @media (prefers-reduced-transparency: reduce) {
   :root, :root[data-theme="dark"] {
     --liquid-glass-sheen: none;
     --liquid-glass-bg: var(--surface);
     --liquid-glass-bg-strong: var(--surface);
+    --liquid-glass-btn-bg: var(--surface);
+    --liquid-glass-btn-bg-hover: var(--soft);
   }
-  .nav, .nav-panel, .account-menu {
+  .nav, .nav-panel, .account-menu, .account-trigger, .btn-line, .back-btn, .copy, .oauth-btn {
     background: var(--surface) !important;
     -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
   }

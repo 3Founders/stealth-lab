@@ -43,7 +43,7 @@ All buttons across the application must converge onto the **four canonical roles
 | Role | Reference Class (`WayRunPanel.tsx` / `chat.css`) | Visual & Layout Contract | Motion Contract (`docs/ios_animation.md`) |
 | :--- | :--- | :--- | :--- |
 | **Primary CTA** | `.dg-way-start` (`WayRunPanel.tsx:1252,1423,1774,1830`) | Pill (`border-radius: 999px`), `padding: 11px 20px`, `font-size: 15px; font-weight: 500`, **`min-width: 190px; flex-shrink: 0`** (fixed footprint so `"Start"` $\to$ `"Starting…"` never shifts neighbors), `background: var(--ink); color: var(--paper)` (or `--yellow` / `--on-yellow`), **`border: 0; box-shadow: var(--shadow-btn)`**, `:disabled { opacity: .45 }`. | `--dg-micro` transition on `transform` & `box-shadow`; hover `translateY(-1px)` + `--shadow-btn-hover`; active `scale(.97)` + `--shadow-btn-active`. |
-| **Secondary / Action Pill** | `.dg-way-swap` (`WayRunPanel.tsx:255,334,1619,1747,1819`) | Pill (`border-radius: 999px`), `padding: 5px 13px`, `font-size: 13px`, `background: var(--surface); color: var(--text-2)`, **`border: 0; box-shadow: var(--shadow-btn)`**, hover `color: var(--ink)`. | `--dg-micro` transition; hover `translateY(-1px)` + `--shadow-btn-hover`; active `scale(.96)`. |
+| **Secondary / Action Pill (Liquid Glass)** | `.dg-way-swap`, `.st-btn`, `.btn-line`, `.kc-pill`, `.earn-btn-secondary`, `.account-trigger`, `.task-chips button` | Pill (`border-radius: 999px`), `padding: 5px 13px`, `font-size: 13px`, `background: var(--liquid-glass-btn-bg); -webkit-backdrop-filter: var(--liquid-glass-btn-blur); backdrop-filter: var(--liquid-glass-btn-blur); color: var(--text-2)`, **`border: 0; box-shadow: var(--liquid-glass-btn-shadow)`**, hover `color: var(--ink); background: var(--liquid-glass-btn-bg-hover); box-shadow: var(--liquid-glass-btn-shadow-hover)`. | `--dg-micro` transition; hover `translateY(-1px)`; active `scale(.96)`. Falls back to solid `var(--surface)` under `prefers-reduced-transparency: reduce` and `@supports not (backdrop-filter)`. |
 | **Segmented / Triad Control** | `.dg-way-triad` + `.dg-way-triad-btn` (`WayRunPanel.tsx` — pause triad & sticky `New run` / `Previous run` `.dg-run-switch`) | Rounded pill track (`padding: 3px; border-radius: 999px; background: var(--surface); border: 0; box-shadow: var(--shadow-btn)`). Active indicator slides via `useSlideHighlight` (`.dg-slide::before`, `background: var(--soft)`). | Sliding pill `240ms var(--dg-apple)`; button hover `translateY(-1px)`, active `scale(.97)`. |
 | **Icon / Dismiss Chip Button** | `.dg-way-attached button` (`WayRunPanel.tsx:188`) | Circular (`22px–30px`, `border-radius: 999px`), `border: 0; background: none; color: var(--grey)`, hover `background: var(--soft); color: var(--ink)`. | `--dg-micro` `transform: scale(.94)` on `:active`. |
 
@@ -56,7 +56,7 @@ Every file below renders `<button>` controls and must adopt the 4 canonical no-s
 * **Ways, Discovery & Trial (`components/way/`, `components/trial/`, `app/task/`, `app/way/`, `app/trial/`):**
   `WayPage.tsx`, `SampleOutputCanvas.tsx`, `WayChat.tsx`, `WayThumbTools.tsx`, `ObjectionDialog.tsx`, `TierLimitBanner.tsx`, `GithubImportDialog.tsx`, `app/task/page.tsx`, `app/way/[id]/paid/page.tsx`, `app/trial/new/page.tsx`.
 * **Creator Studio & Submit (`components/studio/`, `components/submit/`):**
-  `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`, `.st-guide-close`), `CatalogExplorer.tsx` (`studio.css`, `.st-catalog-scrim`, `.st-catalog-sheet`, `.st-seg`, `.sw-tool-chip`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
+  `CreatorStudio.tsx` (`studio.css`, `.st-btn`, `.st-tpl-btn`, `.st-guide-close`), `CatalogExplorer.tsx` (`studio.css`, `.st-catalog-scrim`, `.st-catalog-sheet`, `.st-seg`, `.sw-tool-chip`), `CatalogInspectDrawer.tsx` (`studio.css`, `.st-inspect-drawer`, `.st-trust-badge`), `EndpointVerificationModal.tsx` (`studio.css`, `.st-verify-sheet`, `.st-btn-primary`), `SubmitWay.tsx` (`submit.css`, `.sw-btn`, `.sw-seg`, `.sw-step-tools button`, `.sw-input-kind`, `.sw-input-add`, `.sw-input-drop`), `LocatorField.tsx` (`.sw-tool-chip`), `ThumbnailSuggestion.tsx`.
 * **Docs (`app/docs/`, `components/DocsSidebar.tsx`):**
   `DocsSidebar.tsx` (`app/docs/docs.css`, `.dk-docs-btn`, `.dk-code-copy`).
 * **Review & Moderation (`app/review/`, `components/review/`, `components/moderation/`):**
@@ -118,7 +118,7 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
 * **Chat & Way Room (`components/chat/`):**
   [`WayRunPanel.tsx`](../routing_kell_frontend/components/chat/WayRunPanel.tsx) (`chat.css`, `.dg-way-inputs input/textarea/select`, `.dg-way-task`, `.wr-model-pick`, `.wr-agent-input`, `.dg-way-ws-edit input`), [`RunName.tsx`](../routing_kell_frontend/components/chat/RunName.tsx), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx), [`AddAgentDialog.tsx`](../routing_kell_frontend/components/chat/AddAgentDialog.tsx), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx).
 * **Creator Studio & Submit (`components/studio/`, `components/submit/`, `components/trial/`):**
-  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`CatalogExplorer.tsx`](../routing_kell_frontend/components/studio/CatalogExplorer.tsx) (`studio.css`, `.st-catalog-search`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx), [`ThumbnailSuggestion.tsx`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx), [`GithubImportDialog.tsx`](../routing_kell_frontend/components/trial/GithubImportDialog.tsx) (`app/trial/trial.css`).
+  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`studio.css`), [`CatalogExplorer.tsx`](../routing_kell_frontend/components/studio/CatalogExplorer.tsx) (`studio.css`, `.st-catalog-search`), [`EndpointVerificationModal.tsx`](../routing_kell_frontend/components/studio/EndpointVerificationModal.tsx) (`studio.css`, `.st-catalog-search`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`submit.css`), [`LocatorField.tsx`](../routing_kell_frontend/components/submit/LocatorField.tsx), [`ThumbnailSuggestion.tsx`](../routing_kell_frontend/components/submit/ThumbnailSuggestion.tsx), [`GithubImportDialog.tsx`](../routing_kell_frontend/components/trial/GithubImportDialog.tsx) (`app/trial/trial.css`).
 * **Account, Tools, Earnings & Models (`app/account/`, `components/models/`):**
   [`app/account/earnings/page.tsx`](../routing_kell_frontend/app/account/earnings/page.tsx) (`earnings.css`, `.earn-input`), [`app/account/tools/page.tsx`](../routing_kell_frontend/app/account/tools/page.tsx) (`tools.css`), [`app/account/models/page.tsx`](../routing_kell_frontend/app/account/models/page.tsx) (`models.css`), [`app/account/profile/page.tsx`](../routing_kell_frontend/app/account/profile/page.tsx), [`components/models/ModelKeys.tsx`](../routing_kell_frontend/components/models/ModelKeys.tsx).
 * **Review, Discovery, Docs, Org & Auth:**
@@ -141,6 +141,12 @@ Floating menus, navigation panels, command palettes, notification panels, and sh
   --liquid-glass-blur: blur(24px) saturate(1.75) brightness(1.03);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), inset 1px 0 0 rgba(255, 255, 255, .55), 0 18px 46px rgba(23, 23, 23, .14), 0 4px 12px rgba(23, 23, 23, .07);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .94) 0%, rgba(255, 226, 112, .86) 100%);
+  /* Liquid Glass button / pill tokens */
+  --liquid-glass-btn-bg: linear-gradient(160deg, rgba(255, 255, 255, .86) 0%, rgba(248, 246, 239, .68) 100%);
+  --liquid-glass-btn-bg-hover: linear-gradient(160deg, rgba(255, 255, 255, .95) 0%, rgba(255, 241, 168, .42) 100%);
+  --liquid-glass-btn-blur: blur(14px) saturate(1.55);
+  --liquid-glass-btn-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), 0 1px 2px rgba(23, 23, 23, .08), 0 4px 12px rgba(23, 23, 23, .06);
+  --liquid-glass-btn-shadow-hover: inset 0 1px 0.5px rgba(255, 255, 255, .96), inset 0 -1px 0.5px rgba(23, 23, 23, .06), 0 2px 5px rgba(23, 23, 23, .11), 0 8px 20px rgba(23, 23, 23, .09);
 }
 
 /* Dark (Warm Obsidian) — also mirrored in @media (prefers-color-scheme: dark) :root:not([data-theme="light"]) */
@@ -151,6 +157,11 @@ Floating menus, navigation panels, command palettes, notification panels, and sh
   --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
+  --liquid-glass-btn-bg: linear-gradient(160deg, rgba(48, 46, 38, .82) 0%, rgba(30, 29, 23, .72) 100%);
+  --liquid-glass-btn-bg-hover: linear-gradient(160deg, rgba(58, 55, 44, .88) 0%, rgba(58, 53, 18, .44) 100%);
+  --liquid-glass-btn-blur: blur(14px) saturate(1.5);
+  --liquid-glass-btn-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .16), inset 0 -1px 0.5px rgba(0, 0, 0, .38), 0 1px 2px rgba(0, 0, 0, .45), 0 6px 16px rgba(0, 0, 0, .35);
+  --liquid-glass-btn-shadow-hover: inset 0 1px 0.5px rgba(255, 255, 255, .22), inset 0 -1px 0.5px rgba(0, 0, 0, .42), 0 2px 6px rgba(0, 0, 0, .55), 0 10px 24px rgba(0, 0, 0, .45);
 }
 ```
 
@@ -193,8 +204,10 @@ Floating menus, navigation panels, command palettes, notification panels, and sh
   [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide` with `useSlideHighlight`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
 * **Chat Room Menus, Palettes & Notifications (`components/chat/`, `app/chat/chat.css`):**
   [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop`), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx) (`.dg-mentions`), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx) (`.dg-search`), [`DocPanel.tsx`](../routing_kell_frontend/components/chat/DocPanel.tsx) (`.dg-picker-list`).
-* **Creator Studio Sheets (`components/studio/`, `components/studio/studio.css`):**
-  [`CatalogExplorer.tsx`](../routing_kell_frontend/components/studio/CatalogExplorer.tsx) (`.st-catalog-sheet`).
+* **Creator Studio Sidebar, Sheets & Buttons (`components/studio/`, `components/submit/`):**
+  [`CreatorStudio.tsx`](../routing_kell_frontend/components/studio/CreatorStudio.tsx) (`.st-nav` left sidebar + `.st-btn`), [`CatalogExplorer.tsx`](../routing_kell_frontend/components/studio/CatalogExplorer.tsx) (`.st-catalog-sheet`), [`CatalogInspectDrawer.tsx`](../routing_kell_frontend/components/studio/CatalogInspectDrawer.tsx) (`.st-inspect-drawer`), [`EndpointVerificationModal.tsx`](../routing_kell_frontend/components/studio/EndpointVerificationModal.tsx) (`.st-verify-sheet`), [`SubmitWay.tsx`](../routing_kell_frontend/components/submit/SubmitWay.tsx) (`.sw .btn-line.sw-btn`).
+* **Ways Discovery, Earnings & Site-Wide Pill Buttons:**
+  [`app/task/page.tsx`](../routing_kell_frontend/app/task/page.tsx) (`.task-chips button`, `.task-goal` in [`app/task/route.css`](../routing_kell_frontend/app/task/route.css)), [`app/globals.css`](../routing_kell_frontend/app/globals.css) (`.btn-line`, `.back-btn`, `.copy`, `.oauth-btn`), [`app/chat/chat.css`](../routing_kell_frontend/app/chat/chat.css) (`.dg-way-swap`, `.dg-burger`, `.dg-add`, `.dg-mini`, `.dg-rooms-btn`), [`components/chat/artifact-canvas.css`](../routing_kell_frontend/components/chat/artifact-canvas.css) (`.kc-pill`), [`app/account/earnings/earnings.css`](../routing_kell_frontend/app/account/earnings/earnings.css) (`.earn-btn-secondary`).
 
 ---
 

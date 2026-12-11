@@ -38,7 +38,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Canonical no-stroke secondary action pill (docs/design.md §2.1) */
+/* Canonical no-stroke Liquid Glass secondary action pill (docs/design.md §2.1 & §5) */
 .kc-pill {
   border: 0;
   border-radius: 999px;
@@ -47,9 +47,11 @@
   font-size: 12.5px;
   font-weight: 500;
   line-height: 1.3;
-  background: var(--surface, #ffffff);
+  background: var(--liquid-glass-btn-bg, var(--surface, #ffffff));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
   color: var(--text-2, #55554f);
-  box-shadow: var(--shadow-btn, 0 1px 2px rgba(23, 23, 23, 0.08), 0 4px 12px rgba(23, 23, 23, 0.06));
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn, 0 1px 2px rgba(23, 23, 23, 0.08), 0 4px 12px rgba(23, 23, 23, 0.06)));
   cursor: pointer;
   transition:
     transform var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
@@ -58,8 +60,9 @@
 }
 .kc-pill:hover:not(:disabled) {
   color: var(--ink, #171717);
+  background: var(--liquid-glass-btn-bg-hover, var(--surface, #ffffff));
   transform: translateY(-1px);
-  box-shadow: var(--shadow-btn-hover, 0 2px 5px rgba(23, 23, 23, 0.11), 0 8px 20px rgba(23, 23, 23, 0.09));
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover, 0 2px 5px rgba(23, 23, 23, 0.11), 0 8px 20px rgba(23, 23, 23, 0.09)));
 }
 .kc-pill:active:not(:disabled) {
   transform: scale(0.96);
