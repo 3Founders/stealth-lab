@@ -1555,12 +1555,19 @@ export default function WayRunPanel({
           onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
       </div>
       {pane === "human" && (() => {
+        const boardStepFor = (order: number) =>
+          (board?.steps || []).find((bs) => String(bs.coord) === String(order) || String(bs.coord).startsWith(`${order}.`))
         const humanSteps = steps.filter((s) => {
           const info = stepInfo(s.order)
           const st = stateOf(s.order)
+          const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
           const isHuman = Boolean(s.is_human || info?.kind === "human")
-          const needsAttention = st === "review" || recordOf(s.order)?.state === "failed" || stageOf(s.order)?.stage === "failed"
-          const hasIntake = formOpen && inputsForStep(s.order).length > 0
+          const needsAttention = st === "review"
+            || bStatus === "SUSPENDED"
+            || bStatus === "FAILED"
+            || recordOf(s.order)?.state === "failed"
+            || stageOf(s.order)?.stage === "failed"
+          const hasIntake = inputsForStep(s.order).length > 0
           return isHuman || needsAttention || hasIntake
         })
         const doneCount = steps.filter((s) => stateOf(s.order) === "done").length
@@ -1604,7 +1611,8 @@ export default function WayRunPanel({
               <ol className="dg-human-list">
                 {humanSteps.map((s, idx) => {
                   const info = stepInfo(s.order)
-                  const st = stateOf(s.order)
+                  const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
+                  const st = bStatus === "SUSPENDED" ? "review" : bStatus === "DONE" ? "done" : stateOf(s.order)
                   const mine = inputsForStep(s.order)
                   const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
                   const startedEntries = Object.entries(startedWith || {})

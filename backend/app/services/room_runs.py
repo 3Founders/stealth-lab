@@ -887,6 +887,18 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
         if target_key not in initial:
             initial[target_key] = mapped
 
+    # Seed any omitted optional intake inputs (e.g. optional `seed_doc`) as empty strings so the kernel's
+    # `auto_complete_intake` does not suspend Step 1 waiting for an optional field the buyer intentionally skipped.
+    needed = await inputs_needed(pool, submission_id=str(submission_id))
+    for item in needed:
+        k = str(item.get("key") or "").strip()
+        if not k:
+            continue
+        if k not in initial:
+            initial[k] = ""
+        if str(item.get("kind") or "").lower() == "file" and f"{k}_text" not in initial:
+            initial[f"{k}_text"] = ""
+
     headers = {"Accept": "application/json", "X-HTN-Subject": owner_id, **room_canvas._trace_headers()}
     internal = room_canvas._internal_token()
     if internal:
@@ -939,7 +951,6 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
         except Exception:  # noqa: BLE001
             log.warning("kernel room %s: could not upload an input file", raw, exc_info=True)
 
-    needed = await inputs_needed(pool, submission_id=str(submission_id))
     return {"room_id": room_id, "run_id": rid, "state": "running",
             "run": {"run_id": rid, "status": "running"}, "inputs": needed,
             "execution": "kernel", "purchase_id": purchase_id}
