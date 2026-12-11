@@ -1117,7 +1117,23 @@ impl NativeHal {
                 meter: self.record(0, 0, invocation.max_cost_inr),
             });
         }
-        let body = prune_chat_wire_body(self.attach_image_inputs(&invocation.inputs, run_id).await);
+        let context_mode = invocation
+            .inputs
+            .get("__htn_context_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+            .to_ascii_lowercase();
+        let max_input_kb = invocation
+            .inputs
+            .get("__htn_max_input_kb")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let mut body =
+            prune_chat_wire_body(self.attach_image_inputs(&invocation.inputs, run_id).await);
+        if context_mode != "full" {
+            let budget = model_context_budget_bytes(&context_mode, max_input_kb);
+            budget_chat_wire_body(&mut body, budget);
+        }
         let mut headers = self.headers_for(invocation, run_id);
         if let Some((name, value)) = model_auth_header(
             self.model_endpoint.as_deref(),
@@ -1127,17 +1143,32 @@ impl NativeHal {
         ) {
             headers.push((name, value));
         }
-        let response = http::guarded_post_json(
+        let resolve_ssrf = self.ssrf_guard
+            && self.model_endpoint.as_deref() != Some(invocation.url.as_str());
+        let mut response = http::guarded_post_json(
             &self.guarded,
             &invocation.url,
             &body,
             &headers,
             // The one endpoint the deployment configured is trusted even if it is private; every
             // other model URL a document names is checked like any other document-named endpoint.
-            self.ssrf_guard
-                && self.model_endpoint.as_deref() != Some(invocation.url.as_str()),
+            resolve_ssrf,
         )
         .await?;
+        if is_context_overflow_response(response.status, &response.body) {
+            let current_bytes = serde_json::to_vec(&body).map(|v| v.len()).unwrap_or(0);
+            let retry_budget = retry_budget_bytes(current_bytes, &response.body);
+            if budget_chat_wire_body(&mut body, retry_budget) {
+                response = http::guarded_post_json(
+                    &self.guarded,
+                    &invocation.url,
+                    &body,
+                    &headers,
+                    resolve_ssrf,
+                )
+                .await?;
+            }
+        }
         self.note(format!("model:{}", invocation.url));
 
         match response.status {
@@ -2660,9 +2691,199 @@ fn prune_chat_wire_body(body: Value) -> Value {
     Value::Object(out)
 }
 
+/// Default model-step wire budget (160 KiB ≈ 40k tokens). Override with `HTN_MODEL_CONTEXT_BUDGET_BYTES`.
+const DEFAULT_MODEL_CONTEXT_BUDGET_BYTES: usize = 160 * 1024;
+const COMPACT_MODEL_CONTEXT_BUDGET_BYTES: usize = 64 * 1024;
+const MIN_RETRY_BUDGET_BYTES: usize = 16 * 1024;
+const PROTECTED_MSG_BYTES: usize = 4 * 1024;
+
+fn model_context_budget_bytes(context_mode: &str, max_input_kb: Option<usize>) -> usize {
+    if let Some(kb) = max_input_kb {
+        return kb.saturating_mul(1024).max(MIN_RETRY_BUDGET_BYTES);
+    }
+    if context_mode == "compact" {
+        return COMPACT_MODEL_CONTEXT_BUDGET_BYTES;
+    }
+    std::env::var("HTN_MODEL_CONTEXT_BUDGET_BYTES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n >= MIN_RETRY_BUDGET_BYTES)
+        .unwrap_or(DEFAULT_MODEL_CONTEXT_BUDGET_BYTES)
+}
+
+fn is_context_overflow_response(status: u16, body: &Value) -> bool {
+    if status == 413 {
+        return true;
+    }
+    if status != 400 && status != 422 {
+        return false;
+    }
+    let hay = body.to_string().to_ascii_lowercase();
+    hay.contains("context_length_exceeded")
+        || hay.contains("maximum context length")
+        || hay.contains("too many tokens")
+        || hay.contains("prompt is too long")
+        || hay.contains("exceeds the context window")
+        || hay.contains("request_too_large")
+}
+
+fn retry_budget_bytes(current_bytes: usize, response_body: &Value) -> usize {
+    let half = current_bytes / 2;
+    let server_cap = response_body
+        .pointer("/error/max_bytes")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).saturating_mul(85) / 100);
+    let target = match server_cap {
+        Some(cap) if cap > 0 => half.min(cap),
+        _ => half,
+    };
+    target.max(MIN_RETRY_BUDGET_BYTES)
+}
+
+fn floor_utf8(s: &str, max_bytes: usize) -> usize {
+    let mut i = max_bytes.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_utf8(s: &str, min_bytes: usize) -> usize {
+    let mut i = min_bytes.min(s.len());
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Deterministically mask an oversized text observation by keeping 65% head + explicit notice + 35% tail.
+fn mask_text_observation(text: &str, target_bytes: usize) -> String {
+    if text.len() <= target_bytes {
+        return text.to_string();
+    }
+    let omitted_est = text.len().saturating_sub(target_bytes);
+    let banner = format!(
+        "\n\n[KELL CONTEXT MASKED: omitted ~{} bytes to fit model context budget. Full lossless artifact remains preserved on the room blackboard/workspace.]\n\n",
+        omitted_est
+    );
+    if target_bytes <= banner.len() + 64 {
+        let cut = floor_utf8(text, target_bytes.saturating_sub(32));
+        return format!("{}…[masked]", &text[..cut]);
+    }
+    let keep = target_bytes - banner.len();
+    let head_bytes = (keep * 65) / 100;
+    let tail_bytes = keep - head_bytes;
+    let head_end = floor_utf8(text, head_bytes);
+    let tail_start = ceil_utf8(text, text.len().saturating_sub(tail_bytes));
+    if head_end >= tail_start {
+        return text.to_string();
+    }
+    let omitted = tail_start - head_end;
+    let exact_banner = format!(
+        "\n\n[KELL CONTEXT MASKED: omitted {} bytes to fit model context budget. Full lossless artifact remains preserved on the room blackboard/workspace.]\n\n",
+        omitted
+    );
+    format!("{}{}{}", &text[..head_end], exact_banner, &text[tail_start..])
+}
+
+/// Slice 16: Model-only pre-flight deterministic observation masking.
+///
+/// Returns `true` if any message content was compacted. Preserves `system` messages, multimodal
+/// `image_url` parts, and short messages (`<= 4 KB`) while proportionally trimming oversized
+/// non-system text content to fit `budget_bytes`.
+fn budget_chat_wire_body(body: &mut Value, budget_bytes: usize) -> bool {
+    let current_bytes = serde_json::to_vec(body).map(|v| v.len()).unwrap_or(0);
+    if current_bytes <= budget_bytes {
+        return false;
+    }
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+
+    // Measure trimmable non-system text sizes.
+    let mut trimmable_total: usize = 0;
+    for msg in messages.iter() {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "system" {
+            continue;
+        }
+        match msg.get("content") {
+            Some(Value::String(s)) if s.len() > PROTECTED_MSG_BYTES => {
+                trimmable_total += s.len();
+            }
+            Some(Value::Array(parts)) => {
+                for p in parts {
+                    if p.get("type").and_then(Value::as_str) == Some("text") {
+                        if let Some(s) = p.get("text").and_then(Value::as_str) {
+                            if s.len() > PROTECTED_MSG_BYTES {
+                                trimmable_total += s.len();
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if trimmable_total == 0 {
+        return false;
+    }
+
+    let overhead = current_bytes.saturating_sub(trimmable_total);
+    let allowed_for_trimmable = budget_bytes
+        .saturating_sub(overhead)
+        .max(MIN_RETRY_BUDGET_BYTES / 2);
+    let mut changed = false;
+
+    for msg in messages.iter_mut() {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "system" {
+            continue;
+        }
+        match msg.get_mut("content") {
+            Some(Value::String(s)) if s.len() > PROTECTED_MSG_BYTES => {
+                let share = ((s.len() as u128 * allowed_for_trimmable as u128)
+                    / trimmable_total as u128) as usize;
+                let target = share.max(PROTECTED_MSG_BYTES / 2);
+                if s.len() > target {
+                    *s = mask_text_observation(s, target);
+                    changed = true;
+                }
+            }
+            Some(Value::Array(parts)) => {
+                for p in parts.iter_mut() {
+                    if p.get("type").and_then(Value::as_str) == Some("text") {
+                        if let Some(s) = p.get_mut("text").and_then(|v| v.as_str().map(str::to_string)) {
+                            if s.len() > PROTECTED_MSG_BYTES {
+                                let share = ((s.len() as u128 * allowed_for_trimmable as u128)
+                                    / trimmable_total as u128) as usize;
+                                let target = share.max(PROTECTED_MSG_BYTES / 2);
+                                if s.len() > target {
+                                    if let Some(obj) = p.as_object_mut() {
+                                        obj.insert(
+                                            "text".to_string(),
+                                            Value::String(mask_text_observation(&s, target)),
+                                        );
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod wire_prune_tests {
-    use super::prune_chat_wire_body;
+    use super::{
+        budget_chat_wire_body, is_context_overflow_response, mask_text_observation,
+        prune_chat_wire_body, retry_budget_bytes,
+    };
     use serde_json::json;
 
     #[test]
@@ -2673,6 +2894,8 @@ mod wire_prune_tests {
             "temperature": 0.2,
             "max_tokens": 16384,
             "locator": "https://example.com/spec.pdf",
+            "__htn_context_mode": "compact",
+            "__htn_max_input_kb": 64,
             "raw_pdf_text": big,
             "step_3_output": "duplicated prose",
             "messages": [{"role": "user", "content": "Summarise"}]
@@ -2685,11 +2908,57 @@ mod wire_prune_tests {
         assert!(pruned.get("messages").is_some());
         assert!(pruned.get("raw_pdf_text").is_none());
         assert!(pruned.get("step_3_output").is_none());
+        assert!(pruned.get("__htn_context_mode").is_none());
+        assert!(pruned.get("__htn_max_input_kb").is_none());
     }
 
     #[test]
     fn preserves_non_chat_bodies_unchanged() {
         let body = json!({"prompt": "custom endpoint", "raw_pdf_text": "keep"});
         assert_eq!(prune_chat_wire_body(body.clone()), body);
+    }
+
+    #[test]
+    fn observation_masking_preserves_head_tail_system_and_utf8() {
+        let head = "HEADER_SCHEMA_START ".to_string();
+        let middle = "केळ ".repeat(30_000); // multibyte Devanagari
+        let tail = " FINAL_ERROR_SIGNAL: missing_field_xyz".to_string();
+        let huge = format!("{head}{middle}{tail}");
+        let mut body = json!({
+            "model": "auto",
+            "messages": [
+                {"role": "system", "content": "SYSTEM_PROMPT_VERBATIM"},
+                {"role": "user", "content": huge}
+            ]
+        });
+        let changed = budget_chat_wire_body(&mut body, 24 * 1024);
+        assert!(changed);
+        assert_eq!(body["messages"][0]["content"], json!("SYSTEM_PROMPT_VERBATIM"));
+        let content = body["messages"][1]["content"].as_str().unwrap();
+        assert!(content.starts_with("HEADER_SCHEMA_START"));
+        assert!(content.contains("[KELL CONTEXT MASKED:"));
+        assert!(content.ends_with("FINAL_ERROR_SIGNAL: missing_field_xyz"));
+        assert!(serde_json::to_vec(&body).unwrap().len() <= 26 * 1024);
+    }
+
+    #[test]
+    fn detects_413_and_context_overflow_and_computes_retry_budget() {
+        assert!(is_context_overflow_response(413, &json!({"error": {"code": "request_too_large"}})));
+        assert!(is_context_overflow_response(400, &json!({"error": {"message": "maximum context length exceeded"}})));
+        assert!(!is_context_overflow_response(400, &json!({"error": {"message": "invalid api key"}})));
+        assert!(!is_context_overflow_response(500, &json!({"error": {"message": "internal error"}})));
+
+        let rb = retry_budget_bytes(
+            400_000,
+            &json!({"error": {"code": "request_too_large", "max_bytes": 262_144}}),
+        );
+        assert_eq!(rb, 200_000);
+
+        let rb_cap = retry_budget_bytes(
+            1_000_000,
+            &json!({"error": {"code": "request_too_large", "max_bytes": 200_000}}),
+        );
+        assert_eq!(rb_cap, 170_000);
+        assert!(mask_text_observation("short", 1000) == "short");
     }
 }

@@ -712,6 +712,11 @@ pub struct Step {
     /// When set on a `model` step, `native_hal` executes the step inside a sandboxed harness with
     /// shell, git, and full-internet tools instead of a single stateless chat completion.
     pub harness: Option<String>,
+    /// Slice 16: Model-only context budgeting hint (`auto` | `compact` | `full`). Never applies to
+    /// deterministic executors (`python`, `http`, `mcp`, `a2a`), which always receive lossless inputs.
+    pub context_mode: Option<String>,
+    /// Slice 16: Optional per-step wire byte cap in KiB (`1..=4096`) for a `model` step.
+    pub max_input_kb: Option<usize>,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -744,6 +749,8 @@ impl Step {
             context_group: None,
             sweep: None,
             harness: None,
+            context_mode: None,
+            max_input_kb: None,
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -1020,6 +1027,15 @@ fn check_executor(coord: &StepCoord, executor: Executor, url: &str) -> Result<()
 /// cannot be one, because a placeholder that is not an input is refused here rather than at run
 /// time, when the field would already have left the machine.
 fn check_prompt(step: &Step) -> Result<()> {
+    if (step.context_mode.is_some() || step.max_input_kb.is_some())
+        && step.executor != Executor::Model
+    {
+        return Err(KernelError::Parse(format!(
+            "step {}: `context` and `max_input_kb` only apply to `model` steps (deterministic `{}` steps always receive lossless inputs)",
+            step.coord.raw_id,
+            step.executor.label()
+        )));
+    }
     if step.prompt.is_none() {
         // No `prompt:` is not an error any more: the step's goal (its label) is the instruction, so
         // a `model` step may carry `system`, `model_name` and `context_group` without repeating
@@ -1496,6 +1512,34 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
                 if !trimmed.is_empty() && trimmed != "none" {
                     step.harness = Some(trimmed);
                 }
+            }
+            "context" | "context_mode" => {
+                let val = scalar(value).trim().to_ascii_lowercase();
+                if !val.is_empty() {
+                    if !matches!(val.as_str(), "auto" | "compact" | "full") {
+                        return Err(KernelError::Parse(format!(
+                            "step {}: `context` must be one of `auto`, `compact`, or `full` (got `{val}`)",
+                            step.coord.raw_id
+                        )));
+                    }
+                    step.context_mode = Some(val);
+                }
+            }
+            "max_input_kb" => {
+                let raw = scalar(value);
+                let kb: usize = raw.trim().parse().map_err(|_| {
+                    KernelError::Parse(format!(
+                        "step {}: `max_input_kb` must be a positive integer between 1 and 4096 (got `{raw}`)",
+                        step.coord.raw_id
+                    ))
+                })?;
+                if kb == 0 || kb > 4096 {
+                    return Err(KernelError::Parse(format!(
+                        "step {}: `max_input_kb` must be between 1 and 4096 (got `{kb}`)",
+                        step.coord.raw_id
+                    )));
+                }
+                step.max_input_kb = Some(kb);
             }
             // Unknown attributes are ignored so a newer document still parses here.
             _ => {}

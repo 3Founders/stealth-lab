@@ -380,12 +380,37 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             if refusal is not None:
                 return _error(request, refusal[1], refusal[0], _kind(refusal[1]))
         body_limit = MAX_SERVICE_BODY_BYTES if service is not None else MAX_BODY_BYTES
-        if int(request.headers.get("content-length") or 0) > body_limit:
-            return _error(request, 413, "the request body is too large", "invalid_request_error", "request_too_large")
+        declared_len = int(request.headers.get("content-length") or 0)
+        if declared_len > body_limit:
+            return JSONResponse(
+                {
+                    "error": {
+                        "message": "the request body is too large",
+                        "type": "invalid_request_error",
+                        "code": "request_too_large",
+                        "max_bytes": body_limit,
+                        "received_bytes": declared_len,
+                    }
+                },
+                status_code=413,
+                headers=cors_headers(request),
+            )
         try:
             raw_bytes = await request.body()
             if len(raw_bytes) > body_limit:
-                return _error(request, 413, "the request body is too large", "invalid_request_error", "request_too_large")
+                return JSONResponse(
+                    {
+                        "error": {
+                            "message": "the request body is too large",
+                            "type": "invalid_request_error",
+                            "code": "request_too_large",
+                            "max_bytes": body_limit,
+                            "received_bytes": len(raw_bytes),
+                        }
+                    },
+                    status_code=413,
+                    headers=cors_headers(request),
+                )
             import json as _json
             raw = _json.loads(raw_bytes)
         except ValueError:

@@ -225,3 +225,45 @@ fn a_prompt_step_reserves_its_budget_before_it_runs() {
         "the step's max_cost_inr is reserved before the call, not after it: {locked}"
     );
 }
+
+#[test]
+fn slice16_context_hints_parse_on_model_and_refuse_on_deterministic_steps() {
+    let doc = PROMPT_PROCEDURE.replace(
+        "   - model_name: gpt-4o-mini\n",
+        "   - model_name: gpt-4o-mini\n   - context: compact\n   - max_input_kb: 96\n",
+    );
+    let workflow = parse_procedure(&doc).expect("context hints parse on model step");
+    assert_eq!(workflow.steps[0].context_mode.as_deref(), Some("compact"));
+    assert_eq!(workflow.steps[0].max_input_kb, Some(96));
+
+    let body = first_invocation(&doc, inputs(&[("invoice", json!("INV-1"))]));
+    assert_eq!(body["__htn_context_mode"], json!("compact"));
+    assert_eq!(body["__htn_max_input_kb"], json!(96));
+
+    // Deterministic steps must reject `context` / `max_input_kb` so scripts always stay lossless.
+    let bad_http = r#"---
+htn_type: procedure
+trust_ceiling: PINNED_DOMAIN
+max_cost_inr: 10
+---
+# Deterministic script
+
+## Inputs
+
+- `invoice`: text
+
+## Steps
+
+1. [Run python][python][https://runner.example/exec]
+   - trust: PinnedDomain
+   - max_cost_inr: 1
+   - context: compact
+   - inputs: { invoice: $.invoice }
+   - outputs: { out: $.stdout }
+"#;
+    let err = parse_procedure(bad_http).expect_err("context hint on python step must fail");
+    assert!(
+        err.to_string().contains("lossless"),
+        "expected lossless message, got: {err}"
+    );
+}

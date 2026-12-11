@@ -1425,6 +1425,12 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     if let Some(model) = &step.model_name {
         body.insert("model".to_string(), Value::String(model.clone()));
     }
+    if let Some(mode) = &step.context_mode {
+        body.insert("__htn_context_mode".to_string(), Value::String(mode.clone()));
+    }
+    if let Some(kb) = step.max_input_kb {
+        body.insert("__htn_max_input_kb".to_string(), Value::from(kb as u64));
+    }
     // Generous output token ceiling so full LaTeX documents, HTML slide decks, and long reports
     // are not truncated mid-sentence; the gateway clamps this to the target model's own limit.
     body.entry("max_tokens".to_string())
