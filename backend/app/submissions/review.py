@@ -106,8 +106,9 @@ async def _reachable(url: str, client: Optional[httpx.AsyncClient] = None) -> Op
 async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
     """None when kell's gateway can run this tool for a person; else why not."""
     raw = str(value or "").strip()
-    if raw.lower().startswith("tool://"):
-        parts = raw[7:].split("/", 1)
+    if raw.lower().startswith(("tool:", "tool://")):
+        rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
+        parts = rest.split("/", 1)
         reg_id = parts[0].strip()
         if reg_id:
             try:

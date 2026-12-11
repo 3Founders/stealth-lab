@@ -147,6 +147,9 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
         return {"type": "procedure", "value": value}
     if re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
         return {"type": "goal", "value": value}
+    if re.match(r"^tool:(?://)?", value, re.I):
+        norm = "tool:" + re.sub(r"^tool:(?://)?", "", value, flags=re.I).lstrip("/")
+        return {"type": "tool", "value": norm}
     path = value.split("?", 1)[0].split("#", 1)[0].lower()
     if re.match(r"^https?://", value, re.I):
         return {"type": "script" if path.endswith(SCRIPT_EXT) else "url", "value": value}

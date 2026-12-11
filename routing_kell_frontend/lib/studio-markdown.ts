@@ -868,17 +868,17 @@ B) AI model step:
    - STRICT RULE: NEVER put \`- do:\` on a \`model\` step.
 
 C) MCP or HTTPS tool step:
-   \`3. [Search live web sources][tool][tool://<registration>/<tool_name>]\`
-   (If the user names a service like Exa, Parallel, Hugging Face, Monid, GitHub, Slack, Explee, or Linear without an id, write \`tool://<service>/<tool_name>\` as a clear placeholder.)
+   \`3. [Search live web sources][tool][tool:<registration>/<tool_name>]\`
+   (If the user names a service like Exa, Parallel, Hugging Face, Monid, GitHub, Slack, Explee, or Linear without an id, write \`tool:<service>/<tool_name>\` as a clear placeholder.)
    - REQUIRED: \`- prompt: <1–2 concrete sentences saying exactly what to query/pass to the tool and what fields/citations to return>\` (NEVER leave a tool step with only a URL/locator and no \`- prompt:\`, or the reviewer will reject it.)
    - Optional: \`- outputs: <snake_case field name>\`
    - Optional: \`- check: <assertion>\`
    - CUSTOM / THIRD-PARTY TOOL RULES:
      * NEVER put raw API keys, Bearer tokens, cookies, or raw HTTP headers inside \`procedure.md\`. Credentials are stored encrypted in Kell's Tool Registry (\`/account/tools\` or inline **Probe & Register** in \`/studio\`), bound strictly to the tool's \`destination_host\`.
      * Choose the right tool pattern based on what the third-party service offers:
-       1. **Remote MCP or OpenAPI JSON/YAML (e.g. Exa, Hugging Face, Parallel, GitHub MCP, Composio, Zapier/n8n MCP):** Use a \`[tool]\` step with \`tool://<service>/<action>\`. In \`/studio\`, the author registers the \`https://...\` URL inline via **Probe & Register** (and can optionally attach a same-domain \`auth_url\` for \`byo_only\` buyer keys or seal their own key + \`per_call\` pricing + daily caps).
+       1. **Remote MCP or OpenAPI JSON/YAML (e.g. Exa, Hugging Face, Parallel, GitHub MCP, Composio, Zapier/n8n MCP):** Use a \`[tool]\` step with \`tool:<service>/<action>\`. In \`/studio\`, the author registers the \`https://...\` URL inline via **Probe & Register** (and can optionally attach a same-domain \`auth_url\` for \`byo_only\` buyer keys or seal their own key + \`per_call\` pricing + daily caps).
        2. **Slow / Async Render Tools (e.g. Explee video renders, long PDF/media jobs):** Still write a normal \`[tool]\` step — the tool registration's \`execution_mode: async_poll | async_webhook\` handles \`202 Accepted\` parking and ingests the finished \`.mp4\`/\`.pdf\` artifact automatically.
-       3. **Web-UI-Only SaaS (no public API, MCP, or webhook):** Do NOT invent a fake \`tool://\` URI. Make it a \`[human][human:self]\` (or \`[human][human:expert]\`) step with \`- do:\` explaining what to do in the external app and attaching the resulting file, unless the author wraps it via n8n/Zapier/Composio.
+       3. **Web-UI-Only SaaS (no public API, MCP, or webhook):** Do NOT invent a fake \`tool:\` handle. Make it a \`[human][human:self]\` (or \`[human][human:expert]\`) step with \`- do:\` explaining what to do in the external app and attaching the resulting file, unless the author wraps it via n8n/Zapier/Composio.
      * NEVER write \`- needs: { query: $.topic }\` on a \`[tool]\` step — \`- needs:\` is strictly for buyer form inputs on \`[human]\` steps.
 
 D) Reusable sub-Way (child workflow) step:
@@ -911,7 +911,7 @@ Needs: Topic, Competitor list (optional)
    - assignee: buyer
    - do: Enter the market or product space to research and any must-include competitors.
    - needs: Topic, Competitor list (optional)
-2. [Search recent sources][tool][tool://exa/web_search_exa]
+2. [Search recent sources][tool][tool:exa/web_search_exa]
    - prompt: Find recent product launches, pricing pages, and user reviews for the topic.
    - outputs: sources_json
 3. [Write cited competitive brief][model][auto]
