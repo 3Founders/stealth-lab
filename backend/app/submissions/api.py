@@ -350,6 +350,7 @@ async def _get_public_procedure(pool: Any, viewer_id: Optional[str], raw_id: str
         "inputs": billing.get("inputs", []),
         "creator": await _creator_info(pool, proc.get("owner_id")),
         "can_edit_thumbnail": is_owner,
+        "sample_run": await _sample_run_outcome(pool, proc["id"], creator_id=proc.get("owner_id")),
         "thumb_url": None,
     }
 
@@ -377,7 +378,9 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
             owned.update(await _hidden(pool, submission_id))
             owned["creator"] = await _creator_info(pool, owned.get("owner_id"))
             owned["can_edit_thumbnail"] = True
-            owned["sample_run"] = await _sample_run_outcome(pool, owned.get("parent_procedure_id"))
+            owned["sample_run"] = await _sample_run_outcome(
+                pool, owned.get("parent_procedure_id"), creator_id=owned.get("owner_id")
+            )
             return owned
 
     row = await store.get(pool, submission_id, owner_id=None)
@@ -415,26 +418,41 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
         "cost_estimate": _estimate_for(row),
         "creator": await _creator_info(pool, row.get("owner_id")),
         "can_edit_thumbnail": False,
-        "sample_run": await _sample_run_outcome(pool, row.get("parent_procedure_id")),
+        "sample_run": await _sample_run_outcome(
+            pool, row.get("parent_procedure_id"), creator_id=row.get("owner_id")
+        ),
         **(await _thumb_view(pool, row, owner=False)),
     }
     return public
 
 
-async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """Latest completed sample run's sane inputs and final outcome (including kernel snapshots) for the Way page."""
+async def _sample_run_outcome(
+    pool: Any,
+    parent_procedure_id: Optional[str],
+    *,
+    creator_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Latest completed sample (or creator-verified) run's inputs and final outcome for the Way page."""
     if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
         return None
     try:
         row = await pool.fetchrow(
-            """SELECT id::text AS id, room_id::text AS room_id, owner_id, room_key, input, step_inputs, outputs, finished_at
+            """SELECT id::text AS id, room_id::text AS room_id, owner_id, room_key,
+                      input, step_inputs, outputs, outputs_json, finished_at
                  FROM way_runs
                 WHERE procedure_row_id = $1::uuid
-                  AND (owner_id = 'kell-sample-runs' OR purpose = 'sample')
                   AND status IN ('done', 'verified')
-                ORDER BY finished_at DESC NULLS LAST, started_at DESC
+                  AND (
+                      owner_id = 'kell-sample-runs'
+                      OR purpose = 'sample'
+                      OR ($2::text IS NOT NULL AND owner_id = $2)
+                  )
+                ORDER BY (owner_id = 'kell-sample-runs' OR purpose = 'sample') DESC,
+                         finished_at DESC NULLS LAST,
+                         started_at DESC
                 LIMIT 1""",
             str(parent_procedure_id),
+            str(creator_id).strip() if creator_id else None,
         )
     except Exception:  # noqa: BLE001 -- older test fakes / schemas
         return None
@@ -484,6 +502,26 @@ async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> 
                 if txt:
                     final_text = txt
                     break
+    if not final_text:
+        oj = live.get("outputs_json")
+        while isinstance(oj, str):
+            try:
+                oj = json.loads(oj)
+            except ValueError:
+                oj = {}
+                break
+        if isinstance(oj, dict):
+            input_keys_lower = {k.lower() for k in clean_inputs} | {k.lower().replace(" ", "_") for k in clean_inputs}
+            candidates: list[str] = []
+            for k, v in oj.items():
+                if str(k).lower() in input_keys_lower:
+                    continue
+                if isinstance(v, str):
+                    s = v.strip()
+                    if s and not s.startswith("bb:sha256/"):
+                        candidates.append(s)
+            if candidates:
+                final_text = max(candidates, key=len)
     if not final_text and not clean_inputs:
         return None
     kind = "markdown"
