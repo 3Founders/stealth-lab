@@ -687,23 +687,30 @@ export default function WayRunPanel({
   const [stepsLoaded, setStepsLoaded] = useState(false)
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
-  // Combine server-stored files with inline Canvas docs extracted from step outputs (HTML, LaTeX, JSON, CSV, Markdown)
-  // so the Canvas artifact switcher (`[` / `]`) and final-deliverable auto-open always see every output.
+  // Combine server-stored files, per-step files, and inline Canvas docs extracted from every step output
+  // (HTML, LaTeX, JSON, CSV, Markdown) in step order so the Canvas artifact switcher always includes previous steps.
   const allCanvasFiles = useMemo<FileOut[]>(() => {
-    const out: FileOut[] = [...files]
-    const seen = new Set(files.map((f) => f.name.toLowerCase()))
+    const out: FileOut[] = []
+    const seen = new Set<string>()
+    const add = (f: FileOut) => {
+      const k = `${f.url || ""}|${f.name.toLowerCase()}`
+      if (seen.has(k)) return
+      seen.add(k)
+      out.push(f)
+    }
     const sorted = [...outputs].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     for (const o of sorted) {
+      if (Array.isArray(o.files)) {
+        for (const f of o.files) add(f)
+      }
       const stepDef = steps.find((s) => s.order === o.order)
       if (stepDef?.is_human) continue
       const doc = extractCanvasDoc(o.output, stepDef?.title || o.title || `Step ${o.order}`, o.order, {
         includeMarkdown: true,
       })
-      if (doc && !seen.has(doc.name.toLowerCase())) {
-        seen.add(doc.name.toLowerCase())
-        out.push(doc)
-      }
+      if (doc) add(doc)
     }
+    for (const f of files) add(f)
     return out
   }, [files, outputs, steps])
   // The Canvas's artifact strip reads this: one list, published from the component that owns it.

@@ -23,6 +23,7 @@ export default function HtmlViewer({ html, title, onViewSource }: {
   const [zoom, setZoom] = useState(100);
   const [reloads, setReloads] = useState(0);
   const [scriptError, setScriptError] = useState<{ message: string; line: number } | null>(null);
+  const [deck, setDeck] = useState<{ count: number; index: number } | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const stage = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -38,17 +39,24 @@ export default function HtmlViewer({ html, title, onViewSource }: {
     return () => ro.disconnect();
   }, []);
 
-  // The page reports its own script errors (components/chat/pageDoc.ts); only this viewer's frame is believed.
+  // The page reports its own script errors and slide-deck state (components/chat/pageDoc.ts); only this viewer's frame is believed.
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      const d = e.data as { type?: string; message?: string; line?: number } | null;
-      if (!d || d.type !== "kell:canvas-error" || e.source !== frame.current?.contentWindow) return;
-      setScriptError((prev) => prev ?? { message: String(d.message || "Script error"), line: Number(d.line) || 0 });
+      const d = e.data as { type?: string; message?: string; line?: number; count?: number; index?: number } | null;
+      if (!d || e.source !== frame.current?.contentWindow) return;
+      if (d.type === "kell:canvas-error") {
+        setScriptError((prev) => prev ?? { message: String(d.message || "Script error"), line: Number(d.line) || 0 });
+      } else if (d.type === "kell:deck-info" && typeof d.count === "number" && d.count > 1) {
+        setDeck({ count: d.count, index: Math.max(0, Math.min(d.count - 1, Number(d.index) || 0)) });
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, []);
-  useEffect(() => { setScriptError(null); }, [html, reloads]);
+  useEffect(() => { setScriptError(null); setDeck(null); }, [html, reloads]);
+  const navDeck = (delta: -1 | 1) => {
+    frame.current?.contentWindow?.postMessage({ type: "kell:deck-nav", delta }, "*");
+  };
 
   // Zoom is applied once per animation frame, so holding Ctrl and spinning the wheel costs one render per frame.
   const pending = useRef<number | null>(null);
@@ -126,6 +134,15 @@ export default function HtmlViewer({ html, title, onViewSource }: {
           <button type="button" className="dg-hv-zoom" aria-label="Reset zoom" title="Reset zoom" onClick={() => nudge(100)}>{zoom}%</button>
           <button type="button" aria-label="Zoom in" disabled={zoom >= ZOOM_MAX} onClick={() => nudge((z) => z + ZOOM_STEP)}>+</button>
         </div>
+        {deck && deck.count > 1 && (
+          <div className="dg-hv-seg" role="group" aria-label="Slide navigation">
+            <button type="button" aria-label="Previous slide" disabled={deck.index <= 0} onClick={() => navDeck(-1)}>‹</button>
+            <span className="dg-hv-zoom" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12, padding: "0 6px" }}>
+              {deck.index + 1} / {deck.count}
+            </span>
+            <button type="button" aria-label="Next slide" disabled={deck.index >= deck.count - 1} onClick={() => navDeck(1)}>›</button>
+          </div>
+        )}
         <button type="button" className="dg-hv-btn" aria-label="Reload" title="Reload" onClick={() => setReloads((n) => n + 1)}>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v5h-5" /></svg>
         </button>
@@ -139,9 +156,9 @@ export default function HtmlViewer({ html, title, onViewSource }: {
       )}
       <div className="dg-hv-stage" ref={stage} tabIndex={0} aria-label={`${title} (arrow keys move through the page)`}
            onKeyDown={onStageKey} onMouseDown={(e) => { if (e.target === e.currentTarget) focusFrame(); }}>
-        <div className="dg-hv-sheet" style={{ width: viewport === "fit" ? "100%" : shownW, height: "100%" }}>
+        <div className="dg-hv-sheet" style={{ width: viewport === "fit" && zoom <= 100 ? "100%" : shownW, height: "100%" }}>
           <iframe
-            ref={frame} key={reloads} title={title} className="dg-canvas-frame dg-hv-frame" srcDoc={pageDoc(html)} onLoad={focusOnLoad}
+            ref={frame} key={`${title}:${reloads}`} title={title} className="dg-canvas-frame dg-hv-frame" srcDoc={pageDoc(html)} onLoad={focusOnLoad}
             sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer"
             style={{ width: logicalW, height: logicalH, transform: `scale(${scale})` }}
           />

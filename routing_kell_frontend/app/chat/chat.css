@@ -3309,9 +3309,10 @@ span.dg-replyq { cursor: default; }
 .dg-hv-error > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-hv-error button { border: 0; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer;
   text-decoration: underline; text-underline-offset: 2px; padding: 2px 4px; border-radius: 5px; }
-.dg-hv-stage { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: center;
+.dg-hv-stage { position: relative; flex: 1; min-height: 0; overflow: auto; display: flex; justify-content: flex-start;
   background: color-mix(in srgb, currentColor 6%, transparent); overscroll-behavior: contain; }
-.dg-hv-sheet { position: relative; overflow: hidden; max-width: 100%; height: 100%; transition: width .25s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
+.dg-hv-sheet { position: relative; flex: 0 0 auto; overflow: visible; min-width: 100%; height: 100%; margin: 0 auto;
+  transition: width .25s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
 .dg-hv-frame { display: block; transform-origin: top left; border: 0; background: #fff; }
 @media (prefers-reduced-motion: reduce) { .dg-hv-sheet, .dg-rf-chip, .dg-canvas-grab, .dg-canvas-wrap[data-fullscreen="true"] { transition: none; } .dg-rf-refine { animation: none; } }
 

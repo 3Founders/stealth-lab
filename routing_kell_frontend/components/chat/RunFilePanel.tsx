@@ -295,17 +295,26 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
         </button>
       </div>
 
-      {/* S11 3.2: a run's other artifacts, one click (or [ / ]) away. */}
+      {/* S11 3.2: a run's other artifacts (including previous steps), one click or [ / ] away. */}
       {files && files.length > 1 && (
-        <div className="dg-rf-switch" role="tablist" aria-label="Artifacts in this run"
-             onKeyDown={(e) => roving(e, (to) => { const f = files[to]; if (f) onSelectFile?.(f); })}>
-          {files.map((f) => {
-            const on = f.name === active.name && f.url === active.url;
-            return (
-              <button key={`${f.name}:${f.url}`} type="button" role="tab" aria-selected={on}
-                      className="dg-rf-chip" title={f.name} tabIndex={on ? 0 : -1} onClick={() => onSelectFile?.(f)}>{f.name}</button>
-            );
-          })}
+        <div className="dg-rf-switch">
+          <button type="button" className="dg-cv-chip dg-cv-sq" aria-label="Previous step file" title="Previous file ([)"
+                  onClick={() => switchArtifact(-1)}>‹</button>
+          <div style={{ display: "inline-flex", gap: 6, flex: "1 1 auto", minWidth: 0, overflowX: "auto", scrollbarWidth: "none" }}
+               role="tablist" aria-label="Artifacts in this run"
+               onKeyDown={(e) => roving(e, (to) => { const f = files[to]; if (f) onSelectFile?.(f); })}>
+            {files.map((f, fi) => {
+              const on = f.name === active.name && f.url === active.url;
+              const stepMatch = /^inline:\/\/step-(\d+)\//.exec(f.url || "");
+              const label = stepMatch ? `Step ${stepMatch[1]} · ${f.name}` : f.name;
+              return (
+                <button key={`${f.name}:${f.url}:${fi}`} type="button" role="tab" aria-selected={on}
+                        className="dg-rf-chip" title={label} tabIndex={on ? 0 : -1} onClick={() => onSelectFile?.(f)}>{label}</button>
+              );
+            })}
+          </div>
+          <button type="button" className="dg-cv-chip dg-cv-sq" aria-label="Next step file" title="Next file (])"
+                  onClick={() => switchArtifact(1)}>›</button>
         </div>
       )}
 
