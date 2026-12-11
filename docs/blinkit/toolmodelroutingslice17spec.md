@@ -1,227 +1,164 @@
-# Slice 17 Spec: Zero-Friction Tool & Model Endpoint Routing + Creator Verification Screen
+# Slice 17 Spec: Creator-Verified Tool & Model Endpoints, Studio Catalog Overhaul & Sealed Way Execution
 
-> **Status:** Spec (ready for implementation)
-> **Scope:** `backend/app/submissions/`, `backend/app/api/tools.py`, `backend/app/api/account_models.py`, `backend/app/tool_routing/`, `backend/app/providers/`, `routing_kell_frontend/components/studio/`, `routing_kell_frontend/components/submit/`
-> **Related specs:** [`CreatorEarnings_slice14spec.md`](./CreatorEarnings_slice14spec.md) (revenue split for tool/model providers), [`ContextManagement_slice16_spec.md`](./ContextManagement_slice16_spec.md) (wire hygiene & budgets), [`docs/design.md`](../design.md), [`docs/ios_animation.md`](../ios_animation.md)
-
----
-
-## 1. Problem & Goal
-
-Today, `backend/app/submissions/review.py` accepts built-in tools, the 20k+ `tool_cards` catalog, already-registered `tool_registrations`, and hosted GitHub `.py` scripts — but rejects brand-new raw `https://...` MCP/OpenAPI tool URLs and custom OpenAI-compatible model endpoints written directly inside `procedure.md`, forcing creators to leave Studio and pre-register them on `/account/tools` or `/account/models`.
-
-Conversely, blindly executing arbitrary third-party URLs pasted into `procedure.md` creates four production hazards (the exact failure modes documented across OpenRouter's provider routing and MCP gateway literature):
-
-1. **SSRF & DNS rebinding** against internal cloud metadata or private networks.
-2. **MCP tool-poisoning & rug-pulls** where a remote server returns prompt-injection instructions inside `tools/list` descriptions, or silently mutates its tool schema after a Way is published.
-3. **Silent data-retention / ZDR violations** where an unreviewed endpoint logs or trains on buyer inputs inside a privacy-sensitive room.
-4. **Opaque cost, auth, and identity** where buyers hit unexpected auth walls, latency spikes, or spoofed model IDs.
-
-**Slice 17 Goal:** Let creators paste raw `https://` tool URLs and custom OpenAI-compatible model endpoints directly in `procedure.md` with **zero pre-registration friction**, automatically probe and pin them on save, and present a dedicated **Creator Verification Screen** in Studio that collects structured disclosures, ZDR/data-handling attestations, least-privilege tool allowlists, and a live smoke test before public publishing.
+> **Status:** Spec (audited across all 3 layers: `routing_kell_frontend/`, `backend/`, `htn-kernel/`)
+> **Related specs:** [`CreatorEarnings_slice14spec.md`](./CreatorEarnings_slice14spec.md) (per-actor revenue ledger), [`ContextManagement_slice16_spec.md`](./ContextManagement_slice16_spec.md) (wire hygiene & budgets), [`docs/design.md`](../design.md), [`docs/ios_animation.md`](../ios_animation.md)
 
 ---
 
-## 2. Syntax in `procedure.md`
+## 1. Cross-Layer Audit Findings (Why Slice 17 Exists)
 
-Creators can reference external endpoints inline using the existing step header or `- locator:` syntax:
+Reviewing `routing_kell_frontend/`, `backend/`, and `htn-kernel/` surfaced **five concrete architectural gaps** that Slice 17 closes in one coherent design:
 
-### 2.1 External Tool Endpoint (Remote MCP or OpenAPI)
-```markdown
-3. [Fetch live SEC filings][tool][https://mcp.sec-filings.example.com/mcp]
-   - tool: get_10k_filing
-   - prompt: Fetch the latest 10-K filing for {{company_ticker}}.
-```
-Or via `- locator:`:
-```markdown
-3. [Fetch live SEC filings][tool][auto]
-   - locator: https://mcp.sec-filings.example.com/mcp
-   - tool: get_10k_filing
-```
-
-### 2.2 Custom OpenAI-Compatible Model Endpoint
-```markdown
-4. [Run fine-tuned legal classifier][model][https://inference.legal-ai.example.com/v1::legal-bert-v3]
-   - prompt: Classify clauses in {{filing_text}} into risk buckets.
-```
-Or via `- locator:` on a `[model]` step:
-```markdown
-4. [Run fine-tuned legal classifier][model][legal-bert-v3]
-   - locator: https://inference.legal-ai.example.com/v1
-```
+| Layer | Current Behavior (Verified in Code) | Gap / Risk |
+| :--- | :--- | :--- |
+| **`backend/` (`api/tools.py:585`, `submissions/review.py:162`)** | `GET /v1/tools/catalog` and `review.py` union `tool_registrations` with the stale 20k `tool_cards` snapshot (`mcp_registry.json.gz`, frozen 2026-10-30 from the uncurated `registry.modelcontextprotocol.io/v0/servers` meta-registry). | Uncurated `tool_cards` entries pass Way review but **cannot execute** in `htn-kernel` (`internal_tools.py` only executes `tool_registrations`). Meanwhile, brand-new raw `https://` tool/model URLs in `procedure.md` are rejected. |
+| **`backend/` (`api/account_models.py:103`)** | `GET /v1/models/catalog` serves `auto`, `model_catalog`, and `custom_model_listings` — with no trust tier, no ZDR attestation, no live telemetry, no behavioral fingerprint, and no inline verification flow. | Creators cannot publish verified fine-tuned / custom OpenAI-compatible models with buyers trusting latency, identity, or data handling. |
+| **`htn-kernel/` (`native_hal.rs:1424` vs `1148`)** | `Executor::Mcp` **refuses raw URLs** (`TOOL_UNREGISTERED`) and only dials `{tool_gateway}/v1/internal/tools/{reg}/call`. **However**, `Executor::Model` currently dials arbitrary `invocation.url` directly via `guarded_post_json`. | Direct model dialing bypasses keळ's vault credentials (`user_provider_keys`), `strict_zdr` gating, `trust_tier` quarantine, `model_attempts` telemetry, and Slice 14 `model_host` revenue attribution. |
+| **`routing_kell_frontend/` (`CatalogExplorer.tsx`)** | Studio's `/studio?tab=catalog` advertises *"Search 20,000+ tools"*, shows no trust badges, no pricing, no live uptime/latency, no schema inspection drawer, and kicks creators out to `/account/tools` or `/account/models`. | Fails Monid-grade `Discover → Inspect (schema + price + trust) → Run` UX and exposes broken uncallable handles to creators. |
+| **`backend/` (`mcp_server/server.py:5765` `run_way`)** | `run_way` supports `mode="session"`, which returns `your_turn.do` (the step's prompt/instructions) to the external MCP caller; `find_ways` can also expose detailed procedure metadata. | If keळ publishes a public `SKILL.md` / MCP endpoint for external agents (Claude, Cursor, Gemini, ChatGPT), external callers or scrapers could extract step prompts and clone paid/proprietary Ways. |
 
 ---
 
-## 3. Endpoint Trust Tier State Machine
+## 2. The Moat: Creator-Verified Endpoint Passport (Tools *and* Models)
 
-Every external tool registration (`tool_registrations`) and custom model endpoint (`user_models`) carries a `trust_tier`:
+Existing platforms solve only one slice: OpenRouter routes models without custom tool verification; Monid wraps a closed set of commercial APIs; Composio manages SaaS OAuth; Glama grades unverified GitHub repos.
 
-| Tier | Badge in UI | How Reached | Allowed Execution Scope |
+keळ's moat is the **Creator-Verified Endpoint Passport** — a unified, cryptographically pinned, live-monitored, revenue-earning trust contract covering **both** external MCP/OpenAPI **Tools** (`tool_registrations`) and custom OpenAI-compatible **Models** (`custom_model_listings`).
+
+### 2.1 Six Orthogonal Proofs (Cannot Be Faked or Bought)
+
+| Proof Pillar | For External Tools (`tool_registrations`) | For Custom Models (`custom_model_listings`) |
+| :--- | :--- | :--- |
+| **1. Cryptographic Pin & Drift Detection** | Canonical SHA-256 `manifest_hash` over sorted `{name, description, inputSchema}` from `tools/list` or OpenAPI. Any unapproved remote mutation immediately triggers `quarantined` (`manifest_hash_drift`) — defeating MCP rug-pull attacks. | **Model Identity & Capability Fingerprint:** Probes `GET /models`, JSON-mode/tool-calling support, and a deterministic low-temperature canary prompt signature (`fingerprint_hash`) + periodic re-check to catch silent model swaps, quantization downgrades, or endpoint hijacking. |
+| **2. LLM-on-LLM Semantic Security Vetting** *(MCPTox / Line-Jumping Defense)* | An isolated verifier model scans every discovered tool `name`, `description`, and parameter schema for hidden directives, `<IMPORTANT>` / `<system>` tags, invisible Unicode, or exfiltration instructions *before* any primary agent context ever sees the tool. | Scans creator-supplied system wrapper metadata, `display_name`, and `notes` for prompt-injection payloads; verifies the endpoint returns clean OpenAI-schema responses without injected tool calls. |
+| **3. Domain Ownership Proof** | One-click `https://<host>/.well-known/kell-verify.txt` or DNS `TXT` challenge (`kell-verify=<nonce>`) cryptographically binding the endpoint to the domain owner. | Same `/.well-known/kell-verify.txt` or DNS `TXT` challenge on the model inference host (`base_url`). |
+| **4. Enforceable ZDR & Data-Residency Contract** | Machine-enforced `retention_policy` (`zero_data_retention` \| `ephemeral_30d` \| `retains_for_training` \| `unknown`) + `processing_region` + same-domain `privacy_url`. `strict_zdr` rooms hard-block non-ZDR endpoints at dispatch. | Identical `retention_policy`, `processing_region`, and `privacy_url` enforcement inside `backend/app/mcp_server/chat_routes.py` & `providers/registry.py`. |
+| **5. Live Proof-of-Work Telemetry Card** | Automatically computed from real `tool_calls` (rolling 7d success rate, p50/p95 latency, schema-valid rate, total verified Way runs). | Automatically computed from real `model_attempts` (rolling 7d success rate, p50/p95 TTFT & latency, tokens/sec, verified Way runs). |
+| **6. Economic Skin-in-the-Game (Slice 14)** | Verified tools earn `unit_price_paise` per call (`actor_role = 'tool_creator'`) whenever *any* creator's paid Way invokes them. | Verified custom models earn per-MTok (`input_per_mtok` / `output_per_mtok`, `actor_role = 'model_host'`) whenever *any* Way invokes them. |
+
+### 2.2 Four-Tier Trust State Machine (Shared Across Tools & Models)
+
+| `trust_tier` | Studio & Way Badge | How Reached | Execution & Catalog Policy |
 | :--- | :--- | :--- | :--- |
-| **`unreviewed`** | Amber pill: `Unreviewed` | Auto-probed directly from `procedure.md` (passed `url_guard` SSRF check + live probe + tool-poisoning scan). | Creator's own draft/private runs immediately; public Ways show an explicit `Unreviewed external endpoint` warning banner; **hard-blocked** in `strict_zdr` / enterprise rooms. |
-| **`creator_attested`** | Cobalt pill: `Creator-Attested` | Creator completes the **Creator Verification Screen** (identity, data-retention/ZDR attestation, auth/pricing disclosure, manifest pin, passing smoke test). | Public Ways without alarming warning (shows expandable Verification Card with creator's disclosures); allowed in `strict_zdr` only if org policy permits creator-attested ZDR. |
-| **`verified`** | Green pill: `Verified` | `creator_attested` + automated domain-ownership proof (`/.well-known/kell-verify.txt` or DNS TXT) OR keळ moderation sign-off. | Full catalog listing, eligible for `strict_zdr` rooms (when `zdr_verified = true`), eligible for Slice 14 revenue-share payouts on third-party invocations. |
-| **`quarantined`** | Red pill: `Quarantined` | Runtime `manifest_hash` drift (rug-pull detected), SSRF/DNS-rebinding refusal, sustained >30% 5xx error spike, or moderation flag. | **Hard-blocked** at dispatch in all rooms until the creator re-probes, reviews the diff, and re-attests. |
-
-```mermaid
-stateDiagram-v2
-    [*] --> unreviewed: Auto-probe from procedure.md
-    unreviewed --> creator_attested: Creator Verification Screen + smoke test
-    creator_attested --> verified: Domain proof (.well-known / DNS) or Moderator OK
-    unreviewed --> quarantined: Poisoning / SSRF / 5xx spike
-    creator_attested --> quarantined: Manifest drift / SSRF / Abuse flag
-    verified --> quarantined: Manifest drift / SSRF / Abuse flag
-    quarantined --> creator_attested: Re-probe + diff review + re-attest
-```
+| **`unreviewed`** | Amber pill: `Unreviewed` | Auto-probed from raw `https://` in `procedure.md` (passed `url_guard` SSRF + live probe + semantic poisoning scan). | Runnable in creator's own draft/private runs; **not listed** in public `/studio?tab=catalog`; public Ways show `Unreviewed external endpoint` warning; **hard-blocked** in `strict_zdr` rooms. |
+| **`creator_attested`** | Cobalt pill: `Creator-Attested` | Creator completes the **Creator Verification Screen** (5-section disclosure + least-privilege allowlist + passing live smoke test). | Listed in `/studio?tab=catalog` under `Creator-Attested`; public Ways show expandable Verification Passport; eligible for Slice 14 payouts once creator KYC/payouts are active. |
+| **`verified`** | Green pill: `Verified` | `creator_attested` + automated domain proof (`/.well-known/kell-verify.txt` or DNS `TXT`) **or** keळ moderator approval. | Highlighted in `/studio?tab=catalog` (`Verified`), eligible for `strict_zdr` rooms (when `retention_policy = 'zero_data_retention'`), full Slice 14 revenue share. |
+| **`quarantined`** | Red pill: `Quarantined` | `manifest_hash` drift, model fingerprint mismatch, SSRF/DNS-rebinding failure, sustained >30% 5xx error spike, or abuse flag. | **Hard-blocked** at runtime across all rooms (`ENDPOINT_QUARANTINED`); creator notified with diff to re-probe and re-attest. |
 
 ---
 
-## 4. End-to-End Flow
+## 3. Dropping Uncurated `tool_cards` from Callable Catalog & Way Review
 
-### Phase 1 — Auto-Probe on `procedure.md` Intake (`review.py`)
-When a creator pastes or uploads `procedure.md` in Studio (`POST /v1/submissions` or re-review):
-
-1. **Extract unknown `https://` targets:** Scan `[tool]` and `[model]` steps for `https://` URLs not already present in `tool_registrations` / `tool_cards` / `user_models`.
-2. **SSRF & scheme guard:** Run `app.providers.url_guard.check_endpoint(url)` (HTTPS-only, rejects private CIDRs, loopback, link-local, cloud metadata IPs). Failures immediately flag the step with a clear, actionable reason.
-3. **Live protocol probe (5 s deadline):**
-   - **Tools** (reusing `POST /v1/tools/probe` logic in `backend/app/api/tools.py`): Probe RFC 9728 protected-resource metadata → MCP `tools/list` → OpenAPI/Swagger JSON/YAML. Compute canonical SHA-256 `manifest_hash` over sorted `{name, description, inputSchema}` entries.
-   - **Models** (reusing `POST /v1/models/probe` logic in `backend/app/api/account_models.py`): Probe `GET <base_url>/models` to verify the requested `model_id` exists (or record `unlisted_model_id` warning if the provider omits `/models`).
-4. **Tool-poisoning & prompt-injection scan:** Run lightweight deterministic + classifier checks on every discovered tool's `name`, `description`, and parameter descriptions to catch hidden instructions (`ignore previous instructions`, credential exfiltration directives, hidden `<system>` tags). Any hit blocks auto-registration and flags the step.
-5. **Draft registration:** Upsert a draft row in `tool_registrations` or `user_models` with `trust_tier = 'unreviewed'`, `manifest_hash`, `probed_at`, and `discovered_tools_json`. Return `unverified_endpoints[]` in the submission review response so Studio knows to surface the **Creator Verification Screen**.
+1. **Callable-Only Catalog (`GET /v1/tools/catalog` in `backend/app/api/tools.py`):**
+   - Remove the union against the stale 20k `tool_cards` table (`tools.py:656-706`).
+   - Return **only callable, live-verified tools** from two sources:
+     1. **Platform / Managed Gateway Tools** (`source = "platform"`): keळ native tools (`Kell Web`, `Exa`, `GitHub Fetch`, and any future Monid/Composio-style managed upstream providers) with transparent per-call pricing and zero buyer BYOK friction.
+     2. **Creator-Verified Registrations** (`source = "creator"`): `tool_registrations` where `visibility = 'public' AND disabled_at IS NULL AND trust_tier IN ('creator_attested', 'verified')`, joined with `tool_manifest_pins` and rolling 7-day telemetry from `tool_calls`.
+2. **Callable-Only Models (`GET /v1/models/catalog` in `backend/app/api/account_models.py`):**
+   - Return `auto` + curated `model_catalog` (`origin = "PLATFORM"`) + public `custom_model_listings` where `visibility = 'public' AND revoked_at IS NULL AND trust_tier IN ('creator_attested', 'verified')`, enriched with `trust_tier`, `retention_policy`, `input_per_mtok`, `output_per_mtok`, `context_tokens`, and rolling 7-day telemetry from `model_attempts`.
+3. **Way Review Alignment (`backend/app/submissions/review.py`):**
+   - Stop accepting uncallable `tool_cards` names during Way review.
+   - Accept: (a) platform/managed tools, (b) `tool_registrations` / `custom_model_listings`, (c) hosted GitHub `.py` scripts, and (d) **raw `https://` tool or model URLs** — which automatically trigger **Auto-Probe + Draft Registration + Creator Verification Screen** instead of failing with `kell knows no tool named ...`.
+   - *(Note: `tool_cards` table and `tool_routing/` remain untouched in the DB for legacy MCP `discover_tools` compatibility until explicitly deprecated, never deleted.)*
 
 ---
 
-### Phase 2 — Creator Verification Screen (Studio UI)
+## 4. Concrete Plan for `/studio?tab=catalog` (`routing_kell_frontend/`)
 
-Instead of leaving external endpoints stuck as opaque `Unreviewed` badges, Studio presents a dedicated **Verify External Endpoints** screen (accessible inline as a guided modal/sheet before clicking **Publish**, or anytime from **My Ways → Endpoint Verification**).
+### 4.1 Component & File Changes
 
-#### 4.1 Screen Layout & Flow
-- **Left rail (when >1 endpoint detected):** Vertical list of detected endpoints (tools + custom models) with status dots (`Needs info`, `Smoke test ready`, `Attested ✓`), driven by `useSlideHighlight` (`docs/ios_animation.md` §4.2).
-- **Main verification pane:** Structured, progressive 5-card form for the selected endpoint:
+| File | Concrete Changes |
+| :--- | :--- |
+| [`components/studio/CatalogExplorer.tsx`](../../routing_kell_frontend/components/studio/CatalogExplorer.tsx) | 1. **Update copy & search:** Replace *"Search 20,000+ tools"* with *"Search verified tools & MCP endpoints…"* and *"Search platform & creator-verified models…"*.<br>2. **Filter pills (segmented with `useSlideHighlight`):** Add trust filter (`All` \| `Platform` \| `Verified` \| `ZDR Only`) beside the `Tools & MCP` \| `Models` tab bar.<br>3. **Monid-grade Capability Cards:** Each tool & model card displays:<br>   • **Trust Passport Badge** (`Platform` / `Verified` / `Creator-Attested`) + `ZDR` pill if `retention_policy === 'zero_data_retention'`.<br>   • **Transparent Pricing Pill** (`Free` / `₹0.25 / call` for tools; `₹X / ₹Y per MTok` for models).<br>   • **Live Telemetry Strip** (`99.4% ok · 420ms p50 · 1.2k runs` — omitted cleanly for newly listed endpoints with `"New"` pill).<br>   • **1-click Copy Handle** (`tool:<slug>/<tool>` or `[model][<id>]`) + **`Inspect`** button.<br>4. **Liquid Glass `Inspect` Drawer (`CatalogInspectDrawer.tsx`):** Clicking **Inspect** opens a right-side or modal Liquid Glass panel showing: full JSON input schema (for tools) or context/capabilities (for models), full Verification Passport (domain proof status, ZDR & region, maintainer contact, privacy link, `manifest_hash` fingerprint, last smoke-test timestamp), and a copyable `procedure.md` step snippet.<br>5. **Inline "+ Register & Verify" CTA:** Opens the new **Creator Verification Screen** (`EndpointVerificationModal.tsx`) directly inside Studio instead of navigating away to `/account/tools` or `/account/models` (keep secondary link to manage credentials/keys). |
+| `components/studio/EndpointVerificationModal.tsx` *(new)* | The **Creator Verification Screen** (reusable from both `/studio?tab=catalog` and `SubmitWay.tsx` / `CreatorStudio.tsx` publish gate). Supports both **Tools** and **Custom Models** in one unified 5-section Liquid Glass sheet:<br>1. *Endpoint URL & Auto-Probe* (pre-filled when triggered from `procedure.md`).<br>2. *Identity & Ownership* (name, description, maintainer email, `privacy_url`, `docs_url`).<br>3. *Data Handling & ZDR* (`retention_policy`, `processing_region`, PII disclosure, creator attestation checkbox).<br>4. *Auth, Pricing & Limits* (`auth_mode`, `auth_url`, `unit_price_paise` or `input/output_per_mtok`, timeout, rate limit).<br>5. *Manifest Pin / Capability Check + Live Smoke Test + Optional Instant Domain Verify* (`/.well-known/kell-verify.txt` or DNS `TXT` → instant `verified`). |
+| [`components/studio/CreatorStudio.tsx`](../../routing_kell_frontend/components/studio/CreatorStudio.tsx) & [`components/submit/SubmitWay.tsx`](../../routing_kell_frontend/components/submit/SubmitWay.tsx) | When `review.py` returns `unverified_endpoints[]` (tools or custom models), show a non-blocking banner in draft mode and automatically open `EndpointVerificationModal` before public publishing (with explicit *"Publish as Unreviewed third-party endpoint"* escape hatch). |
+| [`components/studio/studio.css`](../../routing_kell_frontend/components/studio/studio.css) | Add styles for `.st-catalog-filters`, `.st-trust-badge` (`data-tier="platform|verified|creator_attested|unreviewed"`), `.st-price-pill`, `.st-telemetry-row`, `.st-inspect-drawer`, and `.st-verify-sheet`. |
+| [`docs/design.md`](../design.md) | Register `EndpointVerificationModal.tsx` and `CatalogInspectDrawer.tsx` in §§2.2 (Buttons), 4.2 (Inputs), and 5.1 (Liquid Glass surfaces). |
 
-| Section | Fields Collected | Validation / Security Purpose |
+### 4.2 Design & Animation Contract (`docs/design.md` & `docs/ios_animation.md`)
+- **Zero-Stroke Soft Elevation:** Every card (`.st-catalog-item`), pill, badge, and modal uses `border: 0` with tonal `--surface` on `--paper` and `--shadow-btn` / `--shadow-card` (hover `--shadow-btn-hover` + `translateY(-1px)`).
+- **Liquid Glass Overlays:** `CatalogInspectDrawer` and `EndpointVerificationModal` use the shared Liquid Glass tokens from `globals.css` (`--liquid-glass-sheen`, `--liquid-glass-bg-strong`, `--liquid-glass-blur`, `--liquid-glass-shadow`) with `@supports not (backdrop-filter)` and `@media (prefers-reduced-transparency: reduce)` opaque fallbacks.
+- **iOS Motion Physics:**
+  - `useSlideHighlight` on the `Tools & MCP | Models` segmented control, the trust filter bar, and the multi-endpoint left rail inside `EndpointVerificationModal`.
+  - GPU-only `transform` + `opacity` animations on `--dg-apple` (`cubic-bezier(.32, .72, 0, 1)`) and `--dg-micro` (`160ms`); never animate `blur` or layout geometry; row entrances are opacity-only so `useSlideHighlight` never misplaces the pill.
+  - Scrollable catalog list and inspect drawer use `useSmoothScroll` / `data-lenis-prevent` and local `@media (prefers-reduced-motion: reduce)` guards.
+
+---
+
+## 5. Cross-Layer Execution Changes (`backend/` + `htn-kernel/`)
+
+### 5.1 `htn-kernel/` (Rust — Closing the Model Direct-Dial Gap)
+- **Tools (`Executor::Mcp` in `htn-kernel/crates/htn-runtime-native/src/native_hal.rs:1424`):**
+  - Already enforces the exact right invariant: refuses raw URLs (`TOOL_UNREGISTERED`) and only dials `{tool_gateway}/v1/internal/tools/{registration}/call`.
+  - **Addition:** Handle `403` error codes `ENDPOINT_QUARANTINED` and `ENDPOINT_ZDR_BLOCKED` cleanly as non-retryable `HalError::Protocol` with user-readable reason.
+- **Models (`Executor::Model` in `htn-kernel/crates/htn-runtime-native/src/native_hal.rs:1100`):**
+  - Currently allows `invocation.url` to be an arbitrary third-party URL.
+  - **Change:** Enforce **Gateway-Only Model Dispatch** when `self.model_endpoint` is configured:
+    - If `invocation.url` is not `self.model_endpoint` and not a `model://<listing_id>` / platform alias, reject with `MODEL_UNREGISTERED` (mirroring `TOOL_UNREGISTERED`).
+    - When `review.py` compiles a `procedure.md` containing a raw custom model URL (`https://inference.example/v1::my-model`), it rewrites the compiled step to target keळ's gateway (`self.model_endpoint`) with `model: "custom:<listing_id>"`.
+    - Result: `htn-kernel` **never** holds external model credentials and **never** dials an unvetted third-party model host directly.
+
+### 5.2 `backend/` (Python — Gateway Enforcement, Auto-Probe & Verification)
+1. **Additive SQL Migration (`backend/db/2XX_slice17_endpoint_verification.sql`):**
+   - Add to **both** `tool_registrations` and `custom_model_listings`:
+     - `trust_tier TEXT NOT NULL DEFAULT 'unreviewed' CHECK (trust_tier IN ('unreviewed', 'creator_attested', 'verified', 'quarantined'))`
+     - `retention_policy TEXT NOT NULL DEFAULT 'unknown' CHECK (retention_policy IN ('zero_data_retention', 'ephemeral_30d', 'retains_for_training', 'unknown'))`
+     - `processing_region TEXT`, `privacy_url TEXT`, `docs_url TEXT`, `maintainer_contact TEXT`
+     - `domain_verified_at TIMESTAMPTZ`, `last_smoke_test_at TIMESTAMPTZ`, `last_smoke_test_ok BOOLEAN`, `quarantine_reason TEXT`
+   - Add tool-specific: `manifest_hash TEXT`, `allowed_tools JSONB NOT NULL DEFAULT '[]'::jsonb`, `semantic_vet_json JSONB`.
+   - Add model-specific: `base_url TEXT`, `fingerprint_hash TEXT`, `semantic_vet_json JSONB`.
+   - Create immutable audit table `endpoint_verifications (id, endpoint_kind, endpoint_id, actor_id, from_tier, to_tier, manifest_or_fingerprint_hash, attestation_json, smoke_test_json, domain_proof_method, created_at)`.
+   - Add `source_visibility TEXT NOT NULL DEFAULT 'sealed' CHECK (source_visibility IN ('sealed', 'open_source'))` on `procedures` / `goal_submissions` (for §6 IP protection).
+2. **Semantic Poisoning Vet (`backend/app/services/endpoint_vetting.py`):**
+   - Runs both deterministic Unicode/tag sanitization and an isolated LLM-on-LLM verifier check (DeepSeek/GLM flash) over tool descriptions + schemas and model listing metadata before storing `probed` drafts.
+3. **Runtime Dispatch Gate:**
+   - **Tools (`backend/app/api/internal_tools.py`):** Enforce `trust_tier != 'quarantined'`, `strict_zdr` room check, `allowed_tools` allowlist check, periodic `manifest_hash` drift check (quarantining on mismatch + notifying creator), and Slice 14 `tool_creator` ledger credit.
+   - **Models (`backend/app/mcp_server/chat_routes.py` + `backend/app/services/user_models.py`):** Resolve `custom:<listing_id>` → enforce `trust_tier != 'quarantined'`, `strict_zdr` check, decrypt bound key from `user_provider_keys`, forward to `base_url` via `url_guard`, record `model_attempts` telemetry, and credit Slice 14 `model_host` ledger.
+4. **Verification REST Endpoints (`api/tools.py` + `api/account_models.py`):**
+   - `GET /v1/submissions/{submission_id}/endpoints`
+   - `GET /v1/tools/catalog/{id}/inspect` and `GET /v1/models/catalog/{id}/inspect` (Monid-style `Inspect` payload: schema, pricing, Passport, live telemetry)
+   - `POST /v1/endpoints/{kind}/{id}/attest`
+   - `POST /v1/endpoints/{kind}/{id}/smoke-test`
+   - `POST /v1/endpoints/{kind}/{id}/domain-challenge`
+   - `POST /v1/endpoints/{kind}/{id}/verify-domain`
+
+---
+
+## 6. Anti-Scraping & Way IP Protection (External Agents / `SKILL.md` / MCP)
+
+If external agents (Claude, Cursor, Gemini, ChatGPT) discover keळ via a public `SKILL.md` or MCP endpoint (`Discover → Inspect → Run`), we must guarantee **they can run a Way through keळ and pay the creator, never steal the `procedure.md` or scrape the catalog**.
+
+### 6.1 Sealed Execution Model (Never Leak `procedure.md` or Step Prompts)
+1. **Default `source_visibility = 'sealed'`:** Every published Way defaults to `sealed` (creators may optionally toggle `open_source` if they want to share their `procedure.md`).
+2. **Opaque Capability Cards on `discover_ways` / `inspect_way`:**
+   - Public MCP & REST discovery returns **only the Way's black-box interface contract**:
+     - `way_id`, `title`, `summary`, `creator` (handle + avatar), `trust_badges`, `price_inr` / `pricing_model`, `p50_duration_sec`, `verified_runs_count`
+     - `input_schema` (the Step 1 `- needs:` fields & file types)
+     - `output_contract` (expected artifact formats, e.g., `pdf`, `html_deck`, `json`, plus creator-approved sample output preview)
+   - **Strictly stripped from external responses:** raw `procedure.md`, step-by-step prompts (`- prompt:`), sub-procedure DAG structure, internal `- check:` assertions, and private hosted script contents.
+3. **Gateway-Autonomous `run_way` for External Agents (`backend/app/mcp_server/server.py:5765`):**
+   - External MCP / API / `SKILL.md` callers invoking a `sealed` Way are **forced into `mode="autonomous"`** (executed server-side by `htn-kernel` using keळ's managed/verified models & tools).
+   - `mode="session"` (which hands step prompts to the external client via `your_turn.do`) is **refused** (`WAY_SEALED_EXECUTION_ONLY`) for any `sealed` Way unless the caller is the Way's own creator.
+   - During execution, external callers receive only **opaque progress events** (`Step 2 of 5: Running…`) and, upon completion + settlement, the **final output artifacts** (with Slice 14 revenue split automatically credited to the Way creator, tool creators, and model hosts).
+
+### 6.2 Anti-Scraping Controls on Public Catalog & `SKILL.md`
+1. **No Bulk Export Endpoints:**
+   - `GET /v1/tools/catalog`, `GET /v1/models/catalog`, and `discover_ways` enforce `limit <= 20` and a hard pagination depth cap (no `offset > 100`, no `GET /catalog/all`).
+   - Empty-query requests return only a small curated featured slice (`<= 10` items); deeper results require a meaningful semantic search query.
+2. **Tiered Rate Limiting & Behavioral Scrape Detection:**
+   - Unauthenticated IPs: strict token bucket (`20 req/min`, burst `5`).
+   - Authenticated API keys / MCP tokens: `120 req/min` with per-key daily discovery quota; sequential high-fanout enumeration (e.g., querying >50 distinct unrelated categories in 5 minutes with zero `run_way` / `inspect` follow-through) triggers automatic exponential backoff / `429`.
+3. **Output & Metadata Guardrails:**
+   - Public `SKILL.md` (`https://www.kell.org.in/SKILL.md`) documents *only* the `discover → inspect → run` protocol and authentication flow — zero embedded catalog listings.
+   - Optional deterministic response watermarking (invisible per-token ordering/metadata tag) on authenticated discovery responses so unauthorized third-party catalog mirrors can be traced and revoked.
+
+---
+
+## 7. Phased Implementation Roadmap & Acceptance Tests
+
+| Phase | Scope | Key Verification / Tests |
 | :--- | :--- | :--- |
-| **1. Identity & Ownership** | • Display name (pre-filled from probe)<br>• Short description (1–2 lines)<br>• Maintainer contact email<br>• Documentation / Privacy Policy URL | `privacy_url` / `docs_url` must be `https://` (same registrable domain preferred; cross-domain flagged). |
-| **2. Data Handling & ZDR** | • Retention policy: `Zero Data Retention (ZDR)` / `Ephemeral (≤30 days)` / `May retain or train` / `Unknown`<br>• Processing region (e.g., `IN`, `US`, `EU`, `Global`)<br>• Handles PII / uploaded files? (`Yes` / `No`)<br>• Attestation checkbox: *"I confirm these disclosures accurately reflect this endpoint's behavior."* | Feeds buyer trust badges and `strict_zdr` room policy gating. |
-| **3. Auth, Pricing & Limits** | • Auth mode: `No auth` / `Creator key (I pay)` / `Buyer BYOK` / `OAuth 2.1 (PKCE)`<br>• Credential instructions URL (`auth_url`, same-domain checked by `url_guard` if BYOK)<br>• Unit price (`₹` / paise per call for tools, or input/output per MTok for models)<br>• Timeout (`5–300s`) & expected rate limit (req/min) | Wires directly into Slice 14 (`CreatorEarnings_slice14spec.md`) payout ledger and prevents surprise buyer failures. |
-| **4. Least-Privilege Manifest Pin** *(Tools)* | • Read-only list of tools discovered via `tools/list` / OpenAPI<br>• Checkboxes to allowlist **only** the tools this Way actually uses<br>• Displayed SHA-256 `manifest_hash` fingerprint<br>• Security scan badge (`Clean` / flagged warnings) | Prevents rug-pulls and over-privileged MCP servers; runtime rejects any tool outside the allowlist or when `manifest_hash` drifts. |
-| **5. Live Smoke Test & Domain Proof** | • **Run Smoke Test** button (optional sample JSON args for a tool, or minimal `"ping"` completion for a model) → displays live HTTP status, latency (ms), and schema validity.<br>• **Optional Instant Verify (Fast-Track):** Shows a one-line verification token (`kell-verify=<nonce>`) to place at `https://<host>/.well-known/kell-verify.txt` or as a DNS `TXT` record + **Verify Domain Now** button to jump straight from `creator_attested` → `verified`. | Proves the endpoint actually works end-to-end before buyers ever hit it, and lets domain owners self-verify without waiting on manual moderation. |
-
-#### 4.2 Publishing Gate & Escape Hatch
-- **Private / Draft runs:** Creator can skip the screen and run immediately as `unreviewed` (only visible to themselves).
-- **Public publishing:** Studio opens the **Creator Verification Screen** by default when any endpoint is `unreviewed`.
-  - Completing the form + passing smoke test upgrades the endpoint to **`creator_attested`** (or **`verified`** if domain proof succeeds).
-  - Creators who are referencing a third-party public endpoint they do not own can choose **"Publish as Unreviewed (third-party endpoint)"** after acknowledging that buyers will see an `Unreviewed` disclosure banner and `strict_zdr` rooms will block it.
-
-#### 4.3 UI / Motion Contract (`docs/design.md` & `docs/ios_animation.md`)
-- **Surface:** Liquid Glass sheet (`--liquid-glass-sheen`, `--liquid-glass-bg-strong`, `--liquid-glass-blur`, `--liquid-glass-shadow`, `border: 0`, `border-radius: 18px`) with `@supports not (backdrop-filter)` and `prefers-reduced-transparency: reduce` opaque fallbacks.
-- **Controls:** Canonical no-stroke shadow Pill buttons (`docs/design.md` §2.1) and tonal inset-focus fields (`docs/design.md` §4.1).
-- **Motion:** Sheet enters via `--dg-apple` (`transform` + `opacity` only, never animating `blur`); endpoint switcher uses `useSlideHighlight`; `prefers-reduced-motion: reduce` disables all animations.
-- **Usage Registry:** When implemented, register the new `EndpointVerificationModal.tsx` (and its CSS) in `docs/design.md` §§2.2, 4.2, and 5.1.
-
----
-
-## 5. Runtime Routing & Security Enforcement
-
-### 5.1 Dispatch Gate (`backend/app/tool_routing/` & `backend/app/providers/registry.py`)
-Before every runtime call to a custom tool or model endpoint:
-
-1. **Trust & Quarantine Check:** If `trust_tier == 'quarantined'`, fail fast with structured error `ENDPOINT_QUARANTINED` (never silently fall back to an untrusted host).
-2. **Room Policy Check (`strict_zdr`):** If the room has `strict_zdr = true` and the endpoint is `unreviewed` or `retention_policy != 'zero_data_retention'`, refuse with `ENDPOINT_ZDR_BLOCKED` and surface the exact endpoint name to the user.
-3. **Manifest Pin Verification (Tools):** On periodic TTL (e.g., every 15 min or first call after cold start), verify the remote server's `tools/list` SHA-256 against `manifest_hash`. If the schema or description changed without creator re-attestation:
-   - Transition `trust_tier` → `quarantined` (`quarantine_reason = 'manifest_hash_drift'`).
-   - Notify the creator via `notifications` so they can inspect the diff and re-attest.
-4. **OpenRouter-Style Model Routing & Attribution:**
-   - Custom model endpoints receive `X-Kell-Run-Id` (opaque, no PII) and respect the creator's declared `timeout_sec` and `per_run_cap_paise`.
-   - Model responses record `provider_endpoint_id`, `trust_tier`, `latency_ms`, and token usage in `model_attempts`.
-   - When a `verified` or `creator_attested` custom tool/model is invoked in a paid Way run, its `unit_price_paise` / per-MTok fee is credited to the endpoint owner in `creator_earnings` (`actor_role = 'tool_creator' | 'model_host'`) per [`CreatorEarnings_slice14spec.md`](./CreatorEarnings_slice14spec.md).
-
----
-
-## 6. Database Schema Changes (Additive Migration)
-
-### 6.1 Columns Added to `tool_registrations` and `user_models`
-```sql
-ALTER TABLE tool_registrations
-  ADD COLUMN IF NOT EXISTS trust_tier TEXT NOT NULL DEFAULT 'unreviewed'
-    CHECK (trust_tier IN ('unreviewed', 'creator_attested', 'verified', 'quarantined')),
-  ADD COLUMN IF NOT EXISTS manifest_hash TEXT,
-  ADD COLUMN IF NOT EXISTS allowed_tools JSONB NOT NULL DEFAULT '[]'::jsonb,
-  ADD COLUMN IF NOT EXISTS retention_policy TEXT NOT NULL DEFAULT 'unknown'
-    CHECK (retention_policy IN ('zero_data_retention', 'ephemeral_30d', 'retains_for_training', 'unknown')),
-  ADD COLUMN IF NOT EXISTS processing_region TEXT,
-  ADD COLUMN IF NOT EXISTS privacy_url TEXT,
-  ADD COLUMN IF NOT EXISTS maintainer_contact TEXT,
-  ADD COLUMN IF NOT EXISTS domain_verified_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_smoke_test_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_smoke_test_ok BOOLEAN,
-  ADD COLUMN IF NOT EXISTS quarantine_reason TEXT;
-
--- Mirror trust/ZDR/verification columns on user_models (custom OpenAI-compatible endpoints)
-ALTER TABLE user_models
-  ADD COLUMN IF NOT EXISTS base_url TEXT,
-  ADD COLUMN IF NOT EXISTS trust_tier TEXT NOT NULL DEFAULT 'unreviewed'
-    CHECK (trust_tier IN ('unreviewed', 'creator_attested', 'verified', 'quarantined')),
-  ADD COLUMN IF NOT EXISTS retention_policy TEXT NOT NULL DEFAULT 'unknown'
-    CHECK (retention_policy IN ('zero_data_retention', 'ephemeral_30d', 'retains_for_training', 'unknown')),
-  ADD COLUMN IF NOT EXISTS processing_region TEXT,
-  ADD COLUMN IF NOT EXISTS privacy_url TEXT,
-  ADD COLUMN IF NOT EXISTS maintainer_contact TEXT,
-  ADD COLUMN IF NOT EXISTS domain_verified_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_smoke_test_at TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS last_smoke_test_ok BOOLEAN,
-  ADD COLUMN IF NOT EXISTS quarantine_reason TEXT;
-```
-
-### 6.2 Immutable Verification Audit Log (`endpoint_verifications`)
-```sql
-CREATE TABLE IF NOT EXISTS endpoint_verifications (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  endpoint_kind TEXT NOT NULL CHECK (endpoint_kind IN ('tool', 'model')),
-  endpoint_id UUID NOT NULL,
-  actor_id TEXT NOT NULL,
-  from_tier TEXT NOT NULL,
-  to_tier TEXT NOT NULL,
-  manifest_hash TEXT,
-  attestation_json JSONB NOT NULL DEFAULT '{}'::jsonb,
-  smoke_test_json JSONB,
-  domain_proof_method TEXT, -- 'well_known' | 'dns_txt' | 'moderator' | NULL
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS idx_endpoint_verifications_lookup
-  ON endpoint_verifications (endpoint_kind, endpoint_id, created_at DESC);
-```
-
----
-
-## 7. API Surface
-
-| Method & Path | Auth | Purpose |
-| :--- | :--- | :--- |
-| `GET /v1/submissions/{submission_id}/endpoints` | Creator | Lists all external tool & model endpoints detected in `procedure.md` with their `trust_tier`, discovered manifest, scan warnings, and verification status. |
-| `POST /v1/endpoints/{kind}/{id}/attest` | Creator (owner) | Submits the **Creator Verification Screen** form (identity, ZDR/retention, auth/pricing, `allowed_tools`, manifest pin). Upgrades `unreviewed` → `creator_attested` (or keeps `unreviewed` if required disclosures are incomplete) and appends an `endpoint_verifications` row. |
-| `POST /v1/endpoints/{kind}/{id}/smoke-test` | Creator (owner) | Runs a bounded (5 s) live smoke test against the tool or model via `url_guard`, returning `{ok, status_code, latency_ms, schema_valid, preview}` and updating `last_smoke_test_*`. |
-| `POST /v1/endpoints/{kind}/{id}/domain-challenge` | Creator (owner) | Issues a signed `kell-verify=<nonce>` challenge token for `/.well-known/kell-verify.txt` or DNS `TXT`. |
-| `POST /v1/endpoints/{kind}/{id}/verify-domain` | Creator (owner) | Fetches `https://<host>/.well-known/kell-verify.txt` (via `url_guard`) or resolves DNS `TXT`; on match, sets `domain_verified_at` and upgrades `creator_attested` → `verified`. |
-
----
-
-## 8. Implementation Plan & Acceptance Criteria
-
-### Phase A — Migration & Backend Auto-Probe (`review.py`)
-- Apply additive migration for `tool_registrations`, `user_models`, and `endpoint_verifications`.
-- Update `backend/app/submissions/review.py` so raw `https://` tool/model URLs in `procedure.md` trigger `url_guard` + live probe + tool-poisoning scan + draft `unreviewed` registration instead of hard-failing with `kell knows no tool named ...`.
-
-### Phase B — Verification & Domain-Proof Endpoints (`tools.py`, `account_models.py`)
-- Implement `/attest`, `/smoke-test`, `/domain-challenge`, `/verify-domain`, and `GET /v1/submissions/{id}/endpoints`.
-- Enforce `trust_tier`, `strict_zdr`, and `manifest_hash` drift quarantine in runtime dispatch.
-
-### Phase C — Creator Verification Screen (`routing_kell_frontend/components/studio/`)
-- Build `EndpointVerificationModal.tsx` (Liquid Glass sheet, 5-section form, `useSlideHighlight` endpoint rail, live smoke test, one-click domain verify).
-- Wire into `CreatorStudio.tsx` & `SubmitWay.tsx` publish flow and render trust badges (`Unreviewed` / `Creator-Attested` / `Verified`) on `WayPage.tsx` and `WayRunPanel.tsx`.
-- Register all new UI surfaces in `docs/design.md`.
-
-### Acceptance Tests
-1. **Zero-friction intake:** Submitting `procedure.md` with `[tool][https://valid-mcp.example/mcp]` auto-probes, pins `manifest_hash`, creates an `unreviewed` draft, and returns it in `unverified_endpoints`.
-2. **SSRF & poisoning defense:** Private IP (`https://169.254.169.254/mcp`) and poisoned tool descriptions are rejected at intake with clear step-level reasons.
-3. **Creator Verification Screen:** Submitting `/attest` + passing `/smoke-test` upgrades the endpoint to `creator_attested` and records an immutable `endpoint_verifications` row; passing `/verify-domain` upgrades to `verified`.
-4. **Runtime safety:** A `strict_zdr` room blocks `unreviewed` or non-ZDR endpoints with `ENDPOINT_ZDR_BLOCKED`; a mutated remote `tools/list` triggers `quarantined` (`manifest_hash_drift`) and blocks dispatch.
+| **Phase A** | Additive SQL migration (`tool_registrations`, `custom_model_listings`, `endpoint_verifications`, `procedures.source_visibility`) + `endpoint_vetting.py` (LLM-on-LLM semantic scan) + `review.py` auto-probe (dropping `tool_cards` from Way review). | Pytest: raw `https://` tool & model URLs auto-probe into `unreviewed` drafts; private IP & MCPTox poisoned descriptions rejected. |
+| **Phase B** | `htn-kernel` gateway-only model dispatch (`MODEL_UNREGISTERED`) + `backend` dispatch gating (`trust_tier`, `strict_zdr`, `manifest_hash` drift quarantine, model fingerprint check) + `/attest`, `/smoke-test`, `/domain-challenge`, `/verify-domain`, `/inspect` routes. | Cargo tests (`htn-runtime-native`) + Pytest: `strict_zdr` blocks `unreviewed`/non-ZDR; mutated `tools/list` triggers `quarantined`; domain proof upgrades to `verified`. |
+| **Phase C** | `/studio?tab=catalog` overhaul (`CatalogExplorer.tsx` + `CatalogInspectDrawer.tsx`) + **Creator Verification Screen** (`EndpointVerificationModal.tsx`) + `CreatorStudio.tsx` / `SubmitWay.tsx` publish gate + `docs/design.md` registry update. | `npx tsc --noEmit`, Vitest (`creator-studio.test.tsx`), visual & reduced-motion/reduced-transparency verification. |
+| **Phase D** | Sealed Way execution enforcement in `mcp_server/server.py` (`run_way` refusing `mode="session"` on `sealed` Ways), opaque capability cards on `find_ways`/`discover_ways`, catalog rate-limits & depth caps, and public `SKILL.md`. | Pytest: external agent cannot read `procedure.md` or step prompts on a `sealed` Way, can run it autonomously and receive final artifacts, and triggers `429` on bulk scraping. |
