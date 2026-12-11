@@ -963,10 +963,10 @@ export default function WayRunPanel({
     } finally { setBusy(false) }
   }
 
-  async function resume(noteOverride?: string) {
+  async function resume(noteOverride?: string, answersOverride?: Record<string, unknown>) {
     if (!roomId) return
     const said = (noteOverride ?? note).trim()
-    if (view?.waiting?.kind === "question" && !said && answerFiles.length === 0) {
+    if (view?.waiting?.kind === "question" && !said && answerFiles.length === 0 && !answersOverride) {
       setError("Answer the question, or attach a file."); return
     }
     setBusy(true); setError(null)
@@ -977,7 +977,13 @@ export default function WayRunPanel({
       // one and is acknowledged without storing the answer twice, which is how one Continue stored a PDF twice.
       const seq = (view as RunState & { addition_seq?: number })?.addition_seq
       await call(`/v1/rooms/${encodeURIComponent(roomId)}/run/resume`, {
-        method: "POST", body: { note: said, file_ids, ...(typeof seq === "number" ? { seq: seq + 1 } : {}) },
+        method: "POST",
+        body: {
+          note: said,
+          file_ids,
+          ...(answersOverride ? { answers: answersOverride } : {}),
+          ...(typeof seq === "number" ? { seq: seq + 1 } : {}),
+        },
       })
       setNote(""); setAnswerFiles([])
       await load()
@@ -1820,6 +1826,20 @@ export default function WayRunPanel({
             ?? "")
           : ""
         const changes = waiting && pauseMode === "edit" ? diffLines(proposed, note) : []
+        const waitingFormSchema: FormSchema | null = (() => {
+          if (!waiting) return null
+          if (hasFields(waiting.form_schema as FormSchema)) return waiting.form_schema as FormSchema
+          const declInputs = waiting.order ? inputsForStep(waiting.order) : []
+          const textInputs = declInputs.filter((d) => d.kind !== "file" && d.key)
+          if (textInputs.length === 0) return null
+          const properties: Record<string, { type?: string; title?: string; description?: string }> = {}
+          const required: string[] = []
+          for (const d of textInputs) {
+            properties[d.key] = { type: "string", title: d.label || d.key, description: d.help || undefined }
+            if (d.required !== false) required.push(d.key)
+          }
+          return { type: "object", properties, required } as FormSchema
+        })()
         const pauseCard = waiting ? (
           <section className="dg-way-pause wr-ask" data-kind={waiting.kind || undefined}
             data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="This step needs you">
@@ -1852,18 +1872,16 @@ export default function WayRunPanel({
                 )}
               </>
             )}
-            {hasFields(waiting.form_schema as FormSchema) ? (
-              // The published form, when the Way carries one (S06 §3.2). The room's resume route takes text, so the
-              // answers are summarised for the kernel; the structured payload goes through /review's own route.
+            {waitingFormSchema ? (
               <HumanForm
                 key={`${roomId}:${waiting.order ?? "?"}`}
-                schema={waiting.form_schema as FormSchema}
+                schema={waitingFormSchema}
                 busy={busy}
                 error={error}
                 submitLabel={waiting.kind === "question" ? "Answer and continue" : "Continue"}
                 onSubmit={(payload, extra) => {
-                  const said = summarize(payload, waiting.form_schema as FormSchema)
-                  void resume(extra ? `${said}\n\n${extra}` : said)
+                  const said = summarize(payload, waitingFormSchema)
+                  void resume(extra ? `${said}\n\n${extra}` : said, payload as Record<string, unknown>)
                 }}
               />
             ) : (
@@ -2113,8 +2131,9 @@ export default function WayRunPanel({
                   </section>
                 )
               })()}
-              {/* What this step was STARTED with, shown once cleanly when the run is underway or finished. */}
-              {!formOpen && startedEntries.length > 0 && (
+              {/* What this step was STARTED with, shown once cleanly when the run is underway or finished
+                  (hidden while this step itself is actively paused waiting on the user, so it doesn't clutter above Waiting on you). */}
+              {!formOpen && st !== "review" && startedEntries.length > 0 && (
                 <section className="dg-way-used" aria-label={`What step ${s.order} was given`}>
                   <h3>What this step was given</h3>
                   <dl className="dg-way-given">

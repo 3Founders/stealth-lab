@@ -1484,7 +1484,7 @@ async def add(pool: Any, *, room_id: str, owner_id: str, text: str = "", file_id
 
 
 async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids: Any = None,
-                 submission_seq: Optional[int] = None) -> dict[str, Any]:
+                 submission_seq: Optional[int] = None, answers: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Answer the human step this room's run is paused on and continue from it.
 
     The counterpart of `start`: a run that stops at a human step needs a way back in, and the room is where the
@@ -1501,6 +1501,72 @@ async def resume(pool: Any, *, room_id: str, note: str, owner_id: str, file_ids:
         raise RoomRunError("this room has no run to continue", 409)
     if str(live.get("owner_id") or "") != str(owner_id):
         raise RoomRunError("this run is not yours", 403)
+    room_key = str(live.get("room_key") or "").strip()
+    if room_key and live["status"] in ("suspended", "waiting_human"):
+        # Native Rust kernel room: deliver the answer to `POST /api/rooms/{room_key}/steps/{coord}/human-callback`
+        # instead of the legacy Python runner (`way_runs.report`), which cannot wake a kernel-parked run.
+        cb = await pool.fetchrow(
+            """SELECT coord, callback_id FROM way_run_callbacks
+                WHERE run_id IN ($1, $2) AND consumed_at IS NULL
+                ORDER BY at_ms DESC LIMIT 1""",
+            room_key, str(live["id"]),
+        )
+        if cb is None:
+            raise RoomRunError("no pending checkpoint callback found for this run", 409)
+        coord = str(cb["coord"])
+        callback_id = str(cb["callback_id"])
+        step_num = int(coord.split(".")[0]) if coord.split(".")[0].isdigit() else 1
+        payload_obj: dict[str, Any] = {"text": str(note or "").strip()}
+        if isinstance(answers, Mapping):
+            for k, v in answers.items():
+                if k:
+                    payload_obj[str(k)] = v
+        # Merge saved step_inputs for this step (e.g. Step 1 intake) and default omitted optional fields to ""
+        # so the kernel's `complete_step` output projection always succeeds cleanly.
+        raw_step_inputs = live.get("step_inputs")
+        if isinstance(raw_step_inputs, str):
+            try:
+                raw_step_inputs = json.loads(raw_step_inputs)
+            except ValueError:
+                raw_step_inputs = {}
+        if isinstance(raw_step_inputs, Mapping):
+            for k, v in raw_step_inputs.items():
+                m = re.match(r"^(\d+)\.(.+)$", str(k))
+                if m and int(m.group(1)) == step_num and m.group(2) not in payload_obj:
+                    payload_obj[m.group(2)] = v if not isinstance(v, Mapping) else str(v.get("name") or "")
+        # Also populate any declared keys for this step from goal_submission_steps
+        sub_id = await pool.fetchval(
+            "SELECT way_submission_id::text FROM rooms WHERE id = $1::uuid", str(room_id)
+        )
+        if sub_id:
+            step_row = await pool.fetchrow(
+                "SELECT inputs FROM goal_submission_steps WHERE submission_id = $1::uuid AND step_order = $2",
+                sub_id, step_num,
+            )
+            decl = step_row["inputs"] if step_row else None
+            while isinstance(decl, str):
+                try:
+                    decl = json.loads(decl)
+                except ValueError:
+                    decl = None
+                    break
+            for item in (decl or []):
+                if not isinstance(item, Mapping):
+                    continue
+                k = str(item.get("key") or "").strip()
+                if k and k not in payload_obj:
+                    is_file = str(item.get("kind") or "").lower() == "file"
+                    payload_obj[k] = "" if is_file else str(note or "").strip()
+        from app.api import room_canvas
+        resp = await room_canvas._kernel_call(
+            "POST",
+            f"/api/rooms/{room_key}/steps/{coord}/human-callback",
+            json_body={"callback_id": callback_id, "payload": payload_obj},
+            subject=str(owner_id),
+        )
+        if resp.status_code >= 300:
+            raise RoomRunError(f"could not resume checkpoint: {resp.text[:240]}", resp.status_code if resp.status_code < 500 else 502)
+        return {"state": "running", "run": {"run_id": str(live["id"]), "status": "running"}}
     if live["status"] not in ("waiting_human", "waiting_session"):
         # The SAME submission arriving again after the first one was applied: it is not an error, and it must not
         # append a second copy. Anything else is a run that is not waiting, which is refused as before.

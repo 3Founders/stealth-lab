@@ -308,10 +308,12 @@ def register(server: Any, gate: Gate, pool_getter: Callable[[], Any]) -> None:
         seq = data.get("seq")
         if seq is not None and not isinstance(seq, int):
             return _error(request, "seq must be the number readiness gave as addition_seq", 400)
+        raw_answers = data.get("answers")
+        answers = raw_answers if isinstance(raw_answers, dict) else None
         try:
             out = await rr.resume(pool, room_id=str(request.path_params["room_id"]),
                                   note=(note or "").strip(), owner_id=subject, file_ids=file_ids,
-                                  submission_seq=seq)
+                                  submission_seq=seq, answers=answers)
         except rr.RoomRunError as exc:
             return _error(request, str(exc), exc.status_code)
         return _json(request, out)
