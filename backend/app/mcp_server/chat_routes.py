@@ -49,7 +49,8 @@ ALLOWED_HEADERS = "authorization, content-type, x-stealthlab-data-class, x-steal
 EXPOSED_HEADERS = "x-stealthlab-unit, x-stealthlab-connection, x-stealthlab-cost-usd, x-stealthlab-ai-generated"
 log = logging.getLogger(__name__)
 
-MAX_BODY_BYTES = 256 * 1024
+MAX_BODY_BYTES = int(os.environ.get("KELL_CHAT_MAX_BODY", str(512 * 1024)))
+MAX_SERVICE_BODY_BYTES = int(os.environ.get("KELL_SERVICE_CHAT_MAX_BODY", str(6 * 1024 * 1024)))
 
 
 class Window:
@@ -378,10 +379,15 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             who, refusal = await authed(request)
             if refusal is not None:
                 return _error(request, refusal[1], refusal[0], _kind(refusal[1]))
-        if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+        body_limit = MAX_SERVICE_BODY_BYTES if service is not None else MAX_BODY_BYTES
+        if int(request.headers.get("content-length") or 0) > body_limit:
             return _error(request, 413, "the request body is too large", "invalid_request_error", "request_too_large")
         try:
-            raw = await request.json()
+            raw_bytes = await request.body()
+            if len(raw_bytes) > body_limit:
+                return _error(request, 413, "the request body is too large", "invalid_request_error", "request_too_large")
+            import json as _json
+            raw = _json.loads(raw_bytes)
         except ValueError:
             return _error(request, 400, "the request body is not valid JSON", "invalid_request_error", "invalid_json")
         from app.config import settings

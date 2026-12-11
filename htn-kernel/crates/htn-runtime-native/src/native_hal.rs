@@ -1108,7 +1108,7 @@ impl NativeHal {
                 meter: self.record(0, 0, invocation.max_cost_inr),
             });
         }
-        let body = self.attach_image_inputs(&invocation.inputs, run_id).await;
+        let body = prune_chat_wire_body(self.attach_image_inputs(&invocation.inputs, run_id).await);
         let mut headers = self.headers_for(invocation, run_id);
         if let Some((name, value)) = model_auth_header(
             self.model_endpoint.as_deref(),
@@ -2487,4 +2487,86 @@ fn inject_sweep_item(
         }
     }
     replaced
+}
+
+/// Wire-level OpenAI Chat Completions field allowlist.
+///
+/// `htn-core`'s `compose_chat_body` keeps declared `inputs` on the invocation object so the
+/// blackboard record stays lossless, while also interpolating them into `messages`. Sending those
+/// raw input fields on the HTTP wire duplicates every large PDF / step output 2x and triggers
+/// gateway 413 `request_too_large` errors. Strip non-chat keys right before POSTing.
+const CHAT_WIRE_KEYS: &[&str] = &[
+    "model",
+    "messages",
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "max_completion_tokens",
+    "stream",
+    "stream_options",
+    "stop",
+    "n",
+    "presence_penalty",
+    "frequency_penalty",
+    "logit_bias",
+    "user",
+    "seed",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "response_format",
+    "reasoning_effort",
+    "mode",
+    "locator",
+    "metadata",
+];
+
+fn prune_chat_wire_body(body: Value) -> Value {
+    let Some(obj) = body.as_object() else {
+        return body;
+    };
+    if !obj.contains_key("messages") {
+        return body;
+    }
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        if CHAT_WIRE_KEYS.contains(&k.as_str()) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+#[cfg(test)]
+mod wire_prune_tests {
+    use super::prune_chat_wire_body;
+    use serde_json::json;
+
+    #[test]
+    fn strips_duplicated_inputs_from_chat_wire_body() {
+        let big = "x".repeat(200_000);
+        let body = json!({
+            "model": "auto",
+            "temperature": 0.2,
+            "max_tokens": 16384,
+            "locator": "https://example.com/spec.pdf",
+            "raw_pdf_text": big,
+            "step_3_output": "duplicated prose",
+            "messages": [{"role": "user", "content": "Summarise"}]
+        });
+        let pruned = prune_chat_wire_body(body);
+        assert_eq!(pruned["model"], json!("auto"));
+        assert_eq!(pruned["temperature"], json!(0.2));
+        assert_eq!(pruned["max_tokens"], json!(16384));
+        assert_eq!(pruned["locator"], json!("https://example.com/spec.pdf"));
+        assert!(pruned.get("messages").is_some());
+        assert!(pruned.get("raw_pdf_text").is_none());
+        assert!(pruned.get("step_3_output").is_none());
+    }
+
+    #[test]
+    fn preserves_non_chat_bodies_unchanged() {
+        let body = json!({"prompt": "custom endpoint", "raw_pdf_text": "keep"});
+        assert_eq!(prune_chat_wire_body(body.clone()), body);
+    }
 }
