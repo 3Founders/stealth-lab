@@ -377,6 +377,7 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
             owned.update(await _hidden(pool, submission_id))
             owned["creator"] = await _creator_info(pool, owned.get("owner_id"))
             owned["can_edit_thumbnail"] = True
+            owned["sample_run"] = await _sample_run_outcome(pool, owned.get("parent_procedure_id"))
             return owned
 
     row = await store.get(pool, submission_id, owner_id=None)
@@ -421,12 +422,12 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
 
 
 async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> Optional[dict[str, Any]]:
-    """Latest completed sample run's sane inputs and final outcome excerpt for the Way page."""
+    """Latest completed sample run's sane inputs and final outcome (including kernel snapshots) for the Way page."""
     if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
         return None
     try:
         row = await pool.fetchrow(
-            """SELECT id::text AS id, input, step_inputs, outputs, finished_at
+            """SELECT id::text AS id, room_id::text AS room_id, owner_id, room_key, input, step_inputs, outputs, finished_at
                  FROM way_runs
                 WHERE procedure_row_id = $1::uuid
                   AND (owner_id = 'kell-sample-runs' OR purpose = 'sample')
@@ -439,7 +440,17 @@ async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> 
         return None
     if not row:
         return None
-    raw_inputs = row["step_inputs"]
+    live = dict(row)
+    if live.get("room_key"):
+        try:
+            from app.execution import way_runs as _wr
+
+            snap = await _wr.kernel_snapshot(pool, live)
+            if snap is not None:
+                _wr.project_kernel(live, snap)
+        except Exception:  # noqa: BLE001
+            pass
+    raw_inputs = live.get("step_inputs")
     while isinstance(raw_inputs, str):
         try:
             raw_inputs = json.loads(raw_inputs)
@@ -458,7 +469,7 @@ async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> 
                 val = str(v or "").strip()
             if val and not val.startswith("bb:sha256/"):
                 clean_inputs[label] = val[:240]
-    raw_outputs = row["outputs"]
+    raw_outputs = live.get("outputs")
     while isinstance(raw_outputs, str):
         try:
             raw_outputs = json.loads(raw_outputs)
@@ -476,23 +487,28 @@ async def _sample_run_outcome(pool: Any, parent_procedure_id: Optional[str]) -> 
     if not final_text and not clean_inputs:
         return None
     kind = "markdown"
-    if re.match(r"^\s*(?:```html\s*)?(?:<!doctype\s+html\b|<html\b)", final_text, re.I):
+    html_doc = ""
+    m_html = re.search(r"```html\s*\n([\s\S]*?)```", final_text, re.I)
+    html_cand = m_html.group(1).strip() if m_html else final_text
+    if re.match(r"^\s*(?:<!doctype\s+html\b|<html\b)", html_cand, re.I):
         kind = "html"
+        html_doc = html_cand[:120_000]
     elif re.match(r"^\s*(?:```(?:latex|tex)\s*)?\\documentclass\b", final_text):
         kind = "latex"
     preview = final_text if kind == "markdown" else ""
     if kind == "html":
-        plain = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>", " ", final_text, flags=re.I)
+        plain = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>", " ", html_doc, flags=re.I)
         plain = re.sub(r"<[^>]+>", " ", plain)
         preview = re.sub(r"\s+", " ", plain).strip()
     elif kind == "latex":
         preview = final_text
     return {
-        "run_id": row["id"],
+        "run_id": live["id"],
         "inputs": clean_inputs,
         "output_kind": kind,
         "preview": preview[:900],
-        "finished_at": row["finished_at"].isoformat() if hasattr(row["finished_at"], "isoformat") else row["finished_at"],
+        **({"html": html_doc} if html_doc else {}),
+        "finished_at": live["finished_at"].isoformat() if hasattr(live["finished_at"], "isoformat") else live["finished_at"],
     }
 
 

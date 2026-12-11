@@ -93,6 +93,7 @@ export type Submission = {
     inputs: Record<string, string>;
     output_kind: "html" | "latex" | "markdown";
     preview: string;
+    html?: string;
     finished_at?: string | null;
   } | null;
   /** Others like this, for the rail at the foot of the page — the "more like this" a video site would show. */
@@ -720,7 +721,20 @@ export function WayCard({ way }: { way: Submission }) {
               </dl>
             </div>
           )}
-          {way.sample_run.preview && (
+          {way.sample_run.html ? (
+            <div>
+              <p className="kwm-small kwm-muted" style={{ margin: "0 0 8px", fontWeight: 600 }}>
+                Live sample outcome (HTML)
+              </p>
+              <iframe
+                title={`${way.goal_name} — sample outcome`}
+                srcDoc={way.sample_run.html}
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                style={{ width: "100%", height: 520, border: 0, borderRadius: 12, background: "#fff", boxShadow: "var(--shadow-card)" }}
+              />
+            </div>
+          ) : way.sample_run.preview && (
             <div>
               <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>
                 Outcome excerpt ({way.sample_run.output_kind.toUpperCase()})
