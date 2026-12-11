@@ -278,7 +278,7 @@
   gap: 12px;
   flex-wrap: nowrap;
   justify-content: flex-start;
-  padding: 14px 16px 0;
+  padding: 12px 16px 0;
 }
 .way-card-avatar { width: 36px; height: 36px; flex: none; border-radius: 999px; overflow: hidden;
   display: grid; place-items: center; font-size: 13px; letter-spacing: .03em; background: var(--ink); color: var(--paper); }
@@ -293,7 +293,7 @@
 .way-card-handle { color: var(--grey); }
 .way-card .route-lead { padding: 8px 16px 0; margin: 0; }
 .way-card .route-tool-meta { padding: 14px 16px 0; margin-top: auto; }
-.way-card .way-card-thumb { border-radius: 0; box-shadow: none; }
+.way-card .way-card-thumb { margin: 0; border-radius: 0; box-shadow: none; }
 
 .route-fallback-note {
   grid-column: 1 / -1;
