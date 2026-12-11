@@ -165,15 +165,18 @@ main, footer { position: relative; z-index: 1; }
 .account-menu a:focus-visible, .account-menu button:focus-visible { background: var(--soft); outline: none; }
 .account-menu hr { border: 0; border-top: 1px solid var(--rule); margin: 4px 6px; }
 
-/* Shared iOS sliding highlight for site-wide menus (AccountMenu, mobile nav-panel). Mirrors .dg-slide in chat.css. */
-.kell-slide { position: relative; isolation: isolate; }
+/* Shared iOS sliding highlight for site-wide menus (AccountMenu, mobile nav-panel). Mirrors .dg-slide in chat.css.
+   :where(.kell-slide) has 0 specificity so position: absolute on .account-menu / .nav-panel is NEVER overridden! */
+:where(.kell-slide) { position: relative; }
+.kell-slide { isolation: isolate; }
+.account-menu.kell-slide, .nav-panel.kell-slide { position: absolute; }
 .kell-slide::before {
   content: ""; position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none;
   width: var(--hl-w, 0); height: var(--hl-h, 0); border-radius: 10px;
   background: var(--liquid-glass-hl, var(--yellow));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .52), 0 2px 8px rgba(23, 23, 23, .08);
   transform: translate(var(--hl-x, 0), var(--hl-y, 0)); opacity: var(--hl-on, 0);
-  transition: transform 240ms cubic-bezier(.32, .72, 0, 1), opacity 140ms ease;
+  transition: transform 240ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)), opacity 140ms ease;
 }
 .kell-slide[data-snap]::before { transition: none; }
 .kell-slide > a:hover, .kell-slide > a:focus-visible,
@@ -965,18 +968,18 @@ main, footer { position: relative; z-index: 1; }
 }
 @media (prefers-reduced-motion: reduce) { .hero-actions .btn-ink { animation: none; } }
 
-/* Account dropdown: grows out of the trigger on Apple ease; rows fade in opacity-only so useSlideHighlight never misplaces the highlight. */
-.account-menu { transform-origin: top right; animation: acct-in .24s cubic-bezier(.32, .72, 0, 1) both; }
-.account-menu[data-closing="true"] { animation: acct-out .14s ease-in both; pointer-events: none; }
-.account-menu > * { animation: acct-item .22s cubic-bezier(.32, .72, 0, 1) both; }
-.account-menu > *:nth-child(2) { animation-delay: 22ms; } .account-menu > *:nth-child(3) { animation-delay: 44ms; } .account-menu > *:nth-child(4) { animation-delay: 66ms; }
-.account-menu > *:nth-child(5) { animation-delay: 88ms; } .account-menu > *:nth-child(6) { animation-delay: 110ms; } .account-menu > *:nth-child(n+7) { animation-delay: 132ms; }
+/* Account dropdown: grows out of the trigger on Apple ease (docs/ios_animation.md §3, §4.6); rows fade in opacity-only so useSlideHighlight never misplaces the highlight. */
+.account-menu { transform-origin: top right; animation: acct-in 260ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.account-menu[data-closing="true"] { animation: acct-out 160ms cubic-bezier(.4, 0, 1, 1) both; pointer-events: none; }
+.account-menu > * { animation: acct-item 200ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.account-menu > *:nth-child(2) { animation-delay: 20ms; } .account-menu > *:nth-child(3) { animation-delay: 40ms; } .account-menu > *:nth-child(4) { animation-delay: 60ms; }
+.account-menu > *:nth-child(5) { animation-delay: 80ms; } .account-menu > *:nth-child(6) { animation-delay: 100ms; } .account-menu > *:nth-child(n+7) { animation-delay: 120ms; }
 .account-menu[data-closing="true"] > * { animation: none; }
-.account-trigger .caret { display: inline-block; transition: transform .22s cubic-bezier(.32, .72, 0, 1); }
+.account-trigger .caret { display: inline-block; transition: transform 220ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)); }
 .account-trigger .caret[data-open="true"] { transform: rotate(180deg); }
-.account-menu a, .account-menu button { transition: color .16s ease; }
-@keyframes acct-in { from { opacity: 0; transform: translateY(-8px) scale(.96); } to { opacity: 1; transform: none; } }
-@keyframes acct-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-6px) scale(.97); } }
+.account-menu a, .account-menu button { transition: color 160ms ease; }
+@keyframes acct-in { from { opacity: 0; transform: translate3d(0, -6px, 0) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes acct-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate3d(0, -4px, 0) scale(.97); } }
 @keyframes acct-item { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .account-menu, .account-menu > *, .account-trigger .caret, .nav-panel { animation: none !important; transition: none; } }
 

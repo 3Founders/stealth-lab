@@ -128,16 +128,69 @@ Never leave raw unstyled browser `<input>`, `<textarea>`, or `<select>` elements
 
 ## 5. Official Liquid Glass Menu & Popover Format
 
-Floating menus, navigation panels, command palettes, and notification panels use the shared **Liquid Glass** surface tokens defined in [`app/globals.css`](../routing_kell_frontend/app/globals.css) (`--liquid-glass-sheen`, `--liquid-glass-bg`, `--liquid-glass-bg-strong`, `--liquid-glass-blur`, `--liquid-glass-shadow`, `--liquid-glass-hl`):
-* **Layered blurry gradient + specular rim:** `border: 0; border-radius: 16px; background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong); -webkit-backdrop-filter: var(--liquid-glass-blur); backdrop-filter: var(--liquid-glass-blur); box-shadow: var(--liquid-glass-shadow);` (concentric `10px` radius on inner items).
-* **Sliding highlight:** Menus use `useSlideHighlight` (`.dg-slide::before` in `chat.css`, `.kell-slide::before` in `globals.css`) with `--liquid-glass-hl` on the Apple ease (`240ms cubic-bezier(.32, .72, 0, 1)`), keeping row entrances opacity-only so transformed rows never misplace the highlight.
-* **Triggers:** `.dg-burger` and `.account-trigger` use zero-stroke pill/rounded elevation (`border: 0; box-shadow: var(--shadow-btn)`).
-* **Fallbacks (`docs/ios_animation.md` §§5–6):** Every Liquid Glass surface ships with `@supports not (backdrop-filter)` opaque fallback, `@media (prefers-reduced-transparency: reduce)` (`background: var(--surface) !important; backdrop-filter: none !important`), and `@media (prefers-reduced-motion: reduce)`.
+Floating menus, navigation panels, command palettes, notification panels, and sheets use the shared **Liquid Glass** surface tokens defined in [`app/globals.css`](../routing_kell_frontend/app/globals.css) (`--liquid-glass-sheen`, `--liquid-glass-bg`, `--liquid-glass-bg-strong`, `--liquid-glass-blur`, `--liquid-glass-shadow`, `--liquid-glass-hl`).
 
-### 5.1 Complete Inventory of Liquid Glass Menu & Alerts Surfaces in `routing_kell_frontend/`
+### 5.1 Canonical Tokens & Implementation Recipe (`app/globals.css`)
+
+```css
+/* Light (Warm Parchment) */
+:root {
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .62) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(255, 255, 255, .82) 0%, rgba(248, 246, 239, .66) 54%, rgba(255, 241, 168, .26) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(255, 255, 255, .88) 0%, rgba(248, 246, 239, .76) 56%, rgba(255, 241, 168, .30) 100%);
+  --liquid-glass-blur: blur(24px) saturate(1.75) brightness(1.03);
+  --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), inset 1px 0 0 rgba(255, 255, 255, .55), 0 18px 46px rgba(23, 23, 23, .14), 0 4px 12px rgba(23, 23, 23, .07);
+  --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .94) 0%, rgba(255, 226, 112, .86) 100%);
+}
+
+/* Dark (Warm Obsidian) — also mirrored in @media (prefers-color-scheme: dark) :root:not([data-theme="light"]) */
+:root[data-theme="dark"] {
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .11) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .78) 0%, rgba(28, 27, 22, .70) 56%, rgba(58, 53, 18, .34) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .86) 0%, rgba(30, 29, 23, .78) 58%, rgba(58, 53, 18, .38) 100%);
+  --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
+  --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
+  --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
+}
+```
+
+### 5.2 How to Apply Liquid Glass to Any New Menu or Sheet
+
+1. **Surface styling (zero hairline border, concentric radii `16px` outer / `10px` inner):**
+   ```css
+   .my-menu {
+     position: absolute; /* never let .kell-slide override this — :where(.kell-slide) keeps 0 specificity */
+     border: 0;
+     border-radius: 16px;
+     padding: 6px;
+     background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+     -webkit-backdrop-filter: var(--liquid-glass-blur);
+     backdrop-filter: var(--liquid-glass-blur);
+     box-shadow: var(--liquid-glass-shadow);
+     transform-origin: top right;
+     animation: acct-in 260ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+   }
+   ```
+2. **Sliding highlight (`useSlideHighlight`):** Pass `ref={slide('a, button')}` and add class `.kell-slide` (site-wide) or `.dg-slide` (inside `.dg-page`). Keep row entrances **opacity-only** (`@keyframes acct-item { from { opacity: 0; } to { opacity: 1; } }`) so transformed rows never misplace `--hl-x` / `--hl-y`.
+3. **Trigger buttons:** `.dg-burger` and `.account-trigger` use zero-stroke pill elevation (`border: 0; box-shadow: var(--shadow-btn)`).
+4. **Mandatory Accessibility & Fallback Guards (`docs/ios_animation.md` §§5–6):**
+   ```css
+   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+     .my-menu { background: var(--surface); }
+   }
+   @media (prefers-reduced-transparency: reduce) {
+     .my-menu { background: var(--surface) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+   }
+   @media (prefers-reduced-motion: reduce) {
+     .my-menu, .my-menu > * { animation: none !important; transition: none !important; }
+   }
+   ```
+   *(Always use `background: var(--surface) !important` — not `background-color` — so layered gradient backgrounds are fully cleared.)*
+
+### 5.3 Complete Registry of Every Liquid Glass Menu & Surface in `routing_kell_frontend/`
 
 * **Global Header & Account Menus (`components/`, `app/globals.css`):**
-  [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
+  [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide` with `useSlideHighlight`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
 * **Chat Room Menus, Palettes & Notifications (`components/chat/`, `app/chat/chat.css`):**
   [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop`), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx) (`.dg-mentions`), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx) (`.dg-search`), [`DocPanel.tsx`](../routing_kell_frontend/components/chat/DocPanel.tsx) (`.dg-picker-list`).
 * **Creator Studio Sheets (`components/studio/`, `components/studio/studio.css`):**

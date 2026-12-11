@@ -22,7 +22,7 @@ export default function AccountMenu({ username }: { username: string }) {
   function closeSoft() {
     if (closeTimer.current) return;
     setClosing(true);
-    closeTimer.current = setTimeout(() => { closeTimer.current = null; setClosing(false); setOpen(false); }, 140);
+    closeTimer.current = setTimeout(() => { closeTimer.current = null; setClosing(false); setOpen(false); }, 160);
   }
   useEffect(() => () => { if (closeTimer.current) clearTimeout(closeTimer.current); }, []);
   const triggerRef = useRef<HTMLButtonElement>(null);
