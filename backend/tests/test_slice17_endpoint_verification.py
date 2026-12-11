@@ -405,4 +405,82 @@ async def test_review_deduplicates_repeated_custom_model_and_canonicalizes_catal
     assert probe_calls == 1  # no extra probe!
 
 
+@pytest.mark.asyncio
+async def test_review_deduplicates_repeated_custom_tool_and_canonicalizes_catalog(monkeypatch):
+    from app.submissions import review
+
+    probe_calls = 0
+
+    async def fake_probe(url: str, *, client=None, **_kw):
+        nonlocal probe_calls
+        probe_calls += 1
+        return {
+            "ok": True,
+            "endpoint_kind": "tool",
+            "kind": "remote_mcp",
+            "url": url,
+            "tools": [
+                {"name": "scan_repo", "description": "Scan repository", "inputSchema": {"type": "object"}},
+                {"name": "list_alerts", "description": "List alerts", "inputSchema": {"type": "object"}},
+            ],
+        }
+
+    monkeypatch.setattr(endpoint_vetting, "auto_probe_endpoint", fake_probe)
+
+    # Case 1: Brand-new MCP endpoint used in 2 steps with different actions -> probed ONCE, canonicalized!
+    class _NewToolPool:
+        def __init__(self):
+            self.pins = []
+
+        async def fetchrow(self, sql: str, *_args):
+            if "INSERT INTO tool_registrations" in sql:
+                return {"id": "01950000-0000-7000-8000-0000000000aa"}
+            return None
+
+        async def execute(self, sql: str, *args):
+            if "INSERT INTO tool_manifest_pins" in sql:
+                self.pins.append(args[1])
+
+    pool_new = _NewToolPool()
+    cache: dict = {}
+    s1 = {
+        "kind": "automated",
+        "title": "Scan repo",
+        "prompt": "Run repo scan.",
+        "locator": {"type": "tool", "value": "https://mcp.turbofire.ai/mcp::scan_repo"},
+    }
+    s2 = {
+        "kind": "automated",
+        "title": "List alerts",
+        "prompt": "Fetch open alerts.",
+        "locator": {"type": "tool", "value": "https://mcp.turbofire.ai/mcp::list_alerts"},
+    }
+    r1 = await review.check_step(pool_new, s1, owner_id="u1", endpoint_cache=cache)
+    r2 = await review.check_step(pool_new, s2, owner_id="u1", endpoint_cache=cache)
+    assert r1["ok"] and r2["ok"]
+    assert r1["canonical_tool"] == "tool:01950000-0000-7000-8000-0000000000aa/scan_repo"
+    assert r2["canonical_tool"] == "tool:01950000-0000-7000-8000-0000000000aa/list_alerts"
+    assert probe_calls == 1
+    assert set(pool_new.pins) == {"scan_repo", "list_alerts"}
+
+    # Case 2: Already in catalog -> 0 probes, canonicalized directly to existing registration
+    class _ExistingToolPool:
+        async def fetchrow(self, sql: str, *_args):
+            if "FROM tool_registrations r" in sql:
+                return {
+                    "id": "01950000-0000-7000-8000-0000000000bb",
+                    "label": "TurboFire MCP",
+                    "disabled_at": None,
+                    "trust_tier": "verified",
+                    "pinned_tool": "scan_repo",
+                }
+            return None
+
+    r_existing = await review.check_step(_ExistingToolPool(), s1, owner_id="u2", endpoint_cache={})
+    assert r_existing["ok"]
+    assert r_existing["canonical_tool"] == "tool:01950000-0000-7000-8000-0000000000bb/scan_repo"
+    assert probe_calls == 1
+
+
+
 

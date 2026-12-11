@@ -199,7 +199,10 @@ export function draftToProcedureMd(draft: WayDraft): string {
       if (step.prompt?.trim()) {
         lines.push(`   - prompt: ${step.prompt.trim()}`);
       }
-    } else if (/^tool:(?:\/\/)?/i.test(locatorValue(step.locator).trim())) {
+    } else if (
+      (typeof step.locator === "object" && step.locator?.type === "tool") ||
+      /^tool:(?:\/\/)?/i.test(locatorValue(step.locator).trim())
+    ) {
       const toolUri = locatorValue(step.locator).trim();
       lines.push(`${coord}. [${heading}][tool][${toolUri}]`);
       if (step.sweep?.trim()) {
@@ -415,7 +418,12 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
             kind: "automated",
             title,
             prompt: "",
-            locator: targetTok,
+            locator:
+              isTool && /^https?:\/\//i.test(targetTok)
+                ? { type: "tool", value: targetTok }
+                : isAgent && /^https?:\/\//i.test(targetTok)
+                  ? { type: "agent", value: targetTok }
+                  : targetTok,
             inputs: [],
           };
         } else {
@@ -849,9 +857,9 @@ export function parseSkillMd(md: string, prev?: WayDraft): WayDraft {
     steps: steps.length > 0
       ? steps
       : [
-          { kind: "human", title: "Provide task details", description: "Describe what you want this skill to run on.", assignee: "buyer", inputs: [{ key: "input", label: "Task input", kind: "text", required: true }] },
-          { kind: "automated", title: goalTitle || "Run skill", prompt: description || body.trim().slice(0, 600), locator: fmTools[0] || "", model: "auto", inputs: [] },
-        ],
+        { kind: "human", title: "Provide task details", description: "Describe what you want this skill to run on.", assignee: "buyer", inputs: [{ key: "input", label: "Task input", kind: "text", required: true }] },
+        { kind: "automated", title: goalTitle || "Run skill", prompt: description || body.trim().slice(0, 600), locator: fmTools[0] || "", model: "auto", inputs: [] },
+      ],
   };
 }
 

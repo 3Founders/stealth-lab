@@ -31,7 +31,7 @@ Needs: <comma-separated Step 1 input labels>
 
 ### 3. Tool / MCP (\`[tool][<target>]\`) & External Agent (\`[agent][https://...]\`)
 - **Catalog-First Rule:** Check \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` first. Pre-seeded verified handles: \`tool:web/web_search\`, \`tool:web/web_fetch\`, \`tool:github/fetch_github_repo\`, \`tool:exa/web_search_exa\`, \`tool:linear/list_issues\`, \`tool:notion/search\`, \`tool:stripe/list_invoices\`, \`tool:slack/search_messages\`, \`tool:supabase/execute_sql\`, \`tool:figma/get_design_context\`, \`tool:composio/execute_action\`.
-- **New Custom Tool/MCP/OpenAPI/REST:** Write \`[tool][https://host/mcp]\` — keळ checks existing registrations first, deduplicates repeated steps, runs 6-shape auto-probe + MCPTox scan, and pins \`manifest_sha256\`.
+- **New Custom Tool/MCP/OpenAPI/REST:** Write \`[tool][https://host/mcp]\` or \`[tool][https://host/mcp::action_name]\` — keळ checks existing registrations first, deduplicates repeated steps into ONE registration, runs 6-shape auto-probe + MCPTox scan, pins \`manifest_sha256\`, and canonicalizes all matching steps to \`tool:<id>/<action>\`.
 - Always include \`- prompt:\` and \`- outputs:\`; NEVER put \`- needs:\` or API keys.
 
 ### 4. Parallelism & Nested Ways

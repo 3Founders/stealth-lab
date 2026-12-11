@@ -105,76 +105,117 @@ async def _reachable(url: str, client: Optional[httpx.AsyncClient] = None) -> Op
 
 async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                          client: Optional[httpx.AsyncClient] = None,
-                         endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None) -> Optional[str]:
-    """None when kell's gateway can run this tool for a person; else why not (Slice 17).
+                         endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None) -> tuple[Optional[str], Optional[str]]:
+    """(error_or_none, canonical_tool_handle_or_none) when kell's gateway can run this tool (Slice 17).
 
-    Drops uncurated 20k `tool_cards` fallback: accepts only live callable `tool_registrations`
-    (platform or creator-verified/owned, never `quarantined`), built-in gateway tools, or a raw
-    `https://` tool endpoint URL (checked against existing catalog first, deduplicated per procedure,
-    then auto-probed via `endpoint_vetting.auto_probe_endpoint`).
+    Accepts live callable `tool_registrations` (platform or creator-verified/owned, never `quarantined`),
+    built-in gateway tools, or a raw `https://host/mcp` (optionally `https://host/mcp::tool_name`) URL:
+      1) Checks existing `tool_registrations` catalog first and canonicalizes to `tool:<id>/<tool>`.
+      2) Deduplicates repeated URLs across steps in the same procedure (`endpoint_cache`).
+      3) Auto-probes new endpoints via `endpoint_vetting.auto_probe_endpoint`, upserts ONE `unreviewed`
+         draft registration + pins discovered tools, and returns `tool:<id>/<tool>`.
     """
     raw = str(value or "").strip()
     if raw.lower().startswith(("http://", "https://")):
-        norm_url = raw.rstrip("/").lower()
-        ck = ("tool", norm_url)
+        if "::" in raw:
+            base_url, req_action = (p.strip() for p in raw.split("::", 1))
+        else:
+            base_url, req_action = raw, ""
+        norm_url = base_url.rstrip("/").lower()
+        ck = ("tool", norm_url, req_action.lower())
         if endpoint_cache is not None and ck in endpoint_cache:
-            return endpoint_cache[ck].get("error")
+            cached = endpoint_cache[ck]
+            return cached.get("error"), cached.get("canonical_tool")
 
         # 1) Always check existing catalog first before probing
         if hasattr(pool, "fetchrow"):
             try:
                 existing = await pool.fetchrow(
-                    """SELECT id::text AS id, disabled_at, COALESCE(trust_tier, 'creator_attested') AS trust_tier
-                         FROM tool_registrations
-                        WHERE lower(rtrim(url, '/')) = $1
-                          AND disabled_at IS NULL
-                          AND (visibility = 'public' OR owner_id = $2)
-                        ORDER BY (visibility = 'public') DESC, approved_at DESC NULLS LAST
+                    """SELECT r.id::text AS id, r.label, r.disabled_at,
+                              COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                              (SELECT p.tool_name FROM tool_manifest_pins p
+                                WHERE p.registration_id = r.id
+                                  AND ($3 = '' OR lower(p.tool_name) = lower($3))
+                                ORDER BY p.tool_name ASC LIMIT 1) AS pinned_tool
+                         FROM tool_registrations r
+                        WHERE lower(rtrim(r.url, '/')) = $1
+                          AND r.disabled_at IS NULL
+                          AND (r.visibility = 'public' OR r.owner_id = $2)
+                        ORDER BY (r.visibility = 'public') DESC, r.approved_at DESC NULLS LAST
                         LIMIT 1""",
-                    norm_url, str(owner_id or ""),
+                    norm_url, str(owner_id or ""), req_action,
                 )
                 if existing is not None:
-                    err = (
-                        f"tool endpoint {raw!r} is quarantined; re-verify it in Studio"
-                        if str(existing.get("trust_tier") or "") == "quarantined"
-                        else None
-                    )
+                    if str(existing.get("trust_tier") or "") == "quarantined":
+                        err = f"tool endpoint {base_url!r} is quarantined; re-verify it in Studio"
+                        if endpoint_cache is not None:
+                            endpoint_cache[ck] = {"error": err}
+                        return err, None
+                    chosen_tool = str(existing.get("pinned_tool") or req_action or "run")
+                    canon = f"tool:{existing['id']}/{chosen_tool}"
                     if endpoint_cache is not None:
-                        endpoint_cache[ck] = {"error": err, "already_in_catalog": True}
-                    return err
+                        endpoint_cache[ck] = {"error": None, "canonical_tool": canon, "already_in_catalog": True}
+                    return None, canon
             except Exception:  # noqa: BLE001
                 pass
 
-        from app.services import endpoint_vetting
+        # Reuse base probe if the same URL was already probed in this procedure under a different action
+        base_ck = ("tool_base", norm_url)
+        probe = endpoint_cache.get(base_ck) if endpoint_cache is not None else None
+        if probe is None:
+            from app.services import endpoint_vetting
 
-        probe = await endpoint_vetting.auto_probe_endpoint(raw, client=client)
+            probe = await endpoint_vetting.auto_probe_endpoint(base_url, client=client)
+            if endpoint_cache is not None:
+                endpoint_cache[base_ck] = probe
+
         if not probe.get("ok"):
             reason = probe.get("error") or probe.get("code") or "endpoint probe failed"
             hint = probe.get("hint") or ""
-            err = f"tool endpoint {raw!r} rejected: {reason}" + (f" ({hint})" if hint else "")
+            err = f"tool endpoint {base_url!r} rejected: {reason}" + (f" ({hint})" if hint else "")
             if endpoint_cache is not None:
                 endpoint_cache[ck] = {"error": err}
-            return err
-        if owner_id and hasattr(pool, "execute"):
+            return err, None
+
+        discovered_tools = [t for t in (probe.get("tools") or []) if isinstance(t, dict) and t.get("name")]
+        chosen_tool = req_action or (str(discovered_tools[0]["name"]) if discovered_tools else "run")
+        canon: Optional[str] = None
+        if owner_id and hasattr(pool, "fetchrow"):
             try:
                 from urllib.parse import urlparse
+                from app.services import tool_registry
                 from app.utils.ids import uuid7_str
 
-                host = (urlparse(raw).hostname or "custom-tool").replace("www.", "")
+                host = (urlparse(base_url).hostname or "custom-tool").replace("www.", "")
                 kind_detected = str(probe.get("kind") or "remote_mcp")
-                await pool.execute(
+                digest = tool_registry.manifest_sha256(discovered_tools) if discovered_tools else ""
+                reg_row = await pool.fetchrow(
                     """INSERT INTO tool_registrations
                          (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise,
                           manifest_sha256, trust_tier)
-                       VALUES ($1::uuid, $2, $3, $4, $5, 'private', 'free', 0, '', 'unreviewed')
-                       ON CONFLICT (owner_id, url) DO NOTHING""",
-                    uuid7_str(), str(owner_id), host[:120], kind_detected, raw,
+                       VALUES ($1::uuid, $2, $3, $4, $5, 'private', 'free', 0, $6, 'unreviewed')
+                       ON CONFLICT (owner_id, url) DO UPDATE
+                         SET manifest_sha256 = CASE WHEN EXCLUDED.manifest_sha256 <> '' THEN EXCLUDED.manifest_sha256 ELSE tool_registrations.manifest_sha256 END,
+                             disabled_at = NULL
+                       RETURNING id::text AS id""",
+                    uuid7_str(), str(owner_id), host[:120], kind_detected, base_url, digest,
                 )
+                if reg_row and reg_row.get("id"):
+                    rid = str(reg_row["id"])
+                    canon = f"tool:{rid}/{chosen_tool}"
+                    if hasattr(pool, "execute") and discovered_tools:
+                        for td in discovered_tools[:50]:
+                            await pool.execute(
+                                """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                                   VALUES ($1::uuid, $2, $3)
+                                   ON CONFLICT DO NOTHING""",
+                                rid, str(td["name"]), tool_registry.definition_sha256(td),
+                            )
             except Exception:  # noqa: BLE001 -- best-effort draft upsert
                 pass
         if endpoint_cache is not None:
-            endpoint_cache[ck] = {"error": None, "already_in_catalog": False}
-        return None
+            endpoint_cache[ck] = {"error": None, "canonical_tool": canon, "already_in_catalog": False}
+        return None, canon
 
     rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
     parts = rest.split("/", 1)
@@ -191,10 +232,10 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
             )
             if found is not None:
                 if found["disabled_at"] is not None:
-                    return f"tool registration {reg_id} is disabled; pick an active tool"
+                    return f"tool registration {reg_id} is disabled; pick an active tool", None
                 if str(found.get("trust_tier") or "") == "quarantined":
-                    return f"tool registration {reg_id} is quarantined due to security or schema drift; fix and re-verify it in Studio"
-                return None
+                    return f"tool registration {reg_id} is quarantined due to security or schema drift; fix and re-verify it in Studio", None
+                return None, None
         except Exception:  # noqa: BLE001 -- non-UUID slug or older test fake without trust_tier
             try:
                 found = await pool.fetchrow(
@@ -203,13 +244,10 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                 )
                 if found is not None:
                     if found["disabled_at"] is not None:
-                        return f"tool registration {reg_id} is disabled; pick an active tool"
-                    return None
+                        return f"tool registration {reg_id} is disabled; pick an active tool", None
+                    return None, None
             except Exception:  # noqa: BLE001
                 pass
-        # Two-layer slug resolution: match verified/attested public registrations or owner's own draft
-        # registrations matching `(slug, tool_name)` such as `tool:web/web_fetch`, `tool:linear/list_issues`,
-        # `tool:exa/web_search_exa`, or any creator-registered tool.
         needle = re.sub(r"[^a-z0-9]+", "", reg_id.rsplit("/", 1)[-1].lower())
         if needle and req_tool:
             try:
@@ -234,7 +272,7 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                     req_tool, f"%{needle}%", f"%{needle}%", str(owner_id or ""),
                 )
                 if aliased is not None:
-                    return None
+                    return None, None
             except Exception:  # noqa: BLE001 -- fallback for DBs before migration 274 or test fakes
                 try:
                     aliased = await pool.fetchrow(
@@ -253,7 +291,7 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                         req_tool, f"%{needle}%", f"%{needle}%",
                     )
                     if aliased is not None:
-                        return None
+                        return None, None
                 except Exception:  # noqa: BLE001
                     pass
     from app.submissions.runs import tool_candidates
@@ -261,12 +299,12 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
 
     for server, _tool in tool_candidates(value):
         if server in gateway.BUILTIN:
-            return None if gateway.builtin_available(server) else f"{server} is not available on this server"
+            return (None if gateway.builtin_available(server) else f"{server} is not available on this server"), None
 
     return (
         f"kell knows no verified callable tool named {value!r}; paste its live https:// MCP/OpenAPI URL "
         "or pick a verified tool from Studio -> Models, tools, & MCP (e.g. 'tool:exa/web_search_exa', 'tool:web/web_fetch')"
-    )
+    ), None
 
 
 async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id: str = "",
@@ -352,15 +390,16 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                         "credentials by name, never in a step)")
     loc = _locator(step.get("locator"))
     kind, value = loc.get("type"), str(loc.get("value") or "")
+    canonical_tool: Optional[str] = None
     if kind == "url":
         why = _bare_search(value) or await _reachable(value, client)
         if why:
             problems.append(why)
     elif kind == "tool":
-        why = await _tool_runnable(pool, value, owner_id=owner_id, client=client, endpoint_cache=endpoint_cache)
+        why, canonical_tool = await _tool_runnable(pool, value, owner_id=owner_id, client=client, endpoint_cache=endpoint_cache)
         if why:
             problems.append(why)
-        elif value.lower().startswith(("http://", "https://")):
+        elif value.lower().startswith(("http://", "https://")) and not canonical_tool:
             notes.append(f"unverified_endpoint:tool:{value}")
     elif kind in ("procedure", "goal"):
         why = await _procedure_runnable(
@@ -503,6 +542,8 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
     out = {"ok": not problems, "problems": problems, "notes": notes}
     if canonical_model:
         out["canonical_model"] = canonical_model
+    if canonical_tool:
+        out["canonical_tool"] = canonical_tool
     return out
 
 
@@ -848,6 +889,17 @@ async def review_submission(pool: Any, submission_id: str, *, client: Optional[h
                 )
                 s["model_name"] = str(res["canonical_model"])
                 s["model"] = str(res["canonical_model"])
+            except Exception:  # noqa: BLE001
+                pass
+        if res.get("ok") and res.get("canonical_tool"):
+            # Replace raw `https://host/mcp(::tool)` with the canonical `tool:<reg_id>/<tool>` handle.
+            try:
+                canon_loc = {"type": "tool", "value": str(res["canonical_tool"])}
+                await pool.execute(
+                    "UPDATE goal_submission_steps SET locator = $2::jsonb WHERE id = $1",
+                    s["id"], json.dumps(canon_loc),
+                )
+                s["locator"] = canon_loc
             except Exception:  # noqa: BLE001
                 pass
     for s in pending:                             # a failed check decides the step without the model

@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import AnimatedHeading from "@/components/AnimatedHeading";
+import EndpointVerificationModal from "@/components/studio/EndpointVerificationModal";
+import "@/components/studio/studio.css";
 import { getSession, onSessionChange, type Session } from "@/lib/session";
 import {
   rupees, shortHash, toolsApi, ToolsApiError,
@@ -48,6 +50,13 @@ export default function ToolsPageView() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [items, setItems] = useState<ToolRegistration[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [verifyModal, setVerifyModal] = useState<{
+    open: boolean;
+    step: 1 | 3;
+    id?: string | null;
+    label?: string;
+    url?: string;
+  }>({ open: false, step: 1 });
 
   useEffect(() => {
     let live = true;
@@ -85,6 +94,18 @@ export default function ToolsPageView() {
           {error && <p role="alert" className="tools-muted tools-error">{error}</p>}
           {session && (
             <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                <p className={muted} style={{ margin: 0 }}>
+                  Add any MCP, OpenAPI, or HTTPS REST endpoint — or use the 3-step guided Passport wizard for instant smoke-testing and domain verification.
+                </p>
+                <button
+                  type="button"
+                  className={primary}
+                  onClick={() => setVerifyModal({ open: true, step: 1, id: null, label: "", url: "" })}
+                >
+                  + Guided Register &amp; Verify
+                </button>
+              </div>
               <RegisterSection onDone={load} setError={setError} />
               {items === null ? (
                 <p className={muted} role="status">Loading your tools…</p>
@@ -93,7 +114,21 @@ export default function ToolsPageView() {
               ) : (
                 <div style={{ display: "grid", gap: 16 }}>
                   {items.map((item) => (
-                    <RegistrationCard key={item.id} item={item} reload={load} setError={setError} />
+                    <RegistrationCard
+                      key={item.id}
+                      item={item}
+                      reload={load}
+                      setError={setError}
+                      onVerify={() =>
+                        setVerifyModal({
+                          open: true,
+                          step: 3,
+                          id: item.id,
+                          label: item.label,
+                          url: item.url,
+                        })
+                      }
+                    />
                   ))}
                 </div>
               )}
@@ -102,6 +137,16 @@ export default function ToolsPageView() {
           )}
         </div>
       </section>
+      <EndpointVerificationModal
+        open={verifyModal.open}
+        initialKind="tool"
+        initialStep={verifyModal.step}
+        initialEndpointId={verifyModal.id || null}
+        initialLabel={verifyModal.label || ""}
+        initialUrl={verifyModal.url || ""}
+        onClose={() => setVerifyModal((m) => ({ ...m, open: false }))}
+        onPublished={() => void load()}
+      />
     </>
   );
 }
@@ -293,8 +338,8 @@ function RegisterSection({ onDone, setError }: { onDone: () => Promise<void>; se
   );
 }
 
-function RegistrationCard({ item, reload, setError }: {
-  item: ToolRegistration; reload: () => Promise<void>; setError: (m: string | null) => void;
+function RegistrationCard({ item, reload, setError, onVerify }: {
+  item: ToolRegistration; reload: () => Promise<void>; setError: (m: string | null) => void; onVerify: () => void;
 }) {
   const [changed, setChanged] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -336,6 +381,9 @@ function RegistrationCard({ item, reload, setError }: {
         <button type="button" className={button} disabled={busy}
           onClick={() => act(async () => { const got = await toolsApi.check(item.id); setChanged(got.changed); })}>
           Check for changes
+        </button>
+        <button type="button" className={button} disabled={busy} onClick={onVerify}>
+          Verify Passport &amp; Smoke Test
         </button>
       </div>
       <div className={row}>

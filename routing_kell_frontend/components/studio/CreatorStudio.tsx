@@ -480,12 +480,14 @@ export default function CreatorStudio() {
       const locVal = typeof st.locator === "string" ? st.locator.trim() : (st.locator?.value || "").trim();
       const locType = typeof st.locator === "string" ? "" : st.locator?.type || "";
       if (locType === "tool" && /^https?:\/\//i.test(locVal)) {
-        const key = `tool:${locVal}`;
+        const [rawToolBase] = locVal.includes("::") ? locVal.split("::", 2) : [locVal];
+        const cleanUrl = rawToolBase.trim();
+        const key = `tool:${cleanUrl.replace(/\/+$/, "").toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
-          let host = locVal;
-          try { host = new URL(locVal).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
-          out.push({ kind: "tool", url: locVal, host });
+          let host = cleanUrl;
+          try { host = new URL(cleanUrl).hostname.replace(/^www\./, ""); } catch { /* ignore */ }
+          out.push({ kind: "tool", url: cleanUrl, host });
         }
       }
     }
@@ -1481,22 +1483,41 @@ export default function CreatorStudio() {
         initialLabel={verifyDraftEndpoint?.host || ""}
         onClose={() => setVerifyDraftEndpoint(null)}
         onPublished={(info) => {
-          if (!verifyDraftEndpoint || !info?.handle || verifyDraftEndpoint.kind !== "model") return;
+          if (!verifyDraftEndpoint || !info?.handle) return;
           const targetBase = verifyDraftEndpoint.url.replace(/\/+$/, "").toLowerCase();
-          const targetModel = (verifyDraftEndpoint.modelId || "").toLowerCase();
-          const nextSteps = (draft.steps || []).map((st) => {
-            const raw = (st.model || "").trim();
-            if (!/^https?:\/\//i.test(raw)) return st;
-            const [b, m] = raw.includes("::") ? raw.split("::", 2) : [raw, ""];
-            if (b.trim().replace(/\/+$/, "").toLowerCase() === targetBase && (!targetModel || m.trim().toLowerCase() === targetModel)) {
-              return { ...st, model: info.handle };
-            }
-            return st;
-          });
-          const nextDraft = { ...draft, steps: nextSteps };
-          setDraft(nextDraft);
-          setProcedureMd(draftToProcedureMd(nextDraft));
-          setMdStatus(`Verified & replaced ${verifyDraftEndpoint.host} with catalog model "${info.handle}" across all matching steps.`);
+          if (verifyDraftEndpoint.kind === "model") {
+            const targetModel = (verifyDraftEndpoint.modelId || "").toLowerCase();
+            const nextSteps = (draft.steps || []).map((st) => {
+              const raw = (st.model || "").trim();
+              if (!/^https?:\/\//i.test(raw)) return st;
+              const [b, m] = raw.includes("::") ? raw.split("::", 2) : [raw, ""];
+              if (b.trim().replace(/\/+$/, "").toLowerCase() === targetBase && (!targetModel || m.trim().toLowerCase() === targetModel)) {
+                return { ...st, model: info.handle };
+              }
+              return st;
+            });
+            const nextDraft = { ...draft, steps: nextSteps };
+            setDraft(nextDraft);
+            setProcedureMd(draftToProcedureMd(nextDraft));
+            setMdStatus(`Verified & replaced ${verifyDraftEndpoint.host} with catalog model "${info.handle}" across all matching steps.`);
+          } else {
+            const regPrefix = info.handle.includes("/") ? info.handle.slice(0, info.handle.lastIndexOf("/") + 1) : `${info.handle}/`;
+            const nextSteps = (draft.steps || []).map((st) => {
+              const locVal = typeof st.locator === "string" ? st.locator.trim() : (st.locator?.value || "").trim();
+              const locType = typeof st.locator === "string" ? "" : st.locator?.type || "";
+              if (locType !== "tool" || !/^https?:\/\//i.test(locVal)) return st;
+              const [b, action] = locVal.includes("::") ? locVal.split("::", 2) : [locVal, ""];
+              if (b.trim().replace(/\/+$/, "").toLowerCase() === targetBase) {
+                const nextHandle = action.trim() ? `${regPrefix}${action.trim()}` : info.handle;
+                return { ...st, locator: { type: "tool" as const, value: nextHandle } };
+              }
+              return st;
+            });
+            const nextDraft = { ...draft, steps: nextSteps };
+            setDraft(nextDraft);
+            setProcedureMd(draftToProcedureMd(nextDraft));
+            setMdStatus(`Verified & replaced ${verifyDraftEndpoint.host} with registered tool "${info.handle}" across all matching steps.`);
+          }
         }}
       />
 

@@ -7,7 +7,7 @@
 import { MCP_ORIGIN } from "@/lib/connector";
 
 export type StepKind = "human" | "automated";
-export type LocatorType = "url" | "file" | "script" | "tool";
+export type LocatorType = "url" | "file" | "script" | "tool" | "procedure" | "goal" | "agent";
 /**
  * A value the person running this step must supply before the run can start (db/226, `goal_submission_steps.inputs`).
  * The step's own words stay frozen; these are what the run fills in. `key` is what a run is keyed by ("2.topic"), so it

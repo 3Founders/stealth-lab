@@ -334,9 +334,10 @@ export default function EndpointVerificationModal({
         return;
       }
       setTrustTier(body.trust_tier || "creator_attested");
+      const firstTool = probe?.tools?.[0]?.name || manualToolName.trim() || "run";
       onPublished?.({
         kind,
-        handle: kind === "model" ? modelId.trim() || label.trim() : label.trim(),
+        handle: kind === "model" ? modelId.trim() || label.trim() : `tool:${registeredId}/${firstTool}`,
         url: url.trim(),
       });
     } catch (err) {
