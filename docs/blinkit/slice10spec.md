@@ -108,11 +108,27 @@
 * **Frontend (`routing_kell_frontend/app/problems/page.tsx` + nav link on `/task`):**
   * Dedicated **Problem Bank (`/problems`)** page ("Biggest problems to solve") styled per `docs/design.md` (zero-stroke `--surface` cards, pass-rate / failure-count pills, Goal filter chips) with a 1-click **"Solve in Studio →"** button opening `/studio?goal=<goal_id>&problem=<problem_id>` pre-filled with the Goal's `goal.md` and mined edge cases.
 
+### 3.9 First-Class Optional Fields End-to-End (`htn-kernel`, `backend`, `routing_kell_frontend`)
+* **Root problem:** Omitting an optional input (e.g. `seed_doc (optional)` on Step 1 or `adjustments (optional)` on a mid-run HITL checkpoint) currently crashes the kernel with `no such path: $.seed_doc_text` (or forces `backend` to fake-seed empty `""` strings into `initial_fields`, polluting the Blackboard Inspector and still breaking on retries, resumed runs, and mid-run checkpoints).
+* **Kernel (`htn-kernel/crates/htn-core/src/projection.rs`, `engine.rs`, `htn-server/src/routes.rs`):**
+  1. **Optional path syntax (`$.key?`):** Extend `projection.rs` (`Node::Path { path, optional: bool }`) so a trailing `?` (e.g. `$.seed_doc_text?`, `$.crm_deals_csv_text?`) evaluates to `Value::Null` instead of `KernelError::NoSuchPath` when the key is absent from `doc.fields` or `ctx.root`, while still reporting the key in `reads_of()` for IFC sensitivity tracking when present. Keep bare `$.key` strict (`NoSuchPath`) so missing *required* fields and typos still fail loudly.
+  2. **Clean prompt interpolation (`engine.rs`):** In `compose_chat_body` / `interpolate`, render `Value::Null` optional inputs as `""` (never literal `"null"`) so models never see bogus `"null"` tokens.
+  3. **Optional-aware `auto_complete_intake` (`routes.rs`):** In `auto_complete_intake`, only require *non-optional* inputs (expressions without trailing `?`) to exist in `doc.fields` before auto-completing Step 1; omit absent optional keys from `answer` (or treat them as `Value::Null`) instead of leaving Step 1 suspended or requiring fake empty seeds.
+  4. **Mid-run `human-callback` outputs:** In `complete_step` for `human` steps, skip writing absent `$.key?` optional outputs to the blackboard instead of failing with `NoSuchPath` or inserting empty strings.
+* **Backend (`backend/app/services/room_runs.py`):**
+  1. **`_kernel_document()`:** Preserve `required: bool` on every declared step input (both Step 1 and mid-run `human` checkpoints). Emit `$.{var}?` for every `required == False` input in human `- inputs:` / `- outputs:` and in every downstream `[model]` and `[tool]` step's `- inputs:` (including `$.{k}_text?` for optional `file` inputs like `seed_doc`).
+  2. **Remove fake empty-string seeding:** In `_start_on_kernel()`, stop seeding `initial[k] = ""` / `initial[f"{k}_text"] = ""` for omitted optional fields once `htn-kernel` supports `$.key?`, so omitted optional inputs never pollute the Blackboard / Workspace Inspector.
+  3. **Clean `resume()`:** In `room_runs.resume()`, never backfill `payload_obj[k] = note` for `required == False` inputs the user left blank on a mid-run HITL step; only pass optional keys the user actually filled/uploaded.
+* **Frontend (`routing_kell_frontend/components/chat/WayRunPanel.tsx`, `lib/studio-markdown.ts`):**
+  1. Render a clear `Optional` label on every `required === false` input across Step 1 intake and mid-run HITL checkpoints (`Guided`, `Your steps`, `Workspace`), and never block submit/resume when optional fields are empty.
+  2. Omit untouched optional fields from the `start` / `resume` request payloads (do not send `""` or duplicate another field's text into an optional key).
+  3. Hide null/absent optional fields in the Workspace Blackboard Inspector so only actually supplied or step-written fields appear.
+
 ## 4. Allowed Files
 * `backend/db/265_paid_async_tools.sql` *(new)*, `backend/db/269_tool_and_model_auth_urls.sql` *(new)*
 * `backend/app/api/tools.py`, `backend/app/api/internal_tools.py`, `backend/app/services/tool_registry.py`, `backend/app/services/tool_credentials.py`, `backend/app/services/user_models.py`, `backend/app/services/procedure_billing.py`, `backend/app/services/room_runs.py`
-* `htn-kernel/crates/htn-server/src/room_worker.rs` (async `202` tool park/wake)
-* `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/studio/CreatorStudio.tsx`, `components/submit/submit.css`, `components/submit/SubmitWay.tsx`, `components/submit/LocatorField.tsx`, `components/way/WayPage.tsx`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `app/account/models/page.tsx`, `components/chat/WayRunPanel.tsx`
+* `htn-kernel/crates/htn-core/src/projection.rs`, `htn-kernel/crates/htn-core/src/engine.rs`, `htn-kernel/crates/htn-server/src/routes.rs`, `htn-kernel/crates/htn-server/src/room_worker.rs`
+* `routing_kell_frontend/app/globals.css`, `app/chat/chat.css`, `components/studio/studio.css`, `components/studio/CreatorStudio.tsx`, `components/submit/submit.css`, `components/submit/SubmitWay.tsx`, `components/submit/LocatorField.tsx`, `components/way/WayPage.tsx`, `app/review/review.css`, `app/moderation/moderation.css`, `app/account/tools/page.tsx`, `app/account/models/page.tsx`, `components/chat/WayRunPanel.tsx`, `lib/studio-markdown.ts`
 
 ## 5. Exit Tests
 1. Paid `public` `per_call` tool records `charged_paise` in `tool_calls` and credits `creator_earnings(kind='tool_usage')` on verified run; failed/5xx tool call charges `0`.
@@ -121,3 +137,4 @@
 4. Publisher `daily_call_cap` / `daily_spend_cap_paise` stops runaway spend before dialing the host.
 5. Creator pasting an unregistered tool URL in `/studio` can probe, register, and attach it inline without navigating away; buyer hitting a paused `CREDENTIAL_REQUIRED` step can paste an API key (or complete OAuth) and auto-resume the run in-place.
 6. `npx vitest run`, `npx tsc --noEmit`, `npm run build` green; zero button/card strokes left on `/studio` and primary site buttons.
+7. Optional field E2E (`§3.9`): Starting a Way with an optional `file` input (`seed_doc (optional)`) omitted auto-completes Step 1, never raises `no such path: $.seed_doc_text`, never writes empty `seed_doc`/`seed_doc_text` rows to the blackboard, and completes all downstream model/tool steps cleanly; resuming a mid-run HITL checkpoint with an optional field left blank succeeds without backfilling or crashing (`cargo test` in `htn-kernel`, `pytest` in `backend`, `vitest` in `routing_kell_frontend`).
