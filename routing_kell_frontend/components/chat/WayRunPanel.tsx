@@ -1100,14 +1100,42 @@ export default function WayRunPanel({
   const done = outputs.length
   const total = steps.length || 0
   const pct = total ? Math.round((done / total) * 100) : 0
-  const running = view?.state === "running"
-  const paused = view?.state === "waiting_human" || view?.state === "waiting_session"
+  const kernelSuspended = (() => {
+    const susp = board?.suspended?.[0]
+    if (susp) {
+      const order = Number(String(susp.coord).split(".")[0]) || 1
+      const stepMeta = steps.find((s) => s.order === order)
+      return {
+        order,
+        title: susp.label || stepMeta?.title || `Step ${order}`,
+        description: runSteps.find((r) => r.n === order)?.description || "",
+        kind: "step" as const,
+        form_schema: null as Record<string, unknown> | null,
+      }
+    }
+    const bStep = (board?.steps || []).find((bs) => String(bs.status || "").toUpperCase() === "SUSPENDED")
+    if (bStep) {
+      const order = Number(String(bStep.coord).split(".")[0]) || 1
+      const stepMeta = steps.find((s) => s.order === order)
+      return {
+        order,
+        title: bStep.label || stepMeta?.title || `Step ${order}`,
+        description: runSteps.find((r) => r.n === order)?.description || "",
+        kind: "step" as const,
+        form_schema: null as Record<string, unknown> | null,
+      }
+    }
+    return null
+  })()
+  const running = view?.state === "running" && !kernelSuspended
+  const paused = view?.state === "waiting_human" || view?.state === "waiting_session" || Boolean(kernelSuspended)
+  const activeWaiting = (view?.state === "waiting_human" || view?.state === "waiting_session" ? view?.waiting : null) ?? kernelSuspended ?? undefined
   const finished = view?.state === "done" || view?.state === "failed"
 
   const stateOf = (order: number) => {
     if (outputs.some((o) => o.order === order)) return "done"
+    if (paused && activeWaiting?.order === order) return "review"
     if (running && steps[done]?.order === order) return "running"
-    if (paused && view?.waiting?.order === order) return "review"
     return "waiting"
   }
 
@@ -1638,19 +1666,21 @@ export default function WayRunPanel({
                         </div>
                       )}
                       {st === "review" && (
-                        <div className="dg-human-actions">
-                          <button
-                            type="button"
-                            className="dg-way-start"
-                            onClick={() => {
-                              const targetIdx = steps.findIndex((x) => x.order === s.order)
-                              setPane("guided")
-                              if (targetIdx >= 0) go(targetIdx)
-                            }}
-                          >
-                            Answer this checkpoint →
-                          </button>
-                        </div>
+                        <form className="dg-human-reply" onSubmit={(e) => { e.preventDefault(); void resume() }}>
+                          <textarea
+                            className="dg-way-answer"
+                            rows={3}
+                            value={note}
+                            onChange={(e) => setNote(e.target.value)}
+                            placeholder="Write your reply or confirmation to continue this step…"
+                            disabled={busy}
+                          />
+                          <div className="dg-human-actions">
+                            <button type="submit" className="dg-way-start" disabled={busy}>
+                              {busy ? "Continuing…" : "Continue"}
+                            </button>
+                          </div>
+                        </form>
                       )}
                       {!formOpen && (startedEntries.length > 0 || gave.length > 0) && (
                         <dl className="dg-way-given">
@@ -1749,7 +1779,7 @@ export default function WayRunPanel({
       )}
       {pages.length > 0 && (() => {
         const page = pages[idx]
-        const waitingOrder = paused ? view?.waiting?.order : undefined
+        const waitingOrder = paused ? activeWaiting?.order : undefined
         const onWaitingStep = page?.step && waitingOrder === page.step.order
         const fileItem = (f: FileOut, where: string) => {
           const full = files.find((x) => x.name === f.name) || f
@@ -1779,7 +1809,7 @@ export default function WayRunPanel({
           )
         }
         // The answer box sits inside the step that asked (owner, 2026-12-04), not under the steps.
-        const waiting = paused ? view?.waiting : undefined
+        const waiting = paused ? activeWaiting : undefined
         // What the step proposes, for the red/green view. A review step has not produced anything yet: the
         // document under review is the latest output BEFORE it (step 1 produced, step 2 is the person reading it),
         // or the step's own output when the run is re-reviewing something it already made.
