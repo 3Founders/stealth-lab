@@ -150,6 +150,9 @@ async def supports_oauth(resource_url: str, *, timeout: float = 5.0) -> bool:
         await client.aclose()
 
 
+_DCR_CLIENTS: dict[tuple[str, str], str] = {}
+
+
 def _client_id(meta: Mapping[str, Any]) -> str:
     configured = (os.environ.get("TOOL_OAUTH_CLIENT_ID") or "").strip()
     if configured:
@@ -159,11 +162,58 @@ def _client_id(meta: Mapping[str, Any]) -> str:
         status=503, code="TOOL_OAUTH_CLIENT_UNCONFIGURED")
 
 
+async def _resolve_client_id(meta: Mapping[str, Any], redirect_uri: str, *,
+                             client: Optional[httpx.AsyncClient] = None) -> str:
+    configured = (os.environ.get("TOOL_OAUTH_CLIENT_ID") or "").strip()
+    if configured:
+        return configured
+    reg_ep = str(meta.get("registration_endpoint") or "").strip()
+    if not reg_ep:
+        return _client_id(meta)
+    key = (reg_ep, str(redirect_uri or ""))
+    cached = _DCR_CLIENTS.get(key)
+    if cached:
+        return cached
+    _checked(reg_ep)
+    own = client is None
+    http = client or httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False)
+    try:
+        try:
+            resp = await http.post(
+                reg_ep,
+                json={
+                    "client_name": "Kell",
+                    "redirect_uris": [redirect_uri] if redirect_uri else [],
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                    "token_endpoint_auth_method": "none",
+                },
+                headers={"accept": "application/json", "content-type": "application/json"},
+            )
+        except httpx.HTTPError as exc:
+            raise OAuthError(f"dynamic client registration failed ({exc.__class__.__name__})",
+                             status=502, code="TOOL_OAUTH_DCR_FAILED") from exc
+    finally:
+        if own:
+            await http.aclose()
+    if resp.status_code >= 400:
+        raise OAuthError(f"dynamic client registration answered {resp.status_code}",
+                         status=502, code="TOOL_OAUTH_DCR_FAILED")
+    body = resp.json()
+    cid = str(body.get("client_id") or "").strip() if isinstance(body, dict) else ""
+    if not cid:
+        raise OAuthError("dynamic client registration returned no client_id",
+                         status=502, code="TOOL_OAUTH_DCR_FAILED")
+    _DCR_CLIENTS[key] = cid
+    return cid
+
+
 def authorization_url(meta: Mapping[str, Any], *, redirect_uri: str, resource: str,
-                      scopes: list[str], state: str, challenge: str) -> str:
+                      scopes: list[str], state: str, challenge: str,
+                      client_id: Optional[str] = None) -> str:
     params = {
         "response_type": "code",
-        "client_id": _client_id(meta),
+        "client_id": client_id or _client_id(meta),
         "redirect_uri": redirect_uri,
         "state": state,
         "code_challenge": challenge,
@@ -220,9 +270,11 @@ async def start(pool: Any, owner_id: str, registration_id: str, *,
         _PENDING[state] = {"owner": str(owner_id), "registration": str(registration_id), "verifier": verifier,
                            "resource": meta["resource"], "scopes": list(scopes or []), "created": now,
                            "redirect_uri": redirect_uri}
+    cid = await _resolve_client_id(meta, redirect_uri)
     return {"authorization_url": authorization_url(
                 meta, redirect_uri=redirect_uri, resource=meta["resource"],
-                scopes=list(scopes or meta["scopes_supported"]), state=state, challenge=challenge),
+                scopes=list(scopes or meta["scopes_supported"]), state=state, challenge=challenge,
+                client_id=cid),
             "state": state, "resource": meta["resource"]}
 
 
@@ -254,9 +306,10 @@ async def finish(pool: Any, state: str, code: str, *, client: Optional[httpx.Asy
     if row is None:
         raise OAuthError("the tool was removed", status=404, code="TOOL_NOT_FOUND")
     meta = await discover(str(row["url"]), client=client)
+    cid = await _resolve_client_id(meta, pending.get("redirect_uri", ""), client=client)
     token = await _exchange(client, meta["token_endpoint"], {
         "grant_type": "authorization_code", "code": code,
-        "client_id": _client_id(meta), "redirect_uri": pending.get("redirect_uri", ""),
+        "client_id": cid, "redirect_uri": pending.get("redirect_uri", ""),
         "code_verifier": pending["verifier"], "resource": pending["resource"],
     })
     # The credential belongs to whoever began the consent (a `byo_only` buyer, not the publisher).

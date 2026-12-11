@@ -387,17 +387,19 @@ async def _wake_paused_runs(pool: Any, owner_id: str, registration_id: str) -> i
             str(registration_id))
     except Exception:  # noqa: BLE001 -- an older database without the callback columns: nothing to wake
         return 0
+    from app.api import room_canvas
+
     woken = 0
     for row in rows:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.post(
-                    f"{base}/api/rooms/{row['run_id']}/steps/{row['coord']}/human-callback",
-                    json={"callback_id": row["callback_id"], "payload": {}},
-                    headers={"X-HTN-Subject": owner_id, "X-HTN-Tenant": owner_id,
-                             "X-HTN-Internal-Token": token})
+            response = await room_canvas._kernel_call(
+                "POST",
+                f"/api/rooms/{row['run_id']}/steps/{row['coord']}/human-callback",
+                json_body={"callback_id": row["callback_id"], "payload": {}},
+                subject=str(owner_id),
+            )
             if response.status_code < 400:
                 woken += 1
-        except httpx.HTTPError:
+        except Exception:  # noqa: BLE001
             continue
     return woken

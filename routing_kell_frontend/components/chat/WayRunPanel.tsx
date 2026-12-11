@@ -1966,7 +1966,7 @@ export default function WayRunPanel({
               ? inputsForStep(waiting.order)
               : []
         const hasStructuredWaitingForm = hasFields(waiting?.form_schema as FormSchema) || waitingDeclInputs.length > 0
-        const pauseCard = waiting ? (
+        const pauseCard = waiting && !view?.needs_credential ? (
           <section className="dg-way-pause wr-ask" data-kind={waiting.kind || undefined}
             data-mode={waiting.kind === "question" ? undefined : pauseMode} aria-label="Continue this step">
             {waiting.kind === "question" ? (
