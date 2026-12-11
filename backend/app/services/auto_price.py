@@ -125,6 +125,76 @@ async def price_from_measurement(
     return price
 
 
+async def price_from_estimate(
+    pool: Any, procedure_row_id: str, *, priced_by: str = "auto:estimate"
+) -> Optional[int]:
+    """Fallback initial price from `cost_estimate` when unattended sampling could not run (e.g. needs real file/OAuth).
+
+    Never overwrites an existing price (whether set by a creator or by measured runs). Rounds to clean
+    Rs 5 increments with a Rs 10 (1000 paise) minimum floor so paid Ways are not accidentally listed Free.
+    """
+    from app.submissions import cost_estimate
+
+    row = await pool.fetchrow(
+        """SELECT p.id::text AS id, p.price_paise, g.id::text AS sub_id
+             FROM procedures p
+             LEFT JOIN goal_submissions g ON g.parent_procedure_id = p.id
+            WHERE p.id::text = $1 AND p.t_invalid IS NULL
+            LIMIT 1""",
+        str(procedure_row_id),
+    )
+    if row is None or row["price_paise"] is not None:
+        return None
+    steps: list[dict[str, Any]] = []
+    if row.get("sub_id"):
+        step_rows = await pool.fetch(
+            """SELECT step_order AS "order", kind, title, prompt, description, locator
+                 FROM goal_submission_steps
+                WHERE submission_id = $1::uuid
+                ORDER BY step_order""",
+            str(row["sub_id"]),
+        )
+        steps = [dict(r) for r in step_rows]
+    if not steps:
+        return None
+    est = cost_estimate.estimate_cost(steps)
+    # Use the upper bound of the retry+margin-adjusted price, floored at Rs 10 (1000 paise) and rounded to Rs 5.
+    raw_paise = max(1000, int(est.price_high_paise or 0))
+    rounded_paise = min(1_000_000, ((raw_paise + 499) // 500) * 500)
+    await pool.execute(
+        "UPDATE procedures SET price_paise = $2, price_currency = COALESCE(price_currency, 'INR') "
+        "WHERE id = $1::uuid AND price_paise IS NULL AND t_invalid IS NULL",
+        str(procedure_row_id),
+        int(rounded_paise),
+    )
+    log.info("auto-price %s: seeded estimated price %d paise (%s)", str(procedure_row_id)[:8], rounded_paise, priced_by)
+    return int(rounded_paise)
+
+
+async def record_kernel_run_cost(
+    pool: Any, *, procedure_row_id: str, cost_inr: float
+) -> Optional[int]:
+    """Record a verified kernel run's measured cost into `procedures` and price if still unpriced."""
+    if not procedure_row_id or cost_inr < 0:
+        return None
+    cost_paise = max(1, round(float(cost_inr) * 100.0))
+    await pool.execute(
+        """UPDATE procedures
+              SET measured_runs = COALESCE(measured_runs, 0) + 1,
+                  measured_cost_paise = CASE
+                      WHEN COALESCE(measured_runs, 0) = 0 OR measured_cost_paise IS NULL THEN $2
+                      ELSE ROUND((measured_cost_paise * measured_runs + $2)::numeric / (measured_runs + 1))::integer
+                  END
+            WHERE id = $1::uuid AND t_invalid IS NULL""",
+        str(procedure_row_id),
+        int(cost_paise),
+    )
+    priced = await price_from_measurement(pool, str(procedure_row_id), priced_by="auto:kernel")
+    if priced is None:
+        priced = await price_from_estimate(pool, str(procedure_row_id), priced_by="auto:kernel_estimate")
+    return priced
+
+
 async def sample_and_price(
     pool: Any, procedure_row_id: str, *, budget: Optional[float] = None
 ) -> dict[str, Any]:
@@ -134,16 +204,21 @@ async def sample_and_price(
     if not enabled():
         return {"priced": None, "skipped": "AUTO_PRICE=off"}
     spend = budget if budget is not None else await budget_for(pool, str(procedure_row_id))
+    report: Any = None
+    sample_error: Optional[str] = None
     try:
         report = await sample_runs.run(pool, str(procedure_row_id), budget_rupees=spend)
-    except Exception as exc:  # noqa: BLE001 -- a Way that cannot be sampled stays free, and says why
-        log.warning("auto-price %s: sampling failed: %s", str(procedure_row_id)[:8], exc, exc_info=True)
-        return {"priced": None, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    except Exception as exc:  # noqa: BLE001 -- fall back to estimate if sampling cannot supply real file/OAuth
+        sample_error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        log.warning("auto-price %s: sampling failed: %s", str(procedure_row_id)[:8], sample_error, exc_info=True)
     price = await price_from_measurement(pool, str(procedure_row_id))
+    if price is None:
+        price = await price_from_estimate(pool, str(procedure_row_id))
     return {
         "priced": price,
         "spent_rupees": report.get("spent_rupees") if isinstance(report, dict) else None,
         "runs": len(report.get("runs") or []) if isinstance(report, dict) else None,
+        **({"error": sample_error} if sample_error else {}),
     }
 
 

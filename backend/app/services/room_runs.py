@@ -1459,6 +1459,23 @@ async def readiness(pool: Any, *, room_id: str, submission_id: str,
         from app.execution import way_runs as _wr
 
         _wr.project_kernel(live, snap)
+        # If a kernel run just verified on an unpriced Way, seed its measured cost & price in the background.
+        if (
+            parent
+            and price is None
+            and str(live.get("status") or "").lower() == "verified"
+            and isinstance(snap, Mapping)
+        ):
+            try:
+                spent = float(snap.get("spent_inr") or snap.get("actual_cost_inr") or 0.0)
+            except (TypeError, ValueError):
+                spent = 0.0
+            if spent >= 0:
+                from app.services import auto_price
+
+                asyncio.create_task(
+                    auto_price.record_kernel_run_cost(pool, procedure_row_id=str(parent), cost_inr=spent)
+                )
     # A free Way (no price) is always runnable. A priced one only with an unbought output, and only for a signed-in
     # buyer -- 'nobody' and 'used' are both refusals the licence gate would make, so `can_run` mirrors it exactly.
     can_run = purchase == "paid" if price else True
