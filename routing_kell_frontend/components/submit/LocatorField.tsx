@@ -697,27 +697,39 @@ export default function LocatorField({ n, value, onChange, disabled }: {
             placeholder="Search 20,000+ tools (e.g. exa, youtube, github, huggingface)…"
             onChange={(e) => setToolQuery(e.target.value)}
           />
-          {(BUILTIN_TOOL_CHIPS.length > 0 || toolChips.length > 0 || catalogChips.length > 0) && (
-            <div className="sw-tool-chips" role="list" aria-label="Registered and catalog MCP tools">
-              {[...BUILTIN_TOOL_CHIPS, ...toolChips, ...catalogChips]
-                .filter((chip, idx, arr) => arr.findIndex((x) => x.uri === chip.uri) === idx)
-                .slice(0, 14)
-                .map((chip) => (
-                <button
-                  key={chip.uri}
-                  type="button"
-                  className="sw-tool-chip"
-                  data-active={value.trim() === chip.uri || undefined}
-                  disabled={disabled}
-                  onClick={() => onChange(chip.uri)}
-                  title={chip.uri}
-                >
-                  <span className="sw-tool-badge">{chip.kind}</span>
-                  <span>{chip.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          {(() => {
+            const q = toolQuery.trim().toLowerCase();
+            const matchesQuery = (c: { uri: string; label: string; kind: string }) =>
+              !q || `${c.label} ${c.uri} ${c.kind}`.toLowerCase().includes(q);
+            const matchedUserTools = toolChips.filter(matchesQuery);
+            const matchedBuiltins = BUILTIN_TOOL_CHIPS.filter(matchesQuery);
+            // User-registered tools and active search results always rank above Kell's built-in chips.
+            const ordered = (q
+              ? [...matchedUserTools, ...catalogChips, ...matchedBuiltins]
+              : [...matchedUserTools, ...BUILTIN_TOOL_CHIPS, ...catalogChips]
+            )
+              .filter((chip, idx, arr) => arr.findIndex((x) => x.uri === chip.uri) === idx)
+              .slice(0, 14);
+            if (ordered.length === 0) return null;
+            return (
+              <div className="sw-tool-chips" role="list" aria-label="Registered and catalog MCP tools">
+                {ordered.map((chip) => (
+                  <button
+                    key={chip.uri}
+                    type="button"
+                    className="sw-tool-chip"
+                    data-active={value.trim() === chip.uri || undefined}
+                    disabled={disabled}
+                    onClick={() => onChange(chip.uri)}
+                    title={chip.uri}
+                  >
+                    <span className="sw-tool-badge">{chip.kind}</span>
+                    <span>{chip.label}</span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
           <div className="sw-tool-foot">
             <Link href="/account/tools" className="sw-tool-link">
               {toolChips.length > 0
