@@ -36,3 +36,8 @@ Needs: Research topic and core contribution, Experiment notes or results (option
    - group: review
    - outputs: neurips_review_md
    - check: $.neurips_review_md != ''
+
+## Example
+- Research topic and core contribution: Sparse block-recurrent attention for 1M-token code retrieval that cuts KV-cache memory by 68% with <0.4% Recall@10 drop on RepoBench
+- Author names and affiliation: Anonymous Author(s)
+

@@ -23,6 +23,7 @@ import io
 import json
 import logging
 import random
+import re
 from typing import Any, Optional
 
 from app.services import way_tiers
@@ -137,14 +138,90 @@ def _way_text(way: dict) -> str:
     return "\n".join(lines)[:6000]
 
 
+def _slug(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (label or "").lower()).strip("_")
+
+
+def parse_example_inputs(body_md: str) -> dict[str, str]:
+    """Extract sanitized `- Label: value` pairs from an optional `## Example` section in `procedure.md`.
+
+    Every value is screened with `scan_for_injection` and `redact_document_text` so an author cannot
+    smuggle prompt injection or secrets into automated sample runs or public `/way/[id]` previews.
+    """
+    if not body_md:
+        return {}
+    m = re.search(r"(?im)^##\s+Examples?\s*$\n([\s\S]*?)(?=^##\s+|\Z)", body_md)
+    if not m:
+        return {}
+    from app.services.screening import redact_document_text
+    from app.services.trace_redaction import PERSONAL_DATA_PATTERNS
+    from app.services.untrusted import scan_for_injection
+
+    personal = {label for label, _ in PERSONAL_DATA_PATTERNS}
+    out: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        kv = re.match(r"^\s*[-*]\s+([^:]{1,80}):\s*(.+?)\s*$", line)
+        if not kv:
+            continue
+        label, val = kv.group(1).strip(), kv.group(2).strip()
+        if not val or scan_for_injection(val):
+            continue
+        redacted, found = redact_document_text(val)
+        if any(lbl not in personal for lbl in found):
+            continue
+        out[label] = redacted[:4000]
+        slug = _slug(label)
+        if slug and slug not in out:
+            out[slug] = redacted[:4000]
+    return out
+
+
+def _sanitize_generated(got: dict) -> dict:
+    """Drop any LLM-synthesized sample value that looks like a prompt injection."""
+    from app.services.untrusted import scan_for_injection
+
+    cleaned = dict(got)
+    if isinstance(cleaned.get("task"), str) and scan_for_injection(cleaned["task"]):
+        cleaned["task"] = ""
+    if isinstance(cleaned.get("document"), str) and scan_for_injection(cleaned["document"]):
+        cleaned["document"] = ""
+    if isinstance(cleaned.get("inputs"), dict):
+        cleaned["inputs"] = {
+            k: v for k, v in cleaned["inputs"].items()
+            if not (isinstance(v, str) and scan_for_injection(v))
+        }
+    return cleaned
+
+
 async def generate(way: dict, measure: str, size: float, *, seed: int = 0, complete: Any = None) -> dict:
-    """One sample input, as the model's raw JSON answer (validated loosely: missing parts are empty)."""
+    """One sample input: prefers sanitized `## Example` inputs from `procedure.md` (on seed 0),
+    falling back to LLM synthesis for any missing fields or size variations, with injection scanning on both."""
     if complete is None:
         from app.submissions.review import complete
     from app.services.untrusted import wrap_untrusted
 
+    decl = declared_inputs(way)
+    example = parse_example_inputs(str(way.get("body_md") or ""))
+    matched_example: dict[str, str] = {}
+    if example:
+        for d in decl:
+            bare = d["key"].split(".", 1)[-1]
+            val = (
+                example.get(d["key"])
+                or example.get(bare)
+                or example.get(d["label"])
+                or example.get(_slug(d["label"]))
+            )
+            if val:
+                matched_example[d["key"]] = val
+
+    example_hint = (
+        f"\nAuthor-supplied sanitized example inputs (use as realistic domain anchor): {json.dumps(matched_example)}\n"
+        if matched_example else ""
+    )
     ask = (f"The size is counted in {measure}; this sample should be about {size:g} {measure}.\n"
-           f"Declared input keys: {json.dumps(declared_inputs(way))}\n"
+           f"Declared input keys: {json.dumps(decl)}\n"
+           f"{example_hint}"
            f"Variation #{seed}: make it different from other samples (another industry, tone or situation).")
     messages = [{"role": "system", "content": GEN_PROMPT},
                 {"role": "user", "content": wrap_untrusted(_way_text(way), label="way") + "\n\n" + ask}]
@@ -153,7 +230,14 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, compl
         got = json.loads(answer)
     except ValueError:
         got = {}
-    return got if isinstance(got, dict) else {}
+    got = _sanitize_generated(got if isinstance(got, dict) else {})
+    if seed == 0 and matched_example:
+        merged_inputs = dict(got.get("inputs") or {})
+        merged_inputs.update(matched_example)
+        got["inputs"] = merged_inputs
+        if not got.get("task"):
+            got["task"] = next(iter(matched_example.values()))
+    return got
 
 
 def _pad_words(text: str, words: int, rng: random.Random) -> str:

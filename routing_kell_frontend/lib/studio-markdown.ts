@@ -925,6 +925,8 @@ D) Reusable sub-Way (child workflow) step:
    - The child room gets the inputs this step forwards and returns its outputs to this run.
    - Never point a Way at itself; the reviewer refuses a self-cycle.
 
+   - Optional: \`## Example\` section at the bottom of \`procedure.md\` with 1 concrete, anonymized \`- <Input label>: <realistic sample value>\` per Step 1 input so Kell's sample runner can produce a sharp preview output for buyers.
+
 === 2. \`goal.md\` SYNTAX ===
 - \`# <Exact same goal title as procedure.md>\`
 - Optional: \`Specializes: <Same parent goal>\`
