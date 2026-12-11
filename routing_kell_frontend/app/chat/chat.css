@@ -508,6 +508,25 @@
 .dg-room-live[data-state="waiting"] { background: color-mix(in srgb, var(--yellow, #f5c518) 38%, transparent); color: var(--ink) !important; }
 .dg-room-live[data-state="waiting"] i { width: 6px; height: 6px; animation: none; }
 @media (prefers-reduced-motion: reduce) { .dg-room-live i { animation: none; } }
+
+/* Live nested child steps inside Sub-Ways strip (S10 §3.10). */
+.dg-subway-item { display: flex; flex-direction: column; gap: 6px; }
+.dg-subway-steps { list-style: none; margin: 0 0 4px 12px; padding: 6px 10px; border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent); display: flex; flex-direction: column; gap: 5px; }
+.dg-subway-step { display: flex; align-items: center; gap: 7px; font-size: 12px; line-height: 1.35; color: var(--ink); }
+.dg-subway-step[data-status="pending"] { color: var(--grey); }
+.dg-subway-step[data-status="failed"] { color: #b42318; }
+.dg-subway-step-mark { flex: none; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; color: var(--grey); }
+.dg-subway-step[data-status="done"] .dg-subway-step-mark,
+.dg-subway-step[data-status="verified"] .dg-subway-step-mark { color: #16794f; }
+.dg-subway-step[data-status="running"] .dg-subway-step-mark i { width: 7px; height: 7px; border-radius: 999px;
+  background: var(--cobalt, #3b5bdb); animation: dg-blink 1.4s ease-in-out infinite; }
+.dg-subway-step-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dg-subway-step-tag { flex: none; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  color: var(--cobalt, #3b5bdb); }
+.dg-subway-step[data-status="failed"] .dg-subway-step-tag { color: #b42318; }
+@media (prefers-reduced-motion: reduce) { .dg-subway-step[data-status="running"] .dg-subway-step-mark i { animation: none; } }
 .dg-room-text { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: inherit !important; }
 .dg-room:hover .dg-room-label:has(.dg-room-text[data-overflow="on"]),
 .dg-room[aria-current="page"] .dg-room-label:has(.dg-room-text[data-overflow="on"]) {

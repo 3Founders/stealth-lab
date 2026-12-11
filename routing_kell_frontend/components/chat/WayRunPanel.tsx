@@ -189,7 +189,16 @@ function extractCanvasDoc(rawOutput: string | undefined, stepTitle: string, orde
   return null
 }
 type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
-export type ChildRoom = { run_id: string; room_key: string; status: string; coord?: string | null; last_error?: string | null }
+export type ChildStep = { coord: string; label: string; status: string; error?: string | null }
+export type ChildRoom = {
+  run_id: string;
+  room_key: string;
+  status: string;
+  coord?: string | null;
+  last_error?: string | null;
+  title?: string | null;
+  steps?: ChildStep[];
+}
 export type Refutation = { id: number | string; run_id: string; coord: string; code: string; outcome: string;
   violated: string; read_set?: string[]; values?: Record<string, unknown>; minimal?: boolean;
   module_digest?: string | null; detail?: string; at?: string | null }
@@ -252,18 +261,38 @@ function renderValue(value: unknown): string {
 }
 
 
-/** S07 3.2-3.4: the child rooms one step spawned, as links into their own rooms. */
+/** S07 3.2-3.4 + S10 §3.10: the child rooms a nested Way step spawned, with their live nested steps. */
 export function SubWaysStrip({ children }: { children: ChildRoom[] }) {
   return (
     <div className="dg-subways">
       <h2>Sub-Ways</h2>
       <ul>
         {children.map((c) => (
-          <li key={c.run_id}>
+          <li key={c.run_id} className="dg-subway-item">
             <a className="dg-subway" href={`/chat?room=${encodeURIComponent(c.run_id)}`}>
-              <span className="dg-subway-name">Sub-Way {c.coord || c.run_id.slice(0, 8)}</span>
+              <span className="dg-subway-name">
+                {c.title ? `${c.title} (Step ${c.coord || ""})`.replace(" (Step )", "") : `Sub-Way ${c.coord || c.run_id.slice(0, 8)}`}
+              </span>
               <span className="dg-subway-status" data-status={c.status}>{c.status.replace(/_/g, " ")}</span>
             </a>
+            {c.steps && c.steps.length > 0 && (
+              <ol className="dg-subway-steps" aria-label={`Nested steps for ${c.title || c.run_id}`}>
+                {c.steps.map((st) => {
+                  const s = (st.status || "pending").toLowerCase()
+                  return (
+                    <li key={`${c.run_id}-${st.coord}`} className="dg-subway-step" data-status={s}>
+                      <span className="dg-subway-step-mark" aria-hidden="true">
+                        {s === "done" || s === "verified" ? "✓" : s === "failed" ? "!" : s === "running" ? <i /> : "○"}
+                      </span>
+                      <span className="dg-subway-step-label">{st.label}</span>
+                      {s === "running" && <span className="dg-subway-step-tag">running</span>}
+                      {s === "suspended" && <span className="dg-subway-step-tag">waiting</span>}
+                      {s === "failed" && <span className="dg-subway-step-tag">failed</span>}
+                    </li>
+                  )
+                })}
+              </ol>
+            )}
           </li>
         ))}
       </ul>
@@ -758,16 +787,22 @@ export default function WayRunPanel({
       .catch(() => { if (live) setFileAuthors({}) })
     return () => { live = false }
   }, [roomId])
-  // Child rooms and refutations (S07 3.2-3.4). Fetched when the run changes state, never on a timer: the
-  // SSE stream wakes this component, and a parent that polls is a worker slot burnt per second.
+  // Child rooms and refutations (S07 3.2-3.4 + S10 §3.10). Fetched on state transitions, and while a parent
+  // run is actively executing so nested child steps update live in the Sub-Ways tree.
   useEffect(() => {
     if (!roomId) { setChildren([]); setRefutations([]); return }
     let live = true
-    void call<{ children?: ChildRoom[]; refutations?: Refutation[] }>(
-      `/v1/rooms/${encodeURIComponent(roomId)}/children`)
-      .then((body) => { if (live) { setChildren(body?.children || []); setRefutations(body?.refutations || []) } })
-      .catch(() => { if (live) { setChildren([]); setRefutations([]) } })
-    return () => { live = false }
+    const fetchChildren = () => {
+      void call<{ children?: ChildRoom[]; refutations?: Refutation[] }>(
+        `/v1/rooms/${encodeURIComponent(roomId)}/children`)
+        .then((body) => { if (live) { setChildren(body?.children || []); setRefutations(body?.refutations || []) } })
+        .catch(() => { if (live) { setChildren([]); setRefutations([]) } })
+    }
+    fetchChildren()
+    const isActive = view?.state === "running" || view?.run?.status === "running" || view?.run?.status === "queued"
+    if (!isActive) return () => { live = false }
+    const timer = window.setInterval(fetchChildren, 2500)
+    return () => { live = false; window.clearInterval(timer) }
   }, [roomId, view?.state, view?.run?.status])
   const jumpToField = (field: string) => {
     setPane("workspace")

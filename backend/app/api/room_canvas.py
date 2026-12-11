@@ -404,7 +404,36 @@ async def room_children(
                 ORDER BY at DESC LIMIT 200""", run_key, bare)
     except Exception:  # noqa: BLE001
         refutations = []
-    return {"children": [dict(r) for r in children],
+    enriched_children: list[dict[str, Any]] = []
+    if children:
+        async def _enrich_child(row: Any) -> dict[str, Any]:
+            item = dict(row)
+            rkey = str(item.get("room_key") or item.get("run_id") or "")
+            if rkey:
+                try:
+                    resp = await _kernel_call("GET", f"/api/rooms/{rkey}", subject=principal.subject)
+                    if resp.status_code == 200:
+                        snap = resp.json()
+                        if snap.get("title"):
+                            item["title"] = str(snap["title"])
+                        raw_steps = snap.get("steps") or []
+                        if isinstance(raw_steps, list):
+                            item["steps"] = [
+                                {
+                                    "coord": str(s.get("coord") or ""),
+                                    "label": str(s.get("label") or f"Step {s.get('coord') or ''}").strip(),
+                                    "status": str(s.get("status") or "PENDING").lower(),
+                                    "error": (s.get("detail") or {}).get("message") if isinstance(s.get("detail"), dict) else None,
+                                }
+                                for s in raw_steps
+                                if isinstance(s, dict)
+                            ]
+                except Exception:  # noqa: BLE001 -- never break parent room if child snapshot is unavailable
+                    pass
+            return item
+
+        enriched_children = list(await asyncio.gather(*(_enrich_child(r) for r in children)))
+    return {"children": enriched_children,
             "refutations": [dict(r) for r in refutations]}
 
 
