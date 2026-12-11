@@ -72,11 +72,11 @@ describe("the [ Guided | Workspace ] toggle", () => {
   it("opens on the deck, and the workspace shows the graph and the fields", async () => {
     await mount();
     const tabs = Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
-    expect(tabs.map((t) => t.textContent)).toEqual(["Guided", "Workspace"]);
+    expect(tabs.map((t) => t.textContent)).toEqual(["Guided", "Your steps", "Workspace"]);
     // Mounted from the start (so switching never re-fetches), but hidden while the deck is shown.
     expect(host!.querySelector(".dg-way-workspace")!.closest("[hidden]")).not.toBeNull();
 
-    await click(tabs[1]);
+    await click(tabs[2]);
     const ws = host!.querySelector(".dg-way-workspace");
     expect(ws).not.toBeNull();
     expect(ws!.textContent).toContain("revision 12");
@@ -93,7 +93,7 @@ describe("the [ Guided | Workspace ] toggle", () => {
   it("the deck is still there when you come back, and the workspace is hidden rather than gone", async () => {
     await mount();
     const tabs = () => Array.from(host!.querySelectorAll(".dg-way-pane-tab"));
-    await click(tabs()[1]);
+    await click(tabs()[2]);
     await click(tabs()[0]);
     // Hidden, not unmounted: the inspector keeps the workspace.html it already fetched (0e989810).
     const ws = host!.querySelector(".dg-way-workspace");
@@ -106,7 +106,7 @@ describe("the [ Guided | Workspace ] toggle", () => {
 describe("pin / unpin", () => {
   it("an unpin says pinned:false and sends NO value, so the field is never blanked", async () => {
     await mount();
-    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[2]);
     const unpin = Array.from(host!.querySelectorAll(".dg-way-fields button")).find((b) => b.textContent === "Pinned");
     await click(unpin!);
     const edit = calls.find((c) => c.url.includes("/canvas/fields"));
@@ -122,7 +122,7 @@ describe("pin / unpin", () => {
 
   it("a pin says pinned:true for a field that was not", async () => {
     await mount();
-    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[2]);
     const pin = Array.from(host!.querySelectorAll(".dg-way-fields button")).find((b) => b.textContent === "Pin");
     await click(pin!);
     const body = calls.find((c) => c.url.includes("/canvas/fields"))!.body as { edits: Array<{ key: string; pinned?: boolean }> };
@@ -131,7 +131,7 @@ describe("pin / unpin", () => {
 
   it("every edit carries a fresh edit_key, so two presses are two edits", async () => {
     await mount();
-    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[2]);
     const buttons = () => Array.from(host!.querySelectorAll(".dg-way-fields button"))
       .filter((b) => b.textContent === "Pin" || b.textContent === "Pinned");
     await click(buttons()[0]);
@@ -158,9 +158,9 @@ describe("pin / unpin", () => {
 
     expect(workspaceFetches()).toBe(1);          // loaded once, on the first mount
 
-    await click(tabs()[1]);                      // Workspace
+    await click(tabs()[2]);                      // Workspace
     await click(tabs()[0]);                      // Guided
-    await click(tabs()[1]);                      // Workspace again
+    await click(tabs()[2]);                      // Workspace again
 
     expect(workspaceFetches()).toBe(1);
   });
@@ -190,7 +190,7 @@ describe("pin / unpin", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="Brief" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
-    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[2]);
 
     const rows = () => Array.from(host!.querySelectorAll(".dg-way-fields tbody tr")).map((r) => r.getAttribute("data-field-key"));
     expect(rows()).toEqual(["focus", "document", "step_2"]);
@@ -204,5 +204,29 @@ describe("pin / unpin", () => {
     expect(toggle).toBeTruthy();
     await click(toggle!);
     expect(rows().length).toBe(7);
+  });
+
+  it("Your steps view shows only human-intervention steps and hides automated steps", async () => {
+    const mixedSteps = [
+      { order: 1, title: "Describe decision", is_human: true, price_low_paise: 0, price_high_paise: 0 },
+      { order: 2, title: "Draft options automatically", is_human: false, price_low_paise: 0, price_high_paise: 0 },
+      { order: 3, title: "Pick option checkpoint", is_human: true, price_low_paise: 0, price_high_paise: 0 },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const u = String(url);
+      let body: unknown = FULL;
+      if (u.includes("/canvas/document")) body = BOARD;
+      else if (u.includes("/canvas")) body = "<html><body>ws</body></html>";
+      else if (u.includes("/steps/cost")) body = { steps: mixedSteps };
+      else if (u.endsWith("/run")) body = RUN;
+      return { ok: true, json: async () => body, text: async () => String(body) } as unknown as Response;
+    }));
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="HITL" />); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+    await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
+
+    const cards = Array.from(host!.querySelectorAll(".dg-human-card .dg-human-card-title")).map((el) => el.textContent);
+    expect(cards).toEqual(["Describe decision", "Pick option checkpoint"]);
   });
 });

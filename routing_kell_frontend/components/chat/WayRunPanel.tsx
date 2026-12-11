@@ -649,8 +649,8 @@ export default function WayRunPanel({
   /** The kernel's blackboard (fields, revision, DAG), for the Workspace view and for pin/unpin. Null until loaded. */
   const [board, setBoard] = useState<TrialDocument | null>(null)
   const [boardLoaded, setBoardLoaded] = useState(false)
-  /** `Guided` is the deck (default); `Workspace` is the same snapshot read as a DAG, a field table and the source. */
-  const [pane, setPane] = useState<"guided" | "workspace">("guided")
+  /** `Guided` is the full deck (default); `Your steps` shows only steps needing human intervention; `Workspace` is the blackboard, DAG, and source. */
+  const [pane, setPane] = useState<"guided" | "human" | "workspace">("guided")
   /** A field the person is editing, by key, and what they have typed. */
   const [editing, setEditing] = useState<{ key: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -1477,10 +1477,10 @@ export default function WayRunPanel({
       {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
           `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
       <div className="dg-way-pane-switch" role="tablist" aria-label="How to read this run" ref={slidePane}>
-        {(["guided", "workspace"] as const).map((p) => (
+        {(["guided", "human", "workspace"] as const).map((p) => (
           <button key={p} type="button" role="tab" aria-selected={pane === p} className="dg-way-pane-tab"
             data-on={pane === p ? "on" : undefined} onClick={() => { setPane(p); mainScroll.scrollTo(0) }}>
-            {p === "guided" ? "Guided" : "Workspace"}
+            {p === "guided" ? "Guided" : p === "human" ? "Your steps" : "Workspace"}
           </button>
         ))}
       </div>
@@ -1554,7 +1554,158 @@ export default function WayRunPanel({
           revision={board?.revision} busy={busy} editing={editing}
           onEditing={setEditing} onField={setField} onReload={() => void load()} roomId={roomId} />
       </div>
-      {pane !== "workspace" && (<div key="guided-pane" className="dg-way-pane is-active" data-pane="guided">
+      {pane === "human" && (() => {
+        const humanSteps = steps.filter((s) => {
+          const info = stepInfo(s.order)
+          const st = stateOf(s.order)
+          const isHuman = Boolean(s.is_human || info?.kind === "human")
+          const needsAttention = st === "review" || recordOf(s.order)?.state === "failed" || stageOf(s.order)?.stage === "failed"
+          const hasIntake = formOpen && inputsForStep(s.order).length > 0
+          return isHuman || needsAttention || hasIntake
+        })
+        const doneCount = steps.filter((s) => stateOf(s.order) === "done").length
+        const autoRunning = running && !paused
+        return (
+          <section key="human-pane" className="dg-way-pane is-active dg-human-view" data-pane="human" aria-label="Your steps">
+            <header className="dg-human-head">
+              <div>
+                <h2 className="dg-human-title">Your steps</h2>
+                <p className="wr-meta">
+                  {humanSteps.length} step{humanSteps.length === 1 ? "" : "s"} needing your input · {doneCount} of {steps.length} total done
+                </p>
+              </div>
+              {autoRunning && (
+                <span className="dg-human-pill" data-tone="running" role="status">
+                  <span className="dg-human-dot" aria-hidden="true" />
+                  Running automated steps…
+                </span>
+              )}
+              {paused && (
+                <span className="dg-human-pill" data-tone="review" role="status">
+                  Waiting on you
+                </span>
+              )}
+            </header>
+
+            {humanSteps.length === 0 ? (
+              <div className="dg-human-card">
+                <p className="dg-way-note" style={{ margin: 0 }}>
+                  This Way runs fully automatically — no human checkpoints are required.
+                </p>
+                {formOpen && (
+                  <div className="dg-human-actions">
+                    <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
+                      {busy ? "Starting…" : "Start Way"}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <ol className="dg-human-list">
+                {humanSteps.map((s, idx) => {
+                  const info = stepInfo(s.order)
+                  const st = stateOf(s.order)
+                  const mine = inputsForStep(s.order)
+                  const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
+                  const startedEntries = Object.entries(startedWith || {})
+                  const gave = Object.entries(info?.supplied || {})
+                  const isFirstIntake = formOpen && idx === 0
+                  const statusText = st === "review" ? "Waiting on you" : st === "done" ? "Done" : st === "running" ? "Running" : formOpen ? "Start here" : "Upcoming"
+                  return (
+                    <li key={s.order} className="dg-human-card" data-state={st} style={{ ["--h-i" as string]: idx }}>
+                      <div className="dg-human-card-top">
+                        <span className="wr-meta">Step {s.order} of {steps.length}</span>
+                        <span className="dg-human-status" data-state={st}>{statusText}</span>
+                      </div>
+                      <h3 className="dg-human-card-title">{s.title}</h3>
+                      {info?.description && st !== "review" && (
+                        <p className="dg-way-ask-text">{info.description}</p>
+                      )}
+                      {formOpen && mine.length > 0 && inputRows(mine)}
+                      {isFirstIntake && (
+                        <div className="dg-human-actions">
+                          <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
+                            {busy ? "Starting…" : mine.length > 0 ? "Start with these answers" : "Start Way"}
+                          </button>
+                        </div>
+                      )}
+                      {st === "review" && (
+                        <div className="dg-human-actions">
+                          <button
+                            type="button"
+                            className="dg-way-start"
+                            onClick={() => {
+                              const targetIdx = steps.findIndex((x) => x.order === s.order)
+                              setPane("guided")
+                              if (targetIdx >= 0) go(targetIdx)
+                            }}
+                          >
+                            Answer this checkpoint →
+                          </button>
+                        </div>
+                      )}
+                      {!formOpen && (startedEntries.length > 0 || gave.length > 0) && (
+                        <dl className="dg-way-given">
+                          {(startedEntries.length > 0 ? startedEntries : gave).map(([k, v]) => (
+                            <div key={k}>
+                              <dt>{k}</dt>
+                              <dd>{typeof v === "string" ? v : (v as { name?: string })?.name || shownAnswer(v as string)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
+                      <div className="dg-human-card-foot">
+                        <button
+                          type="button"
+                          className="dg-way-swap"
+                          onClick={() => {
+                            const targetIdx = steps.findIndex((x) => x.order === s.order)
+                            setPane("guided")
+                            if (targetIdx >= 0) go(targetIdx)
+                          }}
+                        >
+                          Inspect in Guided →
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ol>
+            )}
+
+            {files.length > 0 && (
+              <section className="dg-human-card" aria-label="Delivered files">
+                <div className="dg-human-card-top">
+                  <h3 className="dg-human-card-title" style={{ margin: 0 }}>Delivered files ({files.length})</h3>
+                  {files.length > 1 && (
+                    <button type="button" className="dg-way-all" disabled={busy} onClick={() => void downloadZip()}>
+                      Download all
+                    </button>
+                  )}
+                </div>
+                <ul className="dg-way-files">
+                  {files.map((f) => (
+                    <li key={f.name}>
+                      <span className="dg-way-fname">{f.name}</span>
+                      <button
+                        type="button"
+                        className="dg-way-swap"
+                        onClick={() => {
+                          setPane("guided")
+                          go(pages.length - 1)
+                        }}
+                      >
+                        Open →
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+          </section>
+        )
+      })()}
+      {pane === "guided" && (<div key="guided-pane" className="dg-way-pane is-active" data-pane="guided">
       {/* No headline, no progress line and no way back to the chat (owner, 2026-11-30: "2 of 55 steps done · finished
           and open the chat in this room, remove those"). The room's own header names it and the step strip already
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable

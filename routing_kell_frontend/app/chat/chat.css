@@ -3077,3 +3077,130 @@ span.dg-replyq { cursor: default; }
   color: var(--ink);
   font-size: 13px;
 }
+
+/* Your steps (human-intervention-only view) — docs/design.md §§1-4 & docs/ios_animation.md */
+.dg-human-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dg-human-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 4px 2px;
+}
+.dg-human-title {
+  margin: 0 0 2px;
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+.dg-human-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: var(--shadow-btn-active);
+}
+.dg-human-pill[data-tone="review"] {
+  background: color-mix(in srgb, var(--yellow) 26%, var(--surface));
+  color: var(--ink);
+}
+.dg-human-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #2e9e5b;
+  animation: dg-human-pulse 1.6s var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) infinite;
+}
+@keyframes dg-human-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: .55; }
+}
+.dg-human-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.dg-human-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  animation: dg-human-rise 320ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) backwards;
+  animation-delay: calc(var(--h-i, 0) * 35ms);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease), box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.dg-human-card:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-card-hover);
+}
+.dg-human-card[data-state="review"] {
+  box-shadow: var(--shadow-card-hover), inset 0 0 0 2px var(--yellow);
+}
+@keyframes dg-human-rise {
+  from { opacity: 0; transform: translateY(10px) scale(.99); }
+  to { opacity: 1; transform: none; }
+}
+.dg-human-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.dg-human-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.dg-human-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.dg-human-status[data-state="done"] {
+  background: rgba(46, 158, 91, .14);
+  color: #1f7a44;
+}
+.dg-human-status[data-state="review"] {
+  background: color-mix(in srgb, var(--yellow) 32%, var(--paper));
+  color: var(--ink);
+}
+.dg-human-actions,
+.dg-human-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dg-human-card-foot {
+  justify-content: flex-end;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dg-human-card, .dg-human-dot { animation: none; transition: none; }
+  .dg-human-card:hover { transform: none; }
+}
