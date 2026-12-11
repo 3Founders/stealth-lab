@@ -359,7 +359,13 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     )
   }
   const rawFields = board.fields || {}
-  const allFields = Object.entries(rawFields)
+  // S10 §3.9: only fields that were actually supplied or written are shown. A null/blank row is not
+  // information — it is the residue of a fake seed — so it is hidden rather than offered for editing.
+  const isPresentField = ([, entry]: [string, { value?: unknown }]) => {
+    const value = entry?.value
+    return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "")
+  }
+  const allFields = Object.entries(rawFields).filter(isPresentField)
   const isBlobRef = (val: unknown) => typeof val === "string" && val.startsWith("bb:sha256/")
   const isInternalField = (key: string): boolean => {
     const stepPrefixed = /^\d+\.(.+)$/.exec(key)
@@ -940,7 +946,16 @@ export default function WayRunPanel({
     try {
       // File inputs go up first, each to the room, and the run is started with their ids. Uploading before starting
       // means a refused file refuses the START rather than failing a run that has already spent the person's output.
-      const withFiles: Record<string, unknown> = { ...values }
+      // S10 §3.9: an optional field left untouched is *absent* from the request, not `""` — sending the empty string
+      // made the kernel write an empty blackboard row (and put it in every prompt) for something nobody supplied.
+      const optional = new Set((view?.inputs ?? [])
+        .filter((i) => i.required === false)
+        .map((i) => `${i.step}.${i.key}`))
+      const withFiles: Record<string, unknown> = {}
+      for (const [ref, value] of Object.entries(values)) {
+        if (optional.has(ref) && !String(value ?? "").trim()) continue
+        withFiles[ref] = value
+      }
       for (const [ref, chosen] of Object.entries(pickedFiles)) {
         withFiles[ref] = await uploadInput(roomId, chosen)
       }
@@ -1256,7 +1271,13 @@ export default function WayRunPanel({
         return (
           <li key={ref} data-kind={kind} data-invalid={problem && value ? "true" : undefined}>
             <label htmlFor={id}>
-              {i.label}<span className="dg-way-stepof">step {i.step}</span>
+              <span>
+                {i.label}
+                {/* S10 §3.9: a field the Way marks `required: false` says so where the person is looking,
+                    and never blocks submit — an empty optional is a valid answer. */}
+                {i.required === false && <span className="dg-way-stepof" data-optional="true"> Optional</span>}
+              </span>
+              <span className="dg-way-stepof">step {i.step}</span>
             </label>
             {kind === "file" ? (
               // A file input is answered with an upload, not an answer (owner, 2026-12-01). It sits under the same
@@ -1768,9 +1789,8 @@ export default function WayRunPanel({
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
           from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
           waiting on you. */}
-      {running && (
+      {running && (view?.status_note || (view?.status_note === "waiting_child" && children.length > 0)) && (
         <header className="dg-way-head">
-          <p className="dg-way-sub" data-live="on">Running</p>
           {view?.status_note && (
             <p className="dg-way-note dg-way-status-note" role="status">
               {view.status_note === "waiting_tool_job" ? "Waiting for the external tool render…"
@@ -1778,6 +1798,9 @@ export default function WayRunPanel({
                   : view.status_note}
             </p>
           )}
+          {/* S10 §3.10: while the parent is parked on a nested Way, show the child's own run and a way
+              into it, instead of a sentence with nothing behind it. */}
+          {view?.status_note === "waiting_child" && children.length > 0 && <SubWaysStrip children={children} />}
         </header>
       )}      {/* Only render the zero-step fallback once BOTH the run snapshot (`view`) AND `/steps/cost` (`stepsLoaded`)
           have settled, so "Anything else you want to add?" never flashes before the Guided deck opens on reload. */}
@@ -1887,11 +1910,15 @@ export default function WayRunPanel({
                 const stepAns: Record<string, unknown> = {}
                 for (const d of waitingDeclInputs) {
                   const k = `${waiting.order}.${d.key}`
+                  const required = d.required !== false
                   if (d.kind === "file") {
                     const f = pickedFiles[k]
-                    stepAns[d.key] = f ? f.name : ""
+                    // An optional file left unpicked is absent from the answer (S10 §3.9), not `""`.
+                    if (f) stepAns[d.key] = f.name
+                    else if (required) stepAns[d.key] = ""
                   } else {
-                    stepAns[d.key] = (values[k] || "").trim()
+                    const typed = (values[k] || "").trim()
+                    if (typed || required) stepAns[d.key] = typed
                   }
                 }
                 const summary = Object.entries(stepAns)
@@ -2212,15 +2239,15 @@ export default function WayRunPanel({
                     {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
                     {wrote?.output
                       ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                      : outputs.length > 0 || outputsError
-                        ? <p className="dg-way-note">
-                            {outputsError
-                              ? `This run's text could not be read: ${outputsError}`
-                              : "This step's text did not load. The run has it — press Run again, or reload the page."}
-                          </p>
-                        : st !== "review" && <p className="dg-way-note">
-                            {st === "running" ? "Working on this step now…" : "No output from this step yet."}
-                          </p>}
+                      : st === "running"
+                        ? <p className="dg-way-sub" data-live="on">Running</p>
+                        : outputsError
+                          ? <p className="dg-way-note">{`This run's text could not be read: ${outputsError}`}</p>
+                          : st === "done" && outputs.length > 0
+                            ? <p className="dg-way-note">This step&apos;s text did not load. The run has it — press Run again, or reload the page.</p>
+                            : st !== "review" && <p className="dg-way-note">
+                                {running ? "Waiting for earlier steps to finish." : "No output from this step yet."}
+                              </p>}
                   </>
                 )
               })()}
