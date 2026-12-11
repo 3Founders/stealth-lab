@@ -719,6 +719,7 @@ export default function WayRunPanel({
   const [wsAgents, setWsAgents] = useState<{ name: string; role: string }[]>([])
   const [agentMessages, setAgentMessages] = useState<{ id: string; from: string; role: string; text: string; at: string }[]>([])
   const [agentReply, setAgentReply] = useState("")
+  const [collapsedSubways, setCollapsedSubways] = useState<Record<string, boolean>>({})
   const runWsRef = useRef<WebSocket | null>(null)
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
@@ -1631,7 +1632,7 @@ export default function WayRunPanel({
   // The rail's selection slides between rows instead of jumping (docs/ios_animation.md 4.2), through the same hook the
   // site's menus use. It only measures the row; chat.css draws the shape and moves it on the Apple ease.
   const highlight = useSlideHighlight()
-  const slideRail = highlight("li > .wr-item", '[aria-current="step"]')
+  const slideRail = highlight("li .wr-item", '[aria-current="step"]')
   // The triad is a three-way selector, so it gets the same sliding shape the step rail has (ios_animation.md §4.2).
   const slideTriad = highlight(".dg-way-triad-btn", '[data-on="true"]')
   // Guided / Workspace switcher uses the same iOS sliding pill (docs/ios_animation.md §4.2).
@@ -1770,9 +1771,8 @@ export default function WayRunPanel({
           </button>
         ))}
       </div>
-      {(children.length > 0 || refutations.length > 0 || wsAgents.length > 0 || agentMessages.length > 0) && (
-        <section className="dg-way-children" aria-label="Sub-Ways, agents, and refutations">
-          {children.length > 0 && <SubWaysStrip children={children} />}
+      {(refutations.length > 0 || wsAgents.length > 0 || agentMessages.length > 0) && (
+        <section className="dg-way-children" aria-label="Agents and refutations">
           {(wsAgents.length > 0 || agentMessages.length > 0) && (
             <div className="dg-subways" aria-label="Live agent channel">
               <h2>
@@ -2051,18 +2051,13 @@ export default function WayRunPanel({
           shows which step is current, so the line repeated what was on screen; chatting in a Way's room is reachable
           from the room's own menu, not from here. What is left is the one thing neither of those says: that the run is
           waiting on you. */}
-      {running && (view?.status_note || (view?.status_note === "waiting_child" && children.length > 0)) && (
+      {running && view?.status_note && (
         <header className="dg-way-head">
-          {view?.status_note && (
-            <p className="dg-way-note dg-way-status-note" role="status">
-              {view.status_note === "waiting_tool_job" ? "Waiting for the external tool render…"
-                : view.status_note === "waiting_child" ? "Waiting for a sub-Way to finish…"
-                  : view.status_note}
-            </p>
-          )}
-          {/* S10 §3.10: while the parent is parked on a nested Way, show the child's own run and a way
-              into it, instead of a sentence with nothing behind it. */}
-          {view?.status_note === "waiting_child" && children.length > 0 && <SubWaysStrip children={children} />}
+          <p className="dg-way-note dg-way-status-note" role="status">
+            {view.status_note === "waiting_tool_job" ? "Waiting for the external tool render…"
+              : view.status_note === "waiting_child" ? "Running nested Way steps…"
+                : view.status_note}
+          </p>
         </header>
       )}      {/* Only render the zero-step fallback once BOTH the run snapshot (`view`) AND `/steps/cost` (`stepsLoaded`)
           have settled, so "Anything else you want to add?" never flashes before the Guided deck opens on reload. */}
@@ -2634,19 +2629,85 @@ export default function WayRunPanel({
                 <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
+                    const stepOrderKey = p.step ? String(p.step.order) : ""
+                    const stepChildren = stepOrderKey
+                      ? children.filter((c) => String(c.coord || "") === stepOrderKey)
+                      : []
+                    const hasActiveChild = stepChildren.some((c) =>
+                      ["queued", "running", "suspended"].includes(String(c.status || "").toLowerCase()),
+                    )
+                    const isExpanded = stepChildren.length > 0 && (
+                      collapsedSubways[stepOrderKey] !== undefined
+                        ? !collapsedSubways[stepOrderKey]
+                        : (hasActiveChild || pi === idx)
+                    )
                     return (
                       <li key={p.key} style={{ "--i": pi } as CSSProperties}>
-                        <button type="button" className="wr-item" aria-current={pi === idx ? "step" : undefined}
-                          data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
-                          title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
-                          <span className="wr-mark" aria-hidden="true">
-                            {p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
-                          </span>
-                          <span className="wr-label">
-                            {p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
-                          </span>
-                          {st === "review" && <span className="wr-flag">you</span>}
-                        </button>
+                        <div className="wr-item-row">
+                          <button type="button" className="wr-item" aria-current={pi === idx ? "step" : undefined}
+                            data-state={st} data-extra={p.step ? undefined : "true"} onClick={() => go(pi)}
+                            title={p.step ? `Step ${p.step.order}: ${p.step.title}` : undefined}>
+                            <span className="wr-mark" aria-hidden="true">
+                              {p.kind === "results" ? "★" : st === "done" ? "✓" : p.step!.order}
+                            </span>
+                            <span className="wr-label">
+                              {p.kind === "results" ? `Results${files.length ? ` · ${files.length} files` : ""}` : p.step!.title}
+                            </span>
+                            {st === "review" && <span className="wr-flag">you</span>}
+                          </button>
+                          {stepChildren.length > 0 && (
+                            <button
+                              type="button"
+                              className="wr-sub-toggle"
+                              aria-expanded={isExpanded}
+                              aria-label={`${isExpanded ? "Collapse" : "Expand"} nested steps for step ${stepOrderKey}`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setCollapsedSubways((prev) => ({ ...prev, [stepOrderKey]: isExpanded }))
+                              }}
+                            >
+                              {isExpanded ? "▾" : "▸"}
+                            </button>
+                          )}
+                        </div>
+                        {isExpanded && (
+                          <ol className="wr-sub-list" aria-label={`Nested steps for step ${stepOrderKey}`}>
+                            {stepChildren.flatMap((c) => {
+                              const roomHref = `/chat?room=${encodeURIComponent(c.run_id)}`
+                              if (c.steps && c.steps.length > 0) {
+                                return c.steps.map((nst) => {
+                                  const ns = (nst.status || "pending").toLowerCase()
+                                  return (
+                                    <li key={`${c.run_id}-${nst.coord}`}>
+                                      <a
+                                        className="wr-sub-item"
+                                        href={roomHref}
+                                        data-status={ns}
+                                        title={`${c.title || "Sub-Way"} · Step ${nst.coord}: ${nst.label}`}
+                                      >
+                                        <span className="wr-sub-mark" aria-hidden="true">
+                                          {ns === "done" || ns === "verified" ? "✓" : ns === "failed" ? "!" : ns === "running" ? <i /> : "○"}
+                                        </span>
+                                        <span className="wr-sub-label">{nst.label}</span>
+                                      </a>
+                                    </li>
+                                  )
+                                })
+                              }
+                              const cs = (c.status || "queued").toLowerCase()
+                              return [
+                                <li key={c.run_id}>
+                                  <a className="wr-sub-item" href={roomHref} data-status={cs}>
+                                    <span className="wr-sub-mark" aria-hidden="true">
+                                      {cs === "done" || cs === "verified" ? "✓" : cs === "failed" ? "!" : cs === "running" ? <i /> : "○"}
+                                    </span>
+                                    <span className="wr-sub-label">{c.title || `Sub-Way ${c.coord || ""}`}</span>
+                                  </a>
+                                </li>,
+                              ]
+                            })}
+                          </ol>
+                        )}
                       </li>
                     )
                   })}
