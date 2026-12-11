@@ -34,6 +34,9 @@ export interface StepIn {
   network?: "deny-all" | "github" | "public_only";
   /** Which sandbox runs a script step (procedure.md `- sandbox:`); omitted means the deployment's default. */
   sandbox?: "agent37" | "modal" | "e2b" | "daytona";
+  /** Reviewer feedback carried into Guided Edit/Fork view (stripped by cleanStep before submit). */
+  review_status?: "reviewing" | "ai_approved" | "approved" | "rejected";
+  review_reason?: string;
 }
 export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string; forked_from_id?: string }
 

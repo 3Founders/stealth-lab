@@ -479,7 +479,7 @@ function NewWay({
 
       <ol className="sw-steps" ref={listRef}>
         {steps.map((s, i) => (
-          <li key={s.id} className="sw-step">
+          <li key={s.id} className="sw-step" data-status={s.review_status || undefined}>
             <StepEditor step={s} n={i + 1} onChange={(x) => put(i, x)} />
             <div className="sw-step-tools">
               <button type="button" aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
@@ -539,12 +539,29 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
   return (
     <div className="sw-step-body">
       <div className="sw-step-head">
-        <b>Step {n}</b>
+        <div className="sw-step-head-left">
+          <b>Step {n}</b>
+          {step.review_status === "rejected" && (
+            <span className="sw-step-badge sw-step-badge-rejected" role="status">Needs fix</span>
+          )}
+          {(step.review_status === "approved" || step.review_status === "ai_approved") && (
+            <span className="sw-step-badge sw-step-badge-ok">Approved</span>
+          )}
+          {step.review_status === "reviewing" && (
+            <span className="sw-step-badge sw-step-badge-reviewing">Reviewing</span>
+          )}
+        </div>
         <span className="sw-seg" role="radiogroup" aria-label={`Who does step ${n}`}>
           <button type="button" role="radio" aria-checked={step.kind === "human"} onClick={() => setKind("human")}>A person</button>
           <button type="button" role="radio" aria-checked={step.kind === "automated"} onClick={() => setKind("automated")}>Automated</button>
         </span>
       </div>
+      {step.review_status === "rejected" && (
+        <div className="sw-step-reason" role="alert">
+          <strong>Why this step was flagged:</strong>{" "}
+          {step.review_reason?.trim() || "This step was rejected during review and needs changes."}
+        </div>
+      )}
       {/* The step's heading, first: it is what the person is naming, and everything below is what happens under that
           name. Always editable (2026-11-18); kell fills it in from the words when it is left out, so it stays optional. */}
       <input aria-label={`Heading for step ${n}`} value={step.title || ""} onChange={(e) => set("title", e.target.value)}

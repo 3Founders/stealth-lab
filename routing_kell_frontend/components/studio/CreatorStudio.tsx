@@ -306,14 +306,23 @@ export default function CreatorStudio() {
       setProcedureMd(raw);
       setDraft((prev) => {
         const parsed = parseProcedureMd(raw, prev);
-        const nextGoal = draftToGoalMd(parsed);
+        // Preserve per-step reviewer status/reason carried from My Ways -> Edit / Fork while editing markdown.
+        const withReview: WayDraft = {
+          ...parsed,
+          steps: parsed.steps.map((s, idx) => {
+            const old = prev.steps[idx];
+            if (!old || (!old.review_status && !old.review_reason)) return s;
+            return { ...s, review_status: old.review_status, review_reason: old.review_reason };
+          }),
+        };
+        const nextGoal = draftToGoalMd(withReview);
         setGoalMd(nextGoal);
         if (activeQueueId) {
           setUploadQueue((qPrev) =>
-            qPrev.map((q) => (q.id === activeQueueId ? { ...q, draft: parsed, procedureMd: raw, goalMd: nextGoal } : q)),
+            qPrev.map((q) => (q.id === activeQueueId ? { ...q, draft: withReview, procedureMd: raw, goalMd: nextGoal } : q)),
           );
         }
-        return parsed;
+        return withReview;
       });
     } else {
       setGoalMd(raw);
@@ -442,6 +451,8 @@ export default function CreatorStudio() {
           prompt?: string;
           locator?: string | { type: "url" | "file" | "script" | "tool"; value: string } | null;
           inputs?: Array<{ key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }>;
+          status?: "reviewing" | "ai_approved" | "approved" | "rejected";
+          reason?: string;
         }>;
       };
       const origGoal = (orig.goal_name || "").trim();
@@ -454,6 +465,8 @@ export default function CreatorStudio() {
             prompt: s.kind === "human" ? undefined : (s.prompt || ""),
             locator: s.locator ?? "",
             inputs: Array.isArray(s.inputs) ? s.inputs : [],
+            review_status: s.status,
+            review_reason: s.reason || "",
           }))
         : INITIAL_STUDIO_DRAFT.steps;
       const steps = mode === "extend"
@@ -903,6 +916,14 @@ export default function CreatorStudio() {
                         {forkSource.mode === "listing"
                           ? " · update description, visibility, or thumbnail without re-review."
                           : " · changes publish as a linked fork (original stays live)."}
+                        {(() => {
+                          const badCount = draft.steps.filter((s) => s.review_status === "rejected").length;
+                          return badCount > 0 ? (
+                            <span className="sw-step-badge sw-step-badge-rejected" style={{ marginLeft: 8 }}>
+                              {badCount} {badCount === 1 ? "step needs fix" : "steps need fixes"}
+                            </span>
+                          ) : null;
+                        })()}
                       </span>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                         <div className="st-seg" role="tablist" aria-label="Edit or fork mode">

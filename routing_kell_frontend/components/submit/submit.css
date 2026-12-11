@@ -76,8 +76,55 @@
   box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
 }
 .sw-step:hover { transform: translateY(-1px); box-shadow: var(--shadow-card-hover); }
-.sw-step[data-status="rejected"] { box-shadow: inset 3px 0 0 #b3261e, var(--shadow-card); }
+.sw-step[data-status="rejected"] {
+  background: color-mix(in srgb, #b3261e 8%, var(--paper));
+  box-shadow: inset 3px 0 0 #b3261e, var(--shadow-card);
+  transition: background-color 220ms var(--sw-apple, cubic-bezier(.32, .72, 0, 1)), transform var(--sw-micro-d) var(--sw-micro), box-shadow var(--sw-micro-d) var(--sw-micro);
+}
 .sw-step[data-status="ai_approved"], .sw-step[data-status="approved"] { box-shadow: inset 3px 0 0 #2e9e5b, var(--shadow-card); }
+.sw-step-head-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sw-step-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+}
+.sw-step-badge-rejected {
+  background: color-mix(in srgb, #b3261e 15%, var(--surface));
+  color: #b3261e;
+}
+.sw-step-badge-ok {
+  background: color-mix(in srgb, #2e9e5b 14%, var(--surface));
+  color: #1f7a44;
+}
+.sw-step-badge-reviewing {
+  background: color-mix(in srgb, var(--ink) 8%, var(--surface));
+  color: var(--text-2);
+}
+.sw-step-reason {
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #b3261e 11%, var(--surface));
+  color: #8c1d18;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+[data-theme="dark"] .sw-step-badge-rejected {
+  background: color-mix(in srgb, #f87171 18%, var(--surface));
+  color: #fca5a5;
+}
+[data-theme="dark"] .sw-step-badge-ok {
+  background: color-mix(in srgb, #4ade80 16%, var(--surface));
+  color: #86efac;
+}
+[data-theme="dark"] .sw-step-reason {
+  background: color-mix(in srgb, #f87171 14%, var(--surface));
+  color: #fecaca;
+}
 .sw-step-body { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .sw-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .sw-step-tools { display: flex; flex-direction: column; gap: 6px; }
