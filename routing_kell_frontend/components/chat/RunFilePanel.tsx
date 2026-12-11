@@ -213,6 +213,33 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
 
   const selectable = view === "source" || kind === "markdown" || kind === "text" || kind === "latex";
 
+  // -- arrow keys ------------------------------------------------------------------------------------
+  // Focus has to be IN the canvas for arrows to do anything there; otherwise they scroll the chat behind it. So when a file (or its
+  // view) opens, focus moves to its content (an HTML page takes it itself, in HtmlViewer), unless the person is typing somewhere.
+  const fileBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (kind === "html" && view === "rendered") return;
+    const a = document.activeElement as HTMLElement | null;
+    if (a && typing(a)) return;
+    const t = window.setTimeout(() => {
+      const inner = fileBox.current?.querySelector<HTMLElement>("[tabindex='0'], iframe");
+      (inner ?? fileBox.current)?.focus({ preventScroll: true });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [active.name, active.url, kind, view]);
+
+  /** Left / Right (and Home / End) move between the siblings of a group of controls, like a tab list. */
+  const roving = (e: React.KeyboardEvent<HTMLElement>, pick: (to: number, count: number) => void) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
+    const items = [...e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    if (at < 0 || !items.length) return;
+    e.preventDefault();
+    const to = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (at + (e.key === "ArrowRight" ? 1 : -1) + items.length) % items.length;
+    items[to].focus();
+    pick(to, items.length);
+  };
+
   return (
     <PanelShell open label={`Output: ${active.name}`} wide={PRINTABLE.has(kind) || kind === "pdf" || kind === "csv"}
                 fullscreen={fullscreen} onFullscreenChange={setFullscreen} onClose={onClose}>
@@ -228,7 +255,8 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
             )}
           </div>
           <div className="dg-canvas-tools">
-            <div className="dg-cv-switch" role="group" aria-label="Show this file as it is, or its bytes">
+            <div className="dg-cv-switch" role="group" aria-label="Show this file as it is, or its bytes"
+                 onKeyDown={(e) => roving(e, (to) => setView(((["rendered", "source", "diff"] as const)[to]) ?? "rendered"))}>
               <button type="button" className="dg-cv-chip" aria-pressed={view === "rendered"}
                       onClick={() => setView("rendered")}>Rendered</button>
               <button type="button" className="dg-cv-chip" aria-pressed={view === "source"}
@@ -267,12 +295,13 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
 
       {/* S11 3.2: a run's other artifacts, one click (or [ / ]) away. */}
       {files && files.length > 1 && (
-        <div className="dg-rf-switch" role="tablist" aria-label="Artifacts in this run">
+        <div className="dg-rf-switch" role="tablist" aria-label="Artifacts in this run"
+             onKeyDown={(e) => roving(e, (to) => { const f = files[to]; if (f) onSelectFile?.(f); })}>
           {files.map((f) => {
             const on = f.name === active.name && f.url === active.url;
             return (
               <button key={`${f.name}:${f.url}`} type="button" role="tab" aria-selected={on}
-                      className="dg-rf-chip" title={f.name} onClick={() => onSelectFile?.(f)}>{f.name}</button>
+                      className="dg-rf-chip" title={f.name} tabIndex={on ? 0 : -1} onClick={() => onSelectFile?.(f)}>{f.name}</button>
             );
           })}
         </div>
@@ -281,14 +310,14 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
       {error && <p className="dg-way-error" role="alert">{error}</p>}
       <div className="dg-canvas-body" ref={body} onMouseUp={selectable ? onSelect : undefined}
            onScroll={() => quote && setQuote(null)}>
-        <div className="dg-canvas-file" data-kind={kind} data-view={view}>
+        <div className="dg-canvas-file" ref={fileBox} tabIndex={-1} data-kind={kind} data-view={view}>
           {view === "rendered" ? (
             <ArtifactView file={active} variant="canvas" onViewSource={() => setView("source")} />
           ) : view === "diff" ? (
             diff === null ? (
               <p className="dg-way-note" aria-busy="true">Comparing versions…</p>
             ) : (
-              <pre className="dg-rf-diff" aria-label="Diff across versions">
+              <pre className="dg-rf-diff" tabIndex={0} aria-label="Diff across versions">
                 {diff.map((line, i) => (
                   <div key={i} className="dg-rf-diff-line" data-kind={line.kind}>
                     <span aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>

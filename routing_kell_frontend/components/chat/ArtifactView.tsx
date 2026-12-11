@@ -57,7 +57,7 @@ export function CsvTable({ text }: { text: string }) {
         <span className="dg-csv-count" aria-live="polite">{find ? `${shown.length} of ${body.length} rows` : `${body.length} ${body.length === 1 ? "row" : "rows"}`}</span>
         <button type="button" className="dg-cv-chip" onClick={() => void copy()}>{copied ? "✓ Copied" : "Copy TSV"}</button>
       </div>
-      <div className="dg-way-viewtable">
+      <div className="dg-way-viewtable" tabIndex={0} aria-label="Table (arrow keys scroll)">
         <table>
           <thead>
             <tr>

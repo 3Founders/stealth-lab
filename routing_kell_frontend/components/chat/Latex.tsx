@@ -194,8 +194,28 @@ function BeamerDeck({ deck }: { deck: NonNullable<ReturnType<typeof splitBeamer>
     try { return { doc: parseLatex(source, typeset), source }; } catch { return { doc: null, source }; }
   }), [deck]);
   const jump = (i: number) => root.current?.querySelector<HTMLElement>(`[data-slide="${i}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  // Arrow keys move through the slides: Left / Right / PageUp / PageDown go to the previous / next one, Home / End to the first / last.
+  // Up / Down are left to the browser, which scrolls a long slide.
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    const slides = [...(root.current?.querySelectorAll<HTMLElement>("[data-slide]") ?? [])];
+    if (!slides.length) return;
+    const scroller = root.current?.closest<HTMLElement>(".dg-canvas-file") ?? root.current?.closest<HTMLElement>(".dg-canvas-doc") ?? null;
+    const top = scroller ? scroller.getBoundingClientRect().top : 0;
+    const rel = slides.map((s) => s.getBoundingClientRect().top - top);
+    let current = 0;                                // the last slide whose top has reached the top edge
+    rel.forEach((r, i) => { if (r <= 8) current = i; });
+    let to: number;
+    if (e.key === "ArrowRight" || e.key === "PageDown") to = Math.min(slides.length - 1, current + 1);
+    else if (e.key === "ArrowLeft" || e.key === "PageUp") to = rel[current] < -8 ? current : Math.max(0, current - 1);   // mid-slide: back to its start first
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = slides.length - 1;
+    else return;
+    e.preventDefault();
+    jump(to);
+  };
   return (
-    <div className="dg-tex-deck" ref={root}>
+    <div className="dg-tex-deck" ref={root} tabIndex={0} onKeyDown={onKey} aria-label="Slides (arrow keys change slide)">
       {deck.outline.length >= 3 && (
         <nav className="dg-tex-outline" aria-label="Slides">
           {deck.outline.map((o, i) => o.kind === "section"

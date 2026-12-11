@@ -3383,3 +3383,8 @@ span.dg-replyq { cursor: default; }
 @media (max-width: 700px) { .dg-tex-frame { padding: 20px 18px 16px; } .dg-tex-frame-title { font-size: 1.25em; } }
 @media (prefers-reduced-transparency: reduce) { .dg-tex-outline { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--surface); } }
 
+
+/* Arrow keys in the canvas (S11 follow-up): the panel's content takes focus so arrows move through it. The focus is shown on the
+   controls, not as a frame around the whole page, and never as a 1px stroke (docs/design.md). */
+.dg-canvas-file:focus, .dg-canvas-file:focus-visible, .dg-hv-stage:focus, .dg-tex-deck:focus, .dg-way-viewtable:focus { outline: none; }
+.dg-hv-stage:focus-visible, .dg-tex-deck:focus-visible, .dg-way-viewtable:focus-visible, .dg-rf-diff:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 18%, transparent); outline: none; }

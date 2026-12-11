@@ -64,6 +64,22 @@ export default function HtmlViewer({ html, title, onViewSource }: {
     return () => el.removeEventListener("wheel", wheel);
   }, [nudge]);
 
+  // Arrow keys: a page (a slide deck above all) listens for them, so the frame takes focus as soon as it has loaded and when the
+  // stage is clicked. If focus is on the viewer around the frame instead, the key is handed to the page (components/chat/pageDoc.ts).
+  const focusFrame = useCallback(() => { frame.current?.focus({ preventScroll: true }); }, []);
+  // On load the frame takes focus, but never from someone who is typing (the canvas editor re-renders this page on every edit).
+  const focusOnLoad = useCallback(() => {
+    const a = document.activeElement as HTMLElement | null;
+    if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)) return;
+    focusFrame();
+  }, [focusFrame]);
+  const KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+  const onStageKey = (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey || !KEYS.includes(e.key)) return;
+    e.preventDefault();
+    frame.current?.contentWindow?.postMessage({ type: "kell:key", key: e.key, shift: e.shiftKey }, "*");
+  };
+
   const avail = Math.max(240, box.w);
   const logicalW = viewport === "fit" ? Math.round(avail / (zoom / 100)) : WIDTHS[viewport];
   // A preset wider than the panel is shrunk to fit it, then zoom is applied on top.
@@ -95,10 +111,11 @@ export default function HtmlViewer({ html, title, onViewSource }: {
           <button type="button" aria-label="Dismiss" onClick={() => setScriptError(null)}>×</button>
         </div>
       )}
-      <div className="dg-hv-stage" ref={stage}>
+      <div className="dg-hv-stage" ref={stage} tabIndex={0} aria-label={`${title} (arrow keys move through the page)`}
+           onKeyDown={onStageKey} onMouseDown={(e) => { if (e.target === e.currentTarget) focusFrame(); }}>
         <div className="dg-hv-sheet" style={{ width: viewport === "fit" ? "100%" : shownW, height: "100%" }}>
           <iframe
-            ref={frame} key={reloads} title={title} className="dg-canvas-frame dg-hv-frame" srcDoc={pageDoc(html)}
+            ref={frame} key={reloads} title={title} className="dg-canvas-frame dg-hv-frame" srcDoc={pageDoc(html)} onLoad={focusOnLoad}
             sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer"
             style={{ width: logicalW, height: logicalH, transform: `scale(${scale})` }}
           />
