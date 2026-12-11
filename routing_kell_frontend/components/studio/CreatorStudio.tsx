@@ -1082,13 +1082,13 @@ export default function CreatorStudio() {
           <div className="st-guide-body">
             <ol className="st-guide-steps">
               <li>
+                <b>Add Ways &amp; earn money:</b> Publish your workflows, tools, or models — every time someone runs your verified Way in an isolated room, you earn automatically through monthly settlements.
+              </li>
+              <li>
                 <b>Write, upload, or import:</b> Author in the Guided Form, live-edit <code>procedure.md</code> / <code>goal.md</code>, drop an existing Markdown file, or import a GitHub repo.
               </li>
               <li>
-                <b>Wire MCP tools &amp; models:</b> Switch any automated step to <b>Tool / MCP</b> to pick registered Exa, Parallel, Monid, or custom MCP tools, and pin models per step.
-              </li>
-              <li>
-                <b>Submit &amp; earn:</b> Every step is verified automatically. Buyers run your Way in isolated rooms and you earn through monthly settlements.
+                <b>Wire MCP tools &amp; models:</b> Switch any automated step to <b>Tool / MCP</b> to probe &amp; register Exa, Parallel, Hugging Face, Monid, or custom MCP servers inline, and pin models per step.
               </li>
             </ol>
 
