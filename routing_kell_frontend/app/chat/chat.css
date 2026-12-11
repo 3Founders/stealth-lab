@@ -2756,11 +2756,12 @@ span.dg-replyq { cursor: default; }
 .dg-way-main .dg-way-attached li { animation: dg-pop var(--dg-bouncy-d, .36s) var(--dg-bouncy, cubic-bezier(.34, 1.4, .64, 1)) backwards; }
 @container (max-width: 660px) {
   .wr-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .wr-rail { border-right: 0; border-bottom: 1px solid var(--rule); }
-  .wr-rail ol { flex-direction: row; align-items: center; overflow-x: auto; overflow-y: hidden; padding: 6px; gap: 6px; }
-  .wr-rail li { display: flex; align-items: center; }
-  .wr-item { width: auto; max-width: 220px; height: 36px; padding: 0 10px; white-space: nowrap; align-items: center; }
-  .wr-label { display: block; -webkit-line-clamp: unset; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+  .wr-rail { border-right: 0; border-bottom: 1px solid var(--rule); align-items: center; }
+  .wr-rail ol { flex-direction: row; align-items: center; overflow-x: auto; overflow-y: hidden; padding: 6px 8px; gap: 6px; margin: 0; }
+  .wr-rail li { display: flex; align-items: center; height: 36px; margin: 0; padding: 0; flex: 0 0 auto; }
+  .wr-item { display: inline-flex; align-items: center; gap: 8px; width: auto; max-width: 220px; height: 36px; margin: 0; padding: 0 10px; white-space: nowrap; }
+  .wr-mark { margin: 0; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 22px; }
+  .wr-label { display: block; -webkit-line-clamp: unset; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1; margin: 0; }
   .wr-scroll { padding: 16px 16px 14px; }
   .wr-compose { padding: 8px 16px 10px; }
 }
