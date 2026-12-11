@@ -716,6 +716,10 @@ export default function WayRunPanel({
   const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
   const [children, setChildren] = useState<ChildRoom[]>([])
   const [refutations, setRefutations] = useState<Refutation[]>([])
+  const [wsAgents, setWsAgents] = useState<{ name: string; role: string }[]>([])
+  const [agentMessages, setAgentMessages] = useState<{ id: string; from: string; role: string; text: string; at: string }[]>([])
+  const [agentReply, setAgentReply] = useState("")
+  const runWsRef = useRef<WebSocket | null>(null)
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
   /** The run's frozen answers by `"{step}.{key}"`, grouped by step, as the step pages show them. */
@@ -787,23 +791,106 @@ export default function WayRunPanel({
       .catch(() => { if (live) setFileAuthors({}) })
     return () => { live = false }
   }, [roomId])
-  // Child rooms and refutations (S07 3.2-3.4 + S10 §3.10). Fetched on state transitions, and while a parent
-  // run is actively executing so nested child steps update live in the Sub-Ways tree.
+  // Bidirectional WebSocket for live nested Way steps + human/agent room messaging (zero browser polling).
   useEffect(() => {
-    if (!roomId) { setChildren([]); setRefutations([]); return }
-    let live = true
-    const fetchChildren = () => {
-      void call<{ children?: ChildRoom[]; refutations?: Refutation[] }>(
-        `/v1/rooms/${encodeURIComponent(roomId)}/children`)
-        .then((body) => { if (live) { setChildren(body?.children || []); setRefutations(body?.refutations || []) } })
-        .catch(() => { if (live) { setChildren([]); setRefutations([]) } })
+    if (!roomId) {
+      setChildren([]); setRefutations([]); setWsAgents([]); setAgentMessages([])
+      return
     }
-    fetchChildren()
-    const isActive = view?.state === "running" || view?.run?.status === "running" || view?.run?.status === "queued"
-    if (!isActive) return () => { live = false }
-    const timer = window.setInterval(fetchChildren, 2500)
-    return () => { live = false; window.clearInterval(timer) }
-  }, [roomId, view?.state, view?.run?.status])
+    let alive = true
+    // Initial one-shot fetch (also serves jsdom / offline environments where WebSocket is unavailable).
+    void call<{ children?: ChildRoom[]; refutations?: Refutation[] }>(
+      `/v1/rooms/${encodeURIComponent(roomId)}/children`)
+      .then((body) => { if (alive) { setChildren(body?.children || []); setRefutations(body?.refutations || []) } })
+      .catch(() => { /* WebSocket hello will populate once connected */ })
+
+    if (typeof WebSocket === "undefined") return () => { alive = false }
+
+    let ws: WebSocket | null = null
+    let reconnectTimer: number | null = null
+    let delay = 1000
+
+    const connect = async () => {
+      const token = await getAccessToken().catch(() => null)
+      if (!alive || !token) return
+      const wsBase = MCP_ORIGIN.replace(/^http/i, "ws").replace(/\/+$/, "")
+      try {
+        ws = new WebSocket(`${wsBase}/v1/rooms/${encodeURIComponent(roomId)}/run/ws`)
+      } catch {
+        return
+      }
+      runWsRef.current = ws
+      ws.onopen = () => {
+        delay = 1000
+        ws?.send(JSON.stringify({ type: "auth", token, role: "human" }))
+      }
+      ws.onmessage = (ev) => {
+        if (!alive) return
+        try {
+          const msg = JSON.parse(String(ev.data || "{}")) as Record<string, unknown>
+          if (msg.type === "hello" || msg.type === "children_update") {
+            if (Array.isArray(msg.children)) setChildren(msg.children as ChildRoom[])
+            if (Array.isArray(msg.refutations)) setRefutations(msg.refutations as Refutation[])
+            if (Array.isArray(msg.presence)) {
+              setWsAgents((msg.presence as { name: string; role: string }[]).filter((m) => m.role === "agent"))
+            }
+            if (Array.isArray(msg.messages)) {
+              setAgentMessages(msg.messages as { id: string; from: string; role: string; text: string; at: string }[])
+            }
+          } else if (msg.type === "presence" && Array.isArray(msg.members)) {
+            setWsAgents((msg.members as { name: string; role: string }[]).filter((m) => m.role === "agent"))
+          } else if (msg.type === "agent_message" && typeof msg.id === "string") {
+            setAgentMessages((prev) => [
+              ...prev.slice(-49),
+              {
+                id: String(msg.id),
+                from: String(msg.from || "Agent"),
+                role: String(msg.role || "agent"),
+                text: String(msg.text || ""),
+                at: String(msg.at || ""),
+              },
+            ])
+          } else if (msg.type === "ping") {
+            ws?.send(JSON.stringify({ type: "pong" }))
+          }
+        } catch { /* ignore malformed frame */ }
+      }
+      ws.onclose = () => {
+        if (runWsRef.current === ws) runWsRef.current = null
+        if (!alive) return
+        reconnectTimer = window.setTimeout(() => {
+          delay = Math.min(delay * 2, 10000)
+          void connect()
+        }, delay)
+      }
+    }
+
+    void connect()
+    return () => {
+      alive = false
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close()
+      }
+      if (runWsRef.current === ws) runWsRef.current = null
+    }
+  }, [roomId])
+
+  // Nudge the open WebSocket whenever the parent run transitions state so child updates arrive immediately.
+  useEffect(() => {
+    const ws = runWsRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "refresh" }))
+    }
+  }, [view?.state, view?.run?.status])
+
+  const sendAgentMessage = () => {
+    const text = agentReply.trim()
+    const ws = runWsRef.current
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return
+    ws.send(JSON.stringify({ type: "agent_message", text, to: "all" }))
+    setAgentReply("")
+  }
   const jumpToField = (field: string) => {
     setPane("workspace")
     window.setTimeout(() => {
@@ -1680,9 +1767,40 @@ export default function WayRunPanel({
           </button>
         ))}
       </div>
-      {(children.length > 0 || refutations.length > 0) && (
-        <section className="dg-way-children" aria-label="Sub-Ways and refutations">
+      {(children.length > 0 || refutations.length > 0 || wsAgents.length > 0 || agentMessages.length > 0) && (
+        <section className="dg-way-children" aria-label="Sub-Ways, agents, and refutations">
           {children.length > 0 && <SubWaysStrip children={children} />}
+          {(wsAgents.length > 0 || agentMessages.length > 0) && (
+            <div className="dg-subways" aria-label="Live agent channel">
+              <h2>
+                Live Agents {wsAgents.length > 0 ? `(${wsAgents.length} connected)` : ""}
+              </h2>
+              {agentMessages.length > 0 && (
+                <ol className="dg-subway-steps">
+                  {agentMessages.slice(-8).map((m) => (
+                    <li key={m.id} className="dg-subway-step">
+                      <span className="dg-subway-step-label">
+                        <b>{m.from}</b>: {m.text}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <input
+                  type="text"
+                  value={agentReply}
+                  onChange={(e) => setAgentReply(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") sendAgentMessage() }}
+                  placeholder="Message connected agents in this room…"
+                  style={{ flex: 1, minWidth: 0, fontSize: 12, padding: "6px 10px", borderRadius: 8, border: "none", background: "var(--card, #fff)" }}
+                />
+                <button type="button" className="dg-btn" onClick={sendAgentMessage} disabled={!agentReply.trim()}>
+                  Send
+                </button>
+              </div>
+            </div>
+          )}
           {refutations.length > 0 && (
             <div className="dg-refutations">
               <h2>Refutations</h2>

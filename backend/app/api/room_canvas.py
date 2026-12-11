@@ -371,19 +371,9 @@ async def room_open(
     }
 
 
-@router.get("/{room_id}/children")
-async def room_children(
-    room_id: str,
-    request: Request,
-    principal: AuthContext = Depends(require_authenticated_user),
-):
-    """The child rooms this room's steps spawned (S07), and the refutations they produced.
-
-    A parent does not poll (slice07spec 4): the page shows the tree and each child's status from the
-    product's own `way_runs`, with the child's failure evidence beside it.
-    """
-    pool = request.app.state.pool
-    room = await _room_for_caller(pool, room_id, principal.subject)
+async def fetch_room_children_snapshot(pool: Any, room_id: str, subject: str) -> dict[str, Any]:
+    """Return `{children, refutations}` for a room, with each child enriched with its live kernel steps."""
+    room = await _room_for_caller(pool, room_id, subject)
     run_key = str(room.get("way_run_id") or room.get("id"))
     bare = run_key[4:] if run_key.startswith("run-") else run_key
     try:
@@ -411,7 +401,7 @@ async def room_children(
             rkey = str(item.get("room_key") or item.get("run_id") or "")
             if rkey:
                 try:
-                    resp = await _kernel_call("GET", f"/api/rooms/{rkey}", subject=principal.subject)
+                    resp = await _kernel_call("GET", f"/api/rooms/{rkey}", subject=subject)
                     if resp.status_code == 200:
                         snap = resp.json()
                         if snap.get("title"):
@@ -435,6 +425,16 @@ async def room_children(
         enriched_children = list(await asyncio.gather(*(_enrich_child(r) for r in children)))
     return {"children": enriched_children,
             "refutations": [dict(r) for r in refutations]}
+
+
+@router.get("/{room_id}/children")
+async def room_children(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """The child rooms this room's steps spawned (S07), and the refutations they produced."""
+    return await fetch_room_children_snapshot(request.app.state.pool, room_id, principal.subject)
 
 
 @router.get("/{room_id}/canvas")

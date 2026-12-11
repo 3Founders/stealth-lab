@@ -2536,10 +2536,11 @@ app = _oauth.wrap_app(
 # Live editing of room documents over a WebSocket (services/room_docs.py, mcp_server/room_doc_ws.py). Only the socket path is handled
 # here; every other request goes to the app unchanged.
 from app.mcp_server import room_doc_ws as _room_doc_ws  # noqa: E402
+from app.mcp_server import room_run_ws as _room_run_ws  # noqa: E402
 
-app = _room_doc_ws.DocsSocketGate(
-    app, _delegate_routes.Gate(_TOKEN_VERIFIER, lambda: _LIFESPAN_STATE.get("pool"), _is_local_request),
-    lambda: _LIFESPAN_STATE.get("pool"))
+_ws_gate = _delegate_routes.Gate(_TOKEN_VERIFIER, lambda: _LIFESPAN_STATE.get("pool"), _is_local_request)
+app = _room_doc_ws.DocsSocketGate(app, _ws_gate, lambda: _LIFESPAN_STATE.get("pool"))
+app = _room_run_ws.RunSocketGate(app, _ws_gate, lambda: _LIFESPAN_STATE.get("pool"))
 
 # The organization admin API (/v1/orgs, /v1/join) for the website's team pages: the full API app's routers behind this server's own sign-in.
 # Off unless ORG_ADMIN_ROUTES=on (mcp_server/org_admin_gate.py).
