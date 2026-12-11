@@ -71,7 +71,43 @@ def _refusal(code: str, message: str, *, status: int, extra: Optional[dict[str, 
     return HTTPException(status_code=status, detail={"code": code, "message": message, **(extra or {})})
 
 
-def _shape_mcp_arguments(arguments: dict[str, Any], definition: dict[str, Any], *, tool_name: str) -> dict[str, Any]:
+async def _step_context(pool: Any, run_id: Optional[str], step_coord: Optional[str]) -> tuple[str, str]:
+    """Look up (title, prompt) for this step so search tools like Exa know the step's intent."""
+    if not pool or not run_id or not step_coord or not hasattr(pool, "fetchrow"):
+        return "", ""
+    raw_run = str(run_id).strip()
+    if raw_run.startswith("run-"):
+        raw_run = raw_run[4:]
+    try:
+        step_num = int(str(step_coord).strip().split(".")[0])
+    except ValueError:
+        return "", ""
+    try:
+        row = await pool.fetchrow(
+            """SELECT s.title, s.prompt
+                 FROM way_runs wr
+                 JOIN goal_submissions gs ON gs.parent_procedure_id = wr.procedure_row_id
+                 JOIN goal_submission_steps s ON s.submission_id = gs.id AND s.step_order = $2
+                WHERE wr.id = $1::uuid
+                LIMIT 1""",
+            raw_run,
+            step_num,
+        )
+        if row:
+            return str(row.get("title") or "").strip(), str(row.get("prompt") or "").strip()
+    except Exception:  # noqa: BLE001 -- best-effort enrichment; never block a tool call
+        pass
+    return "", ""
+
+
+def _shape_mcp_arguments(
+    arguments: dict[str, Any],
+    definition: dict[str, Any],
+    *,
+    tool_name: str,
+    step_title: str = "",
+    step_prompt: str = "",
+) -> dict[str, Any]:
     """Adapt kernel blackboard inputs to a remote MCP tool's declared JSON Schema.
 
     `htn-server` forwards the step's blackboard inputs as `arguments`. Strict MCP servers (such as Exa's
@@ -94,15 +130,22 @@ def _shape_mcp_arguments(arguments: dict[str, Any], definition: dict[str, Any], 
                 return val.strip()[:350]
         parts: list[str] = []
         for k, v in shaped.items():
-            if not isinstance(v, str):
+            if str(k).startswith("step_") or not isinstance(v, str):
                 continue
             s = v.strip()
             if not s or s.startswith("bb:sha256/"):
                 continue
-            parts.append(f"{k}: {s[:140]}")
-            if sum(len(p) for p in parts) >= 320:
+            parts.append(s[:140])
+            if sum(len(p) for p in parts) >= 240:
                 break
-        return "; ".join(parts)[:350] or tool_name
+        subject = " ".join(parts).strip()
+        intent_blob = f"{step_title} {step_prompt}".lower()
+        if "youtube.com" in intent_blob or "youtu.be" in intent_blob or "youtube" in intent_blob:
+            q = f"site:youtube.com {subject} lecture tutorial".strip()
+            return q[:350] or tool_name
+        if step_title:
+            return f"{step_title[:90]} {subject}".strip()[:350] or tool_name
+        return subject[:350] or tool_name
 
     if "query" in props and not str(shaped.get("query") or "").strip():
         shaped["query"] = _fallback_text()
@@ -176,7 +219,14 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     headers = {name: value for name, value in tool_credentials.auth_headers(credential)} if credential else {}
     headers["accept"] = "application/json, text/event-stream"
     if registration["kind"] == "remote_mcp":
-        mcp_args = _shape_mcp_arguments(body.arguments, _definition, tool_name=body.tool)
+        step_title, step_prompt = await _step_context(pool, body.run_id, body.step_coord)
+        mcp_args = _shape_mcp_arguments(
+            body.arguments,
+            _definition,
+            tool_name=body.tool,
+            step_title=step_title,
+            step_prompt=step_prompt,
+        )
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                    "params": {"name": body.tool, "arguments": mcp_args}}
     else:

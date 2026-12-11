@@ -218,10 +218,39 @@ async def _run_tool(step: dict, run: dict) -> str:
         raise RunError("tools run through the kell server; this process has no tool gateway")
     owner = run["owner_id"]
     value = str(step["locator"]["value"])
-    for server, tool in tool_candidates(value):
-        listing = await TOOL_LIST(owner, server)
-        if not listing.startswith("REFUSED: no server named"):
+    listing = "REFUSED: no server named"
+    server, tool = value, ""
+    fallback: Optional[tuple[str, str, str]] = None
+    for cand_server, cand_tool in tool_candidates(value):
+        cand_listing = await TOOL_LIST(owner, cand_server)
+        if cand_listing.startswith("REFUSED: no server named"):
+            continue
+        if _refusal(cand_listing):
+            server, tool, listing = cand_server, cand_tool, cand_listing
             break
+        if cand_listing.startswith(("REFUSED:", "FAILED:")):
+            if fallback is None:
+                fallback = (cand_server, cand_tool, cand_listing)
+            continue
+        try:
+            cand_tools = [t for t in json.loads(cand_listing).get("tools", []) if t.get("usable", True)]
+        except ValueError:
+            cand_tools = []
+        if cand_tool:
+            matched = [t for t in cand_tools if t.get("name") == cand_tool]
+            if matched:
+                server, tool, listing = cand_server, cand_tool, cand_listing
+                break
+            if fallback is None:
+                fallback = (cand_server, cand_tool, cand_listing)
+        elif cand_tools:
+            server, tool, listing = cand_server, cand_tool, cand_listing
+            break
+        elif fallback is None:
+            fallback = (cand_server, cand_tool, cand_listing)
+    else:
+        if fallback is not None:
+            server, tool, listing = fallback
     waiting = _refusal(listing)
     if waiting:
         raise NeedsPerson(waiting)
