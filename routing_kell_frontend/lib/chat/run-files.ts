@@ -18,6 +18,8 @@ export type ArtifactFile = {
   /** Who made this file, from GET /v1/rooms/{id}/open `file_authors` (S09 3.2.2). */
   sha256?: string
   author?: { sub?: string; name?: string; username?: string; display_name?: string }
+  /** In-memory text for HTML/LaTeX outputs returned directly in step text (opens straight in Canvas). */
+  inlineText?: string
 }
 
 export type ArtifactKind =
@@ -67,6 +69,9 @@ export function isBinaryKind(kind: ArtifactKind): boolean {
 /** The file's bytes, fetched as the signed-in session. A picture or a PDF comes back as a Blob (the page shows it from
  *  an object URL); everything else is read as text here, once, so a reader never fetches twice. */
 export async function fetchArtifact(file: ArtifactFile): Promise<{ blob: Blob | null; text: string | null }> {
+  if (typeof file.inlineText === "string") {
+    return { blob: null, text: file.inlineText }
+  }
   const base = file.url.startsWith("http") ? file.url : `${MCP_ORIGIN}${file.url}`
   const url = `${base}${base.includes("?") ? "&" : "?"}mode=view`
   const token = await getAccessToken()

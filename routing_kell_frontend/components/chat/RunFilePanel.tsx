@@ -30,6 +30,18 @@ export default function RunFilePanel({ file, onClose }: { file: ArtifactFile; on
 
   const download = () => {
     setError(null);
+    if (typeof file.inlineText === "string") {
+      const blob = new Blob([file.inlineText], { type: file.media_type || "text/plain;charset=utf-8" });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
+      return;
+    }
     void downloadArtifact(file.url, file.name).catch((e) => setError(String((e as Error)?.message || e)));
   };
 

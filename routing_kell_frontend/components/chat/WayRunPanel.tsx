@@ -150,7 +150,41 @@ type Sandbox = { provider: string; state: "starting" | "ready" | "ended" | "unav
 type Page = { key: string; kind: "step" | "results"; step?: StepDef }
 type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: boolean; url: string;
   /** The artifact's content digest: the key `file_authors` uses (GET /v1/rooms/{id}/open). */
-  sha256?: string; author?: FileAuthor }
+  sha256?: string; author?: FileAuthor; inlineText?: string }
+
+/** Detect a standalone HTML or LaTeX document returned directly in a step's output text so it opens in Canvas. */
+function extractCanvasDoc(rawOutput: string | undefined, stepTitle: string, order: number): FileOut | null {
+  const raw = (rawOutput || "").trim()
+  if (!raw || raw.length < 40) return null
+  const slug = (stepTitle || `step_${order}`).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 48) || `step_${order}`
+  // 1) Fenced ```html ... ``` block or raw <!DOCTYPE html> / <html> document
+  const htmlFence = raw.match(/```html\s*\n([\s\S]*?)```/i)
+  const htmlCandidate = htmlFence ? htmlFence[1].trim() : raw
+  if (/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(htmlCandidate) && /<(?:body|style|head|section|div|h1)\b/i.test(htmlCandidate)) {
+    return {
+      name: `${slug}.html`,
+      media_type: "text/html",
+      size_bytes: new Blob([htmlCandidate]).size,
+      text: true,
+      url: `inline://step-${order}/${slug}.html`,
+      inlineText: htmlCandidate,
+    }
+  }
+  // 2) Fenced ```latex / ```tex block or raw \documentclass ... \end{document}
+  const texFence = raw.match(/```(?:latex|tex)\s*\n([\s\S]*?)```/i)
+  const texCandidate = texFence ? texFence[1].trim() : raw
+  if (/^\s*\\documentclass\b/.test(texCandidate) && /\\begin\{document\}/.test(texCandidate)) {
+    return {
+      name: `${slug}.tex`,
+      media_type: "application/x-tex",
+      size_bytes: new Blob([texCandidate]).size,
+      text: true,
+      url: `inline://step-${order}/${slug}.tex`,
+      inlineText: texCandidate,
+    }
+  }
+  return null
+}
 type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
 export type ChildRoom = { run_id: string; room_key: string; status: string; coord?: string | null; last_error?: string | null }
 export type Refutation = { id: number | string; run_id: string; coord: string; code: string; outcome: string;
@@ -618,6 +652,7 @@ export default function WayRunPanel({
   startOnInputs?: boolean
 }) {
   const [view, setView] = useState<RunState | null>(null)
+  const autoOpenedCanvasRef = useRef<Set<string>>(new Set())
   const prevStateRef = useRef<string | null>(null)
   useEffect(() => {
     const next = view?.state ?? null
@@ -1072,6 +1107,18 @@ export default function WayRunPanel({
 
   async function downloadOne(f: FileOut) {
     setError(null)
+    if (typeof f.inlineText === "string") {
+      const blob = new Blob([f.inlineText], { type: f.media_type || "text/plain;charset=utf-8" })
+      const href = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = href
+      a.download = f.name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(href), 1000)
+      return
+    }
     try { await downloadArtifact(f.url, f.name) } catch (e) { setError(String((e as Error)?.message || e)) }
   }
 
@@ -2244,20 +2291,33 @@ export default function WayRunPanel({
                 const echoedIntake = asks && outLines.length > 0 && shownGivenValues.size > 0
                   && outLines.every((l) => shownGivenValues.has(l))
                 if (echoedIntake) return null
+                const canvasDoc = onOpenFile ? extractCanvasDoc(wrote?.output, s.title, s.order) : null
+                if (canvasDoc && onOpenFile) {
+                  const openKey = `${view?.run?.run_id || roomId}:${s.order}:${canvasDoc.name}`
+                  if (!autoOpenedCanvasRef.current.has(openKey)) {
+                    autoOpenedCanvasRef.current.add(openKey)
+                    queueMicrotask(() => onOpenFile(canvasDoc))
+                  }
+                }
                 return (
                   <>
                     {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
-                    {wrote?.output
-                      ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                      : st === "running"
-                        ? <p className="dg-way-sub" data-live="on">Running</p>
-                        : outputsError
-                          ? <p className="dg-way-note">{`This run's text could not be read: ${outputsError}`}</p>
-                          : st === "done" && outputs.length > 0
-                            ? <p className="dg-way-note">This step&apos;s text did not load. The run has it — press Run again, or reload the page.</p>
-                            : st !== "review" && <p className="dg-way-note">
-                                {running ? "Waiting for earlier steps to finish." : "No output from this step yet."}
-                              </p>}
+                    {canvasDoc && onOpenFile
+                      ? <section className="wr-files" aria-label="Rendered output in canvas">
+                          <h3>{canvasDoc.media_type === "text/html" ? "HTML output" : "LaTeX output"}</h3>
+                          <ul className="dg-way-files">{fileItem(canvasDoc, `inline-s${s.order}`)}</ul>
+                        </section>
+                      : wrote?.output
+                        ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
+                        : st === "running"
+                          ? <p className="dg-way-sub" data-live="on">Running</p>
+                          : outputsError
+                            ? <p className="dg-way-note">{`This run's text could not be read: ${outputsError}`}</p>
+                            : st === "done" && outputs.length > 0
+                              ? <p className="dg-way-note">This step&apos;s text did not load. The run has it — press Run again, or reload the page.</p>
+                              : st !== "review" && <p className="dg-way-note">
+                                  {running ? "Waiting for earlier steps to finish." : "No output from this step yet."}
+                                </p>}
                   </>
                 )
               })()}

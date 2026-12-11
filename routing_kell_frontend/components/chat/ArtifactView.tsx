@@ -81,7 +81,7 @@ export default function ArtifactView({ file, variant = "deck" }: {
     })();
     return () => { gone = true; if (url) URL.revokeObjectURL(url); };
     // By value, not by object: the deck rebuilds `file` on every poll, and a new object must not re-fetch the bytes.
-  }, [file.url, file.name, file.media_type, file.text, kind]);
+  }, [file.url, file.name, file.media_type, file.text, file.inlineText, kind]);
 
   if (kind === "binary" || (!isBinaryKind(kind) && state.text.includes("\0"))) {
     return <p className="dg-way-note">{file.name} cannot be shown in the page. Use Download to open it.</p>;
