@@ -152,6 +152,9 @@ type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: 
   /** The artifact's content digest: the key `file_authors` uses (GET /v1/rooms/{id}/open). */
   sha256?: string; author?: FileAuthor; inlineText?: string }
 
+/** Cache `/steps/cost` per submission id across room switches so steps appear immediately with zero waterfall. */
+const STEPS_CACHE = new Map<string, StepDef[]>()
+
 /** Detect a standalone HTML or LaTeX document returned directly in a step's output text so it opens in Canvas. */
 function extractCanvasDoc(rawOutput: string | undefined, stepTitle: string, order: number): FileOut | null {
   const raw = (rawOutput || "").trim()
@@ -629,6 +632,7 @@ export default function WayRunPanel({
   onNothing,
   onShowChat,
   onOpenFile,
+  onFilesChange,
   onNotify,
   onOpenRoom,
   onRoomActivity,
@@ -642,6 +646,8 @@ export default function WayRunPanel({
   onShowChat?: () => void
   /** Open one of the run's output files in the right-hand canvas, where it is rendered as what it is. */
   onOpenFile?: (file: FileOut) => void
+  /** The run's current output files, so the Canvas can switch between them without leaving the panel (S11 3.2). */
+  onFilesChange?: (files: FileOut[]) => void
   /** Emit a room notification when a running Way pauses for input, finishes, or stops. */
   onNotify?: (kind: "task" | "approval", title: string, body: string) => void
   /** Switch directly to a newly created room in the leftmost sidebar without a full page reload. */
@@ -672,6 +678,8 @@ export default function WayRunPanel({
   const [stepsLoaded, setStepsLoaded] = useState(false)
   const [outputs, setOutputs] = useState<Output[]>([])
   const [files, setFiles] = useState<FileOut[]>([])
+  // The Canvas's artifact strip reads this: one list, published from the component that owns it.
+  useEffect(() => { onFilesChange?.(files) }, [files, onFilesChange])
   // Per-file creator attribution from GET /v1/rooms/{id}/open (S09 3.2.2): `{sha256: {sub, name, display_name}}`.
   const [fileAuthors, setFileAuthors] = useState<Record<string, FileAuthor>>({})
   const [children, setChildren] = useState<ChildRoom[]>([])
@@ -782,10 +790,51 @@ export default function WayRunPanel({
     // panel that can never load. The main pane treats a missing id as "not a Way" after a moment, so this cannot
     // leave the person staring at "Reading this Way…" forever.
     if (!roomId) { setView(null); return }
+    // Start `/steps/cost` immediately in parallel with `/run` when `wayId` is already known (cuts a full round-trip
+    // off room switches and prevents the misaligned flash before `.wr-body` mounts).
+    let stepsStartedFor = ""
+    if (wayId) {
+      const cached = STEPS_CACHE.get(wayId)
+      if (cached) {
+        setSteps(cached)
+        setStepsLoaded(true)
+        stepsStartedFor = wayId
+      } else {
+        stepsStartedFor = wayId
+        void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(wayId)}/steps/cost`)
+          .then((c) => {
+            const list = c.steps || []
+            if (list.length > 0) STEPS_CACHE.set(wayId, list)
+            setSteps(list)
+          })
+          .catch(() => { /* information only */ })
+          .finally(() => setStepsLoaded(true))
+      }
+    }
     try {
       const r = await call<RunState>(`/v1/rooms/${encodeURIComponent(roomId)}/run`)
       setError(null)
       setView(r)
+      // If `submission_id` wasn't known upfront (or differs from `wayId`), start `/steps/cost` NOW in parallel
+      // with `/goals/runs/{run_id}` and `boardPromise`, instead of waiting until both finish.
+      if (r.submission_id && r.submission_id !== stepsStartedFor) {
+        const cached = STEPS_CACHE.get(r.submission_id)
+        if (cached) {
+          setSteps(cached)
+          setStepsLoaded(true)
+        } else {
+          void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
+            .then((c) => {
+              const list = c.steps || []
+              if (list.length > 0) STEPS_CACHE.set(r.submission_id!, list)
+              setSteps(list)
+            })
+            .catch(() => { /* information only */ })
+            .finally(() => setStepsLoaded(true))
+        }
+      } else if (!r.submission_id && !stepsStartedFor) {
+        setStepsLoaded(true)
+      }
       if (r.run?.run_id) {
         // The blackboard is independent of the run's outputs, so it starts now and is applied when it lands: the
         // panel used to fetch them one after the other, which put a whole round trip between the two.
@@ -830,18 +879,10 @@ export default function WayRunPanel({
         setBoard(null)
         setBoardLoaded(true)
       }
-      if (r.submission_id) {
-        void call<{ steps: StepDef[] }>(`/v1/goals/submissions/${encodeURIComponent(r.submission_id)}/steps/cost`)
-          .then((c) => setSteps(c.steps || []))
-          .catch(() => { /* information only */ })
-          .finally(() => setStepsLoaded(true))
-      } else {
-        setStepsLoaded(true)
-      }
     } catch (e) {
       setError(String((e as Error)?.message || e))
     }
-  }, [roomId])
+  }, [roomId, wayId])
 
   useEffect(() => { void load() }, [load])
 
@@ -851,13 +892,22 @@ export default function WayRunPanel({
     watch.current?.abort()
     watch.current = null
     lastEvent.current = undefined
+    const cached = wayId ? STEPS_CACHE.get(wayId) : undefined
+    setView(null)
+    setSteps(cached || [])
+    setStepsLoaded(Boolean(cached))
+    setAt(null)
+    setDriven(false)
     setValues({})
     setOutputs([])
+    setFiles([])
+    setRunSteps([])
+    setRunInputs({})
     setBoard(null)
     setBoardLoaded(false)
     setError(null)
     setStreamLive(false)
-  }, [roomId])
+  }, [roomId, wayId])
 
   // A paused run's answers survive a reload (slice02spec §3.8 #1). Restored once per room; written as they
   // change, debounced so a keystroke does not touch storage on every character. Cleared when a run starts.
@@ -1574,7 +1624,7 @@ export default function WayRunPanel({
   }, [idx, pages.length])
 
   return (
-    <section className="dg-way-main" ref={mainScroll.attach} data-run={pages.length > 0 ? "on" : undefined} data-pane={pane}
+    <section className="dg-way-main" ref={mainScroll.attach} data-run={pages.length > 0 || view === null ? "on" : undefined} data-pane={pane}
       aria-label={title ? `${title}: steps and run` : "Way run"}>
       {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
           `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
