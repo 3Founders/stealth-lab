@@ -3,14 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
 import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
-import FilePick from "@/components/chat/FilePick";
+import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll";
 import { springVars } from "@/lib/chat/spring";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
-import { submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
+import { cleanInputs, submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
 import {
   draftToGoalMd,
   draftToProcedureMd,
@@ -26,6 +26,17 @@ import "./studio.css";
 type StudioTab = "create" | "ways" | "supply";
 type AuthorMode = "split" | "guided" | "markdown";
 type DocKind = "procedure" | "goal";
+
+type QueuedUpload = {
+  id: string;
+  filename: string;
+  draft: WayDraft;
+  procedureMd: string;
+  goalMd: string;
+  status: "ready" | "submitting" | "submitted" | "error";
+  submissionId?: string;
+  error?: string;
+};
 
 const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
 const DRAFT_KEY = "kell:submit-draft";
@@ -192,6 +203,9 @@ export default function CreatorStudio() {
   const [procedureMd, setProcedureMd] = useState<string>(() => draftToProcedureMd(INITIAL_STUDIO_DRAFT));
   const [goalMd, setGoalMd] = useState<string>(() => draftToGoalMd(INITIAL_STUDIO_DRAFT));
   const [uploadedName, setUploadedName] = useState<string>("");
+  const [uploadQueue, setUploadQueue] = useState<QueuedUpload[]>([]);
+  const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [forkSource, setForkSource] = useState<{
     id: string;
     goal: string;
@@ -274,10 +288,17 @@ export default function CreatorStudio() {
 
   const handleFormDraftChange = useCallback((next: WayDraft) => {
     setDraft(next);
-    setProcedureMd(draftToProcedureMd(next));
-    setGoalMd(draftToGoalMd(next));
+    const nextProc = draftToProcedureMd(next);
+    const nextGoal = draftToGoalMd(next);
+    setProcedureMd(nextProc);
+    setGoalMd(nextGoal);
     setMdStatus(null);
-  }, []);
+    if (activeQueueId) {
+      setUploadQueue((prev) =>
+        prev.map((q) => (q.id === activeQueueId ? { ...q, draft: next, procedureMd: nextProc, goalMd: nextGoal } : q)),
+      );
+    }
+  }, [activeQueueId]);
 
   const handleMarkdownChange = useCallback((raw: string) => {
     setMdStatus(null);
@@ -285,28 +306,108 @@ export default function CreatorStudio() {
       setProcedureMd(raw);
       setDraft((prev) => {
         const parsed = parseProcedureMd(raw, prev);
-        setGoalMd(draftToGoalMd(parsed));
+        const nextGoal = draftToGoalMd(parsed);
+        setGoalMd(nextGoal);
+        if (activeQueueId) {
+          setUploadQueue((qPrev) =>
+            qPrev.map((q) => (q.id === activeQueueId ? { ...q, draft: parsed, procedureMd: raw, goalMd: nextGoal } : q)),
+          );
+        }
         return parsed;
       });
     } else {
       setGoalMd(raw);
       setDraft((prev) => {
         const parsed = parseGoalMd(raw, prev);
-        setProcedureMd(draftToProcedureMd(parsed));
+        const nextProc = draftToProcedureMd(parsed);
+        setProcedureMd(nextProc);
+        if (activeQueueId) {
+          setUploadQueue((qPrev) =>
+            qPrev.map((q) => (q.id === activeQueueId ? { ...q, draft: parsed, procedureMd: nextProc, goalMd: raw } : q)),
+          );
+        }
         return parsed;
       });
     }
-  }, [docKind]);
+  }, [activeQueueId, docKind]);
 
   const handleUploadFile = useCallback((filename: string, text: string) => {
     const { kind, draft: parsed } = parseUploadedMarkdown(filename, text, draft);
     setUploadedName(filename);
+    setUploadQueue([]);
+    setActiveQueueId(null);
     setDraft(parsed);
     setProcedureMd(kind === "procedure" ? text : draftToProcedureMd(parsed));
     setGoalMd(kind === "goal" ? text : draftToGoalMd(parsed));
     setDocKind(kind === "goal" ? "goal" : "procedure");
     setMdStatus(`Loaded ${filename} (${parsed.steps.length} ${parsed.steps.length === 1 ? "step" : "steps"}).`);
   }, [draft]);
+
+  const selectQueuedUpload = useCallback((item: QueuedUpload) => {
+    setActiveQueueId(item.id);
+    setUploadedName(item.filename);
+    setDraft(item.draft);
+    setProcedureMd(item.procedureMd);
+    setGoalMd(item.goalMd);
+    setDocKind("procedure");
+    setMdStatus(`Editing ${item.filename} (${item.draft.steps.length} ${item.draft.steps.length === 1 ? "step" : "steps"}).`);
+  }, []);
+
+  const handleUploadFiles = useCallback((results: ReadResult[]) => {
+    const texts = results.filter((r): r is ReadResult & { result: string } => typeof r.result === "string");
+    if (texts.length === 0) return;
+    if (texts.length === 1) {
+      handleUploadFile(texts[0].file.name, texts[0].result);
+      return;
+    }
+
+    const parsedItems = texts.map((r) => ({
+      filename: r.file.name,
+      text: r.result,
+      ...parseUploadedMarkdown(r.file.name, r.result, INITIAL_STUDIO_DRAFT),
+    }));
+    const procFiles = parsedItems.filter((p) => p.kind === "procedure");
+    const goalFiles = parsedItems.filter((p) => p.kind === "goal");
+
+    // 1 procedure.md + 1 goal.md pair -> merge into the single active Way draft.
+    if (procFiles.length === 1 && goalFiles.length === 1) {
+      const merged = parseGoalMd(goalFiles[0].text, procFiles[0].draft);
+      setUploadQueue([]);
+      setActiveQueueId(null);
+      setUploadedName(`${procFiles[0].filename} + ${goalFiles[0].filename}`);
+      setDraft(merged);
+      setProcedureMd(procFiles[0].text);
+      setGoalMd(goalFiles[0].text);
+      setDocKind("procedure");
+      setMdStatus(`Loaded ${procFiles[0].filename} + ${goalFiles[0].filename} (${merged.steps.length} steps).`);
+      return;
+    }
+
+    const targets = procFiles.length > 0 ? procFiles : parsedItems;
+    const queue: QueuedUpload[] = targets.map((item, idx) => {
+      const matchedGoal = goalFiles.find(
+        (g) => g.draft.goal.trim().toLowerCase() === item.draft.goal.trim().toLowerCase(),
+      );
+      const finalDraft = matchedGoal ? parseGoalMd(matchedGoal.text, item.draft) : item.draft;
+      return {
+        id: `q-${Date.now()}-${idx}`,
+        filename: item.filename,
+        draft: finalDraft,
+        procedureMd: item.kind === "procedure" ? item.text : draftToProcedureMd(finalDraft),
+        goalMd: matchedGoal ? matchedGoal.text : draftToGoalMd(finalDraft),
+        status: "ready",
+      };
+    });
+
+    setUploadQueue(queue);
+    setActiveQueueId(queue[0].id);
+    setUploadedName(`${queue.length} files queued`);
+    setDraft(queue[0].draft);
+    setProcedureMd(queue[0].procedureMd);
+    setGoalMd(queue[0].goalMd);
+    setDocKind("procedure");
+    setMdStatus(`Loaded ${queue.length} procedure files — click any to edit or submit all at once.`);
+  }, [handleUploadFile]);
 
   const loadWayIntoEditor = useCallback(async (sourceId: string, mode: "fork" | "extend" | "listing") => {
     setEditingId(undefined);
@@ -484,6 +585,54 @@ export default function CreatorStudio() {
       setWaysState("error");
     }
   }, [api]);
+
+  const submitAllQueued = useCallback(async () => {
+    if (batchSubmitting || uploadQueue.length === 0) return;
+    setBatchSubmitting(true);
+    let submittedCount = 0;
+    for (const item of uploadQueue) {
+      if (item.status === "submitted") continue;
+      setUploadQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: "submitting", error: undefined } : q)),
+      );
+      try {
+        const usableSteps = item.draft.steps.filter(
+          (s) => s.title?.trim() || s.description?.trim() || s.prompt?.trim() || s.locator,
+        );
+        const out = await api.submit({
+          goal: item.draft.goal.trim() || item.filename.replace(/\.md$/i, ""),
+          description: item.draft.description.trim(),
+          steps: usableSteps,
+          specializes: item.draft.specializes?.trim() || undefined,
+          forked_from_id: item.draft.forked_from_id?.trim() || undefined,
+        });
+        for (let i = 0; i < usableSteps.length; i += 1) {
+          const inputs = cleanInputs(usableSteps[i].inputs);
+          if (!inputs?.length) continue;
+          try {
+            await api.saveInputs(out.id, i + 1, inputs);
+          } catch { /* inputs can still be adjusted on the Way page */ }
+        }
+        submittedCount += 1;
+        setUploadQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, status: "submitted", submissionId: out.id } : q)),
+        );
+      } catch (err) {
+        setUploadQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? { ...q, status: "error", error: err instanceof Error ? err.message : "Failed to submit" }
+              : q,
+          ),
+        );
+      }
+    }
+    setBatchSubmitting(false);
+    if (submittedCount > 0) {
+      setMdStatus(`Submitted ${submittedCount} ${submittedCount === 1 ? "Way" : "Ways"} for review.`);
+      void loadWays();
+    }
+  }, [api, batchSubmitting, loadWays, uploadQueue]);
 
   useEffect(() => {
     if (!session) return;
@@ -789,6 +938,103 @@ export default function CreatorStudio() {
                   </div>
                 )}
 
+                {uploadQueue.length > 0 && (
+                  <div className="st-fork-banner" role="region" aria-label="Queued procedure uploads" style={{ marginBottom: 14 }}>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10, width: "100%" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <b>{uploadQueue.length} procedure files ready</b>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="st-btn st-btn-primary"
+                            disabled={batchSubmitting || uploadQueue.every((q) => q.status === "submitted")}
+                            onClick={() => void submitAllQueued()}
+                          >
+                            {batchSubmitting
+                              ? "Submitting…"
+                              : `Submit all (${uploadQueue.filter((q) => q.status !== "submitted").length})`}
+                          </button>
+                          <button
+                            type="button"
+                            className="st-btn"
+                            disabled={batchSubmitting}
+                            onClick={() => { setUploadQueue([]); setActiveQueueId(null); setUploadedName(""); }}
+                          >
+                            Clear queue
+                          </button>
+                        </div>
+                      </div>
+                      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+                        {uploadQueue.map((item) => (
+                          <li
+                            key={item.id}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 10,
+                              padding: "8px 10px",
+                              borderRadius: 10,
+                              background: activeQueueId === item.id ? "var(--card, #fff)" : "transparent",
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <button
+                                type="button"
+                                onClick={() => selectQueuedUpload(item)}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  textAlign: "left",
+                                  cursor: "pointer",
+                                  fontWeight: 600,
+                                  color: "inherit",
+                                }}
+                              >
+                                {item.draft.goal || item.filename}
+                              </button>
+                              <div className="small dim mono" style={{ fontSize: 11 }}>
+                                {item.filename} · {item.draft.steps.length} steps
+                                {item.error ? ` · ${item.error}` : ""}
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                              {item.status === "submitted" && item.submissionId ? (
+                                <Link className="st-btn" href={`/way/${encodeURIComponent(item.submissionId)}`}>
+                                  Submitted →
+                                </Link>
+                              ) : (
+                                <span className="st-status" data-state={item.status === "error" ? "needs_changes" : "reviewing"}>
+                                  {item.status}
+                                </span>
+                              )}
+                              {!batchSubmitting && (
+                                <button
+                                  type="button"
+                                  className="st-btn"
+                                  onClick={() => {
+                                    setUploadQueue((prev) => {
+                                      const next = prev.filter((q) => q.id !== item.id);
+                                      if (activeQueueId === item.id) {
+                                        if (next[0]) selectQueuedUpload(next[0]);
+                                        else { setActiveQueueId(null); setUploadedName(""); }
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+
                 {forkSource?.mode === "listing" ? (
                   <WayListingEditor
                     way={
@@ -816,17 +1062,13 @@ export default function CreatorStudio() {
                       <div className="st-import-row">
                         <FilePick
                           as="text"
+                          multiple
                           accept=".md,.markdown,.txt"
-                          label="Drop procedure.md / goal.md here"
-                          hint="or click to upload"
+                          label="Drop procedure.md / goal.md files here"
+                          hint="select one or multiple .md files"
                           value={uploadedName || undefined}
-                          onClear={() => setUploadedName("")}
-                          onChange={(_ev, results) => {
-                            const first = results[0];
-                            if (first && typeof first.result === "string") {
-                              handleUploadFile(first.file.name, first.result);
-                            }
-                          }}
+                          onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
+                          onChange={(_ev, results) => handleUploadFiles(results)}
                         />
                         <GithubImportDialog defaultMode="publish_way" />
                       </div>
@@ -891,17 +1133,13 @@ export default function CreatorStudio() {
                     <div className="st-import-row">
                       <FilePick
                         as="text"
+                        multiple
                         accept=".md,.markdown,.txt"
-                        label="Drop procedure.md / goal.md here"
-                        hint="or click to upload"
+                        label="Drop procedure.md / goal.md files here"
+                        hint="select one or multiple .md files"
                         value={uploadedName || undefined}
-                        onClear={() => setUploadedName("")}
-                        onChange={(_ev, results) => {
-                          const first = results[0];
-                          if (first && typeof first.result === "string") {
-                            handleUploadFile(first.file.name, first.result);
-                          }
-                        }}
+                        onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
+                        onChange={(_ev, results) => handleUploadFiles(results)}
                       />
                       <GithubImportDialog defaultMode="publish_way" />
                     </div>
@@ -921,17 +1159,13 @@ export default function CreatorStudio() {
                     <div className="st-import-row">
                       <FilePick
                         as="text"
+                        multiple
                         accept=".md,.markdown,.txt"
-                        label="Drop procedure.md / goal.md here"
-                        hint="or click to upload"
+                        label="Drop procedure.md / goal.md files here"
+                        hint="select one or multiple .md files"
                         value={uploadedName || undefined}
-                        onClear={() => setUploadedName("")}
-                        onChange={(_ev, results) => {
-                          const first = results[0];
-                          if (first && typeof first.result === "string") {
-                            handleUploadFile(first.file.name, first.result);
-                          }
-                        }}
+                        onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
+                        onChange={(_ev, results) => handleUploadFiles(results)}
                       />
                     </div>
                     <div className="st-md-bar">
