@@ -30,7 +30,7 @@ from typing import Any, Optional
 MAX_STEPS = None
 MAX_TEXT = None
 MAX_NAME = None
-LOCATOR_TYPES = ("url", "file", "script", "tool", "procedure", "goal")
+LOCATOR_TYPES = ("url", "file", "script", "tool", "procedure", "goal", "agent")
 SCRIPT_EXT = (".py", ".sh", ".bash", ".ps1", ".js", ".mjs", ".ts", ".rb", ".pl", ".bat", ".cmd", ".ipynb")
 MODE_LABEL = {"fully_human": "Fully Human", "human_ai": "Human+AI", "fully_ai": "Fully AI"}
 
@@ -163,6 +163,8 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
             raise SubmissionError(f"{where}.value is empty")
         if kind == "url" and not re.match(r"^https?://", value, re.I):
             raise SubmissionError(f"{where}: a website locator starts with http:// or https://")
+        if kind == "agent" and not re.match(r"^(https?://|agent:)", value, re.I):
+            raise SubmissionError(f"{where}: an agent locator starts with https:// or agent:")
         if kind == "procedure":
             way_id = extract_way_id(value)
             if not way_id:
