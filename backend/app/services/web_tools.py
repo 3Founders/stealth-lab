@@ -223,7 +223,7 @@ async def search_web(query: str, *, max_results: int = 8) -> dict[str, Any]:
             try:
                 hn = await client.get(
                     "https://hn.algolia.com/api/v1/search",
-                    params={"query": q, "tags": "story", "hitsPerPage": lim},
+                    params={"query": q, "optionalWords": q, "tags": "story", "hitsPerPage": lim},
                     headers={"User-Agent": UA},
                 )
                 if hn.status_code < 400:
