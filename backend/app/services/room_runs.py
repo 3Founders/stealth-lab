@@ -1226,6 +1226,8 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
     initial: dict[str, Any] = {}
     files: dict[str, dict[str, Any]] = {}
     for key, value in dict(supplied).items():
+        if value is None or value == "" or (isinstance(value, Mapping) and not value):
+            continue
         step_prefixed = re.match(r"^\d+\.(.+)$", str(key))
         bare = step_prefixed.group(1).strip() if step_prefixed else str(key).strip()
         target_key = bare or str(key)

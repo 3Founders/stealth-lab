@@ -2416,13 +2416,14 @@ export default function WayRunPanel({
                         </section>
                       ) : o.output ? (
                         <>
-                          {subAnyDoc && onOpenFile && (
+                          {subAnyDoc && onOpenFile ? (
                             <section className="wr-files" aria-label="Open sub-step output in canvas">
-                              <h3>Canvas output</h3>
+                              <h3>{canvasDocHeading(subAnyDoc)}</h3>
                               <ul className="dg-way-files">{fileItem(subAnyDoc, `sub-md-${activeSubStep.childRunId}-s${o.order}`)}</ul>
                             </section>
+                          ) : (
+                            <div className="dg-way-slide-out"><Markdown text={o.output} /></div>
                           )}
-                          <div className="dg-way-slide-out"><Markdown text={o.output} /></div>
                         </>
                       ) : null}
                       {(o.files?.length ?? 0) > 0 && (
@@ -2704,31 +2705,24 @@ export default function WayRunPanel({
                 if (echoedIntake) return null
                 const canvasDoc = onOpenFile && !asks ? extractCanvasDoc(wrote?.output, s.title, s.order) : null
                 const anyCanvasDoc = canvasDoc ?? (onOpenFile && !asks ? extractCanvasDoc(wrote?.output, s.title, s.order, { includeMarkdown: true }) : null)
-                if (canvasDoc && onOpenFile) {
-                  const openKey = `${view?.run?.run_id || roomId}:${s.order}:${canvasDoc.name}`
+                const primaryCanvasDoc = canvasDoc ?? anyCanvasDoc
+                if (primaryCanvasDoc && onOpenFile) {
+                  const openKey = `${view?.run?.run_id || roomId}:${s.order}:${primaryCanvasDoc.name}`
                   if (!autoOpenedCanvasRef.current.has(openKey)) {
                     autoOpenedCanvasRef.current.add(openKey)
-                    queueMicrotask(() => onOpenFile(canvasDoc))
+                    queueMicrotask(() => onOpenFile(primaryCanvasDoc))
                   }
                 }
                 return (
                   <>
                     {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
-                    {canvasDoc && onOpenFile
+                    {primaryCanvasDoc && onOpenFile
                       ? <section className="wr-files" aria-label="Rendered output in canvas">
-                          <h3>{canvasDocHeading(canvasDoc)}</h3>
-                          <ul className="dg-way-files">{fileItem(canvasDoc, `inline-s${s.order}`)}</ul>
+                          <h3>{canvasDocHeading(primaryCanvasDoc)}</h3>
+                          <ul className="dg-way-files">{fileItem(primaryCanvasDoc, `inline-s${s.order}`)}</ul>
                         </section>
                       : wrote?.output
-                        ? <>
-                            {anyCanvasDoc && onOpenFile && (
-                              <section className="wr-files" aria-label="Open output in canvas">
-                                <h3>Canvas output</h3>
-                                <ul className="dg-way-files">{fileItem(anyCanvasDoc, `inline-md-s${s.order}`)}</ul>
-                              </section>
-                            )}
-                            <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
-                          </>
+                        ? <div className="dg-way-slide-out"><Markdown text={wrote.output} /></div>
                         : st === "running"
                           ? <p className="dg-way-sub" data-live="on">Running</p>
                           : outputsError

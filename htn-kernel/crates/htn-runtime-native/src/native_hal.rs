@@ -1198,8 +1198,32 @@ impl NativeHal {
                 response.status, response.body
             )));
         }
+        let exit_code = response
+            .body
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if exit_code != 0 {
+            let stderr = response
+                .body
+                .get("stderr")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            return Err(HalError::Protocol(format!(
+                "script `{}` exited with status {exit_code}: {}",
+                invocation.url,
+                if stderr.is_empty() { "no stderr" } else { stderr }
+            )));
+        }
+        let mut output = response.body;
+        if let Some(stdout) = output.get("stdout").and_then(Value::as_str).map(str::to_string) {
+            if let Some(obj) = output.as_object_mut() {
+                obj.entry("text".to_string()).or_insert(Value::String(stdout));
+            }
+        }
         Ok(AdapterOutcome::Completed {
-            output: response.body,
+            output,
             meter: self.record(0, 0, invocation.max_cost_inr),
         })
     }

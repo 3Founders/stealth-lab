@@ -1418,6 +1418,10 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     if let Some(model) = &step.model_name {
         body.insert("model".to_string(), Value::String(model.clone()));
     }
+    // Generous output token ceiling so full LaTeX documents, HTML slide decks, and long reports
+    // are not truncated mid-sentence; the gateway clamps this to the target model's own limit.
+    body.entry("max_tokens".to_string())
+        .or_insert_with(|| Value::from(16_384u64));
     // The resource the step is about rides with the request, so the model can refer to the exact
     // thing the document named rather than to a paraphrase of it.
     if let Some(locator) = &step.locator {
