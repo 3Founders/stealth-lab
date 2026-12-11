@@ -2683,11 +2683,7 @@ export default function WayRunPanel({
                         ? "Required inputs are filled — you can start this Way now."
                         : "Complete the required inputs in Step 1 first to start this Way."}
                     </span>
-                    {readyToStart ? (
-                      <button type="button" className="dg-way-start" disabled={busy || !view} onClick={() => void start()}>
-                        {busy ? "Starting…" : "Start with these answers"}
-                      </button>
-                    ) : (
+                    {!readyToStart && (
                       <button type="button" className="dg-way-swap" onClick={() => go(0)}>
                         ← Go to Step 1
                       </button>
@@ -2739,15 +2735,6 @@ export default function WayRunPanel({
                         placeholder="Optional. A detail, a constraint, something the steps cannot see — it is given to every step that has not run yet."
                       />
                       <Attach id="dg-way-start-files" files={startFiles} onChange={setStartFiles} />
-                      <div className="dg-way-act" style={{ marginTop: 14 }}>
-                        <button type="button" className="dg-way-start" disabled={busy || !view}
-                          title={view?.inputs?.length && !intakeComplete(view.inputs, values)
-                            ? "Some required answers are missing" : undefined}
-                          onClick={() => void start()}>
-                          {busy ? "Starting…" : view?.state === "needs_inputs" || showAgain ? "Start with these answers" : "Start"}
-                        </button>
-                        {view?.inputs?.length ? sizeMeter(view.inputs) : null}
-                      </div>
                     </>
                   )}
                 </section>
