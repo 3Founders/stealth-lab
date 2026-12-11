@@ -898,12 +898,14 @@ Offline fallback cheat-sheet (only if you cannot fetch URLs):
 </syntax_spec>
 
 <extraction_rules>
-1. **Minimal winning trajectory (drop noise):** Keep only the exact sequence of actions that succeeded. Discard dead ends, retries, apologies, and exploratory detours.
-2. **Failures & corrections → rules + verification:** Convert every mistake, pivot, edge case, or user correction from this session into an explicit rule inside \`- prompt:\`, a deterministic \`- check:\`, and (when quality/citations/accuracy matter) a final verification step.
-3. **Parameterize & preserve applicability cues:** Replace session-specific names, files, URLs, and dates with reusable Step 1 \`- needs:\` inputs (mark non-required ones \`(optional)\`) and note any format/environment assumptions so the Way generalizes cleanly.
-4. **MANDATORY FIRST CHECK — Reusable scripts, files, templates, or tools:** Scan this session for ANY script (\`.py\`, \`.sh\`, \`.js\`), file/template/artifact (\`.tex\`, \`.html\`, \`.json\`, \`.csv\`, style guide), or external MCP/API tool we created or relied on that future runs should reference via \`- locator:\` or \`tool:\`.
+Purify this session's raw trajectory into a clean, generalizable executable procedure (following frontier post-training trajectory curation: step-level pruning, rollback splicing, shortcut removal, and evidence-anchored verification):
+1. **MANDATORY FIRST CHECK — Reusable scripts, files, templates, or tools:** Before writing \`procedure.md\`, scan the entire session for ANY script (\`.py\`, \`.sh\`, \`.js\`), template/asset/file (\`.tex\`, \`.html\`, \`.json\`, \`.csv\`, rubric, style guide), or external MCP/API tool created or relied on that future runs should reference via \`- locator:\` or \`tool:\`.
    - **If ANY exist:** **STOP — do NOT output \`procedure.md\` yet.** List each file/script/tool and ask me to host the file(s) (GitHub, Gist, GitLab, or public Google Drive) or register the tool in Kell, then paste the link(s) here in chat. **Only after** I reply with the link(s) (or tell you to skip hosting), output the final \`procedure.md\` wiring those exact URLs into \`- locator:\`.
-   - **If NONE exist:** Immediately output ONLY one fenced Markdown block containing \`procedure.md\` (no commentary, no YAML frontmatter).
+   - **If NONE exist:** Proceed immediately and output ONLY one fenced Markdown block containing \`procedure.md\` (no commentary, no YAML frontmatter).
+2. **State-delta pruning & rollback splicing (SRFT / CLEANER):** Delete every turn that did not advance the final state (dead-end probes, syntax-error loops, wrong tool calls, retries, apologies). Wherever a failure led to a user correction or self-correction, **splice** it into the single clean winning action + an explicit precondition/anti-pattern rule inside \`- prompt:\` so future runs never repeat the mistake.
+3. **Shortcut & brittle-workaround removal:** Strip lucky coincidences, hardcoded intermediate facts, mocked/guessed numbers, or one-off hacks. Replace them with real computation/retrieval steps and deterministic \`- check:\` assertions (plus a final verification step whenever citations, math, or strict formatting matter).
+4. **Preserve decision cues & evidence anchors (SSPO / Hindsight):** Never emit vague instructions like "analyze" or "summarize". For every judgment or branching step, keep the exact **decision cue** (what observation, schema field, or threshold dictates the choice) and **evidence anchor** (which upstream field, file, or citation must ground the output).
+5. **Parameterize variables vs. domain invariants:** Move all session-specific entities (names, URLs, files, dates, repos) into Step 1 \`- needs:\` (marking optional ones \`(optional)\`), while keeping reusable domain rules, rubrics, and format constraints inside step \`- prompt:\` fields so the Way generalizes without overfitting.
 </extraction_rules>
 
 Extra notes (optional):
