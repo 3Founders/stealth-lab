@@ -86,6 +86,35 @@ def _clean_tools(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
+def parse_mcp_json(response: httpx.Response) -> Any:
+    """Parse an MCP Streamable HTTP or HTTPS response: plain JSON or SSE (`text/event-stream` `data: {...}`)."""
+    try:
+        return response.json()
+    except ValueError:
+        pass
+    ct = (response.headers.get("content-type") or "").lower()
+    text = response.text or ""
+    if "text/event-stream" in ct or "\ndata:" in text or text.lstrip().startswith(("data:", "event:")):
+        last_obj: Any = None
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("data:"):
+                continue
+            payload = stripped[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                parsed = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(parsed, Mapping) and ("result" in parsed or "error" in parsed or "tools" in parsed):
+                return parsed
+            last_obj = parsed
+        if last_obj is not None:
+            return last_obj
+    raise ValueError("not JSON or SSE JSON-RPC")
+
+
 async def fetch_manifest(url: str, kind: str, *, client: Optional[httpx.AsyncClient] = None) -> list[dict[str, Any]]:
     """The tools a registration's URL currently serves, fetched through the SSRF guard with no redirects.
 
@@ -120,7 +149,7 @@ async def fetch_manifest(url: str, kind: str, *, client: Optional[httpx.AsyncCli
         raise ToolError(f"the tool server answered {response.status_code}",
                         status=502, code="TOOL_UNREACHABLE")
     try:
-        body = response.json()
+        body = parse_mcp_json(response)
     except ValueError as exc:
         raise ToolError("the tool server did not answer with JSON", status=502, code="TOOL_MANIFEST_INVALID") from exc
     tools = body.get("tools") if isinstance(body, Mapping) else None

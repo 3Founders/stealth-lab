@@ -207,7 +207,7 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
             "timeout_sec": int(registration.get("async_timeout_sec") or 300)})
 
     try:
-        body_json = response.json()
+        body_json = tool_registry.parse_mcp_json(response)
     except ValueError:
         await ledger("failed", "TOOL_PROTOCOL", {"status": response.status_code})
         raise _refusal("TOOL_PROTOCOL", "the tool did not answer with JSON", status=502)
