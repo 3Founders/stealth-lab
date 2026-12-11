@@ -5,15 +5,7 @@ import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { priceLabel } from "@/lib/way-rate";
 import WayThumb from "@/components/way/WayThumb";
-import PersonAvatar from "@/components/chat/PersonAvatar";
-import { MCP_ORIGIN } from "@/lib/connector";
 import "./route.css";
-
-function initials(name?: string | null, handle?: string | null): string {
-  const source = (name || handle || "k").trim();
-  const parts = source.split(/\s+/).filter(Boolean);
-  return (parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : source.slice(0, 2)).toUpperCase();
-}
 
 /** What people come here for, as a one-click search. */
 const EXAMPLES = [
@@ -155,18 +147,13 @@ export default function TaskPage() {
                   >
                     <WayThumb url={way.thumb_url} title={way.goal_name} className="way-card-thumb" />
                     <header className="way-card-head">
-                      <PersonAvatar
-                        sub={way.creator?.sub ?? undefined}
-                        selfSub=""
-                        initials={initials(way.creator?.display_name, way.creator?.username)}
-                        photoUrl={way.creator?.sub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(way.creator.sub)}/photo` : null}
-                        className="way-card-avatar"
-                      />
+                      <span className="way-card-price-box" title={price ? `${price} per run` : "Free"}>
+                        {price ?? "Free"}
+                      </span>
                       <div className="way-card-copy">
                         <h2>{way.goal_name}</h2>
                         <p className="way-card-byline">
                           <span>{way.creator?.display_name || way.creator?.username || "kell creator"}</span>
-                          <span className="way-card-price">{price ?? "Free"}</span>
                         </p>
                         <span className="caption">{way.mode_label || way.mode}</span>
                       </div>
