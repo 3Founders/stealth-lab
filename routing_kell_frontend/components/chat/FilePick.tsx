@@ -176,6 +176,7 @@ export default function FilePick({
         accept={accept}
         multiple={multiple}
         disabled={disabled}
+        onClick={(e) => e.stopPropagation()}
         onChange={(e) => {
           const files = Array.from(e.target.files || []);
           e.target.value = "";

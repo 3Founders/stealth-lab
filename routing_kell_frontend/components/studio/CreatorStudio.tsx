@@ -332,10 +332,17 @@ export default function CreatorStudio() {
   }, [activeQueueId, docKind]);
 
   const handleUploadFile = useCallback((filename: string, text: string) => {
-    const { kind, draft: parsed } = parseUploadedMarkdown(filename, text, draft);
+    const isGoalFile =
+      filename.toLowerCase().includes("goal") ||
+      (/^##\s+verify\b/im.test(text) && !/^##\s+steps\b/im.test(text));
+    // A fresh procedure.md / SKILL.md replaces the current draft cleanly (never inheriting stale
+    // fields from the previously uploaded file); only a companion goal.md merges onto the active draft.
+    const baseDraft = isGoalFile ? draft : INITIAL_STUDIO_DRAFT;
+    const { kind, draft: parsed } = parseUploadedMarkdown(filename, text, baseDraft);
     setUploadedName(filename);
     setUploadQueue([]);
     setActiveQueueId(null);
+    if (!isGoalFile) setForkSource(null);
     setDraft(parsed);
     setProcedureMd(kind === "procedure" ? text : draftToProcedureMd(parsed));
     setGoalMd(kind === "goal" ? text : draftToGoalMd(parsed));

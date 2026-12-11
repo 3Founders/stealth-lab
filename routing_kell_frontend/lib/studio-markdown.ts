@@ -817,10 +817,11 @@ export function parseSkillMd(md: string, prev?: WayDraft): WayDraft {
 export function parseUploadedMarkdown(filename: string, raw: string, prev?: WayDraft): { kind: "procedure" | "goal" | "skill"; draft: WayDraft } {
   const lower = filename.toLowerCase();
   const trimmed = raw.trimStart();
-  if (lower.includes("skill") || trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")) {
+  const hasStepsHeader = /^##\s+steps\b/im.test(raw);
+  if (lower.includes("skill") || (!hasStepsHeader && (trimmed.startsWith("---\n") || trimmed.startsWith("---\r\n")))) {
     return { kind: "skill", draft: parseSkillMd(raw, prev) };
   }
-  if (lower.includes("goal") || (/^##\s+verify\b/im.test(raw) && !/^##\s+steps\b/im.test(raw))) {
+  if (lower.includes("goal") || (/^##\s+verify\b/im.test(raw) && !hasStepsHeader)) {
     return { kind: "goal", draft: parseGoalMd(raw, prev ?? INITIAL_STUDIO_DRAFT) };
   }
   return { kind: "procedure", draft: parseProcedureMd(raw, prev) };
