@@ -493,6 +493,33 @@ function NewWay({
       <div className="sw-row">
         <button type="button" className="btn-line sw-btn" onClick={() => setSteps((all) => [...all, blank("human")])}>+ A step a person does</button>
         <button type="button" className="btn-line sw-btn" onClick={() => setSteps((all) => [...all, blank()])}>+ An automated step</button>
+        <button
+          type="button"
+          className="btn-line sw-btn"
+          title="Add a sibling step that runs concurrently with the previous step (e.g. 2a + 2b)"
+          onClick={() =>
+            setSteps((all) => {
+              if (all.length === 0) return [{ ...blank(), coord: "1a" }];
+              const copy = [...all];
+              const prev = copy[copy.length - 1];
+              const raw = (prev.coord || String(copy.length)).trim().toLowerCase();
+              const m = raw.match(/^(\d+)([a-z]?)$/);
+              if (m) {
+                const stage = m[1];
+                const letter = m[2];
+                if (!letter) {
+                  copy[copy.length - 1] = { ...prev, coord: `${stage}a` };
+                  return [...copy, { ...blank(), coord: `${stage}b` }];
+                }
+                const nextLetter = String.fromCharCode(letter.charCodeAt(0) + 1);
+                return [...copy, { ...blank(), coord: `${stage}${nextLetter}` }];
+              }
+              return [...copy, { ...blank(), coord: `${copy.length + 1}a` }];
+            })
+          }
+        >
+          + Parallel branch
+        </button>
       </div>
 
       {mode && <p className="sw-mode" role="status" key={mode}>{mode}</p>}

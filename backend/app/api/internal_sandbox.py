@@ -69,6 +69,8 @@ class ExecRequest(BaseModel):
     provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None
     #: `strict_zdr` data is never allowed public egress (403 ZDR_EGRESS_FORBIDDEN).
     data_class: Literal["standard", "strict_zdr"] = "standard"
+    #: Optional GitHub repo spec (`owner/repo@ref#entrypoint`) for multi-file zero-host repo runs (Slice 12.4).
+    repo_spec: Optional[str] = Field(default=None, max_length=300)
 
 
 @router.post("/exec")
@@ -80,6 +82,7 @@ async def exec_script(
     try:
         return await providers.run(
             language=body.language, script=body.script, stdin=body.stdin, timeout_s=body.timeout_s,
-            network=body.network, provider=body.provider, data_class=body.data_class)
+            network=body.network, provider=body.provider, data_class=body.data_class,
+            repo_spec=body.repo_spec)
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc

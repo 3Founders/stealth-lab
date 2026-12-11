@@ -481,6 +481,101 @@ async def check_registration(registration_id: str, request: Request,
         raise _refuse(exc) from exc
 
 
+class LocalRespondBody(BaseModel):
+    call_id: str = Field(min_length=1, max_length=120)
+    result: Any = None
+    error: Optional[str] = None
+
+
+@router.post("/local/poll")
+async def local_bridge_poll(principal: AuthContext = Depends(require_authenticated_user)):
+    """Owner-only Local Desktop MCP Bridge poll (Slice 12.4). Never exposes calls across users."""
+    from app.services import local_bridge
+
+    return {"calls": local_bridge.poll(principal.subject)}
+
+
+@router.post("/local/respond")
+async def local_bridge_respond(body: LocalRespondBody, principal: AuthContext = Depends(require_authenticated_user)):
+    """Owner-only Local Desktop MCP Bridge response (Slice 12.4)."""
+    from app.services import local_bridge
+
+    ok = local_bridge.respond(principal.subject, call_id=body.call_id, result=body.result, error=body.error)
+    if not ok:
+        raise HTTPException(status_code=404, detail="no pending local call with that id")
+    return {"accepted": True}
+
+
+@router.get("/health")
+async def tools_health(request: Request):
+    """7-day tool liveness & latency metrics from `tool_calls` (Slice 12.5)."""
+    pool = _pool(request)
+    try:
+        rows = await pool.fetch(
+            """SELECT registration::text AS registration_id,
+                      count(*) AS calls,
+                      count(*) FILTER (WHERE outcome = 'ok') AS ok_calls,
+                      percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)
+                        FILTER (WHERE latency_ms IS NOT NULL) AS p95_ms
+                 FROM tool_calls
+                WHERE registration IS NOT NULL
+                  AND at > now() - interval '7 days'
+                GROUP BY registration"""
+        )
+    except Exception:  # noqa: BLE001 -- older test fakes
+        return {"health": {}}
+    health: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        calls = int(r["calls"] or 0)
+        ok_calls = int(r["ok_calls"] or 0)
+        health[str(r["registration_id"])] = {
+            "calls": calls,
+            "ok_calls": ok_calls,
+            "success_rate": round((ok_calls / calls) * 100.0, 1) if calls > 0 else 100.0,
+            "p95_ms": int(round(float(r["p95_ms"]))) if r["p95_ms"] is not None else None,
+        }
+    return {"health": health}
+
+
+@router.get("/earnings")
+async def tools_earnings(request: Request, principal: AuthContext = Depends(require_authenticated_user)):
+    """Creator `per_call` tool earnings summary (Slice 12.5)."""
+    pool = _pool(request)
+    try:
+        rows = await pool.fetch(
+            """SELECT r.id::text AS registration_id,
+                      r.label,
+                      count(c.id) AS calls,
+                      coalesce(sum(c.unit_price_paise), 0) AS earned_paise
+                 FROM tool_registrations r
+                 LEFT JOIN tool_calls c
+                   ON c.registration = r.id
+                  AND c.outcome = 'ok'
+                  AND c.unit_price_paise > 0
+                WHERE r.owner_id = $1
+                  AND r.pricing_model = 'per_call'
+                GROUP BY r.id, r.label
+                ORDER BY earned_paise DESC, calls DESC""",
+            principal.subject,
+        )
+    except Exception:  # noqa: BLE001
+        return {"total_calls": 0, "earned_paise": 0, "by_tool": []}
+    by_tool = [
+        {
+            "registration_id": str(r["registration_id"]),
+            "label": str(r["label"] or ""),
+            "calls": int(r["calls"] or 0),
+            "earned_paise": int(r["earned_paise"] or 0),
+        }
+        for r in rows
+    ]
+    return {
+        "total_calls": sum(t["calls"] for t in by_tool),
+        "earned_paise": sum(t["earned_paise"] for t in by_tool),
+        "by_tool": by_tool,
+    }
+
+
 @router.get("/discover")
 async def discover(request: Request, q: str = "",
                    principal: AuthContext = Depends(require_authenticated_user)):

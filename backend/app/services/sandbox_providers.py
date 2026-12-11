@@ -387,14 +387,17 @@ def check_egress(network: str, data_class: str) -> None:
 
 
 async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network: str = "deny-all",
-              provider: Optional[str] = None, data_class: str = "standard") -> dict:
+              provider: Optional[str] = None, data_class: str = "standard",
+              repo_spec: Optional[str] = None) -> dict:
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
     chosen_provider = provider
-    if chosen_provider is None and _needs_latex(script) and ADAPTERS["modal"].configured() and network in ADAPTERS["modal"].networks:
+    if chosen_provider is None and (_needs_latex(script) or repo_spec) and ADAPTERS["modal"].configured() and network in ADAPTERS["modal"].networks:
         chosen_provider = "modal"
     adapter = select(chosen_provider, network)
     out = await adapter.exec_script(language, script, stdin, timeout_s, network)
     out["language"] = language
+    if repo_spec:
+        out["repo_spec"] = repo_spec
     return out

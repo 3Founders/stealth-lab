@@ -13,6 +13,12 @@ type Earnings = {
   payouts: Payout[];
 };
 
+type ToolEarnings = {
+  total_calls: number;
+  earned_paise: number;
+  by_tool: { registration_id: string; label: string; calls: number; earned_paise: number }[];
+};
+
 const link = { textDecoration: "underline" } as const;
 const rupees = (paise: number) =>
   `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -47,6 +53,7 @@ async function call(path: string, init?: RequestInit): Promise<{ ok: boolean; st
 export default function EarningsPage() {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const [data, setData] = useState<Earnings | null>(null);
+  const [toolEarnings, setToolEarnings] = useState<ToolEarnings | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,9 +66,13 @@ export default function EarningsPage() {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const r = await call("/v1/creator/earnings");
+      const [r, tr] = await Promise.all([
+        call("/v1/creator/earnings"),
+        call("/v1/tools/earnings").catch(() => ({ ok: false, status: 0, body: null })),
+      ]);
       if (r.ok) setData(r.body as Earnings);
       else setError(r.status === 401 ? "Your session has ended. Sign in again." : (r.body?.error?.message || r.body?.error || "Your earnings could not be loaded."));
+      if (tr.ok && tr.body) setToolEarnings(tr.body as ToolEarnings);
     } catch { setError("Your earnings could not be loaded. Check your connection and try again."); }
   }, []);
 
@@ -85,6 +96,22 @@ export default function EarningsPage() {
             {data && <Balance data={data} />}
           </div>
           {data && <AccountCard data={data} onSaved={load} />}
+          {toolEarnings && toolEarnings.by_tool.length > 0 && (
+            <div className="profile-card" aria-labelledby="tool-earn-title">
+              <h2 className="h3" id="tool-earn-title">Tool call earnings (per-call)</h2>
+              <p className="small dim" style={{ marginTop: 6 }}>
+                Metered calls to your published <code>per_call</code> tools ({toolEarnings.total_calls} paid calls · {rupees(toolEarnings.earned_paise)} total).
+              </p>
+              <ul style={{ listStyle: "none", padding: 0, margin: "12px 0 0", display: "grid", gap: 8 }}>
+                {toolEarnings.by_tool.map((t) => (
+                  <li key={t.registration_id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 14 }}>
+                    <span><b>{t.label}</b> <span className="small dim">({t.calls} calls)</span></span>
+                    <span>{rupees(t.earned_paise)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {data && data.payouts.length > 0 && <PayoutList payouts={data.payouts} />}
         </div>
       </section>

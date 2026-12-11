@@ -107,7 +107,27 @@ function extractFromJson(raw: string, slug: string, order: number): ArtifactFile
     return null
   }
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const entries = Object.entries(parsed as Record<string, unknown>)
+    const obj = parsed as Record<string, unknown>
+    // Sandbox `/out` binary/PDF artifacts (`{ artifacts: [{ filename, content_type, b64 }] }`)
+    if (Array.isArray(obj.artifacts)) {
+      for (const art of obj.artifacts) {
+        if (!art || typeof art !== "object") continue
+        const a = art as Record<string, unknown>
+        const fn = typeof a.filename === "string" ? a.filename.trim() : ""
+        const ct = typeof a.content_type === "string" ? a.content_type.trim() : "application/octet-stream"
+        const b64 = typeof a.b64 === "string" ? a.b64.trim() : ""
+        if (fn && b64 && (ct === "application/pdf" || ct.startsWith("image/") || ct === "text/html")) {
+          return {
+            name: fn,
+            media_type: ct,
+            size_bytes: Math.floor((b64.length * 3) / 4),
+            text: false,
+            url: `data:${ct};base64,${b64}`,
+          }
+        }
+      }
+    }
+    const entries = Object.entries(obj)
       .filter(([, v]) => typeof v === "string" && v.trim().length >= 40) as [string, string][]
     // Prefer later keys (e.g. step_3 over step_1) and explicit html/tex/csv suffixes
     const prioritized = [...entries].reverse()
@@ -185,6 +205,8 @@ export function canvasDocHeading(file: ArtifactFile): string {
       return "LaTeX output"
     case "application/json":
       return "JSON output"
+    case "application/pdf":
+      return "PDF document"
     case "text/csv":
       return "CSV table"
     default:

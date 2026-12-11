@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
 import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
+import CatalogExplorer from "@/components/studio/CatalogExplorer";
 import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
@@ -215,6 +216,7 @@ export default function CreatorStudio() {
   const [waysError, setWaysError] = useState<string>("");
   const [rollout, setRollout] = useState<RolloutState | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(false);
   const guideDialogRef = useRef<HTMLDialogElement>(null);
 
   // Open the Studio Guide popup once on a creator's first browser visit (never blocks returning creators or jsdom tests).
@@ -861,6 +863,9 @@ export default function CreatorStudio() {
                     >
                       New blank
                     </button>
+                    <button type="button" className="st-btn" onClick={() => setCatalogOpen(true)}>
+                      Catalog
+                    </button>
                     <button type="button" className="st-btn" onClick={() => setGuideOpen(true)}>
                       Guide &amp; Docs
                     </button>
@@ -1427,6 +1432,7 @@ export default function CreatorStudio() {
           </footer>
         </div>
       </dialog>
+      <CatalogExplorer open={catalogOpen} onClose={() => setCatalogOpen(false)} />
     </section>
   );
 }

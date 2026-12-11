@@ -824,17 +824,21 @@ _GDRIVE_FILE_RE = re.compile(
     re.I,
 )
 _GITHUB_BLOB_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$", re.I)
+_GITHUB_REPO_ENTRY_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/@#]+)@([^#]+)#(.+)$", re.I)
 _GITLAB_BLOB_RE = re.compile(r"^https?://gitlab\.com/(.+?)/-/blob/(.+)$", re.I)
 _SCRIPT_EXTS = (".py", ".sh", ".bash", ".js", ".mjs")
 
 
 def _resolve_raw_script_url(url: str) -> str:
-    """Normalize hosted script links (Google Drive, GitHub blob, GitLab blob) to direct zero-redirect raw URLs."""
+    """Normalize hosted script links (Google Drive, GitHub blob, GitHub repo@ref#entry, GitLab blob) to raw URLs."""
     u = str(url or "").strip()
     m = _GDRIVE_FILE_RE.match(u)
     if m:
         fid = m.group(1) or m.group(2)
         return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+    m = _GITHUB_REPO_ENTRY_RE.match(u)
+    if m:
+        return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}/{m.group(4).lstrip('/')}"
     m = _GITHUB_BLOB_RE.match(u)
     if m:
         return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}"
@@ -852,7 +856,7 @@ def _is_hosted_script(loc_type: str, loc_val: str, prompt: str, title: str) -> b
     if loc_type == "script":
         return True
     path = u.split("?", 1)[0].split("#", 1)[0].lower()
-    if path.endswith(_SCRIPT_EXTS):
+    if path.endswith(_SCRIPT_EXTS) or _GITHUB_REPO_ENTRY_RE.match(u):
         return True
     if _GDRIVE_FILE_RE.match(u) or "drive.usercontent.google.com/download" in u.lower():
         text = f"{title} {prompt}".lower()
