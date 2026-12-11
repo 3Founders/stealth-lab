@@ -426,13 +426,78 @@ async def get_public(pool: Any, viewer_id: Optional[str], submission_id: str) ->
     return public
 
 
+_REVIEW_STEP_RE = re.compile(
+    r"\b(review|critique|audit|verify|verification|validate|validation|check|faults|rigor|rubric|grade|score|verdict|qa|edit\s+and\s+check|read\s+and\s+edit)\b",
+    re.I,
+)
+
+
+def _classify_sample_text(text: str) -> tuple[str, str, str]:
+    """Return `(kind, raw_content, html_doc)` for one step output."""
+    kind = "markdown"
+    html_doc = ""
+    raw_content = text
+    m_html = re.search(r"```html\s*\n([\s\S]*?)```", text, re.I)
+    m_tex = re.search(r"```(?:latex|tex)\s*\n([\s\S]*?)```", text, re.I)
+    m_json = re.search(r"```json\s*\n([\s\S]*?)```", text, re.I)
+    m_csv = re.search(r"```csv\s*\n([\s\S]*?)```", text, re.I)
+    html_cand = m_html.group(1).strip() if m_html else text
+    tex_cand = m_tex.group(1).strip() if m_tex else text
+    if re.match(r"^\s*(?:<!doctype\s+html\b|<html\b)", html_cand, re.I):
+        kind = "html"
+        html_doc = html_cand[:120_000]
+        raw_content = html_doc
+    elif re.match(r"^\s*\\documentclass\b", tex_cand):
+        kind = "latex"
+        raw_content = tex_cand[:120_000]
+    elif m_json or (text.startswith(("{", "[")) and text.endswith(("}", "]"))):
+        kind = "json"
+        raw_content = (m_json.group(1).strip() if m_json else text)[:120_000]
+    elif m_csv:
+        kind = "csv"
+        raw_content = m_csv.group(1).strip()[:120_000]
+    else:
+        raw_content = text[:120_000]
+    return kind, raw_content, html_doc
+
+
+def _pick_primary_sample_index(items: list[dict[str, Any]]) -> int:
+    """Pick the primary deliverable to show first on `/way/[id]`.
+
+    Multi-step Ways often end with a QA, verification, or peer-review step (e.g. a NeurIPS rigor review
+    after writing the full research report, or a build report after generating LaTeX/HTML deliverables).
+    Prefer the latest substantive non-review deliverable (prioritizing rich HTML/LaTeX or full reports)
+    while keeping all other outputs switchable in the Canvas.
+    """
+    if len(items) <= 1:
+        return 0
+    non_review = [
+        i for i, it in enumerate(items)
+        if not _REVIEW_STEP_RE.search(str(it.get("title") or ""))
+    ]
+    pool = non_review if non_review else list(range(len(items)))
+    # Prefer rich primary deliverables (html/latex) if any exist among non-review steps
+    rich = [i for i in pool if items[i].get("output_kind") in ("html", "latex")]
+    if rich:
+        return rich[-1]
+    # Otherwise prefer the latest substantive markdown/text deliverable (at least 40% of the longest non-review step)
+    max_len = max(len(str(items[i].get("content") or "")) for i in pool)
+    substantive = [
+        i for i in pool
+        if items[i].get("output_kind") != "json" and len(str(items[i].get("content") or "")) >= max(300, int(max_len * 0.4))
+    ]
+    if substantive:
+        return substantive[-1]
+    return pool[-1]
+
+
 async def _sample_run_outcome(
     pool: Any,
     parent_procedure_id: Optional[str],
     *,
     creator_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """Latest completed sample (or creator-verified) run's inputs and final outcome for the Way page."""
+    """Latest completed sample (or creator-verified) run's inputs and deliverables for the Way page."""
     if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
         return None
     try:
@@ -494,15 +559,32 @@ async def _sample_run_outcome(
         except ValueError:
             raw_outputs = []
             break
-    final_text = ""
+
+    deliverables: list[dict[str, Any]] = []
     if isinstance(raw_outputs, list) and raw_outputs:
-        for item in reversed(raw_outputs):
-            if isinstance(item, dict):
-                txt = str(item.get("output") or item.get("text") or "").strip()
-                if txt:
-                    final_text = txt
-                    break
-    if not final_text:
+        for idx, item in enumerate(raw_outputs):
+            if not isinstance(item, dict):
+                continue
+            actor = str(item.get("actor") or "").lower()
+            if actor == "human":
+                continue
+            txt = str(item.get("output") or item.get("text") or "").strip()
+            if not txt or txt.startswith("bb:sha256/"):
+                continue
+            step_num = item.get("order") or (idx + 1)
+            step_title = str(item.get("title") or f"Step {step_num}").strip()
+            k, rc, hdoc = _classify_sample_text(txt)
+            entry: dict[str, Any] = {
+                "step": int(step_num) if str(step_num).isdigit() else idx + 1,
+                "title": step_title[:100],
+                "output_kind": k,
+                "content": rc,
+            }
+            if hdoc:
+                entry["html"] = hdoc
+            deliverables.append(entry)
+
+    if not deliverables:
         oj = live.get("outputs_json")
         while isinstance(oj, str):
             try:
@@ -512,42 +594,37 @@ async def _sample_run_outcome(
                 break
         if isinstance(oj, dict):
             input_keys_lower = {k.lower() for k in clean_inputs} | {k.lower().replace(" ", "_") for k in clean_inputs}
-            candidates: list[str] = []
+            step_entries: list[tuple[int, str, str]] = []
             for k, v in oj.items():
                 if str(k).lower() in input_keys_lower:
                     continue
                 if isinstance(v, str):
                     s = v.strip()
                     if s and not s.startswith("bb:sha256/"):
-                        candidates.append(s)
-            if candidates:
-                final_text = max(candidates, key=len)
-    if not final_text and not clean_inputs:
+                        m_num = re.match(r"^step_(\d+)", str(k))
+                        ord_num = int(m_num.group(1)) if m_num else 999
+                        step_entries.append((ord_num, str(k), s))
+            step_entries.sort(key=lambda t: (t[0], t[1]))
+            for ord_num, key_name, txt in step_entries:
+                k, rc, hdoc = _classify_sample_text(txt)
+                entry = {
+                    "step": ord_num if ord_num != 999 else len(deliverables) + 1,
+                    "title": key_name.replace("_", " ").title(),
+                    "output_kind": k,
+                    "content": rc,
+                }
+                if hdoc:
+                    entry["html"] = hdoc
+                deliverables.append(entry)
+
+    if not deliverables and not clean_inputs:
         return None
-    kind = "markdown"
-    html_doc = ""
-    raw_content = final_text
-    m_html = re.search(r"```html\s*\n([\s\S]*?)```", final_text, re.I)
-    m_tex = re.search(r"```(?:latex|tex)\s*\n([\s\S]*?)```", final_text, re.I)
-    m_json = re.search(r"```json\s*\n([\s\S]*?)```", final_text, re.I)
-    m_csv = re.search(r"```csv\s*\n([\s\S]*?)```", final_text, re.I)
-    html_cand = m_html.group(1).strip() if m_html else final_text
-    tex_cand = m_tex.group(1).strip() if m_tex else final_text
-    if re.match(r"^\s*(?:<!doctype\s+html\b|<html\b)", html_cand, re.I):
-        kind = "html"
-        html_doc = html_cand[:120_000]
-        raw_content = html_doc
-    elif re.match(r"^\s*\\documentclass\b", tex_cand):
-        kind = "latex"
-        raw_content = tex_cand[:120_000]
-    elif m_json or (final_text.startswith(("{", "[")) and final_text.endswith(("}", "]"))):
-        kind = "json"
-        raw_content = (m_json.group(1).strip() if m_json else final_text)[:120_000]
-    elif m_csv:
-        kind = "csv"
-        raw_content = m_csv.group(1).strip()[:120_000]
-    else:
-        raw_content = final_text[:120_000]
+
+    primary_idx = _pick_primary_sample_index(deliverables) if deliverables else 0
+    primary = deliverables[primary_idx] if deliverables else None
+    kind = primary["output_kind"] if primary else "markdown"
+    raw_content = primary["content"] if primary else ""
+    html_doc = primary.get("html", "") if primary else ""
     preview = raw_content if kind != "html" else ""
     if kind == "html":
         plain = re.sub(r"<style[\s\S]*?</style>|<script[\s\S]*?</script>", " ", html_doc, flags=re.I)
@@ -559,8 +636,10 @@ async def _sample_run_outcome(
         "output_kind": kind,
         "preview": preview[:900],
         "content": raw_content,
-        **({"html": html_doc} if html_doc else {}),
-        "finished_at": live["finished_at"].isoformat() if hasattr(live["finished_at"], "isoformat") else live["finished_at"],
+        "html": html_doc or None,
+        "outputs": deliverables,
+        "primary_index": primary_idx,
+        "finished_at": live["finished_at"].isoformat() if hasattr(live.get("finished_at"), "isoformat") else live.get("finished_at"),
     }
 
 

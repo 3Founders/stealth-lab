@@ -7,6 +7,14 @@ import { springVars } from "@/lib/chat/spring";
 import type { ArtifactFile } from "@/lib/chat/run-files";
 import "@/components/chat/artifact-canvas.css";
 
+export interface SampleOutputItem {
+  step: number;
+  title: string;
+  output_kind: string;
+  content: string;
+  html?: string | null;
+}
+
 export interface SampleRunData {
   run_id: string;
   inputs: Record<string, string>;
@@ -14,6 +22,8 @@ export interface SampleRunData {
   preview: string;
   content?: string;
   html?: string;
+  outputs?: SampleOutputItem[];
+  primary_index?: number;
   finished_at?: string | null;
 }
 
@@ -46,16 +56,37 @@ export default function SampleOutputCanvas({
   const slideModal = useSlideHighlight();
   const vars = useMemo(() => springVars(), []);
 
-  const kind = (sample.output_kind || (sample.html ? "html" : "markdown")).toLowerCase();
-  const source = sample.content || sample.html || sample.preview || "";
+  const outputs = useMemo<SampleOutputItem[]>(() => {
+    if (Array.isArray(sample.outputs) && sample.outputs.length > 0) {
+      return sample.outputs.filter((o) => Boolean(o?.content || o?.html));
+    }
+    const fallbackKind = (sample.output_kind || (sample.html ? "html" : "markdown")).toLowerCase();
+    const fallbackSource = sample.content || sample.html || sample.preview || "";
+    if (!fallbackSource) return [];
+    return [{ step: 1, title: title || "Outcome", output_kind: fallbackKind, content: fallbackSource, html: sample.html }];
+  }, [sample, title]);
+
+  const initialIdx = useMemo(() => {
+    const p = typeof sample.primary_index === "number" ? sample.primary_index : 0;
+    return p >= 0 && p < outputs.length ? p : 0;
+  }, [sample.primary_index, outputs.length]);
+
+  const [activeIdx, setActiveIdx] = useState(initialIdx);
+  useEffect(() => {
+    setActiveIdx(initialIdx);
+  }, [initialIdx, sample.run_id]);
+
+  const active = outputs[activeIdx] ?? outputs[0];
+  const kind = (active?.output_kind || (active?.html ? "html" : "markdown")).toLowerCase();
+  const source = active?.content || active?.html || "";
 
   const artifactFile = useMemo<ArtifactFile>(
     () => ({
       name: EXT_FOR_KIND[kind] || "sample_output.md",
       url: "",
-      inlineText: kind === "html" ? (sample.html || source) : source,
+      inlineText: kind === "html" ? (active?.html || source) : source,
     }),
-    [kind, sample.html, source],
+    [kind, active?.html, source],
   );
 
   useEffect(() => {
@@ -113,8 +144,43 @@ export default function SampleOutputCanvas({
 
   const toolbar = (isModal: boolean) => (
     <div className="kc-toolbar">
-      <div className="kc-toolbar-group">
+      <div className="kc-toolbar-group" style={{ flexWrap: "wrap" }}>
         <span className="kc-badge">{kind}</span>
+        {outputs.length > 1 && (
+          <div className="kc-toolbar-group" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="kc-pill"
+              aria-label="Previous deliverable"
+              disabled={activeIdx <= 0}
+              onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
+            >
+              ‹
+            </button>
+            <select
+              aria-label="Select sample deliverable"
+              className="kc-pill"
+              value={activeIdx}
+              onChange={(e) => setActiveIdx(Number(e.target.value))}
+              style={{ maxWidth: 260, textOverflow: "ellipsis" }}
+            >
+              {outputs.map((o, i) => (
+                <option key={`${o.step}-${i}`} value={i}>
+                  Step {o.step}: {o.title}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="kc-pill"
+              aria-label="Next deliverable"
+              disabled={activeIdx >= outputs.length - 1}
+              onClick={() => setActiveIdx((i) => Math.min(outputs.length - 1, i + 1))}
+            >
+              ›
+            </button>
+          </div>
+        )}
         <div
           className="kc-seg"
           role="tablist"
