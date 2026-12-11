@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ArtifactView, { SourceView } from "@/components/chat/ArtifactView";
 import PanelShell from "@/components/chat/PanelShell";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { framedPage } from "@/components/chat/pageDoc";
 import { downloadArtifact } from "@/lib/api";
 import { artifactKind, fetchArtifact, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
@@ -60,6 +61,9 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
   const active = versions?.[version] ?? file;
   const kind = artifactKind(active);
   const hasVersions = !!versions && versions.length > 1;
+  const [dir, setDir] = useState<"next" | "prev">("next");
+  const prevFileIdx = useRef<number>(-1);
+  const slide = useSlideHighlight();
 
   const [fullscreen, setFullscreen] = useState(false);
   const [view, setView] = useState<"rendered" | "source" | "diff">("rendered");
@@ -71,13 +75,20 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
   const body = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (files && files.length > 1) {
+      const nextIdx = files.findIndex((f) => f.name === file.name && f.url === file.url);
+      if (nextIdx >= 0 && prevFileIdx.current >= 0 && nextIdx !== prevFileIdx.current) {
+        setDir(nextIdx > prevFileIdx.current ? "next" : "prev");
+      }
+      if (nextIdx >= 0) prevFileIdx.current = nextIdx;
+    }
     setSource(null);
     setError(null);
     setQuote(null);
     setDiff(null);
     setView("rendered");
     setVersion(Math.max(0, (versions?.length ?? 1) - 1));
-  }, [file.url, file.name, versions?.length, versions?.[0]?.url]);
+  }, [file.url, file.name, files, versions?.length, versions?.[0]?.url]);
 
   // Reading text is lazy: a rendered picture or PDF never needs it, and the route is the licence-checked one.
   const read = useCallback(async (target: ArtifactFile = active): Promise<string> => {
@@ -180,7 +191,10 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
     if (!onSelectFile || !files || files.length < 2) return;
     const at = files.findIndex((f) => f.name === active.name && f.url === active.url);
     const next = files[(at + step + files.length) % files.length];
-    if (next) onSelectFile(next);
+    if (next) {
+      setDir(step >= 0 ? "next" : "prev");
+      onSelectFile(next);
+    }
   }, [active, files, onSelectFile]);
 
   useEffect(() => {
@@ -258,23 +272,24 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
           </div>
           <div className="dg-canvas-tools">
             <div className="dg-cv-switch" role="group" aria-label="Show this file as it is, or its bytes"
+                 ref={slide("button.dg-cv-chip", '[aria-pressed="true"]')}
                  onKeyDown={(e) => roving(e, (to) => setView(((["rendered", "source", "diff"] as const)[to]) ?? "rendered"))}>
               <button type="button" className="dg-cv-chip" aria-pressed={view === "rendered"}
-                      onClick={() => setView("rendered")}>Rendered</button>
+                      onClick={() => { setDir("prev"); setView("rendered"); }}>Rendered</button>
               <button type="button" className="dg-cv-chip" aria-pressed={view === "source"}
-                      onClick={() => setView("source")}>Source</button>
+                      onClick={() => { setDir(view === "diff" ? "prev" : "next"); setView("source"); }}>Source</button>
               {hasVersions && (
                 <button type="button" className="dg-cv-chip" aria-pressed={view === "diff"}
-                        onClick={() => setView("diff")}>Diff</button>
+                        onClick={() => { setDir("next"); setView("diff"); }}>Diff</button>
               )}
             </div>
             {hasVersions && (
               <div className="dg-rf-versions" role="group" aria-label="Version">
                 <button type="button" className="dg-cv-chip dg-cv-sq" aria-label="Previous version" disabled={version <= 0}
-                        onClick={() => setVersion((v) => Math.max(0, v - 1))}>‹</button>
+                        onClick={() => { setDir("prev"); setVersion((v) => Math.max(0, v - 1)); }}>‹</button>
                 <span className="dg-rf-version">v{version + 1} / {versions!.length}</span>
                 <button type="button" className="dg-cv-chip dg-cv-sq" aria-label="Next version" disabled={version >= versions!.length - 1}
-                        onClick={() => setVersion((v) => Math.min(versions!.length - 1, v + 1))}>›</button>
+                        onClick={() => { setDir("next"); setVersion((v) => Math.min(versions!.length - 1, v + 1)); }}>›</button>
               </div>
             )}
             <button type="button" className="dg-cv-chip" onClick={() => void copy()}>{copied ? "✓ Copied" : "Copy"}</button>
@@ -300,8 +315,9 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
         <div className="dg-rf-switch">
           <button type="button" className="dg-cv-chip dg-cv-sq" aria-label="Previous step file" title="Previous file ([)"
                   onClick={() => switchArtifact(-1)}>‹</button>
-          <div style={{ display: "inline-flex", gap: 6, flex: "1 1 auto", minWidth: 0, overflowX: "auto", scrollbarWidth: "none" }}
+          <div className="dg-rf-strip" style={{ display: "inline-flex", gap: 6, flex: "1 1 auto", minWidth: 0, overflowX: "auto", scrollbarWidth: "none" }}
                role="tablist" aria-label="Artifacts in this run"
+               ref={slide("button.dg-rf-chip", '[aria-selected="true"]')}
                onKeyDown={(e) => roving(e, (to) => { const f = files[to]; if (f) onSelectFile?.(f); })}>
             {files.map((f, fi) => {
               const on = f.name === active.name && f.url === active.url;
@@ -321,7 +337,7 @@ export default function RunFilePanel({ file, files, versions, onSelectFile, onRe
       {error && <p className="dg-way-error" role="alert">{error}</p>}
       <div className="dg-canvas-body" ref={body} onMouseUp={selectable ? onSelect : undefined}
            onScroll={() => quote && setQuote(null)}>
-        <div className="dg-canvas-file" ref={fileBox} tabIndex={-1} data-kind={kind} data-view={view}>
+        <div key={`${active.url}:${active.name}:${version}:${view}`} className="dg-canvas-file dg-canvas-stage" ref={fileBox} tabIndex={-1} data-kind={kind} data-view={view} data-dir={dir}>
           {view === "rendered" ? (
             <ArtifactView key={`${active.url}:${active.name}`} file={active} variant="canvas" onViewSource={() => setView("source")} />
           ) : view === "diff" ? (

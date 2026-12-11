@@ -23,6 +23,7 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
 }) {
   const entries = useMemo<Entry[]>(() => canvases.filter((c) => c.room === room).flatMap((c) => c.versions.map((v) => ({ canvas: c, v }))).sort((a, b) => a.v.at - b.v.at), [canvases, room]);
   const [idx, setIdx] = useState(0);
+  const [dir, setDir] = useState<"next" | "prev">("next");
   const [copied, setCopied] = useState(false);
   const [viewer, setViewer] = useState<ViewerMode>("browser");
   const [editing, setEditing] = useState(false);
@@ -35,7 +36,10 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
   useEffect(() => { if (count > lastCount.current) setIdx(count - 1); else setIdx((i) => Math.min(i, Math.max(0, count - 1))); lastCount.current = count; }, [count]);
   useEffect(() => {
     if (!selectedId) return;
-    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].canvas.id === selectedId) { setIdx(i); break; }
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].canvas.id === selectedId) {
+      setIdx((cur) => { if (i !== cur) setDir(i > cur ? "next" : "prev"); return i; });
+      break;
+    }
   }, [selectedId, entries]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const shown = count > 0 ? entries[Math.min(idx, count - 1)] : null;
@@ -61,11 +65,11 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
       <div className="dg-canvas-head">
         <div className="dg-canvas-headrow">
           <div className="dg-canvas-ver" dir="ltr">
-            <button type="button" className="dg-cv-icon" aria-label="Previous version" disabled={count <= 1} onClick={() => setIdx((i) => Math.max(i - 1, 0))}>
+            <button type="button" className="dg-cv-icon" aria-label="Previous version" disabled={count <= 1} onClick={() => { setDir("prev"); setIdx((i) => Math.max(i - 1, 0)); }}>
               <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" width="14" height="14" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
             </button>
             <div className="dg-cv-label">Version {Math.min(idx, count - 1) + 1} of {count}</div>
-            <button type="button" className="dg-cv-icon" aria-label="Next version" disabled={count <= 1} onClick={() => setIdx((i) => Math.min(i + 1, count - 1))}>
+            <button type="button" className="dg-cv-icon" aria-label="Next version" disabled={count <= 1} onClick={() => { setDir("next"); setIdx((i) => Math.min(i + 1, count - 1)); }}>
               <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" width="14" height="14" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
             </button>
           </div>
@@ -88,6 +92,7 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
         </button>
       </div>
       <div className="dg-canvas-body">
+        <div key={`${cur.canvas.id}:${cur.v.n}:${editing ? "edit" : viewer}`} className="dg-canvas-stage" data-dir={dir}>
         {editing ? (
           <div className="dg-canvas-edit">
             <textarea className="dg-doc-text" data-kind={cur.canvas.kind} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={`Edit ${cur.canvas.title}`} spellCheck={false} />
@@ -106,6 +111,7 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
         ) : (
           <pre className="dg-canvas-pre" data-kind={cur.canvas.kind} tabIndex={0} aria-label={cur.canvas.title}>{text}</pre>
         )}
+        </div>
       </div>
     </PanelShell>
   );

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Markdown from "@/components/chat/Markdown";
 import Latex from "@/components/chat/Latex";
 import PanelShell from "@/components/chat/PanelShell";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import CursorLayer, { type RemoteCursor } from "@/components/chat/CursorLayer";
 import { DocsApiError, type DocInfo, type DocKind, type DocVersion, type DocsApi } from "@/lib/chat/docs-api";
@@ -115,6 +116,20 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const named = useRef<Set<string>>(new Set());               // documents whose name was already looked up
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [docDir, setDocDir] = useState<"next" | "prev">("next");
+  const prevDocId = useRef<string | null>(null);
+  const slide = useSlideHighlight();
+  const selectDoc = useCallback((nextId: string | null) => {
+    setActiveId((cur) => {
+      if (nextId && cur && nextId !== cur) {
+        const oldIdx = docs.findIndex((d) => d.id === cur);
+        const newIdx = docs.findIndex((d) => d.id === nextId);
+        if (oldIdx >= 0 && newIdx >= 0) setDocDir(newIdx > oldIdx ? "next" : "prev");
+      }
+      prevDocId.current = nextId;
+      return nextId;
+    });
+  }, [docs]);
   const [text, setText] = useState("");
   const [kind, setKind] = useState<DocKind>("document");
   const [newKind, setNewKind] = useState<DocKind>("document");
@@ -450,10 +465,10 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
               {docs.length > 1 && <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>}
             </button>
             {pickerOpen && docs.length > 1 && (
-              <ul className="dg-picker-list" role="listbox" aria-label="Canvas" onMouseLeave={() => undefined}>
+              <ul className="dg-picker-list" role="listbox" aria-label="Canvas" ref={slide("li", '[aria-selected="true"]')} onMouseLeave={() => undefined}>
                 {docs.map((d) => (
                   <li key={d.id} role="option" aria-selected={d.id === activeId}>
-                    <button type="button" onClick={() => { setActiveId(d.id); setPickerOpen(false); }}>
+                    <button type="button" onClick={() => { selectDoc(d.id); setPickerOpen(false); }}>
                       <span className="dg-picker-kind" aria-hidden="true">{d.kind === "html" ? "PAGE" : d.kind === "code" ? "CODE" : d.kind === "latex" ? "TEX" : "DOC"}</span>
                       <span className="dg-picker-name">{shown(d, docs)}</span>
                       <span className="dg-picker-by small dim">{d.updated_by}</span>
@@ -497,7 +512,7 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
       ) : (
         <>
           <div className="dg-doc-bar">
-            <div className="dg-doc-seg dg-doc-seg--big" role="tablist" aria-label="View">
+            <div className="dg-doc-seg dg-doc-seg--big" role="tablist" aria-label="View" ref={slide('button[role="tab"]', '[aria-selected="true"]')}>
               {rich ? (
                 <>
                   <button type="button" role="tab" aria-selected={mode === "write"} onClick={() => setMode("write")}>Write</button>
@@ -538,7 +553,7 @@ export default function DocPanel({ open, onClose, api, roomId, wantedTitle, onAs
             )}
           </div>
 
-          <div className="dg-doc-body">
+          <div key={`${activeId}:${mode}`} className="dg-doc-body dg-canvas-stage" data-dir={docDir}>
             {(mode === "write" || mode === "split" || (kind === "code")) && (
               <div className="dg-doc-pane" data-split={mode === "split" && kind !== "code" || undefined}>
                 <textarea

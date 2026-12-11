@@ -1750,6 +1750,52 @@ span.dg-replyq { cursor: default; }
 
 /* The page viewers fill the panel (an iframe cannot take its height from a flex parent by percentage, so it is placed to fill). */
 .dg-canvas-body, .dg-doc-body { position: relative; }
+
+/* Directional iOS doc/artifact switch transition inside Canvas (docs/ios_animation.md §4.6, §6, §10):
+   GPU-only transform + opacity on the Apple sheet curve, flipped by data-dir="next"|"prev", never animating blur. */
+.dg-canvas-stage { height: 100%; width: 100%; min-height: 0; }
+.dg-canvas-stage[data-dir="next"] { animation: dg-cv-page-next 280ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.dg-canvas-stage[data-dir="prev"] { animation: dg-cv-page-prev 280ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+@keyframes dg-cv-page-next { from { opacity: 0; transform: translate3d(18px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes dg-cv-page-prev { from { opacity: 0; transform: translate3d(-18px, 0, 0); } to { opacity: 1; transform: none; } }
+
+/* Sliding pill highlights for Canvas artifact switcher, Rendered|Source|Diff toggle, and DocPanel view tabs */
+.dg-rf-strip.dg-slide::before,
+.dg-cv-switch.dg-slide::before,
+.dg-doc-seg.dg-slide::before {
+  border-radius: 999px;
+  background: var(--soft);
+  box-shadow: var(--shadow-btn);
+}
+.dg-rf-strip.dg-slide > button[aria-selected="true"],
+.dg-cv-switch.dg-slide > button[aria-pressed="true"],
+.dg-doc-seg.dg-slide > button[aria-selected="true"] {
+  background: transparent !important;
+  color: var(--ink);
+}
+
+/* Liquid Glass upgrade for DocPanel document switcher menu (.dg-picker-list) */
+.dg-page .dg-picker-list {
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  border: 0;
+  border-radius: 16px;
+  -webkit-backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
+  box-shadow: var(--liquid-glass-shadow, var(--dg-float));
+}
+.dg-page .dg-picker-list li { border-radius: 10px; }
+@media (prefers-reduced-transparency: reduce) {
+  .dg-page .dg-picker-list {
+    background: var(--surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dg-canvas-stage,
+  .dg-canvas-stage[data-dir="next"],
+  .dg-canvas-stage[data-dir="prev"] { animation: none !important; }
+}
 .dg-viewer, .dg-viewer-page { flex: 1; min-height: 0; width: 100%; }
 .dg-doc-body > .dg-viewer, .dg-doc-body > .dg-viewer-page { height: 100%; }
 .dg-viewer-page { position: relative; }
