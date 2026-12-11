@@ -24,7 +24,7 @@ import {
 } from "@/lib/studio-markdown";
 import "./studio.css";
 
-type StudioTab = "create" | "ways" | "supply";
+type StudioTab = "create" | "ways" | "catalog" | "supply";
 type AuthorMode = "split" | "guided" | "markdown";
 type DocKind = "procedure" | "goal";
 
@@ -39,7 +39,7 @@ type QueuedUpload = {
   error?: string;
 };
 
-const TAB_ORDER: StudioTab[] = ["create", "ways", "supply"];
+const TAB_ORDER: StudioTab[] = ["create", "ways", "catalog", "supply"];
 const DRAFT_KEY = "kell:submit-draft";
 const GUIDE_SEEN_KEY = "kell:studio-guide-seen";
 
@@ -216,7 +216,6 @@ export default function CreatorStudio() {
   const [waysError, setWaysError] = useState<string>("");
   const [rollout, setRollout] = useState<RolloutState | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [catalogOpen, setCatalogOpen] = useState(false);
   const guideDialogRef = useRef<HTMLDialogElement>(null);
 
   // Open the Studio Guide popup once on a creator's first browser visit (never blocks returning creators or jsdom tests).
@@ -861,6 +860,15 @@ export default function CreatorStudio() {
                 type="button"
                 role="tab"
                 className="st-tab"
+                aria-selected={tab === "catalog"}
+                onClick={() => switchTab("catalog")}
+              >
+                <span>Catalog</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="st-tab"
                 aria-selected={tab === "supply"}
                 onClick={() => switchTab("supply")}
               >
@@ -900,9 +908,6 @@ export default function CreatorStudio() {
                       title="Clear the editor and start a blank Way"
                     >
                       New blank
-                    </button>
-                    <button type="button" className="st-btn" onClick={() => setCatalogOpen(true)}>
-                      Catalog
                     </button>
                     <button type="button" className="st-btn" onClick={() => setGuideOpen(true)}>
                       Guide &amp; Docs
@@ -1380,6 +1385,12 @@ export default function CreatorStudio() {
               </div>
             )}
 
+            {tab === "catalog" && (
+              <div key="catalog" className="st-pane" data-dir={dir}>
+                <CatalogExplorer embedded />
+              </div>
+            )}
+
             {tab === "supply" && (
               <div key="supply" className="st-pane" data-dir={dir}>
                 <div className="st-section-head">
@@ -1470,7 +1481,6 @@ export default function CreatorStudio() {
           </footer>
         </div>
       </dialog>
-      <CatalogExplorer open={catalogOpen} onClose={() => setCatalogOpen(false)} />
     </section>
   );
 }

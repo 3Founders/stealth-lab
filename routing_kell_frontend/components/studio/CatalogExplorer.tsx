@@ -27,10 +27,20 @@ interface CatalogModelItem {
 }
 
 /**
- * Live Tools & Models Catalog Explorer drawer inside Creator Studio (Slice 12.2).
+ * Live Tools & Models Catalog Explorer inside Creator Studio (Slice 12.2).
  * Queries public `GET /v1/tools/catalog` and `GET /v1/models/catalog` with 1-click handle copy.
+ * Supports both embedded page mode (Studio sidebar tab) and modal sheet mode.
  */
-export default function CatalogExplorer({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function CatalogExplorer({
+  open = true,
+  onClose,
+  embedded = false,
+}: {
+  open?: boolean;
+  onClose?: () => void;
+  embedded?: boolean;
+}) {
+  const active = embedded || open;
   const [tab, setTab] = useState<"tools" | "models">("tools");
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<CatalogToolItem[]>([]);
@@ -42,14 +52,14 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
   const slideTabs = highlight(".st-seg-btn", '[aria-selected="true"]');
 
   useEffect(() => {
-    if (!open) return;
+    if (embedded || !open || !onClose) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [embedded, open, onClose]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
     let alive = true;
     const timer = window.setTimeout(async () => {
       setLoading(true);
@@ -74,9 +84,9 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
       }
     }, query.trim() ? 180 : 0);
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [open, tab, query]);
+  }, [active, tab, query]);
 
-  if (!open) return null;
+  if (!active) return null;
 
   const copyHandle = async (handle: string) => {
     try {
@@ -86,13 +96,123 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
     } catch { /* clipboard unavailable */ }
   };
 
+  const results = (
+    <div className={embedded ? "st-catalog-list" : "st-catalog-list st-catalog-list-modal"} data-lenis-prevent={embedded ? undefined : ""}>
+      {loading && <p className="small dim" role="status" style={{ margin: 0 }}>Searching catalog…</p>}
+      {!loading && tab === "tools" && tools.length === 0 && (
+        <p className="small dim" style={{ margin: 0 }}>No tools matched your search.</p>
+      )}
+      {!loading && tab === "tools" && tools.map((item) => (
+        <div key={`${item.server}-${item.url}`} className="st-catalog-item">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <b style={{ fontSize: 14 }}>{item.title}</b>
+            <span className="small dim">{item.source === "kell_registry" ? "Kell Verified" : "MCP Catalog"}</span>
+          </div>
+          {item.description && <p className="small dim" style={{ margin: 0 }}>{item.description}</p>}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {(item.tools || []).slice(0, 6).map((t) => {
+              const handle = `tool:${item.server}/${t}`;
+              return (
+                <button
+                  key={handle}
+                  type="button"
+                  className="sw-tool-chip"
+                  onClick={() => void copyHandle(handle)}
+                  title={`Copy ${handle}`}
+                >
+                  <span>{copied === handle ? "✓ Copied" : handle}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      {!loading && tab === "models" && models.length === 0 && (
+        <p className="small dim" style={{ margin: 0 }}>No models matched your search.</p>
+      )}
+      {!loading && tab === "models" && models.map((m) => (
+        <div
+          key={m.id}
+          className="st-catalog-item"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ display: "grid", gap: 2 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <b style={{ fontSize: 14 }}>{m.name}</b>
+              <span className="sw-tool-badge">{m.origin}</span>
+              <span className="sw-tool-badge">{m.tier}</span>
+            </div>
+            {m.notes && <span className="small dim">{m.notes}</span>}
+          </div>
+          <button
+            type="button"
+            className="sw-tool-chip"
+            onClick={() => void copyHandle(m.handle)}
+          >
+            {copied === m.handle ? "✓ Copied" : m.handle}
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+
+  const controls = (
+    <>
+      <div className="st-seg" role="tablist" aria-label="Catalog kind" ref={slideTabs}>
+        <button type="button" role="tab" className="st-seg-btn" aria-selected={tab === "tools"} onClick={() => setTab("tools")}>
+          Tools &amp; MCP
+        </button>
+        <button type="button" role="tab" className="st-seg-btn" aria-selected={tab === "models"} onClick={() => setTab("models")}>
+          Models
+        </button>
+      </div>
+      <Link href={tab === "tools" ? "/account/tools" : "/account/models"} className="st-btn">
+        {tab === "tools" ? "+ Add custom tool" : "+ Add custom model"}
+      </Link>
+    </>
+  );
+
+  const searchInput = (
+    <input
+      className="st-catalog-search"
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+      placeholder={tab === "tools" ? "Search 20,000+ tools (web, exa, github, linear, youtube)…" : "Search models (auto, deepseek, qwen, kimi, glm)…"}
+      aria-label={tab === "tools" ? "Search tools catalog" : "Search models catalog"}
+    />
+  );
+
+  if (embedded) {
+    return (
+      <div className="st-catalog-page">
+        <div className="st-section-head">
+          <div>
+            <h2>Catalog</h2>
+            <p className="small dim" style={{ margin: "4px 0 0" }}>
+              Browse verified MCP tools and models, click any handle to copy it into your <code>procedure.md</code>.
+            </p>
+          </div>
+          <div className="st-catalog-head-actions">{controls}</div>
+        </div>
+        {searchInput}
+        {results}
+      </div>
+    );
+  }
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Tools and Models Catalog"
       className="st-catalog-scrim"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
       data-lenis-prevent=""
     >
       <div className="st-catalog-sheet" data-lenis-prevent="">
@@ -112,74 +232,12 @@ export default function CatalogExplorer({ open, onClose }: { open: boolean; onCl
             <Link href={tab === "tools" ? "/account/tools" : "/account/models"} className="st-btn">
               {tab === "tools" ? "+ Add custom tool" : "+ Add custom model"}
             </Link>
-            <button type="button" className="st-btn" onClick={onClose}>Close</button>
+            {onClose && <button type="button" className="st-btn" onClick={onClose}>Close</button>}
           </div>
         </div>
 
-        <input
-          className="st-catalog-search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={tab === "tools" ? "Search 20,000+ tools (web, exa, github, linear, youtube)…" : "Search models (auto, deepseek, qwen, kimi, glm)…"}
-        />
-
-        <div style={{ overflowY: "auto", display: "grid", gap: 10, paddingRight: 4 }} data-lenis-prevent="">
-          {loading && <p className="small dim" role="status" style={{ margin: 0 }}>Searching catalog…</p>}
-          {!loading && tab === "tools" && tools.map((item) => (
-            <div key={`${item.server}-${item.url}`} className="st-catalog-item">
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-                <b style={{ fontSize: 14 }}>{item.title}</b>
-                <span className="small dim">{item.source === "kell_registry" ? "Kell Verified" : "MCP Catalog"}</span>
-              </div>
-              {item.description && <p className="small dim" style={{ margin: 0 }}>{item.description}</p>}
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {(item.tools || []).slice(0, 6).map((t) => {
-                  const handle = `tool:${item.server}/${t}`;
-                  return (
-                    <button
-                      key={handle}
-                      type="button"
-                      className="sw-tool-chip"
-                      onClick={() => void copyHandle(handle)}
-                      title={`Copy ${handle}`}
-                    >
-                      <span>{copied === handle ? "✓ Copied" : handle}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-          {!loading && tab === "models" && models.map((m) => (
-            <div
-              key={m.id}
-              className="st-catalog-item"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ display: "grid", gap: 2 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <b style={{ fontSize: 14 }}>{m.name}</b>
-                  <span className="sw-tool-badge">{m.origin}</span>
-                  <span className="sw-tool-badge">{m.tier}</span>
-                </div>
-                {m.notes && <span className="small dim">{m.notes}</span>}
-              </div>
-              <button
-                type="button"
-                className="sw-tool-chip"
-                onClick={() => void copyHandle(m.handle)}
-              >
-                {copied === m.handle ? "✓ Copied" : m.handle}
-              </button>
-            </div>
-          ))}
-        </div>
+        {searchInput}
+        {results}
       </div>
     </div>
   );

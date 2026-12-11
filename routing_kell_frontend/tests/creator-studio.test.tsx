@@ -295,15 +295,20 @@ describe("CreatorStudio", () => {
     await act(async () => { setNativeValue(goalMdArea, "# Board Pack Readiness\n\n## Verify\n"); });
     expect(goalInput.value).toBe("Board Pack Readiness");
 
-    // Switch Studio tabs: My Ways & Supply
+    // Switch Studio tabs: My Ways, Catalog & Supply
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>('nav.st-nav button[role="tab"]')];
-    expect(navTabs.length).toBe(3);
+    expect(navTabs.length).toBe(4);
 
     await act(async () => { navTabs[1].click(); });
     expect(host.textContent).toContain("Series A Readiness for Biotech");
     expect(host.textContent).toContain("₹149");
 
     await act(async () => { navTabs[2].click(); });
+    expect(host.querySelector(".st-catalog-page")).not.toBeNull();
+    expect(host.querySelector('input[aria-label="Search tools catalog"]')).not.toBeNull();
+    expect(host.textContent).toContain("Tools & MCP");
+
+    await act(async () => { navTabs[3].click(); });
     expect(host.textContent).toContain("Models & BYO Keys");
     expect(host.textContent).toContain("Registered Tools & MCP");
     expect(host.textContent).toContain("Earnings & Settlements");
