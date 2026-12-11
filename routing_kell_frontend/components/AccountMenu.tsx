@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Avatar from "@/components/Avatar";
@@ -32,8 +33,26 @@ export default function AccountMenu({ username }: { username: string }) {
   const slideMenuRef = slide('a[role="menuitem"], button[role="menuitem"]');
   const router = useRouter();
   const [subject, setSubject] = useState<string | null>(null);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   useEffect(() => { let live = true; getSession().then((x) => { if (live) setSubject(x?.subject ?? null); }); return () => { live = false; }; }, []);
   const devicePhoto = useDevicePhoto(subject);
+
+  // Portal outside .nav so .nav's backdrop-filter (Backdrop Root) never blocks .account-menu's own backdrop-filter blur.
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return; }
+    const place = () => {
+      const r = triggerRef.current?.getBoundingClientRect();
+      if (!r) return;
+      setPos({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right) });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,12 +96,13 @@ export default function AccountMenu({ username }: { username: string }) {
         <span className="account-name">{username}</span>
         <span className="caret" data-open={open && !closing ? "true" : undefined} aria-hidden="true">▾</span>
       </button>
-      {open && (
+      {open && pos && typeof document !== "undefined" && createPortal(
         <div
           className="account-menu kell-slide"
           data-closing={closing ? "true" : undefined}
           role="menu"
           aria-label="Account"
+          style={{ position: "fixed", top: pos.top, right: pos.right, zIndex: 90 }}
           ref={(el) => { menuRef.current = el; slideMenuRef(el); }}
         >
           {PROJECT_SYNC_ENABLED && <Link href="/account" role="menuitem" onClick={() => setOpen(false)}>Projects</Link>}
@@ -93,7 +113,8 @@ export default function AccountMenu({ username }: { username: string }) {
           {orgAdminEnabled() && <Link href="/org" role="menuitem" onClick={() => setOpen(false)}>Organization</Link>}
           <hr />
           <button type="button" role="menuitem" onClick={handleSignOut}>Sign out</button>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
