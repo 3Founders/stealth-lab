@@ -15,6 +15,7 @@ import "katex/dist/katex.min.css";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";
 import PdfViewer from "@/components/chat/PdfViewer";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { artifactKind, asDocument, fetchArtifact, isBinaryKind, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
 import "@/components/chat/artifact-canvas.css";
 
@@ -229,17 +230,64 @@ export function headingsOf(md: string): string[] {
 function MarkdownDoc({ text }: { text: string }) {
   const box = useRef<HTMLDivElement>(null);
   const heads = useMemo(() => headingsOf(text), [text]);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [activeHead, setActiveHead] = useState<string | null>(null);
+  const slide = useSlideHighlight();
+  const flashTimer = useRef<number | null>(null);
+
+  useEffect(() => () => { if (flashTimer.current) window.clearTimeout(flashTimer.current); }, []);
+
   const jump = (title: string) => {
+    setActiveHead(title);
     const hit = [...(box.current?.querySelectorAll("h1, h2, h3, h4, .dg-md-h") ?? [])].find((h) => (h.textContent || "").trim() === title);
-    hit?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!hit) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    hit.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    hit.classList.remove("dg-toc-landed");
+    void (hit as HTMLElement).offsetWidth;
+    hit.classList.add("dg-toc-landed");
+    if (flashTimer.current) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => hit.classList.remove("dg-toc-landed"), 900);
   };
+
   return (
     <div className="dg-prose" ref={box}>
       {heads.length >= 4 && (
-        <details className="dg-toc">
-          <summary>Contents</summary>
-          <ul>{heads.map((h, i) => <li key={i}><button type="button" onClick={() => jump(h)}>{h}</button></li>)}</ul>
-        </details>
+        <nav className="dg-toc" data-open={tocOpen ? "true" : "false"} aria-label="Contents">
+          <button
+            type="button"
+            className="dg-toc-toggle"
+            aria-expanded={tocOpen}
+            onClick={() => setTocOpen((o) => !o)}
+          >
+            <span className="dg-toc-title">
+              <span className="dg-toc-glyph" aria-hidden="true">≡</span>
+              <span>Contents</span>
+              <span className="dg-toc-count">{heads.length}</span>
+            </span>
+            <svg className="dg-toc-chev" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 6l4 4 4-4" />
+            </svg>
+          </button>
+          <div className="dg-toc-body" aria-hidden={!tocOpen}>
+            <div className="dg-toc-inner">
+              <ul className="dg-toc-list" ref={slide("button", "button[aria-current='location']")}>
+                {heads.map((h, i) => (
+                  <li key={i}>
+                    <button
+                      type="button"
+                      tabIndex={tocOpen ? 0 : -1}
+                      aria-current={activeHead === h ? "location" : undefined}
+                      onClick={() => jump(h)}
+                    >
+                      {h}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </nav>
       )}
       <div className="kc-md">
         <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
