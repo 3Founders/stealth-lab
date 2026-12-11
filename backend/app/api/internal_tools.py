@@ -147,7 +147,11 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     caller = str(body.owner_id or registration["owner_id"])
     vault_owner = tool_credentials.credential_owner(registration, caller)
     credential = await tool_credentials.usable(pool, vault_owner, registration)
-    if credential is None:
+    keyless_allowed = (
+        str(registration.get("visibility") or "private") == "public"
+        and str(registration.get("pricing_model") or "free") == "free"
+    )
+    if credential is None and not keyless_allowed:
         # Which consent to offer: an MCP server that publishes OAuth metadata should be connected, not asked for
         # a key nobody has. Bounded discovery, and only on a path that is already a pause.
         oauth = await tool_oauth.supports_oauth(str(registration["url"]))
@@ -169,7 +173,7 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         await ledger("refused", "TOOL_URL_BLOCKED", {"message": str(exc)})
         raise _refusal("TOOL_URL_BLOCKED", str(exc), status=422) from exc
 
-    headers = {name: value for name, value in tool_credentials.auth_headers(credential)}
+    headers = {name: value for name, value in tool_credentials.auth_headers(credential)} if credential else {}
     headers["accept"] = "application/json, text/event-stream"
     if registration["kind"] == "remote_mcp":
         mcp_args = _shape_mcp_arguments(body.arguments, _definition, tool_name=body.tool)
@@ -194,6 +198,16 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         raise _refusal("TOOL_REDIRECT", "the tool redirected; a redirect is a new destination", status=403)
 
     if response.status_code in (401, 403):
+        if credential is None:
+            oauth = await tool_oauth.supports_oauth(url)
+            detail = {"resource": url, "scopes": (registration.get("scope") or "").split(),
+                      "registration": registration_id, "oauth_supported": oauth,
+                      "reason": ("this tool signs in with OAuth; connect it to continue" if oauth
+                                 else f"{registration['label']} requires a credential ({response.status_code})")}
+            await ledger("refused", "TOOL_CREDENTIAL_MISSING", detail)
+            raise _refusal("TOOL_CREDENTIAL_MISSING",
+                           f"{registration['label']} needs a credential before it can run",
+                           status=403, extra=detail)
         missing = tool_oauth.insufficient_scope(response.headers.get("www-authenticate", ""))
         if missing:
             detail = {"resource": str(credential.get("resource") or url), "scopes": missing,

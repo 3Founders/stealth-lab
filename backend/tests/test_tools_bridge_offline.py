@@ -362,3 +362,51 @@ def test_shape_mcp_arguments_adapts_blackboard_inputs_to_strict_schema():
     assert set(shaped.keys()) == {"query", "objective"}
     assert "$10M Series A" in shaped["query"]
     assert shaped["objective"] == shaped["query"]
+
+
+def test_public_free_tool_dials_without_credential_when_keyless(token, monkeypatch):
+    async def verified(_pool: Any, _reg: str, _tool: str):
+        return _registration(visibility="public", pricing_model="free"), {"name": "web_search_exa"}
+
+    async def no_credential(_pool: Any, _owner: str, _reg: dict[str, Any]):
+        return None
+
+    async def _ok(_url: str) -> None:
+        return None
+
+    seen_headers: list[dict[str, str]] = []
+
+    class _Resp:
+        status_code = 200
+        headers: dict[str, str] = {}
+
+        def json(self) -> Any:
+            return {"result": {"hits": 3}}
+
+    class _Client:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def post(self, *_a: Any, **kw: Any) -> _Resp:
+            seen_headers.append(dict(kw.get("headers") or {}))
+            return _Resp()
+
+    monkeypatch.setattr(tr, "verify_call", verified)
+    monkeypatch.setattr(internal_tools.tool_credentials, "usable", no_credential)
+    monkeypatch.setattr(internal_tools.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(internal_tools.url_guard, "check_endpoint", _ok)
+    pool = _Pool()
+    client = TestClient(_app(pool))
+
+    response = client.post(f"/v1/internal/tools/{REG}/call", json=_body(tool="web_search_exa", owner_id="buyer-1"),
+                           headers={"x-htn-internal-token": "shared-secret"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["result"] == {"hits": 3}
+    assert "Authorization" not in seen_headers[0]
