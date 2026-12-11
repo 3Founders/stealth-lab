@@ -134,8 +134,10 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         # never returned. A client can then stop cleanly instead of asking for one empty page.
         rows = await api.list_public(pool, q=q, goal_id=goal_id, limit=limit + 1, offset=offset)
         ways = rows[:limit]
-        return _json(request, {"ways": ways, "has_more": len(rows) > limit,
+        resp = _json(request, {"ways": ways, "has_more": len(rows) > limit,
                                "next_offset": offset + len(ways)})
+        resp.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=60"
+        return resp
 
     @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
     async def submission_get(request: Request) -> Response:
