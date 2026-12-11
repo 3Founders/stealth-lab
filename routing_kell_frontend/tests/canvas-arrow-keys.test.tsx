@@ -97,6 +97,23 @@ describe("arrow keys in the canvas", () => {
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-downloads allow-forms");
   });
 
+  it("hands arrows to the page from an empty chat box, but never while text is being typed", async () => {
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    const el = await mount(<div className="dg-canvas"><HtmlViewer html="<!doctype html><html><body>deck</body></html>" title="deck.html" /></div>);
+    const frame = el.querySelector("iframe") as HTMLIFrameElement;
+    const post = vi.fn();
+    Object.defineProperty(frame, "contentWindow", { value: { postMessage: post, focus: () => undefined }, configurable: true });
+    Object.defineProperty(el.querySelector(".dg-hv-stage")!, "offsetParent", { value: document.body, configurable: true });
+    composer.focus();
+    key(composer, "ArrowRight");
+    expect(post).toHaveBeenCalledTimes(1);
+    composer.value = "half a sentence";
+    key(composer, "ArrowRight");
+    expect(post).toHaveBeenCalledTimes(1);
+    composer.remove();
+  });
+
   it("steps through a Beamer deck's slides", async () => {
     const tex = "\\documentclass{beamer}\\begin{document}\\begin{frame}{One}a\\end{frame}\\begin{frame}{Two}b\\end{frame}\\begin{frame}{Three}c\\end{frame}\\end{document}";
     const el = await mount(<Latex text={tex} />);

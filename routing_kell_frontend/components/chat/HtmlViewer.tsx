@@ -13,6 +13,8 @@ export type Viewport = "fit" | "desktop" | "tablet" | "phone";
 const WIDTHS: Record<Exclude<Viewport, "fit">, number> = { desktop: 1280, tablet: 768, phone: 390 };
 const LABEL: Record<Viewport, string> = { fit: "Fit", desktop: "Desktop", tablet: "Tablet", phone: "Phone" };
 const ZOOM_MIN = 50, ZOOM_MAX = 150, ZOOM_STEP = 10;
+const KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+const SIDEWAYS = new Set(["ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End"]);
 
 export default function HtmlViewer({ html, title, onViewSource }: {
   html: string; title: string; mode?: ViewerMode; onViewSource?: () => void;
@@ -73,9 +75,31 @@ export default function HtmlViewer({ html, title, onViewSource }: {
     // Only an editor INSIDE the canvas (the canvas doc's own textarea) is protected. The room's chat composer is always focused, and
     // leaving focus there is exactly why the arrows did nothing after a deck opened.
     if (a && a.closest(".dg-canvas") && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)) return;
+    // Half-written text in the chat box is not interrupted either; an empty box gives way to the page.
+    if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT") && (a as HTMLInputElement).value) return;
     focusFrame();
   }, [focusFrame]);
-  const KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "];
+  // Whatever else holds focus (the room's chat box is refocused by many things), an arrow aimed at the page still reaches it: a key that
+  // lands on the document, on the canvas's own chrome, or in an EMPTY chat box is handed to the page. Text being typed, any field inside
+  // the canvas, and keys a control already handled are left alone.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !KEYS.includes(e.key)) return;
+      const t = e.target as HTMLElement | null;
+      const win = frame.current?.contentWindow;
+      if (!t || !win || !stage.current || stage.current.offsetParent === null || t === frame.current) return;
+      const field = /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable;
+      const inCanvas = !!t.closest?.(".dg-canvas");
+      const ok = field
+        ? !inCanvas && SIDEWAYS.has(e.key) && !(t as HTMLInputElement).value        // an empty chat box has no use for them
+        : t === document.body || inCanvas;
+      if (!ok) return;
+      e.preventDefault();
+      win.postMessage({ type: "kell:key", key: e.key, shift: e.shiftKey }, "*");
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   const onStageKey = (e: React.KeyboardEvent) => {
     if (e.target !== e.currentTarget || e.altKey || e.ctrlKey || e.metaKey || !KEYS.includes(e.key)) return;
     e.preventDefault();
