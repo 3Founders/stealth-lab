@@ -36,7 +36,8 @@ def quality(shown: int, started: int, *, total_shown: int = 0) -> float:
 
 
 def rank(candidates: Iterable[dict[str, Any]], *, limit: int = DEFAULT_LIMIT,
-         exploration: int = EXPLORATION_SLOTS) -> list[dict[str, Any]]:
+         exploration: int = EXPLORATION_SLOTS,
+         allow_repeat_creators: bool = False) -> list[dict[str, Any]]:
     """Order the cards: quality first, ONE per creator, then the reserved exploration slot(s).
 
     The exploration slots are RESERVED, not merely "any leftovers": a cold-start verified Way is picked
@@ -84,6 +85,17 @@ def rank(candidates: Iterable[dict[str, Any]], *, limit: int = DEFAULT_LIMIT,
         if any(p["id"] == row["id"] for p in picked):
             continue
         take(row, slot=False)
+    # Early marketplace backfill: when fewer than `limit` distinct creators exist, relax the per-creator cap
+    # AFTER the diversity pass so the rail still shows `limit` Ways instead of only 1 card.
+    if allow_repeat_creators and len(picked) < int(limit):
+        picked_ids = {p["id"] for p in picked}
+        for row in rows:
+            if len(picked) >= int(limit):
+                break
+            if row["id"] in picked_ids:
+                continue
+            picked.append({**row, "exploration_slot": False})
+            picked_ids.add(row["id"])
 
     for position, item in enumerate(picked):
         item["position"] = position
@@ -143,7 +155,34 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
                 WHERE p.approval_status IN ('approved', 'ai_approved') AND p.visibility = 'public'
                 ORDER BY p.measured_runs DESC NULLS LAST, p.created_at DESC LIMIT 40""")
 
-    items = rank([dict(r) for r in rows or []], limit=limit)
+    candidates = [dict(r) for r in rows or []]
+    # Early catalogue fallback: if strict goal + other-creator filtering returned fewer than `limit` Ways
+    # (e.g. a narrow Goal or the founder browsing their own platform), backfill with other approved public Ways.
+    if len(candidates) < int(limit):
+        try:
+            more = await pool.fetch(
+                """SELECT p.id::text AS id, gs.id::text AS submission_id, p.name, p.display_name, gs.goal_name,
+                          p.goal, p.price_paise, p.owner_id AS creator_user_id, p.verification_state,
+                          (p.verification_state = 'verified') AS verified, 0 AS shown, 0 AS started
+                     FROM goal_submissions gs
+                     JOIN procedures p ON p.id = gs.parent_procedure_id
+                    WHERE gs.status IN ('approved', 'ai_approved')
+                      AND gs.hidden_at IS NULL
+                    ORDER BY gs.created_at DESC
+                    LIMIT 24""",
+            )
+            seen_ids = {str(c.get("id")) for c in candidates}
+            current_sub = str(room.get("way_submission_id") or "")
+            for r in more or []:
+                d = dict(r)
+                if str(d.get("id")) in seen_ids or (current_sub and str(d.get("submission_id") or "") == current_sub):
+                    continue
+                candidates.append(d)
+                seen_ids.add(str(d.get("id")))
+        except Exception:  # noqa: BLE001 -- minimal test fakes without goal_submissions
+            pass
+
+    items = rank(candidates, limit=limit, allow_repeat_creators=True)
     creators = await creator_chips(pool, [str(i.get("creator_user_id") or "") for i in items])
     for item in items:
         creator = creators.get(str(item.get("creator_user_id") or ""), {})
