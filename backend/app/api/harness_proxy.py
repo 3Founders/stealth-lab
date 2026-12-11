@@ -1,0 +1,288 @@
+"""Scoped Execution Harness Proxy (`KELL_RUN_TOKEN`) for verified tools & MCP inside sandboxes (Slice 17 §5.3).
+
+Raw upstream tool or model API keys NEVER enter a sandbox container. Instead, `agent_harnesses.py`
+mints a short-lived HMAC-signed `KELL_RUN_TOKEN` bound to:
+  `{run_id, room_id, owner_id, strict_zdr, allowed_tool_registrations[], source_visibility, exp}`
+
+Sandboxes call:
+  POST /v1/harness/tools/{registration_id}/call   (used by `kell-loop`)
+  POST /v1/harness/mcp                            (used by `pi`, `opencode`, `claude-code`, `codex` `.mcp.json`)
+
+Every proxied tool is strictly namespaced `<reg_slug>__<tool_name>` (never shadowing built-ins) and
+every third-party response is wrapped in `<tool_output source="..." trust="untrusted">`.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from typing import Any, Optional
+
+import httpx
+from fastapi import APIRouter, Header, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.providers import url_guard
+from app.providers.types import ProviderCallDenied
+from app.services import endpoint_vetting, tool_credentials, tool_registry
+
+router = APIRouter(prefix="/v1/harness", tags=["harness-proxy"])
+
+
+def _signing_secret() -> bytes:
+    raw = (
+        os.environ.get("KELL_HARNESS_TOKEN_SECRET")
+        or os.environ.get("HTN_INTERNAL_TOKEN")
+        or os.environ.get("SECRET_BOX_KEY")
+        or "kell-dev-harness-secret"
+    )
+    return raw.encode("utf-8")
+
+
+def mint_run_token(
+    *,
+    run_id: str,
+    room_id: str = "",
+    owner_id: str = "",
+    strict_zdr: bool = False,
+    allowed_tool_registrations: Optional[list[str]] = None,
+    allowed_model_listings: Optional[list[str]] = None,
+    source_visibility: str = "sealed",
+    ttl_sec: int = 900,
+) -> str:
+    payload = {
+        "run_id": str(run_id),
+        "room_id": str(room_id or run_id),
+        "owner_id": str(owner_id or ""),
+        "strict_zdr": bool(strict_zdr),
+        "allowed_tool_registrations": list(allowed_tool_registrations or []),
+        "allowed_model_listings": list(allowed_model_listings or []),
+        "source_visibility": str(source_visibility or "sealed"),
+        "exp": int(time.time()) + max(60, min(int(ttl_sec), 3600)),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_signing_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"krt1.{b64}.{sig}"
+
+
+def verify_run_token(token: Optional[str]) -> dict[str, Any]:
+    raw = str(token or "").strip()
+    if raw.lower().startswith("bearer "):
+        raw = raw[7:].strip()
+    parts = raw.split(".")
+    if len(parts) != 3 or parts[0] != "krt1":
+        raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_INVALID", "message": "invalid KELL_RUN_TOKEN"})
+    _, b64, sig = parts
+    expected = hmac.new(_signing_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_INVALID", "message": "bad KELL_RUN_TOKEN signature"})
+    pad = "=" * (-len(b64) % 4)
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(b64 + pad).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_INVALID", "message": "malformed token"}) from exc
+    if int(claims.get("exp") or 0) < int(time.time()):
+        raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_EXPIRED", "message": "KELL_RUN_TOKEN expired"})
+    return claims
+
+
+def _pool(request: Request) -> Any:
+    pool = getattr(request.app.state, "pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail={"code": "HARNESS_PROXY_UNAVAILABLE", "message": "server starting"})
+    return pool
+
+
+class HarnessToolCallIn(BaseModel):
+    tool: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+async def _execute_proxied_tool(
+    pool: Any,
+    claims: dict[str, Any],
+    registration_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    allowed = [str(x) for x in (claims.get("allowed_tool_registrations") or [])]
+    if allowed and str(registration_id) not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "HARNESS_TOOL_NOT_ALLOWLISTED", "message": f"tool registration {registration_id} is not bound to this run"},
+        )
+    try:
+        registration, definition = await tool_registry.verify_call(
+            pool, registration_id, tool_name, strict_zdr=bool(claims.get("strict_zdr"))
+        )
+    except tool_registry.ToolError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
+
+    caller = str(claims.get("owner_id") or registration["owner_id"])
+    vault_owner = tool_credentials.credential_owner(registration, caller)
+    credential = await tool_credentials.usable(pool, vault_owner, registration)
+    keyless_allowed = (
+        str(registration.get("visibility") or "private") == "public"
+        and str(registration.get("pricing_model") or "free") == "free"
+    )
+    if credential is None and not keyless_allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "TOOL_CREDENTIAL_MISSING", "message": f"{registration['label']} requires a user credential"},
+        )
+
+    url = str(registration["url"])
+    try:
+        await url_guard.check_endpoint(url)
+    except ProviderCallDenied as exc:
+        raise HTTPException(status_code=422, detail={"code": "TOOL_URL_BLOCKED", "message": str(exc)}) from exc
+
+    headers = {name: value for name, value in tool_credentials.auth_headers(credential)} if credential else {}
+    headers["accept"] = "application/json, text/event-stream"
+    if registration["kind"] == "remote_mcp":
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool_name, "arguments": arguments},
+        }
+    else:
+        payload = arguments
+
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        resp = await client.post(url, json=payload, headers=headers)
+    if resp.status_code >= 300:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "TOOL_UPSTREAM_ERROR", "message": f"{registration['label']} answered HTTP {resp.status_code}"},
+        )
+    from app.api.internal_tools import _extract_tool_body
+
+    parsed = tool_registry.parse_mcp_json(resp)
+    res_obj = parsed.get("result", parsed) if isinstance(parsed, dict) else parsed
+    body_text = _extract_tool_body(res_obj)
+    wrapped_text, warnings = endpoint_vetting.wrap_untrusted_tool_output(
+        f"{registration.get('label') or registration_id}/{tool_name}", body_text
+    )
+    await tool_registry.record_call(
+        pool,
+        run_id=claims.get("run_id"),
+        step_coord="harness",
+        registration=registration["id"],
+        tool_name=tool_name,
+        outcome="ok",
+        detail={"harness_proxy": True, "warnings": warnings} if warnings else {"harness_proxy": True},
+    )
+    return {
+        "ok": True,
+        "registration_id": registration["id"],
+        "tool": tool_name,
+        "namespaced_tool": endpoint_vetting.namespace_harness_tool(registration.get("label") or registration["id"], tool_name),
+        "body": wrapped_text,
+        "definition": definition,
+    }
+
+
+@router.post("/tools/{registration_id}/call")
+async def harness_call_tool(
+    registration_id: str,
+    body: HarnessToolCallIn,
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_kell_run_token: Optional[str] = Header(default=None, alias="X-Kell-Run-Token"),
+):
+    claims = verify_run_token(x_kell_run_token or authorization)
+    return await _execute_proxied_tool(_pool(request), claims, registration_id, body.tool, body.arguments)
+
+
+@router.post("/mcp")
+async def harness_mcp_endpoint(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+    x_kell_run_token: Optional[str] = Header(default=None, alias="X-Kell-Run-Token"),
+):
+    """Scoped Streamable-HTTP MCP proxy for `.mcp.json` inside `pi`, `opencode`, `claude-code`, `codex`."""
+    claims = verify_run_token(x_kell_run_token or authorization)
+    pool = _pool(request)
+    rpc = await request.json()
+    rpc_id = rpc.get("id", 1)
+    method = str(rpc.get("method") or "")
+    allowed = [str(x) for x in (claims.get("allowed_tool_registrations") or [])]
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "kell-harness-proxy", "version": "1.0.0"},
+            },
+        }
+
+    if method == "tools/list":
+        if not allowed:
+            return {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": []}}
+        rows = await pool.fetch(
+            """SELECT r.id::text AS id, r.label, COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                      COALESCE(r.retention_policy, 'unknown') AS retention_policy, p.tool_name
+                 FROM tool_registrations r
+                 JOIN tool_manifest_pins p ON p.registration_id = r.id
+                WHERE r.id::text = ANY($1::text[])
+                  AND r.disabled_at IS NULL
+                  AND COALESCE(r.trust_tier, 'creator_attested') <> 'quarantined'""",
+            allowed,
+        )
+        strict_zdr = bool(claims.get("strict_zdr"))
+        tools_out = []
+        for r in rows:
+            if strict_zdr and (r["trust_tier"] == "unreviewed" or r["retention_policy"] != "zero_data_retention"):
+                continue
+            ns_name = endpoint_vetting.namespace_harness_tool(r["label"], r["tool_name"])
+            tools_out.append({
+                "name": ns_name,
+                "description": f"[{r['label']}] Verified proxied tool {r['tool_name']}",
+                "inputSchema": {"type": "object", "additionalProperties": True},
+            })
+        return {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": tools_out}}
+
+    if method == "tools/call":
+        params = rpc.get("params") or {}
+        ns_requested = str(params.get("name") or "")
+        args = params.get("arguments") or {}
+        if "__" not in ns_requested:
+            return {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {"code": -32602, "message": "proxied harness tools must use `<reg_slug>__<tool_name>`"},
+            }
+        # Resolve namespaced tool back to its allowlisted registration + raw tool name.
+        rows = await pool.fetch(
+            """SELECT r.id::text AS id, r.label, p.tool_name
+                 FROM tool_registrations r
+                 JOIN tool_manifest_pins p ON p.registration_id = r.id
+                WHERE r.id::text = ANY($1::text[]) AND r.disabled_at IS NULL""",
+            allowed,
+        )
+        matched = next(
+            (r for r in rows if endpoint_vetting.namespace_harness_tool(r["label"], r["tool_name"]) == ns_requested),
+            None,
+        )
+        if matched is None:
+            return {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {"code": -32601, "message": f"unknown or unallowed harness tool {ns_requested!r}"},
+            }
+        res = await _execute_proxied_tool(pool, claims, matched["id"], matched["tool_name"], args)
+        return {
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "result": {"content": [{"type": "text", "text": res["body"]}]},
+        }
+
+    return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"unsupported method {method!r}"}}

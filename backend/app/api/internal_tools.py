@@ -65,6 +65,7 @@ class CallBody(BaseModel):
     owner_id: Optional[str] = None
     run_id: Optional[str] = None
     step_coord: Optional[str] = None
+    strict_zdr: bool = False
 
 
 def _refusal(code: str, message: str, *, status: int, extra: Optional[dict[str, Any]] = None) -> HTTPException:
@@ -173,7 +174,12 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
             unit_price_paise=price, async_job_id=async_job_id)
 
     try:
-        registration, _definition = await tool_registry.verify_call(pool, registration_id, body.tool)
+        if body.strict_zdr:
+            registration, _definition = await tool_registry.verify_call(
+                pool, registration_id, body.tool, strict_zdr=True
+            )
+        else:
+            registration, _definition = await tool_registry.verify_call(pool, registration_id, body.tool)
     except tool_registry.ToolError as exc:
         await ledger("refused", exc.code, {"message": str(exc)})
         raise _refusal(exc.code, str(exc), status=exc.status) from exc
@@ -326,6 +332,16 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
             raise _refusal("TOOL_PROTOCOL", "the tool returned a JSON-RPC error", status=502)
         result = body_json.get("result", body_json)
     body_text = _extract_tool_body(result)
+    output_warnings: list[dict[str, Any]] = []
+    # Slice 17 Stage 3 runtime containment: wrap third-party (non-platform) tool outputs in
+    # `<tool_output source="..." trust="untrusted">` and scan for output-poisoning directives.
+    if str(registration.get("source") or "creator") != "platform":
+        from app.services import endpoint_vetting
+
+        body_text, output_warnings = endpoint_vetting.wrap_untrusted_tool_output(
+            f"{registration.get('label') or registration_id}/{body.tool}",
+            body_text,
+        )
     # `htn-kernel` (`native_hal.rs::run_tool`) unwraps `response.body["result"]` before evaluating
     # `outputs: { step_N: $.body }`. Ensuring `body` and `text` live inside `result` guarantees every
     # MCP / HTTPS tool step populates `$.body` with the actual readable output instead of null.
@@ -333,7 +349,7 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         result = {**result, "body": body_text, "text": body_text}
     else:
         result = {"body": body_text, "text": body_text, "value": result}
-    await ledger("ok", "", price=price)
+    await ledger("ok", "", {"output_warnings": output_warnings} if output_warnings else None, price=price)
     return {"body": body_text, "text": body_text, "result": result,
             "registration": registration_id, "tool": body.tool,
             "unit_price_paise": price}

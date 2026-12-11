@@ -51,14 +51,14 @@ from app.services.authn import install_actor_middleware
 #: module must not touch.
 USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/models", "/v1/models/probe",
                  "/v1/models/catalog",
-                 "/v1/tools",
+                 "/v1/tools", "/v1/endpoints",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
                  "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
                  "/v1/admin/metrics", "/v1/me/profile", "/v1/ways", "/v1/attribution")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
-INTERNAL_PREFIXES = ("/internal/", "/v1/internal/")
+INTERNAL_PREFIXES = ("/internal/", "/v1/internal/", "/v1/harness/")
 
 
 def is_user_path(path: str) -> bool:
@@ -85,7 +85,7 @@ def _new_app(title: str) -> FastAPI:
 
 def _build_user_app() -> FastAPI:
     from app.api import (account_models, ads, admin_metrics, contributors as contributors_api,
-                         github_import, procedures, profile as profile_api, recommendations, review,
+                         endpoints_verify, github_import, procedures, profile as profile_api, recommendations, review,
                          room_canvas, search, studio, tools, trials)
 
     app = _new_app("kell REST (mounted on the MCP server)")
@@ -105,6 +105,7 @@ def _build_user_app() -> FastAPI:
     app.include_router(account_models.router)
     app.include_router(account_models.probe_router)
     app.include_router(tools.router)
+    app.include_router(endpoints_verify.router)
     # `GET /v1/search` is mounted here as well as on `app.main` (S06 parity): `/task` reads
     # MCP_ORIGIN, so a Goal group has to exist on that origin or the UI cannot render it without a
     # second, different search shape. Same router, same response: `{query, object_types, results,
@@ -134,10 +135,11 @@ def _build_user_app() -> FastAPI:
 
 
 def _build_internal_app() -> FastAPI:
-    from app.api import internal_blobs, internal_sandbox, internal_tools, internal_ways
+    from app.api import harness_proxy, internal_blobs, internal_sandbox, internal_tools, internal_ways
 
     app = _new_app("kell internal (mounted on the MCP server)")
     app.include_router(internal_sandbox.router)
+    app.include_router(harness_proxy.router)
     # The kernel's tool bridge (S04 §3.6). It carries the credential, so it must not sit behind the actor
     # middleware: the caller is the kernel with `X-HTN-Internal-Token`, not a person with a bearer.
     app.include_router(internal_tools.router)

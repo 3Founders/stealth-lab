@@ -103,9 +103,25 @@ async def _reachable(url: str, client: Optional[httpx.AsyncClient] = None) -> Op
             await c.aclose()
 
 
-async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
-    """None when kell's gateway can run this tool for a person; else why not."""
+async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
+                         client: Optional[httpx.AsyncClient] = None) -> Optional[str]:
+    """None when kell's gateway can run this tool for a person; else why not (Slice 17).
+
+    Drops uncurated 20k `tool_cards` fallback: accepts only live callable `tool_registrations`
+    (platform or creator-verified/owned, never `quarantined`), built-in gateway tools, or a raw
+    `https://` tool endpoint URL that passes `endpoint_vetting.auto_probe_endpoint` (SSRF + MCPTox scan).
+    """
     raw = str(value or "").strip()
+    if raw.lower().startswith(("http://", "https://")):
+        from app.services import endpoint_vetting
+
+        probe = await endpoint_vetting.auto_probe_endpoint(raw, client=client)
+        if not probe.get("ok"):
+            reason = probe.get("error") or probe.get("code") or "endpoint probe failed"
+            hint = probe.get("hint") or ""
+            return f"tool endpoint {raw!r} rejected: {reason}" + (f" ({hint})" if hint else "")
+        return None
+
     rest = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
     parts = rest.split("/", 1)
     reg_id = parts[0].strip()
@@ -113,82 +129,90 @@ async def _tool_runnable(pool: Any, value: str) -> Optional[str]:
     if reg_id and hasattr(pool, "fetchrow"):
         try:
             found = await pool.fetchrow(
-                "SELECT id::text AS id, disabled_at FROM tool_registrations WHERE id = $1::uuid",
+                """SELECT id::text AS id, owner_id, disabled_at,
+                          COALESCE(trust_tier, 'creator_attested') AS trust_tier
+                     FROM tool_registrations
+                    WHERE id = $1::uuid""",
                 reg_id,
             )
             if found is not None:
                 if found["disabled_at"] is not None:
                     return f"tool registration {reg_id} is disabled; pick an active tool"
+                if str(found.get("trust_tier") or "") == "quarantined":
+                    return f"tool registration {reg_id} is quarantined due to security or schema drift; fix and re-verify it in Studio"
                 return None
-        except Exception:  # noqa: BLE001 -- non-UUID slug falls through to alias/catalog lookup
-            pass
-        # Two-layer slug resolution (mirrors `tool_registry.verify_call`): accept approved
-        # registrations matching `(slug, tool_name)` such as `tool:web/web_fetch`, `tool:web/web_search`,
+        except Exception:  # noqa: BLE001 -- non-UUID slug or older test fake without trust_tier
+            try:
+                found = await pool.fetchrow(
+                    "SELECT id::text AS id, disabled_at FROM tool_registrations WHERE id = $1::uuid",
+                    reg_id,
+                )
+                if found is not None:
+                    if found["disabled_at"] is not None:
+                        return f"tool registration {reg_id} is disabled; pick an active tool"
+                    return None
+            except Exception:  # noqa: BLE001
+                pass
+        # Two-layer slug resolution: match verified/attested public registrations or owner's own draft
+        # registrations matching `(slug, tool_name)` such as `tool:web/web_fetch`, `tool:linear/list_issues`,
         # `tool:exa/web_search_exa`, or any creator-registered tool.
         needle = re.sub(r"[^a-z0-9]+", "", reg_id.rsplit("/", 1)[-1].lower())
         if needle and req_tool:
             try:
                 aliased = await pool.fetchrow(
-                    """SELECT r.id::text AS id, r.disabled_at
+                    """SELECT r.id::text AS id, r.disabled_at,
+                              COALESCE(r.trust_tier, 'creator_attested') AS trust_tier
                          FROM tool_registrations r
                          JOIN tool_manifest_pins p ON p.registration_id = r.id
                         WHERE r.disabled_at IS NULL
-                          AND r.approved_at IS NOT NULL
                           AND p.tool_name = $1
+                          AND (
+                              (r.approved_at IS NOT NULL AND COALESCE(r.trust_tier, 'creator_attested') IN ('verified', 'creator_attested', 'drift_pending'))
+                              OR (r.owner_id = $4 AND COALESCE(r.trust_tier, 'unreviewed') <> 'quarantined')
+                          )
                           AND (
                             regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
                             OR lower(r.url) LIKE $3
                           )
-                        ORDER BY r.approved_at DESC
+                        ORDER BY CASE WHEN COALESCE(r.source, 'creator') = 'platform' THEN 0 ELSE 1 END,
+                                 r.approved_at DESC NULLS LAST
                         LIMIT 1""",
-                    req_tool, f"%{needle}%", f"%{needle}%",
+                    req_tool, f"%{needle}%", f"%{needle}%", str(owner_id or ""),
                 )
                 if aliased is not None:
                     return None
-            except Exception:  # noqa: BLE001 -- older test fakes may not stub tool_registrations
-                pass
+            except Exception:  # noqa: BLE001 -- fallback for DBs before migration 274 or test fakes
+                try:
+                    aliased = await pool.fetchrow(
+                        """SELECT r.id::text AS id, r.disabled_at
+                             FROM tool_registrations r
+                             JOIN tool_manifest_pins p ON p.registration_id = r.id
+                            WHERE r.disabled_at IS NULL
+                              AND r.approved_at IS NOT NULL
+                              AND p.tool_name = $1
+                              AND (
+                                regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
+                                OR lower(r.url) LIKE $3
+                              )
+                            ORDER BY r.approved_at DESC
+                            LIMIT 1""",
+                        req_tool, f"%{needle}%", f"%{needle}%",
+                    )
+                    if aliased is not None:
+                        return None
+                except Exception:  # noqa: BLE001
+                    pass
     from app.submissions.runs import tool_candidates
     from app.tool_routing import gateway
-    from app.tool_routing import store as tool_store
 
-    card, server, tool = None, value, ""
-    for server, tool in tool_candidates(value):
+    for server, _tool in tool_candidates(value):
         if server in gateway.BUILTIN:
             return None if gateway.builtin_available(server) else f"{server} is not available on this server"
-        card = await tool_store.card_by_name(pool, server)
-        if card is not None:
-            break
-    if card is None:
-        # Short-name suffix resolution in the 20k+ tool_cards catalog (e.g. `tool:exa/web_search_exa` or
-        # `tool:youtube-transcript/get_youtube_transcript`). Unambiguous matches pass; collisions list choices.
-        stripped = re.sub(r"^tool:(?://)?", "", raw, flags=re.I).lstrip("/")
-        if "/" in stripped:
-            short_srv, _, short_tool = stripped.rpartition("/")
-            short_srv = short_srv.strip()
-            short_tool = short_tool.strip()
-            if short_srv and short_tool:
-                matches = await pool.fetch(
-                    """SELECT name FROM tool_cards
-                        WHERE (lower(name) = lower($1) OR lower(name) LIKE '%/' || lower($1))
-                          AND $2 = ANY(tools)
-                        LIMIT 5""",
-                    short_srv, short_tool,
-                )
-                if len(matches) == 1:
-                    card = await tool_store.card_by_name(pool, str(matches[0]["name"]))
-                    server, tool = str(matches[0]["name"]), short_tool
-                elif len(matches) > 1:
-                    names = ", ".join(f"tool:{m['name']}/{short_tool}" for m in matches)
-                    return f"{value!r} matches multiple catalog servers; pick one: {names}"
-    if card is None:
-        return (f"kell knows no tool named {value!r}; register its MCP/OpenAPI URL in Studio (Probe & Register) "
-                "or pick a live tool from the catalog search (e.g. 'tool:exa/web_search_exa')")
-    if not gateway.gateway_usable(card):
-        return (f"{server} cannot run through kell (it is not a live remote server from a verified publisher); "
-                "pick another tool for this step")
-    if tool and card.tools and tool not in card.tools:
-        return f"{server} has no tool named {tool!r} (it has: {', '.join(list(card.tools)[:8])})"
-    return None
+
+    return (
+        f"kell knows no verified callable tool named {value!r}; paste its live https:// MCP/OpenAPI URL "
+        "or pick a verified tool from Studio -> Models, tools, & MCP (e.g. 'tool:exa/web_search_exa', 'tool:web/web_fetch')"
+    )
 
 
 async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id: str = "",
@@ -278,9 +302,11 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
         if why:
             problems.append(why)
     elif kind == "tool":
-        why = await _tool_runnable(pool, value)
+        why = await _tool_runnable(pool, value, owner_id=owner_id, client=client)
         if why:
             problems.append(why)
+        elif value.lower().startswith(("http://", "https://")):
+            notes.append(f"unverified_endpoint:tool:{value}")
     elif kind in ("procedure", "goal"):
         why = await _procedure_runnable(
             pool, kind, value, submission_id=submission_id, owner_id=owner_id,

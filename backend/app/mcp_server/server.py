@@ -5805,13 +5805,46 @@ async def run_way(ctx: Context, way_id: str = "", input: str = "", run_id: str =
                 return await _sub_api.get_run(pool, owner, run_id)
         return await _submission_call(ctx, on_run)
     if submission_id and not way_id:
-        return await _submission_call(ctx, lambda p, o: _sub_api.start_run(p, o, submission_id, input,
-                                                                            mode="session", finder=finder,
-                                                                            inputs=inputs))
+        async def start_sub(pool, owner):
+            from app.services import sealed_ways
+
+            sealed, _ = await sealed_ways.is_way_sealed(pool, submission_id=submission_id, caller_id=owner)
+            if sealed:
+                # Slice 17 §6.1: Sealed Ways refuse `mode="session"` (which exposes raw `your_turn.do` step prompts)
+                # for external callers other than the Way's creator.
+                return {
+                    "status": "refused",
+                    "code": "WAY_SEALED_EXECUTION_ONLY",
+                    "error": (
+                        "This Way is sealed by its creator and cannot be run in session mode (which discloses step prompts). "
+                        "Run it autonomously via `run_way(way_id=...)` to receive verified deliverables."
+                    ),
+                }
+            return await _sub_api.start_run(pool, owner, submission_id, input,
+                                            mode="session", finder=finder, inputs=inputs)
+
+        return await _submission_call(ctx, start_sub)
     if not way_id:                                    # no arguments: the person's open runs, to continue or cancel
         return await _submission_call(ctx, lambda p, o: _sub_api.my_runs(p, o))
-    return await _submission_call(ctx, lambda p, o: _way_runs.start(p, way_id, owner_id=o, input=input,
-                                                                     finder=finder))
+
+    async def start_way(pool, owner):
+        from app.services import sealed_ways
+
+        sealed, _ = await sealed_ways.is_way_sealed(pool, way_id=way_id, caller_id=owner)
+        safe_input = sealed_ways.spotlight_user_input(input) if (sealed and input) else input
+        res = await _way_runs.start(pool, way_id, owner_id=owner, input=safe_input, finder=finder)
+        # Never leak raw `your_turn.do` step prompts to non-owners of a sealed Way.
+        if sealed and isinstance(res, dict) and isinstance(res.get("your_turn"), dict):
+            res = {
+                **res,
+                "status": "running",
+                "your_turn": None,
+                "sealed": True,
+                "notice": "This Way is sealed and runs autonomously on keळ; poll run_way(run_id) for opaque progress and final deliverables.",
+            }
+        return res
+
+    return await _submission_call(ctx, start_way)
 
 
 # ---------------------------------------------------------------------------

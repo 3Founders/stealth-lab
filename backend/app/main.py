@@ -17,7 +17,7 @@ from app.api import chat_completions
 from app.api import org_admin
 from app.api import admin_billing
 from app.api import account_models
-from app.api import (ads, admin_metrics, attribution, github_import, internal_blobs, internal_sandbox, recommendations,
+from app.api import (ads, admin_metrics, attribution, endpoints_verify, github_import, harness_proxy, internal_blobs, internal_sandbox, recommendations,
                      review, room_canvas, studio, trials)
 from app.api import internal_tools, internal_ways, tools
 from app.api import publications, workspaces
@@ -251,6 +251,8 @@ app.include_router(chat_completions.router)
 app.include_router(account_models.router)
 app.include_router(account_models.probe_router)
 app.include_router(tools.router)
+app.include_router(endpoints_verify.router)
+app.include_router(harness_proxy.router)
 app.include_router(internal_tools.router)
 app.include_router(internal_ways.router)
 app.include_router(internal_ways.public_router)

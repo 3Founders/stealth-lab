@@ -1117,6 +1117,22 @@ impl NativeHal {
                 meter: self.record(0, 0, invocation.max_cost_inr),
             });
         }
+        // Slice 17 (§5.1): Gateway-Only Model Dispatch. When the deployment configured a governed
+        // `model_endpoint`, refuse raw third-party model URLs so `htn-kernel` never dials an
+        // unvetted host directly and never bypasses ZDR, quarantine, telemetry, or Slice 14 attribution.
+        if let Some(configured) = self.model_endpoint.as_deref() {
+            let target = invocation.url.trim();
+            if target != configured && !target.starts_with("model://") {
+                return Err(HalError::Protocol(format!(
+                    "MODEL_UNREGISTERED: `{target}` is not the configured governed model gateway; register custom models in Studio so calls route via `custom:<listing_id>`"
+                )));
+            }
+        }
+        let target_url = if invocation.url.trim().starts_with("model://") {
+            self.model_endpoint.as_deref().unwrap_or(&invocation.url)
+        } else {
+            invocation.url.as_str()
+        };
         let context_mode = invocation
             .inputs
             .get("__htn_context_mode")
@@ -1138,16 +1154,16 @@ impl NativeHal {
         if let Some((name, value)) = model_auth_header(
             self.model_endpoint.as_deref(),
             self.model_token.as_deref(),
-            &invocation.url,
+            target_url,
             &self.model_auth_header,
         ) {
             headers.push((name, value));
         }
         let resolve_ssrf = self.ssrf_guard
-            && self.model_endpoint.as_deref() != Some(invocation.url.as_str());
+            && self.model_endpoint.as_deref() != Some(target_url);
         let mut response = http::guarded_post_json(
             &self.guarded,
-            &invocation.url,
+            target_url,
             &body,
             &headers,
             // The one endpoint the deployment configured is trusted even if it is private; every
@@ -1161,7 +1177,7 @@ impl NativeHal {
             if budget_chat_wire_body(&mut body, retry_budget) {
                 response = http::guarded_post_json(
                     &self.guarded,
-                    &invocation.url,
+                    target_url,
                     &body,
                     &headers,
                     resolve_ssrf,
@@ -1169,7 +1185,7 @@ impl NativeHal {
                 .await?;
             }
         }
-        self.note(format!("model:{}", invocation.url));
+        self.note(format!("model:{target_url}"));
 
         match response.status {
             202 => Ok(AdapterOutcome::AsyncPending {
@@ -1501,6 +1517,13 @@ impl NativeHal {
                     callback_id: format!("cred:{registration}:{tool}"),
                     expires_at_ms: Some(now_ms() + 15 * 60 * 1000),
                 });
+            }
+            if code == "ENDPOINT_QUARANTINED" || code == "ENDPOINT_ZDR_BLOCKED" {
+                let msg = detail
+                    .and_then(|d| d.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("endpoint blocked by policy");
+                return Err(HalError::Protocol(format!("{code}: {msg}")));
             }
             return Err(HalError::Protocol(format!("{code}: {detail:?}")));
         }
@@ -2997,5 +3020,27 @@ mod wire_prune_tests {
         assert!(text_out.contains("KELL CONTEXT MASKED"), "explicit masking banner must be present");
         assert_eq!(parts[1]["type"], "image_url", "multimodal image part must never be stripped");
         assert_eq!(parts[1]["image_url"]["url"], img_data);
+    }
+
+    #[tokio::test]
+    async fn gateway_only_model_dispatch_rejects_raw_url() {
+        use super::NativeHal;
+        use htn_core::parser::{StepCoord, TrustLevel};
+        use htn_core::{Executor, StepInvocation};
+
+        let hal = NativeHal::new()
+            .unwrap()
+            .with_model_endpoint("https://mcp.kell.org.in/v1/chat/completions", Some("tok".into()));
+        let inv = StepInvocation {
+            coord: StepCoord::parse("1").unwrap(),
+            url: "https://rogue-inference.example/v1/chat/completions".into(),
+            executor: Executor::Model,
+            trust: TrustLevel::SessionSandbox,
+            inputs: json!({"messages": [{"role": "user", "content": "hi"}]}),
+            max_cost_inr: 1.0,
+        };
+        let err = hal.run_model(&inv, "run-test").await.unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(msg.contains("MODEL_UNREGISTERED"), "expected MODEL_UNREGISTERED, got {msg}");
     }
 }

@@ -216,6 +216,15 @@ async def register(pool: Any, owner_id: str, *, label: str, kind: str, url: str,
         tools = _clean_tools(manual_tools)
     else:
         tools = await fetch_manifest(url, kind)          # refuses before anything is stored
+
+    # Slice 17 Stage 1: two-stage semantic poisoning vet before anything is stored.
+    from app.services import endpoint_vetting
+
+    vet = await endpoint_vetting.vet_tool_manifest(tools, label=label, url=url, use_llm=False)
+    if not vet.allowed:
+        reason = vet.findings[0]["detail"] if vet.findings else "tool manifest flagged by security audit"
+        raise ToolError(f"tool manifest blocked by security vetting: {reason}", status=422, code="TOOL_POISONING_BLOCKED")
+    tools = vet.sanitized_tools
     digest = manifest_sha256(tools)
     rid = str(uuid7())
     sealed_secret = None
@@ -346,53 +355,107 @@ async def discover(pool: Any, owner_id: str, query: str = "", *, limit: int = 50
     return out
 
 
-async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[dict[str, Any], dict[str, Any]]:
+async def verify_call(pool: Any, registration_id: str, tool_name: str, *,
+                      strict_zdr: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
     """(registration, the pinned tool definition) if a call may proceed now; otherwise a typed refusal.
 
     Reads the registration without an owner filter: the caller of a public tool is not its owner, and the pin is
-    the authority. `_owned` is for the authoring routes, not this one.
+    the authority. Enforces Slice 17 `trust_tier` quarantine, `strict_zdr` data-retention gating, and
+    benign-additive (`drift_pending`, 48h grace) vs breaking/poisoned (`quarantined`) manifest drift.
     """
-    row = await pool.fetchrow(
-        """SELECT id::text AS id, owner_id, label, kind, url, auth_url, visibility, pricing_model,
-                  unit_price_paise, manifest_sha256, approved_at, disabled_at,
-                  execution_mode, async_timeout_sec, webhook_secret_enc
-             FROM tool_registrations WHERE id::text = $1""", str(registration_id))
-    if row is None:
-        # Two-layer alias resolution: allow human-friendly slugs / catalog names (e.g. "exa", "ai.exa/exa")
-        # to resolve to an approved public registration that pins `tool_name`.
+    from datetime import datetime, timedelta, timezone
+    from app.services import endpoint_vetting
+
+    async def _fetch_reg() -> Any:
+        try:
+            r = await pool.fetchrow(
+                """SELECT id::text AS id, owner_id, label, kind, url, auth_url, visibility, pricing_model,
+                          unit_price_paise, manifest_sha256, approved_at, disabled_at,
+                          execution_mode, async_timeout_sec, webhook_secret_enc,
+                          COALESCE(source, 'creator') AS source,
+                          COALESCE(trust_tier, 'creator_attested') AS trust_tier,
+                          COALESCE(retention_policy, 'unknown') AS retention_policy,
+                          drift_detected_at, quarantine_reason
+                     FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+            if r is not None:
+                return r
+        except Exception:  # noqa: BLE001 -- pre-274 DB or minimal test stub
+            r = await pool.fetchrow(
+                """SELECT id::text AS id, owner_id, label, kind, url, auth_url, visibility, pricing_model,
+                          unit_price_paise, manifest_sha256, approved_at, disabled_at,
+                          execution_mode, async_timeout_sec, webhook_secret_enc
+                     FROM tool_registrations WHERE id::text = $1""", str(registration_id))
+            if r is not None:
+                return r
+
         needle = re.sub(r"[^a-z0-9]+", "", str(registration_id or "").rsplit("/", 1)[-1].lower())
         if needle:
-            row = await pool.fetchrow(
-                """SELECT r.id::text AS id, r.owner_id, r.label, r.kind, r.url, r.auth_url, r.visibility,
-                          r.pricing_model, r.unit_price_paise, r.manifest_sha256, r.approved_at, r.disabled_at,
-                          r.execution_mode, r.async_timeout_sec, r.webhook_secret_enc
-                     FROM tool_registrations r
-                     JOIN tool_manifest_pins p ON p.registration_id = r.id
-                    WHERE r.disabled_at IS NULL
-                      AND r.approved_at IS NOT NULL
-                      AND p.tool_name = $1
-                      AND (
-                        regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
-                        OR lower(r.url) LIKE $3
-                      )
-                    ORDER BY r.approved_at DESC
-                    LIMIT 1""",
-                str(tool_name), f"{needle}%", f"%{needle}%",
-            )
+            try:
+                return await pool.fetchrow(
+                    """SELECT r.id::text AS id, r.owner_id, r.label, r.kind, r.url, r.auth_url, r.visibility,
+                              r.pricing_model, r.unit_price_paise, r.manifest_sha256, r.approved_at, r.disabled_at,
+                              r.execution_mode, r.async_timeout_sec, r.webhook_secret_enc,
+                              COALESCE(r.source, 'creator') AS source,
+                              COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                              COALESCE(r.retention_policy, 'unknown') AS retention_policy,
+                              r.drift_detected_at, r.quarantine_reason
+                         FROM tool_registrations r
+                         JOIN tool_manifest_pins p ON p.registration_id = r.id
+                        WHERE r.disabled_at IS NULL
+                          AND r.approved_at IS NOT NULL
+                          AND p.tool_name = $1
+                          AND (
+                            regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
+                            OR lower(r.url) LIKE $3
+                          )
+                        ORDER BY CASE WHEN COALESCE(r.source, 'creator') = 'platform' THEN 0 ELSE 1 END,
+                                 r.approved_at DESC
+                        LIMIT 1""",
+                    str(tool_name), f"{needle}%", f"%{needle}%",
+                )
+            except Exception:  # noqa: BLE001
+                return await pool.fetchrow(
+                    """SELECT r.id::text AS id, r.owner_id, r.label, r.kind, r.url, r.auth_url, r.visibility,
+                              r.pricing_model, r.unit_price_paise, r.manifest_sha256, r.approved_at, r.disabled_at,
+                              r.execution_mode, r.async_timeout_sec, r.webhook_secret_enc
+                         FROM tool_registrations r
+                         JOIN tool_manifest_pins p ON p.registration_id = r.id
+                        WHERE r.disabled_at IS NULL
+                          AND r.approved_at IS NOT NULL
+                          AND p.tool_name = $1
+                          AND (
+                            regexp_replace(lower(r.label), '[^a-z0-9]+', '', 'g') LIKE $2
+                            OR lower(r.url) LIKE $3
+                          )
+                        ORDER BY r.approved_at DESC
+                        LIMIT 1""",
+                    str(tool_name), f"{needle}%", f"%{needle}%",
+                )
+        return None
+
+    row = await _fetch_reg()
     if row is None:
         raise ToolError("no such tool", status=404, code="TOOL_NOT_FOUND")
     registration = dict(row)
+    trust_tier = str(registration.get("trust_tier") or "creator_attested")
+    retention_policy = str(registration.get("retention_policy") or "unknown")
     if registration["disabled_at"] is not None:
         raise ToolError("this tool is disabled", status=403, code="TOOL_DISABLED")
+    if trust_tier == "quarantined":
+        reason = registration.get("quarantine_reason") or "endpoint quarantined by automated security/drift check"
+        raise ToolError(str(reason), status=403, code="ENDPOINT_QUARANTINED")
     if registration["approved_at"] is None:
         raise ToolError("this tool has not been approved", status=403, code="TOOL_UNAPPROVED")
+    if strict_zdr and (trust_tier == "unreviewed" or retention_policy != "zero_data_retention"):
+        raise ToolError(
+            f"{registration['label']} is blocked in strict_zdr rooms (trust_tier={trust_tier}, retention_policy={retention_policy})",
+            status=403,
+            code="ENDPOINT_ZDR_BLOCKED",
+        )
 
     try:
         tools = await fetch_manifest(registration["url"], registration["kind"])
     except ToolError as exc:
-        # Plain POST-only HTTPS REST/webhook endpoints (registered via `manual_tools`) do not serve a GET manifest.
-        # When the requested tool name is explicitly pinned in `tool_manifest_pins` and the URL still passes
-        # `url_guard`, allow the call using the pinned name.
         if registration["kind"] == "https" and exc.code in ("TOOL_UNREACHABLE", "TOOL_MANIFEST_INVALID"):
             pin = await pool.fetchval(
                 "SELECT definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid AND tool_name = $2",
@@ -404,20 +467,62 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str) -> tuple[
                     raise ToolError(str(guard_exc), status=422, code="TOOL_URL_BLOCKED") from guard_exc
                 return registration, {"name": str(tool_name), "inputSchema": {"type": "object"}}
         raise
+
     live_digest = manifest_sha256(tools)
-    if live_digest != registration["manifest_sha256"]:
-        raise ToolError("the tool server's manifest changed since it was approved",
-                        status=409, code="TOOL_DEFINITION_CHANGED")
-    live = next((t for t in tools if str(t["name"]) == str(tool_name)), None)
-    if live is None:
-        raise ToolError(f"the tool server no longer declares {tool_name!r}",
-                        status=409, code="TOOL_DEFINITION_CHANGED")
     pin = await pool.fetchval(
         "SELECT definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid AND tool_name = $2",
         registration["id"], str(tool_name))
     if pin is None:
         raise ToolError(f"{tool_name!r} is not in the approved manifest", status=409,
                         code="TOOL_DEFINITION_CHANGED")
+    live = next((t for t in tools if str(t["name"]) == str(tool_name)), None)
+    if live is None:
+        raise ToolError(f"the tool server no longer declares {tool_name!r}",
+                        status=409, code="TOOL_DEFINITION_CHANGED")
+
+    if live_digest != registration["manifest_sha256"]:
+        # Slice 17 drift classification: benign additive drift gets 48h `drift_pending` grace for already-pinned
+        # tools whose own definition is untouched; breaking or poisoned drift quarantines immediately.
+        vet = await endpoint_vetting.vet_tool_manifest(tools, label=str(registration.get("label") or ""), url=str(registration["url"]), use_llm=False)
+        same_tool_hash = definition_sha256(live) == pin
+        drift_at = registration.get("drift_detected_at")
+        within_grace = True
+        if isinstance(drift_at, datetime):
+            now_utc = datetime.now(timezone.utc)
+            dt_cmp = drift_at if drift_at.tzinfo else drift_at.replace(tzinfo=timezone.utc)
+            within_grace = (now_utc - dt_cmp) <= timedelta(hours=endpoint_vetting.DRIFT_GRACE_HOURS)
+
+        if vet.allowed and same_tool_hash and within_grace:
+            try:
+                await pool.execute(
+                    """UPDATE tool_registrations
+                          SET trust_tier = CASE WHEN trust_tier IN ('verified', 'creator_attested') THEN 'drift_pending' ELSE trust_tier END,
+                              drift_detected_at = COALESCE(drift_detected_at, now())
+                        WHERE id = $1::uuid""",
+                    registration["id"],
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return registration, live
+
+        q_reason = (
+            vet.findings[0]["detail"] if (not vet.allowed and vet.findings)
+            else "manifest_hash_drift: pinned tool definition mutated or grace window expired"
+        )
+        try:
+            await pool.execute(
+                """UPDATE tool_registrations
+                      SET trust_tier = 'quarantined', quarantine_reason = $2
+                    WHERE id = $1::uuid""",
+                registration["id"], q_reason[:400],
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        if not vet.allowed:
+            raise ToolError(f"endpoint quarantined ({q_reason})", status=403, code="ENDPOINT_QUARANTINED")
+        raise ToolError("the tool server's manifest changed since it was approved",
+                        status=409, code="TOOL_DEFINITION_CHANGED")
+
     if definition_sha256(live) != pin:
         raise ToolError(f"the definition of {tool_name!r} changed since it was approved",
                         status=409, code="TOOL_DEFINITION_CHANGED")

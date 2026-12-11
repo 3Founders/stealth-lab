@@ -101,16 +101,33 @@ async def add_key(body: KeyIn, request: Request, principal: AuthContext = Depend
 
 
 @probe_router.get("/catalog")
-async def models_catalog(request: Request, q: str = "", limit: int = 25):
-    """Public searchable model catalog for Studio and external LLM assistants (ChatGPT, Gemini, Claude).
+async def models_catalog(
+    request: Request,
+    q: str = "",
+    trust: str = "all",
+    limit: int = 20,
+    offset: int = 0,
+):
+    """Public searchable model catalog (Slice 17 §3, §6.2) with Trust Passport, ZDR & denormalized telemetry.
 
-    Serves Kell's built-in `auto` alias, the curated `model_catalog` entries, public creator-listed
-    models from `custom_model_listings`, and non-OpenRouter OpenAI-compatible provider presets.
+    Enforces anti-scraping pagination caps (`limit <= 20`, `offset <= 100`). Never exposes OpenRouter.
     """
     from app.providers import model_catalog, presets
+    from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
+
+    client_ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if getattr(request, "client", None) else "unknown")
+    ) if request is not None else "local"
+    authed = bool(request and request.headers.get("authorization"))
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"models:{client_ip}", authenticated=authed, query=q)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=why_429)
 
     query = (q or "").strip().lower()
-    lim = max(1, min(int(limit or 25), 50))
+    trust_filter = (trust or "all").strip().lower()
+    lim = max(1, min(int(limit or 20), 20))
+    off = max(0, min(int(offset or 0), 100))
 
     items: list[dict[str, Any]] = [
         {
@@ -119,9 +136,19 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
             "family": "kell",
             "tier": "default",
             "origin": "PLATFORM",
-            "context_tokens": None,
+            "source": "platform",
+            "trust_tier": "verified",
+            "retention_policy": "zero_data_retention",
+            "processing_region": "US/IN",
+            "domain_verified": True,
+            "context_tokens": 128000,
+            "input_per_mtok": 0.0,
+            "output_per_mtok": 0.0,
+            "calls_7d": 0,
+            "success_rate_7d": None,
+            "p50_ms_7d": None,
             "handle": "[model][auto]",
-            "notes": "Uses Kell's default managed model; buyers need zero API keys.",
+            "notes": "Uses Kell's default managed model; users need zero API keys.",
         }
     ]
     seen_ids = {"auto"}
@@ -133,7 +160,17 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
             "family": entry.family,
             "tier": entry.tier or "standard",
             "origin": entry.origin,
+            "source": "platform",
+            "trust_tier": "verified",
+            "retention_policy": "zero_data_retention",
+            "processing_region": "US",
+            "domain_verified": True,
             "context_tokens": entry.context_tokens,
+            "input_per_mtok": None,
+            "output_per_mtok": None,
+            "calls_7d": 0,
+            "success_rate_7d": None,
+            "p50_ms_7d": None,
             "handle": f"[model][{entry.model}]",
             "notes": entry.notes,
         })
@@ -142,10 +179,20 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
     if pool is not None and hasattr(pool, "fetch"):
         try:
             pub_models = await pool.fetch(
-                """SELECT model, display_name, context_tokens
+                """SELECT id::text AS row_id, model, display_name, context_tokens,
+                          input_per_mtok, output_per_mtok,
+                          COALESCE(trust_tier, 'creator_attested') AS trust_tier,
+                          COALESCE(retention_policy, 'unknown') AS retention_policy,
+                          processing_region, privacy_url, docs_url, notes,
+                          domain_verified_at,
+                          COALESCE(calls_7d, 0) AS calls_7d, success_rate_7d, p50_ms_7d
                      FROM custom_model_listings
-                    WHERE visibility = 'public' AND revoked_at IS NULL
-                    ORDER BY created_at DESC
+                    WHERE visibility = 'public'
+                      AND revoked_at IS NULL
+                      AND COALESCE(trust_tier, 'creator_attested') IN ('verified', 'creator_attested', 'drift_pending')
+                    ORDER BY CASE WHEN COALESCE(trust_tier, 'creator_attested') = 'verified' THEN 0 ELSE 1 END,
+                             COALESCE(calls_7d, 0) DESC,
+                             created_at DESC
                     LIMIT 50"""
             )
             for pm in pub_models:
@@ -155,16 +202,36 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
                 seen_ids.add(mid)
                 items.append({
                     "id": mid,
+                    "listing_id": str(pm.get("row_id") or ""),
                     "name": str(pm.get("display_name") or mid),
                     "family": "creator",
                     "tier": "custom",
                     "origin": "CREATOR",
+                    "source": "creator",
+                    "trust_tier": str(pm.get("trust_tier") or "creator_attested"),
+                    "retention_policy": str(pm.get("retention_policy") or "unknown"),
+                    "processing_region": pm.get("processing_region"),
+                    "privacy_url": pm.get("privacy_url"),
+                    "docs_url": pm.get("docs_url"),
+                    "domain_verified": pm.get("domain_verified_at") is not None,
                     "context_tokens": int(pm["context_tokens"]) if pm.get("context_tokens") is not None else None,
+                    "input_per_mtok": float(pm["input_per_mtok"]) if pm.get("input_per_mtok") is not None else None,
+                    "output_per_mtok": float(pm["output_per_mtok"]) if pm.get("output_per_mtok") is not None else None,
+                    "calls_7d": int(pm.get("calls_7d") or 0),
+                    "success_rate_7d": float(pm["success_rate_7d"]) if pm.get("success_rate_7d") is not None else None,
+                    "p50_ms_7d": int(pm["p50_ms_7d"]) if pm.get("p50_ms_7d") is not None else None,
                     "handle": f"[model][{mid}]",
-                    "notes": "Creator-published OpenAI-compatible model endpoint.",
+                    "notes": str(pm.get("notes") or "Creator-verified OpenAI-compatible model endpoint."),
                 })
-        except Exception:  # noqa: BLE001 -- catalog stays available even without DB pool
+        except Exception:  # noqa: BLE001 -- catalog stays available even without DB pool or pre-274
             pass
+
+    if trust_filter == "platform":
+        items = [m for m in items if m.get("source") == "platform"]
+    elif trust_filter == "verified":
+        items = [m for m in items if m.get("trust_tier") == "verified"]
+    elif trust_filter == "zdr":
+        items = [m for m in items if m.get("retention_policy") == "zero_data_retention"]
 
     if query:
         items = [
@@ -187,7 +254,110 @@ async def models_catalog(request: Request, q: str = "", limit: int = 25):
         {"id": hid, "name": spec["name"], "runtime": spec["runtime"], "description": spec["description"]}
         for hid, spec in HARNESS_SPECS.items()
     ]
-    return {"models": items[:lim], "providers": providers, "harnesses": harnesses, "total": len(items)}
+    page = items[off:off + lim]
+    return {"models": page, "providers": providers, "harnesses": harnesses, "total": len(items), "limit": lim, "offset": off}
+
+
+@probe_router.get("/catalog/{model_id:path}/inspect")
+async def inspect_catalog_model(model_id: str, request: Request):
+    """Monid-style Inspect payload for a platform or creator-verified model."""
+    from app.providers import model_catalog
+
+    target = str(model_id or "").strip()
+    if target == "auto":
+        return {
+            "id": "auto",
+            "kind": "model",
+            "title": "Kell Auto (Default)",
+            "description": "Uses Kell's default managed model; users need zero API keys.",
+            "context_tokens": 128000,
+            "input_per_mtok": 0.0,
+            "output_per_mtok": 0.0,
+            "passport": {
+                "source": "platform",
+                "trust_tier": "verified",
+                "domain_verified": True,
+                "retention_policy": "zero_data_retention",
+                "processing_region": "US/IN",
+                "privacy_url": "https://www.kell.org.in/privacy",
+                "docs_url": "https://www.kell.org.in/docs",
+            },
+            "telemetry": {"calls_7d": 0, "success_rate_7d": None, "p50_ms_7d": None},
+            "snippet": "1. [Synthesise answer][model][auto]\n   - prompt: Write a concise, verified report from the step inputs.",
+        }
+
+    for entry in model_catalog.load_catalog():
+        if entry.model == target:
+            return {
+                "id": entry.model,
+                "kind": "model",
+                "title": entry.model,
+                "description": entry.notes or f"Platform {entry.family} model.",
+                "context_tokens": entry.context_tokens,
+                "input_per_mtok": None,
+                "output_per_mtok": None,
+                "passport": {
+                    "source": "platform",
+                    "trust_tier": "verified",
+                    "domain_verified": True,
+                    "retention_policy": "zero_data_retention",
+                    "processing_region": "US",
+                    "privacy_url": "https://www.kell.org.in/privacy",
+                    "docs_url": "https://www.kell.org.in/docs",
+                },
+                "telemetry": {"calls_7d": 0, "success_rate_7d": None, "p50_ms_7d": None},
+                "snippet": f"1. [Run reasoning step][model][{entry.model}]\n   - prompt: Analyse the step inputs and return structured findings.",
+            }
+
+    pool = getattr(request.app.state, "pool", None) if request is not None else None
+    if pool is not None and hasattr(pool, "fetchrow"):
+        row = await pool.fetchrow(
+            """SELECT id::text AS id, model, display_name, context_tokens,
+                      input_per_mtok, output_per_mtok,
+                      COALESCE(trust_tier, 'creator_attested') AS trust_tier,
+                      COALESCE(retention_policy, 'unknown') AS retention_policy,
+                      processing_region, privacy_url, docs_url, maintainer_contact, notes,
+                      domain_verified_at, last_smoke_test_at, last_smoke_test_ok,
+                      COALESCE(calls_7d, 0) AS calls_7d, success_rate_7d, p50_ms_7d
+                 FROM custom_model_listings
+                WHERE (model = $1 OR id::text = $1)
+                  AND visibility = 'public'
+                  AND revoked_at IS NULL
+                LIMIT 1""",
+            target,
+        )
+        if row is not None:
+            mid = str(row["model"])
+            return {
+                "id": mid,
+                "listing_id": row["id"],
+                "kind": "model",
+                "title": str(row.get("display_name") or mid),
+                "description": str(row.get("notes") or "Creator-verified OpenAI-compatible model endpoint."),
+                "context_tokens": int(row["context_tokens"]) if row.get("context_tokens") is not None else None,
+                "input_per_mtok": float(row["input_per_mtok"]) if row.get("input_per_mtok") is not None else None,
+                "output_per_mtok": float(row["output_per_mtok"]) if row.get("output_per_mtok") is not None else None,
+                "passport": {
+                    "source": "creator",
+                    "trust_tier": str(row.get("trust_tier") or "creator_attested"),
+                    "domain_verified": row.get("domain_verified_at") is not None,
+                    "domain_verified_at": row["domain_verified_at"].isoformat() if row.get("domain_verified_at") else None,
+                    "retention_policy": str(row.get("retention_policy") or "unknown"),
+                    "processing_region": row.get("processing_region"),
+                    "privacy_url": row.get("privacy_url"),
+                    "docs_url": row.get("docs_url"),
+                    "maintainer_contact": row.get("maintainer_contact"),
+                    "last_smoke_test_at": row["last_smoke_test_at"].isoformat() if row.get("last_smoke_test_at") else None,
+                    "last_smoke_test_ok": row.get("last_smoke_test_ok"),
+                },
+                "telemetry": {
+                    "calls_7d": int(row.get("calls_7d") or 0),
+                    "success_rate_7d": float(row["success_rate_7d"]) if row.get("success_rate_7d") is not None else None,
+                    "p50_ms_7d": int(row["p50_ms_7d"]) if row.get("p50_ms_7d") is not None else None,
+                },
+                "snippet": f"1. [Run custom model step][model][{mid}]\n   - prompt: Analyse the step inputs and return structured output.",
+            }
+    raise HTTPException(status_code=404, detail="model not found in public catalog")
 
 
 @probe_router.post("/probe")

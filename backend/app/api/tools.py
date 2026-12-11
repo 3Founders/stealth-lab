@@ -583,128 +583,244 @@ async def discover(request: Request, q: str = "",
 
 
 @router.get("/catalog")
-async def search_catalog(request: Request, q: str = "", limit: int = 12):
-    """Search Kell's live tool catalog: public approved creator/platform registrations unioned with `tool_cards`."""
+async def search_catalog(
+    request: Request,
+    q: str = "",
+    trust: str = "all",
+    limit: int = 16,
+    offset: int = 0,
+):
+    """Callable-only live tool catalog (Slice 17 §3, §6.2): platform & creator-verified registrations only.
+
+    Drops the stale uncurated 20k `tool_cards` snapshot. Enforces anti-scraping pagination caps
+    (`limit <= 20`, `offset <= 100`) and reads denormalized 7-day telemetry for O(1) catalog performance.
+    """
     import re as _re
+    from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
+
+    client_ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if getattr(request, "client", None) else "unknown")
+    ) if request is not None else "local"
+    authed = bool(request and request.headers.get("authorization"))
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools:{client_ip}", authenticated=authed, query=q)
+    if not allowed:
+        raise HTTPException(status_code=429, detail=why_429)
 
     pool = _pool(request)
-    lim = max(1, min(int(limit or 12), 25))
+    lim = max(1, min(int(limit or 16), 20))
+    off = max(0, min(int(offset or 0), 100))
     query = (q or "").strip()
+    trust_filter = (trust or "all").strip().lower()
     items: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
 
-    # 1) Public approved registrations (`tool_registrations` + `tool_manifest_pins`) come first so
-    # Kell-native tools (`Kell Web`, `Exa`) and creator-published tools are immediately discoverable.
+    where_extra = ""
+    if trust_filter == "platform":
+        where_extra = " AND COALESCE(r.source, 'creator') = 'platform'"
+    elif trust_filter == "verified":
+        where_extra = " AND COALESCE(r.trust_tier, 'creator_attested') = 'verified'"
+    elif trust_filter == "zdr":
+        where_extra = " AND COALESCE(r.retention_policy, 'unknown') = 'zero_data_retention'"
+
     try:
         if query:
             like = f"%{query}%"
             pub_rows = await pool.fetch(
-                """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
-                          COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
-                                   FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
-                     FROM tool_registrations r
-                     LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
-                    WHERE r.visibility = 'public'
-                      AND r.approved_at IS NOT NULL
-                      AND r.disabled_at IS NULL
-                      AND (r.label ILIKE $1 OR r.url ILIKE $1 OR EXISTS (
-                            SELECT 1 FROM tool_manifest_pins q
-                             WHERE q.registration_id = r.id AND q.tool_name ILIKE $1))
-                    GROUP BY r.id
-                    ORDER BY r.approved_at DESC
-                    LIMIT $2""",
-                like, min(lim, 8),
+                f"""SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
+                           r.unit_price_paise, r.auth_url, r.manifest_sha256,
+                           COALESCE(r.source, 'creator') AS source,
+                           COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                           COALESCE(r.retention_policy, 'unknown') AS retention_policy,
+                           r.processing_region, r.privacy_url, r.docs_url, r.description,
+                           r.domain_verified_at, r.last_smoke_test_at, r.last_smoke_test_ok,
+                           COALESCE(r.calls_7d, 0) AS calls_7d, r.success_rate_7d, r.p50_ms_7d,
+                           COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
+                                    FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
+                      FROM tool_registrations r
+                      LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+                     WHERE r.visibility = 'public'
+                       AND r.approved_at IS NOT NULL
+                       AND r.disabled_at IS NULL
+                       AND COALESCE(r.trust_tier, 'creator_attested') IN ('verified', 'creator_attested', 'drift_pending')
+                       {where_extra}
+                       AND (r.label ILIKE $1 OR r.url ILIKE $1 OR COALESCE(r.description, '') ILIKE $1 OR EXISTS (
+                             SELECT 1 FROM tool_manifest_pins q
+                              WHERE q.registration_id = r.id AND q.tool_name ILIKE $1))
+                     GROUP BY r.id
+                     ORDER BY CASE WHEN COALESCE(r.source, 'creator') = 'platform' THEN 0
+                                   WHEN COALESCE(r.trust_tier, 'creator_attested') = 'verified' THEN 1
+                                   ELSE 2 END,
+                              COALESCE(r.calls_7d, 0) DESC,
+                              r.approved_at DESC
+                     LIMIT $2 OFFSET $3""",
+                like, lim, off,
             )
         else:
             pub_rows = await pool.fetch(
-                """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
-                          COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
-                                   FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
-                     FROM tool_registrations r
-                     LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
-                    WHERE r.visibility = 'public'
-                      AND r.approved_at IS NOT NULL
-                      AND r.disabled_at IS NULL
-                    GROUP BY r.id
-                    ORDER BY r.approved_at DESC
-                    LIMIT $1""",
-                min(lim, 6),
+                f"""SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
+                           r.unit_price_paise, r.auth_url, r.manifest_sha256,
+                           COALESCE(r.source, 'creator') AS source,
+                           COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                           COALESCE(r.retention_policy, 'unknown') AS retention_policy,
+                           r.processing_region, r.privacy_url, r.docs_url, r.description,
+                           r.domain_verified_at, r.last_smoke_test_at, r.last_smoke_test_ok,
+                           COALESCE(r.calls_7d, 0) AS calls_7d, r.success_rate_7d, r.p50_ms_7d,
+                           COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
+                                    FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
+                      FROM tool_registrations r
+                      LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+                     WHERE r.visibility = 'public'
+                       AND r.approved_at IS NOT NULL
+                       AND r.disabled_at IS NULL
+                       AND COALESCE(r.trust_tier, 'creator_attested') IN ('verified', 'creator_attested', 'drift_pending')
+                       {where_extra}
+                     GROUP BY r.id
+                     ORDER BY CASE WHEN COALESCE(r.source, 'creator') = 'platform' THEN 0
+                                   WHEN COALESCE(r.trust_tier, 'creator_attested') = 'verified' THEN 1
+                                   ELSE 2 END,
+                              COALESCE(r.calls_7d, 0) DESC,
+                              r.approved_at DESC
+                     LIMIT $1 OFFSET $2""",
+                min(lim, 12), off,
             )
-        for pr in pub_rows:
-            tools_list = [str(t) for t in (pr["tools"] or []) if t][:8]
-            if not tools_list:
-                continue
-            url = str(pr["url"] or "")
-            label = str(pr["label"] or "")
-            if url.rstrip("/").endswith("/v1/tools/web"):
-                slug = "web"
-            else:
-                slug = (_re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").split("-")[0] or str(pr["id"]))
-            seen_urls.add(url.rstrip("/").lower())
-            items.append({
-                "server": slug,
-                "slug": slug,
-                "title": label or slug,
-                "description": f"Published {pr['kind']} tool ({pr['pricing_model']})",
-                "url": url,
-                "tools": tools_list,
-                "source": "kell_registry",
-            })
-    except Exception:  # noqa: BLE001 -- older test fakes may not stub tool_registrations
-        pass
+    except Exception:  # noqa: BLE001 -- pre-274 fallback
+        pub_rows = await pool.fetch(
+            """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model,
+                      COALESCE(r.unit_price_paise, 0) AS unit_price_paise, r.auth_url, r.manifest_sha256,
+                      COALESCE(array_agg(p.tool_name ORDER BY p.tool_name)
+                               FILTER (WHERE p.tool_name IS NOT NULL), ARRAY[]::text[]) AS tools
+                 FROM tool_registrations r
+                 LEFT JOIN tool_manifest_pins p ON p.registration_id = r.id
+                WHERE r.visibility = 'public'
+                  AND r.approved_at IS NOT NULL
+                  AND r.disabled_at IS NULL
+                GROUP BY r.id
+                ORDER BY r.approved_at DESC
+                LIMIT $1 OFFSET $2""",
+            lim, off,
+        )
 
-    # 2) Global `tool_cards` catalog (20k+ MCP servers)
-    remaining = max(0, lim - len(items))
-    if remaining > 0:
-        if query:
-            like = f"%{query}%"
-            rows = await pool.fetch(
-                """SELECT name, title, description, url, tools
-                     FROM tool_cards
-                    WHERE array_length(tools, 1) > 0
-                      AND url IS NOT NULL AND url <> ''
-                      AND (name ILIKE $1 OR title ILIKE $1 OR description ILIKE $1 OR tools_text ILIKE $1)
-                    ORDER BY
-                      CASE WHEN name ILIKE $2 THEN 0 WHEN title ILIKE $2 THEN 1 ELSE 2 END,
-                      name ASC
-                    LIMIT $3""",
-                like, f"%{query.split()[0]}%", remaining + 4,
-            )
+    for pr in pub_rows:
+        tools_list = [str(t) for t in (pr["tools"] or []) if t][:12]
+        if not tools_list:
+            continue
+        url = str(pr["url"] or "")
+        label = str(pr["label"] or "")
+        if url.rstrip("/").endswith("/v1/tools/web"):
+            slug = "web"
         else:
-            rows = await pool.fetch(
-                """SELECT name, title, description, url, tools
-                     FROM tool_cards
-                    WHERE array_length(tools, 1) > 0
-                      AND url IS NOT NULL AND url <> ''
-                      AND name = ANY($1::text[])
-                    ORDER BY name ASC
-                    LIMIT $2""",
-                [
-                    "ai.exa/exa",
-                    "ai.youtube-transcript/youtube-transcript",
-                    "ai.migurei.pw/parallel-world",
-                    "com.52choujiang/youtube-insights",
-                ],
-                remaining + 4,
-            )
-        for r in rows:
-            if len(items) >= lim:
-                break
-            url = str(r["url"] or "")
-            if url.rstrip("/").lower() in seen_urls:
-                continue
-            name = str(r["name"] or "")
-            short_slug = name.rsplit("/", 1)[-1] if "/" in name else name
-            items.append({
-                "server": name,
-                "slug": short_slug,
-                "title": str(r["title"] or short_slug),
-                "description": str(r["description"] or "")[:140],
-                "url": url,
-                "tools": [str(t) for t in (r["tools"] or [])[:8]],
-                "source": "catalog",
-            })
-    return {"items": items}
+            slug = (_re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").split("-")[0] or str(pr["id"]))
+        src = str(pr.get("source") or "creator")
+        tier = str(pr.get("trust_tier") or "creator_attested")
+        items.append({
+            "id": str(pr["id"]),
+            "server": slug,
+            "slug": slug,
+            "title": label or slug,
+            "description": str(pr.get("description") or f"Verified {pr['kind']} endpoint ({pr['pricing_model']})"),
+            "url": url,
+            "auth_url": pr.get("auth_url"),
+            "kind": str(pr.get("kind") or "remote_mcp"),
+            "pricing_model": str(pr.get("pricing_model") or "free"),
+            "unit_price_paise": int(pr.get("unit_price_paise") or 0),
+            "source": src,
+            "trust_tier": tier,
+            "retention_policy": str(pr.get("retention_policy") or "unknown"),
+            "processing_region": pr.get("processing_region"),
+            "privacy_url": pr.get("privacy_url"),
+            "docs_url": pr.get("docs_url"),
+            "domain_verified": pr.get("domain_verified_at") is not None,
+            "manifest_sha256": pr.get("manifest_sha256"),
+            "calls_7d": int(pr.get("calls_7d") or 0),
+            "success_rate_7d": float(pr["success_rate_7d"]) if pr.get("success_rate_7d") is not None else None,
+            "p50_ms_7d": int(pr["p50_ms_7d"]) if pr.get("p50_ms_7d") is not None else None,
+            "tools": tools_list,
+        })
+    return {"items": items, "total": len(items), "limit": lim, "offset": off}
+
+
+@router.get("/catalog/{registration_id}/inspect")
+async def inspect_catalog_tool(registration_id: str, request: Request):
+    """Monid-style Inspect payload: full Verification Passport, pinned tools, telemetry, and `procedure.md` snippet."""
+    import re as _re
+    from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
+
+    client_ip = (
+        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        or (request.client.host if getattr(request, "client", None) else "unknown")
+    ) if request is not None else "local"
+    authed = bool(request and request.headers.get("authorization"))
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools_inspect:{client_ip}", authenticated=authed, query="")
+    if not allowed:
+        raise HTTPException(status_code=429, detail=why_429)
+
+    pool = _pool(request)
+    row = await pool.fetchrow(
+        """SELECT r.id::text AS id, r.label, r.url, r.kind, r.pricing_model, r.unit_price_paise,
+                  r.auth_url, r.manifest_sha256, r.approved_at,
+                  COALESCE(r.source, 'creator') AS source,
+                  COALESCE(r.trust_tier, 'creator_attested') AS trust_tier,
+                  COALESCE(r.retention_policy, 'unknown') AS retention_policy,
+                  r.processing_region, r.privacy_url, r.docs_url, r.maintainer_contact,
+                  r.description, r.domain_verified_at, r.last_smoke_test_at, r.last_smoke_test_ok,
+                  COALESCE(r.calls_7d, 0) AS calls_7d, r.success_rate_7d, r.p50_ms_7d
+             FROM tool_registrations r
+            WHERE (r.id::text = $1 OR regexp_replace(lower(r.label), '[^a-z0-9]+', '-', 'g') = lower($1))
+              AND r.visibility = 'public'
+              AND r.disabled_at IS NULL
+            LIMIT 1""",
+        str(registration_id),
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="tool not found in public catalog")
+    pins = await pool.fetch(
+        "SELECT tool_name, definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid ORDER BY tool_name",
+        row["id"],
+    )
+    url = str(row["url"] or "")
+    label = str(row["label"] or "")
+    slug = "web" if url.rstrip("/").endswith("/v1/tools/web") else (
+        _re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-").split("-")[0] or str(row["id"])
+    )
+    tool_names = [str(p["tool_name"]) for p in pins]
+    first_tool = tool_names[0] if tool_names else "run"
+    snippet = (
+        f"1. [Use {label}][tool][auto]\n"
+        f"   - locator: tool:{slug}/{first_tool}\n"
+        f"   - prompt: Call {label} ({first_tool}) with the step inputs and return structured results."
+    )
+    return {
+        "id": row["id"],
+        "kind": "tool",
+        "slug": slug,
+        "title": label,
+        "description": row.get("description") or f"Verified {row['kind']} endpoint",
+        "url": url,
+        "auth_url": row.get("auth_url"),
+        "pricing_model": row.get("pricing_model") or "free",
+        "unit_price_paise": int(row.get("unit_price_paise") or 0),
+        "passport": {
+            "source": row.get("source") or "creator",
+            "trust_tier": row.get("trust_tier") or "creator_attested",
+            "domain_verified": row.get("domain_verified_at") is not None,
+            "domain_verified_at": row["domain_verified_at"].isoformat() if row.get("domain_verified_at") else None,
+            "retention_policy": row.get("retention_policy") or "unknown",
+            "processing_region": row.get("processing_region"),
+            "privacy_url": row.get("privacy_url"),
+            "docs_url": row.get("docs_url"),
+            "maintainer_contact": row.get("maintainer_contact"),
+            "manifest_sha256": row.get("manifest_sha256"),
+            "last_smoke_test_at": row["last_smoke_test_at"].isoformat() if row.get("last_smoke_test_at") else None,
+            "last_smoke_test_ok": row.get("last_smoke_test_ok"),
+        },
+        "telemetry": {
+            "calls_7d": int(row.get("calls_7d") or 0),
+            "success_rate_7d": float(row["success_rate_7d"]) if row.get("success_rate_7d") is not None else None,
+            "p50_ms_7d": int(row["p50_ms_7d"]) if row.get("p50_ms_7d") is not None else None,
+        },
+        "tools": [{"name": str(p["tool_name"]), "definition_sha256": str(p["definition_sha256"])} for p in pins],
+        "snippet": snippet,
+    }
 
 
 @router.post("/{registration_id}/credentials")

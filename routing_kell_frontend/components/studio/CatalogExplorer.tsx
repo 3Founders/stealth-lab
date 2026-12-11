@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { MCP_ORIGIN } from "@/lib/connector";
+import CatalogInspectDrawer, { trustLabel } from "./CatalogInspectDrawer";
+import EndpointVerificationModal from "./EndpointVerificationModal";
 
 interface CatalogToolItem {
+  id?: string;
   server: string;
   slug: string;
   title: string;
@@ -13,23 +16,68 @@ interface CatalogToolItem {
   url: string;
   tools: string[];
   source?: string;
+  trust_tier?: string;
+  retention_policy?: string;
+  pricing_model?: string;
+  unit_price_paise?: number;
+  domain_verified?: boolean;
+  calls_7d?: number;
+  success_rate_7d?: number | null;
+  p50_ms_7d?: number | null;
 }
 
 interface CatalogModelItem {
   id: string;
+  listing_id?: string;
   name: string;
   family: string;
   tier: string;
   origin: string;
+  source?: string;
+  trust_tier?: string;
+  retention_policy?: string;
+  domain_verified?: boolean;
   context_tokens: number | null;
+  input_per_mtok?: number | null;
+  output_per_mtok?: number | null;
+  calls_7d?: number;
+  success_rate_7d?: number | null;
+  p50_ms_7d?: number | null;
   handle: string;
   notes: string;
 }
 
+type TrustFilter = "all" | "platform" | "verified" | "zdr";
+
+function formatToolPrice(item: CatalogToolItem): string {
+  if (item.pricing_model === "per_call" && (item.unit_price_paise || 0) > 0) {
+    return `₹${((item.unit_price_paise || 0) / 100).toFixed(2)} / call`;
+  }
+  if (item.pricing_model === "byo_only") return "BYOK / OAuth";
+  return "Free";
+}
+
+function formatModelPrice(m: CatalogModelItem): string {
+  if (m.input_per_mtok != null && m.output_per_mtok != null) {
+    if (m.input_per_mtok === 0 && m.output_per_mtok === 0) return "Managed";
+    return `₹${m.input_per_mtok} / ₹${m.output_per_mtok} MTok`;
+  }
+  return m.source === "platform" ? "Platform" : "Custom";
+}
+
+function formatTelemetry(calls?: number, rate?: number | null, p50?: number | null): string {
+  if (!calls || calls <= 0) return "New";
+  const parts: string[] = [];
+  if (rate != null) parts.push(`${Math.round(rate * 1000) / 10}% ok`);
+  if (p50 != null) parts.push(`${p50}ms p50`);
+  parts.push(calls >= 1000 ? `${(calls / 1000).toFixed(1)}k runs` : `${calls} runs`);
+  return parts.join(" · ");
+}
+
 /**
- * Live Tools & Models Catalog Explorer inside Creator Studio (Slice 12.2).
- * Queries public `GET /v1/tools/catalog` and `GET /v1/models/catalog` with 1-click handle copy.
- * Supports both embedded page mode (Studio sidebar tab) and modal sheet mode.
+ * Verified Tools & Models Catalog Explorer inside Creator Studio (Slice 17 §4).
+ * Queries callable-only `GET /v1/tools/catalog` and `GET /v1/models/catalog` with Trust Passport
+ * badges, ZDR filters, live 7d telemetry, Liquid Glass Inspect Drawer, and inline Verification Modal.
  */
 export default function CatalogExplorer({
   open = true,
@@ -42,49 +90,63 @@ export default function CatalogExplorer({
 }) {
   const active = embedded || open;
   const [tab, setTab] = useState<"tools" | "models">("tools");
+  const [trust, setTrust] = useState<TrustFilter>("all");
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<CatalogToolItem[]>([]);
   const [models, setModels] = useState<CatalogModelItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
-  // docs/ios_animation.md §4.2: sliding pill highlight for Tools & MCP | Models tab bar
-  const highlight = useSlideHighlight();
-  const slideTabs = highlight(".st-seg-btn", '[aria-selected="true"]');
+  const [inspectTarget, setInspectTarget] = useState<{ kind: "tool" | "model"; id: string; title: string } | null>(null);
+  const [verifyOpen, setVerifyOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // docs/ios_animation.md §4.2: sliding pill highlights for Tools/Models & Trust Filter bars
+  const highlightTabs = useSlideHighlight();
+  const slideTabs = highlightTabs(".st-seg-btn", '[aria-selected="true"]');
+  const highlightFilters = useSlideHighlight();
+  const slideFilters = highlightFilters(".st-seg-btn", '[aria-pressed="true"]');
 
   useEffect(() => {
     if (embedded || !open || !onClose) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !inspectTarget && !verifyOpen) onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [embedded, open, onClose]);
+  }, [embedded, open, onClose, inspectTarget, verifyOpen]);
+
+  const fetchCatalog = useCallback(async () => {
+    setLoading(true);
+    try {
+      const q = query.trim();
+      const params = new URLSearchParams({ q, trust, limit: "20" });
+      if (tab === "tools") {
+        const res = await fetch(`${MCP_ORIGIN}/v1/tools/catalog?${params.toString()}`);
+        if (res.ok) {
+          const body = (await res.json()) as { items?: CatalogToolItem[] };
+          setTools(Array.isArray(body.items) ? body.items : []);
+        }
+      } else {
+        const res = await fetch(`${MCP_ORIGIN}/v1/models/catalog?${params.toString()}`);
+        if (res.ok) {
+          const body = (await res.json()) as { models?: CatalogModelItem[] };
+          setModels(Array.isArray(body.models) ? body.models : []);
+        }
+      }
+    } catch {
+      /* best-effort */
+    } finally {
+      setLoading(false);
+    }
+  }, [tab, trust, query]);
 
   useEffect(() => {
     if (!active) return;
-    let alive = true;
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      try {
-        const q = query.trim();
-        if (tab === "tools") {
-          const res = await fetch(`${MCP_ORIGIN}/v1/tools/catalog?q=${encodeURIComponent(q)}&limit=18`);
-          if (res.ok && alive) {
-            const body = (await res.json()) as { items?: CatalogToolItem[] };
-            setTools(Array.isArray(body.items) ? body.items : []);
-          }
-        } else {
-          const res = await fetch(`${MCP_ORIGIN}/v1/models/catalog?q=${encodeURIComponent(q)}&limit=25`);
-          if (res.ok && alive) {
-            const body = (await res.json()) as { models?: CatalogModelItem[] };
-            setModels(Array.isArray(body.models) ? body.models : []);
-          }
-        }
-      } catch { /* best-effort */ }
-      finally {
-        if (alive) setLoading(false);
-      }
+    const timer = window.setTimeout(() => {
+      void fetchCatalog();
     }, query.trim() ? 180 : 0);
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [active, tab, query]);
+    return () => window.clearTimeout(timer);
+  }, [active, fetchCatalog, refreshTick, query]);
 
   if (!active) return null;
 
@@ -93,72 +155,153 @@ export default function CatalogExplorer({
       await navigator.clipboard.writeText(handle);
       setCopied(handle);
       window.setTimeout(() => setCopied((cur) => (cur === handle ? null : cur)), 1600);
-    } catch { /* clipboard unavailable */ }
+    } catch {
+      /* clipboard unavailable */
+    }
   };
 
   const results = (
     <div className={embedded ? "st-catalog-list" : "st-catalog-list st-catalog-list-modal"} data-lenis-prevent={embedded ? undefined : ""}>
-      {loading && <p className="small dim" role="status" style={{ margin: 0 }}>Searching catalog…</p>}
+      {loading && (
+        <p className="small dim" role="status" style={{ margin: 0 }}>
+          Loading verified catalog…
+        </p>
+      )}
       {!loading && tab === "tools" && tools.length === 0 && (
-        <p className="small dim" style={{ margin: 0 }}>No tools matched your search.</p>
+        <p className="small dim" style={{ margin: 0 }}>
+          No verified tools matched this filter. Click <b>+ Register &amp; Verify</b> to add your own MCP or HTTPS endpoint.
+        </p>
       )}
-      {!loading && tab === "tools" && tools.map((item) => (
-        <div key={`${item.server}-${item.url}`} className="st-catalog-item">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <b style={{ fontSize: 14 }}>{item.title}</b>
-            <span className="small dim">{item.source === "kell_registry" ? "Kell Verified" : "MCP Catalog"}</span>
-          </div>
-          {item.description && <p className="small dim" style={{ margin: 0 }}>{item.description}</p>}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {(item.tools || []).slice(0, 6).map((t) => {
-              const handle = `tool:${item.server}/${t}`;
-              return (
-                <button
-                  key={handle}
-                  type="button"
-                  className="sw-tool-chip"
-                  onClick={() => void copyHandle(handle)}
-                  title={`Copy ${handle}`}
-                >
-                  <span>{copied === handle ? "✓ Copied" : handle}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-      {!loading && tab === "models" && models.length === 0 && (
-        <p className="small dim" style={{ margin: 0 }}>No models matched your search.</p>
-      )}
-      {!loading && tab === "models" && models.map((m) => (
-        <div
-          key={m.id}
-          className="st-catalog-item"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            flexWrap: "wrap",
-          }}
-        >
-          <div style={{ display: "grid", gap: 2 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <b style={{ fontSize: 14 }}>{m.name}</b>
-              <span className="sw-tool-badge">{m.origin}</span>
-              <span className="sw-tool-badge">{m.tier}</span>
+      {!loading &&
+        tab === "tools" &&
+        tools.map((item) => {
+          const badge = trustLabel(item.source, item.trust_tier);
+          const telem = formatTelemetry(item.calls_7d, item.success_rate_7d, item.p50_ms_7d);
+          return (
+            <div key={item.id || `${item.server}-${item.url}`} className="st-catalog-item">
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <b style={{ fontSize: 14 }}>{item.title}</b>
+                  <span className="st-trust-badge" data-tier={badge.key}>
+                    {badge.text}
+                  </span>
+                  {item.retention_policy === "zero_data_retention" && (
+                    <span className="st-trust-badge" data-tier="zdr">
+                      ZDR
+                    </span>
+                  )}
+                  <span className="st-price-pill">{formatToolPrice(item)}</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span className="st-telemetry-row">{telem}</span>
+                  <button
+                    type="button"
+                    className="st-btn"
+                    onClick={() => setInspectTarget({ kind: "tool", id: item.id || item.slug, title: item.title })}
+                  >
+                    Inspect
+                  </button>
+                </div>
+              </div>
+              {item.description && (
+                <p className="small dim" style={{ margin: "6px 0 8px" }}>
+                  {item.description}
+                </p>
+              )}
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {(item.tools || []).slice(0, 6).map((t) => {
+                  const handle = `tool:${item.server}/${t}`;
+                  return (
+                    <button
+                      key={handle}
+                      type="button"
+                      className="sw-tool-chip"
+                      onClick={() => void copyHandle(handle)}
+                      title={`Copy ${handle}`}
+                    >
+                      <span>{copied === handle ? "✓ Copied" : handle}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            {m.notes && <span className="small dim">{m.notes}</span>}
-          </div>
+          );
+        })}
+
+      {!loading && tab === "models" && models.length === 0 && (
+        <p className="small dim" style={{ margin: 0 }}>
+          No models matched this filter. Click <b>+ Register &amp; Verify</b> to publish your own OpenAI-compatible endpoint.
+        </p>
+      )}
+      {!loading &&
+        tab === "models" &&
+        models.map((m) => {
+          const badge = trustLabel(m.source || (m.origin === "PLATFORM" ? "platform" : "creator"), m.trust_tier);
+          const telem = formatTelemetry(m.calls_7d, m.success_rate_7d, m.p50_ms_7d);
+          return (
+            <div key={m.id} className="st-catalog-item">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                <div style={{ display: "grid", gap: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <b style={{ fontSize: 14 }}>{m.name}</b>
+                    <span className="st-trust-badge" data-tier={badge.key}>
+                      {badge.text}
+                    </span>
+                    {m.retention_policy === "zero_data_retention" && (
+                      <span className="st-trust-badge" data-tier="zdr">
+                        ZDR
+                      </span>
+                    )}
+                    <span className="st-price-pill">{formatModelPrice(m)}</span>
+                    {m.context_tokens && <span className="st-telemetry-row">{Math.round(m.context_tokens / 1000)}k ctx</span>}
+                  </div>
+                  {m.notes && <span className="small dim">{m.notes}</span>}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span className="st-telemetry-row">{telem}</span>
+                  <button
+                    type="button"
+                    className="st-btn"
+                    onClick={() => setInspectTarget({ kind: "model", id: m.id, title: m.name })}
+                  >
+                    Inspect
+                  </button>
+                  <button type="button" className="sw-tool-chip" onClick={() => void copyHandle(m.handle)}>
+                    {copied === m.handle ? "✓ Copied" : m.handle}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+    </div>
+  );
+
+  const filterBar = (
+    <div className="st-catalog-filters">
+      <div className="st-seg" role="group" aria-label="Trust filter" ref={slideFilters}>
+        {(
+          [
+            ["all", "All"],
+            ["platform", "Platform"],
+            ["verified", "Verified"],
+            ["zdr", "ZDR Only"],
+          ] as const
+        ).map(([val, lbl]) => (
           <button
+            key={val}
             type="button"
-            className="sw-tool-chip"
-            onClick={() => void copyHandle(m.handle)}
+            className="st-seg-btn"
+            aria-pressed={trust === val}
+            onClick={() => setTrust(val)}
           >
-            {copied === m.handle ? "✓ Copied" : m.handle}
+            {lbl}
           </button>
-        </div>
-      ))}
+        ))}
+      </div>
+      <Link href={tab === "tools" ? "/account/tools" : "/account/models"} className="small dim st-link">
+        Manage keys &amp; credentials ↗
+      </Link>
     </div>
   );
 
@@ -172,9 +315,9 @@ export default function CatalogExplorer({
           Models
         </button>
       </div>
-      <Link href={tab === "tools" ? "/account/tools" : "/account/models"} className="st-btn">
-        {tab === "tools" ? "+ Add custom tool" : "+ Add custom model"}
-      </Link>
+      <button type="button" className="st-btn st-btn-primary" onClick={() => setVerifyOpen(true)}>
+        + Register &amp; Verify
+      </button>
     </>
   );
 
@@ -183,9 +326,25 @@ export default function CatalogExplorer({
       className="st-catalog-search"
       value={query}
       onChange={(e) => setQuery(e.target.value)}
-      placeholder={tab === "tools" ? "Search 20,000+ tools (web, exa, github, linear, youtube)…" : "Search models (auto, deepseek, qwen, kimi, glm)…"}
+      placeholder={
+        tab === "tools"
+          ? "Search verified tools & MCP endpoints (web, exa, github, linear, notion)…"
+          : "Search platform & creator-verified models (auto, deepseek, glm, qwen)…"
+      }
       aria-label={tab === "tools" ? "Search tools catalog" : "Search models catalog"}
     />
+  );
+
+  const overlays = (
+    <>
+      <CatalogInspectDrawer target={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <EndpointVerificationModal
+        open={verifyOpen}
+        initialKind={tab === "tools" ? "tool" : "model"}
+        onClose={() => setVerifyOpen(false)}
+        onPublished={() => setRefreshTick((n) => n + 1)}
+      />
+    </>
   );
 
   if (embedded) {
@@ -195,13 +354,15 @@ export default function CatalogExplorer({
           <div>
             <h2>Models, tools, &amp; MCP</h2>
             <p className="small dim" style={{ margin: "4px 0 0" }}>
-              Browse verified MCP tools and models, click any handle to copy it into your <code>procedure.md</code>.
+              Live callable tools and models backed by cryptographic pins, ZDR contracts, and 7-day telemetry.
             </p>
           </div>
           <div className="st-catalog-head-actions">{controls}</div>
         </div>
         {searchInput}
+        {filterBar}
         {results}
+        {overlays}
       </div>
     );
   }
@@ -212,7 +373,9 @@ export default function CatalogExplorer({
       aria-modal="true"
       aria-label="Tools and Models Catalog"
       className="st-catalog-scrim"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose?.();
+      }}
       data-lenis-prevent=""
     >
       <div className="st-catalog-sheet" data-lenis-prevent="">
@@ -229,15 +392,21 @@ export default function CatalogExplorer({
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <Link href={tab === "tools" ? "/account/tools" : "/account/models"} className="st-btn">
-              {tab === "tools" ? "+ Add custom tool" : "+ Add custom model"}
-            </Link>
-            {onClose && <button type="button" className="st-btn" onClick={onClose}>Close</button>}
+            <button type="button" className="st-btn st-btn-primary" onClick={() => setVerifyOpen(true)}>
+              + Register &amp; Verify
+            </button>
+            {onClose && (
+              <button type="button" className="st-btn" onClick={onClose}>
+                Close
+              </button>
+            )}
           </div>
         </div>
 
         {searchInput}
+        {filterBar}
         {results}
+        {overlays}
       </div>
     </div>
   );

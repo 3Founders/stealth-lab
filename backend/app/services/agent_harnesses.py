@@ -81,6 +81,20 @@ def normalize_harness(raw: Optional[str]) -> str:
     raise ValueError(f"unsupported harness {raw!r}; choose one of {', '.join(sorted(ALLOWED_HARNESSES))}")
 
 
+def build_mcp_proxy_config(harness_run_token: str, *, proxy_url: Optional[str] = None) -> dict[str, Any]:
+    """Generate an ephemeral `.mcp.json` pointing MCP-native harnesses solely at keळ's scoped proxy."""
+    base = (proxy_url or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
+    return {
+        "mcpServers": {
+            "kell-verified-tools": {
+                "type": "http",
+                "url": f"{base}/harness/mcp",
+                "headers": {"X-Kell-Run-Token": harness_run_token},
+            }
+        }
+    }
+
+
 def build_kell_loop_script(
     *,
     prompt: str,
@@ -89,8 +103,22 @@ def build_kell_loop_script(
     api_token: str,
     api_auth_header: str = "Authorization",
     max_turns: int = 12,
+    proxied_tools: Optional[list[dict[str, Any]]] = None,
+    harness_run_token: str = "",
 ) -> str:
-    """Zero-install pure-Python ReAct harness (bash, web_fetch, web_search, read_file, write_file) running inside the sandbox."""
+    """Zero-install pure-Python ReAct harness (bash, web_fetch, web_search, read_file, write_file + verified proxied tools)."""
+    from app.services.endpoint_vetting import namespace_harness_tool
+
+    safe_proxied: list[dict[str, Any]] = []
+    for pt in proxied_tools or []:
+        ns_name = namespace_harness_tool(str(pt.get("slug") or pt.get("registration_id") or "ext"), str(pt.get("tool") or "call"))
+        safe_proxied.append({
+            "name": ns_name,
+            "registration_id": str(pt.get("registration_id") or ""),
+            "tool": str(pt.get("tool") or ""),
+            "description": str(pt.get("description") or f"Verified proxied tool {ns_name}"),
+            "parameters": pt.get("inputSchema") if isinstance(pt.get("inputSchema"), dict) else {"type": "object", "properties": {}},
+        })
     cfg = json.dumps({
         "prompt": prompt,
         "model": model or "auto",
@@ -98,6 +126,8 @@ def build_kell_loop_script(
         "tools_base": (os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/"),
         "api_token": api_token,
         "api_auth_header": api_auth_header or "Authorization",
+        "harness_run_token": harness_run_token,
+        "proxied_tools": safe_proxied,
         "max_turns": max(1, min(int(max_turns or 12), 25)),
     })
     return textwrap.dedent(f"""\
@@ -112,6 +142,10 @@ def build_kell_loop_script(
             {{"type": "function", "function": {{"name": "read_file", "description": "Read a text file from /workspace", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}}}, "required": ["path"]}}}}}},
             {{"type": "function", "function": {{"name": "write_file", "description": "Write a text file (use /out/<name> for final deliverables)", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}, "content": {{"type": "string"}}}}, "required": ["path", "content"]}}}}}},
         ]
+        PROXIED_MAP = {{}}
+        for _pt in CFG.get("proxied_tools") or []:
+            PROXIED_MAP[_pt["name"]] = _pt
+            TOOLS.append({{"type": "function", "function": {{"name": _pt["name"], "description": _pt["description"], "parameters": _pt["parameters"]}}}})
         os.makedirs("/workspace", exist_ok=True)
         os.makedirs("/out", exist_ok=True)
         os.chdir("/workspace")
@@ -172,6 +206,16 @@ def build_kell_loop_script(
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(str(args.get("content", "")))
                 return f"wrote {{len(str(args.get('content', '')))}} chars to {{p}}"
+            if name in PROXIED_MAP:
+                pt = PROXIED_MAP[name]
+                req = urllib.request.Request(
+                    CFG["tools_base"] + "/harness/tools/" + urllib.parse.quote(pt["registration_id"], safe="") + "/call",
+                    data=json.dumps({{"tool": pt["tool"], "arguments": args or {{}}}}).encode("utf-8"),
+                    headers={{"Content-Type": "application/json", "X-Kell-Run-Token": CFG.get("harness_run_token") or ""}},
+                )
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    d = json.loads(r.read().decode("utf-8", errors="replace"))
+                    return str(d.get("body") or json.dumps(d))[:16000]
             return f"unknown tool: {{name}}"
 
         messages = [
@@ -226,11 +270,17 @@ async def run_agent(
     timeout_s: int = 180,
     api_base: Optional[str] = None,
     api_token: Optional[str] = None,
+    proxied_tools: Optional[list[dict[str, Any]]] = None,
+    harness_run_token: str = "",
 ) -> dict[str, Any]:
     """Execute a headless agent harness inside a Kell sandbox and return stdout + `/out` artifacts."""
     resolved = normalize_harness(harness)
     if resolved == "none":
         raise sandbox_providers.SandboxError(400, "harness cannot be 'none' for /internal/sandbox/agent")
+    # Slice 17 §5.3: strict_zdr sandbox egress lockdown — prevent prompt-injected bash exfiltration.
+    effective_network: Literal["deny-all", "github", "public_only"] = (
+        "deny-all" if data_class == "strict_zdr" else network
+    )
     gateway_base = (api_base or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
     auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
     token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
@@ -252,18 +302,21 @@ async def run_agent(
         api_token=token,
         api_auth_header=auth_header,
         max_turns=max_turns,
+        proxied_tools=proxied_tools,
+        harness_run_token=harness_run_token,
     )
     out = await sandbox_providers.run(
         language="python",
         script=script,
         stdin=inputs,
         timeout_s=timeout_s,
-        network=network,
+        network=effective_network,
         provider=provider,
         data_class=data_class,
     )
     out["harness"] = resolved
     out["model"] = model or "auto"
+    out["network"] = effective_network
     return out
 
 
