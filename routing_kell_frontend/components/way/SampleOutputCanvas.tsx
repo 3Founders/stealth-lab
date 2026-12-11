@@ -78,7 +78,10 @@ export default function SampleOutputCanvas({
   const renderBody = (tall: boolean) => {
     if (view === "source") {
       return (
-        <div className={`kc-surface kc-surface-pad${tall ? " kc-surface-tall" : ""}`}>
+        <div
+          className={`kc-surface kc-surface-pad${tall ? " kc-surface-tall" : ""}`}
+          data-lenis-prevent=""
+        >
           <SourceView
             text={source}
             kind={kind === "html" || kind === "latex" || kind === "json" || kind === "markdown" || kind === "csv" ? kind : "text"}
@@ -91,6 +94,7 @@ export default function SampleOutputCanvas({
       return (
         <div
           className="kc-surface"
+          data-lenis-prevent=""
           style={{ height: tall ? "calc(100vh - 140px)" : 540, display: "flex", flexDirection: "column" }}
         >
           <ArtifactView file={artifactFile} variant="canvas" onViewSource={() => setView("source")} />
@@ -98,7 +102,10 @@ export default function SampleOutputCanvas({
       );
     }
     return (
-      <div className={`kc-surface kc-surface-pad${tall ? " kc-surface-tall" : ""}`}>
+      <div
+        className={`kc-surface kc-surface-pad${tall ? " kc-surface-tall" : ""}`}
+        data-lenis-prevent=""
+      >
         <ArtifactView file={artifactFile} variant="canvas" onViewSource={() => setView("source")} />
       </div>
     );
@@ -142,7 +149,7 @@ export default function SampleOutputCanvas({
   if (!source) return null;
 
   return (
-    <div className="kc-shell" style={vars}>
+    <div className="kc-shell" style={vars} data-lenis-prevent="">
       {toolbar(false)}
       {renderBody(false)}
       {expanded && (
@@ -152,11 +159,12 @@ export default function SampleOutputCanvas({
           aria-modal="true"
           aria-label={`${title} — sample output canvas`}
           style={vars}
+          data-lenis-prevent=""
           onClick={(e) => {
             if (e.target === e.currentTarget) setExpanded(false);
           }}
         >
-          <div className="kc-modal-sheet">
+          <div className="kc-modal-sheet" data-lenis-prevent="">
             {toolbar(true)}
             {renderBody(true)}
           </div>

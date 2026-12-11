@@ -2139,9 +2139,24 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             />
           )}
           {roomIsWay && <span className="dg-head-kind" title="This room runs a Way">Steps</span>}
-          <button type="button" className="dg-canvas-btn" aria-pressed={canvasOpen} aria-label={canvasOpen ? "Close the canvas" : "Open the canvas"} title="Canvas" onClick={() => setCanvasOpen((o) => !o)}>
+          <button
+            type="button"
+            className="dg-canvas-btn"
+            aria-pressed={roomIsWay && (Boolean(runFile) || runFiles.length > 0) ? Boolean(runFile) : canvasOpen}
+            aria-label={(runFile || canvasOpen) ? "Close the canvas" : "Open the canvas"}
+            title={roomIsWay && runFiles.length > 0 ? "Open run outputs in Canvas" : "Canvas"}
+            onClick={() => {
+              if (roomIsWay && (runFile || runFiles.length > 0)) {
+                setRunFile((cur) => (cur ? null : runFiles[runFiles.length - 1] ?? null));
+                return;
+              }
+              setCanvasOpen((o) => !o);
+            }}
+          >
             <CanvasIcon size={18} />
-            {(info[room]?.id && !tempRef.current.has(room) ? docList.filter((d) => (seen[d.id] ?? 0) < d.version).length : canvases.filter((c) => c.room === room && (seen[c.id] ?? 0) < c.versions[c.versions.length - 1].n).length) > 0 && <span className="dg-canvas-dot" aria-hidden="true" />}
+            {(roomIsWay && runFiles.length > 0 && !runFile
+              ? true
+              : (info[room]?.id && !tempRef.current.has(room) ? docList.filter((d) => (seen[d.id] ?? 0) < d.version).length : canvases.filter((c) => c.room === room && (seen[c.id] ?? 0) < c.versions[c.versions.length - 1].n).length) > 0) && <span className="dg-canvas-dot" aria-hidden="true" />}
           </button>
           <ThemeToggle className="dg-theme" />
         </header>

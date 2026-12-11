@@ -21,7 +21,17 @@ export default function SmoothScroll() {
     let raf = 0;
 
     if (!reduced) {
-      lenis = new Lenis({ lerp: 0.11, wheelMultiplier: 0.9 });
+      lenis = new Lenis({
+        lerp: 0.11,
+        wheelMultiplier: 0.9,
+        // Never hijack wheel/touch scrolling inside any Canvas, modal sheet, or inner scrollable viewer.
+        prevent: (node) =>
+          Boolean(
+            node?.closest?.(
+              "[data-lenis-prevent], .kc-surface, .kc-modal-backdrop, .kc-json-tree, .dg-canvas, .dg-src-body, .dg-way-viewtable",
+            ),
+          ),
+      });
       const tick = (t: number) => { lenis!.raf(t); raf = requestAnimationFrame(tick); };
       raf = requestAnimationFrame(tick);
     }

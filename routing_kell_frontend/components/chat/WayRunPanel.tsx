@@ -737,6 +737,61 @@ export default function WayRunPanel({
   const [agentMessages, setAgentMessages] = useState<{ id: string; from: string; role: string; text: string; at: string }[]>([])
   const [agentReply, setAgentReply] = useState("")
   const [collapsedSubways, setCollapsedSubways] = useState<Record<string, boolean>>({})
+  const [activeSubStep, setActiveSubStep] = useState<{
+    parentOrder: number
+    childRunId: string
+    childTitle: string
+    coord: string | null
+    label: string
+    status: string
+    error?: string | null
+  } | null>(null)
+  const [childRunsCache, setChildRunsCache] = useState<Record<string, {
+    outputs: Output[]
+    files: FileOut[]
+    status?: string
+    error?: string | null
+    loading?: boolean
+  }>>({})
+  useEffect(() => {
+    setActiveSubStep(null)
+    setChildRunsCache({})
+  }, [roomId])
+  useEffect(() => {
+    if (!activeSubStep) return
+    const cid = activeSubStep.childRunId
+    let gone = false
+    setChildRunsCache((prev) => prev[cid]?.outputs?.length
+      ? prev
+      : { ...prev, [cid]: { outputs: prev[cid]?.outputs || [], files: prev[cid]?.files || [], loading: true } })
+    void call<{ outputs?: Output[]; files?: FileOut[]; status?: string; error?: string | null }>(
+      `/v1/goals/runs/${encodeURIComponent(cid)}`,
+    ).then((full) => {
+      if (gone) return
+      setChildRunsCache((prev) => ({
+        ...prev,
+        [cid]: {
+          outputs: Array.isArray(full.outputs) ? full.outputs : [],
+          files: Array.isArray(full.files) ? full.files : [],
+          status: full.status,
+          error: full.error ?? null,
+          loading: false,
+        },
+      }))
+    }).catch((e) => {
+      if (gone) return
+      setChildRunsCache((prev) => ({
+        ...prev,
+        [cid]: {
+          outputs: prev[cid]?.outputs || [],
+          files: prev[cid]?.files || [],
+          error: String((e as Error)?.message || e),
+          loading: false,
+        },
+      }))
+    })
+    return () => { gone = true }
+  }, [activeSubStep?.childRunId, activeSubStep?.status])
   const runWsRef = useRef<WebSocket | null>(null)
   const [runSteps, setRunSteps] = useState<RunStep[]>([])
   const [runInput, setRunInput] = useState("")
@@ -1755,6 +1810,7 @@ export default function WayRunPanel({
   useEffect(() => { if (askedOrder != null) { setAt(askedOrder); setDriven(false) } }, [askedOrder])
   const go = (n: number) => {
     if (!pages.length) return
+    setActiveSubStep(null)
     setDriven(true)
     const p = pages[Math.min(pages.length - 1, Math.max(0, n))]
     setAt(p.step ? p.step.order : p.key)
@@ -2255,6 +2311,92 @@ export default function WayRunPanel({
           </section>
         ) : null
         const body = (() => {
+          if (activeSubStep) {
+            const cached = childRunsCache[activeSubStep.childRunId]
+            const childOutputs = cached?.outputs || []
+            const coordNum = activeSubStep.coord ? Number(activeSubStep.coord) : NaN
+            const matched = Number.isFinite(coordNum)
+              ? childOutputs.find((o) => Number(o.order) === coordNum)
+              : null
+            const listToShow = matched ? [matched] : childOutputs
+            const liveChild = children.find((c) => c.run_id === activeSubStep.childRunId)
+            const liveStep = liveChild?.steps?.find((st) => String(st.coord) === String(activeSubStep.coord || ""))
+            const subStatus = (liveStep?.status || liveChild?.status || cached?.status || activeSubStep.status || "pending").toLowerCase()
+            const subError = liveStep?.error || liveChild?.last_error || cached?.error || activeSubStep.error
+            return (
+              <article
+                key={`sub-${activeSubStep.childRunId}-${activeSubStep.coord || "all"}`}
+                className="wr-page"
+                data-dir={dir}
+                data-state={subStatus}
+                aria-label={`${activeSubStep.childTitle}: ${activeSubStep.label}`}
+              >
+                <div className="dg-way-slide-top">
+                  <span className="wr-meta">
+                    Step {activeSubStep.parentOrder} · {activeSubStep.childTitle}
+                    {activeSubStep.coord ? ` · Sub-step ${activeSubStep.coord}` : ""}
+                  </span>
+                  <span className="dg-way-kind">{subStatus.replace(/_/g, " ")}</span>
+                  <button
+                    type="button"
+                    className="dg-way-swap"
+                    onClick={() => setActiveSubStep(null)}
+                  >
+                    ← Back to Step {activeSubStep.parentOrder}
+                  </button>
+                </div>
+                <h2 className="dg-way-slide-title">{activeSubStep.label}</h2>
+                {subError && <p className="dg-way-err" role="alert">{subError}</p>}
+                {cached?.loading && listToShow.length === 0 && (
+                  <p className="dg-way-note" aria-busy="true">Loading sub-step output…</p>
+                )}
+                {!cached?.loading && listToShow.length === 0 && !subError && (
+                  <p className="dg-way-note">
+                    {subStatus === "running" || subStatus === "queued"
+                      ? "This sub-step is running…"
+                      : "No output recorded for this sub-step yet."}
+                  </p>
+                )}
+                {listToShow.map((o) => {
+                  const subCanvasDoc = onOpenFile ? extractCanvasDoc(o.output, o.title || activeSubStep.label, o.order) : null
+                  const subAnyDoc = subCanvasDoc ?? (onOpenFile ? extractCanvasDoc(o.output, o.title || activeSubStep.label, o.order, { includeMarkdown: true }) : null)
+                  return (
+                    <div key={`sub-out-${o.order}`}>
+                      {listToShow.length > 1 && <p className="wr-meta">Sub-step {o.order}: {o.title}</p>}
+                      {subCanvasDoc && onOpenFile ? (
+                        <section className="wr-files" aria-label="Rendered sub-step output in canvas">
+                          <h3>{canvasDocHeading(subCanvasDoc)}</h3>
+                          <ul className="dg-way-files">{fileItem(subCanvasDoc, `sub-${activeSubStep.childRunId}-s${o.order}`)}</ul>
+                        </section>
+                      ) : o.output ? (
+                        <>
+                          {subAnyDoc && onOpenFile && (
+                            <section className="wr-files" aria-label="Open sub-step output in canvas">
+                              <h3>Canvas output</h3>
+                              <ul className="dg-way-files">{fileItem(subAnyDoc, `sub-md-${activeSubStep.childRunId}-s${o.order}`)}</ul>
+                            </section>
+                          )}
+                          <div className="dg-way-slide-out"><Markdown text={o.output} /></div>
+                        </>
+                      ) : null}
+                      {(o.files?.length ?? 0) > 0 && (
+                        <section className="wr-files">
+                          <h3>Files from this sub-step</h3>
+                          <ul className="dg-way-files">{o.files!.map((f) => fileItem(f, `subf-${activeSubStep.childRunId}-s${o.order}`))}</ul>
+                        </section>
+                      )}
+                    </div>
+                  )
+                })}
+                {(cached?.files?.length ?? 0) > 0 && (
+                  <section className="wr-files">
+                    <h3>Sub-Way files</h3>
+                    <ul className="dg-way-files">{cached!.files.map((f) => fileItem(f, `suball-${activeSubStep.childRunId}`))}</ul>
+                  </section>
+                )}
+              </article>
+            )
+          }
           if (!page) return null
           if (page.kind === "results") return (
             <article key="results" className="wr-page" data-dir={dir} aria-label="What this run produced">
@@ -2699,36 +2841,69 @@ export default function WayRunPanel({
                         {isExpanded && (
                           <ol className="wr-sub-list" aria-label={`Nested steps for step ${stepOrderKey}`}>
                             {stepChildren.flatMap((c) => {
-                              const roomHref = `/chat?room=${encodeURIComponent(c.run_id)}`
+                              const parentOrderNum = p.step?.order ?? 0
+                              const childTitle = c.title || `Sub-Way ${c.coord || ""}`.trim()
                               if (c.steps && c.steps.length > 0) {
                                 return c.steps.map((nst) => {
                                   const ns = (nst.status || "pending").toLowerCase()
+                                  const isSelected = activeSubStep?.childRunId === c.run_id && String(activeSubStep?.coord || "") === String(nst.coord)
                                   return (
                                     <li key={`${c.run_id}-${nst.coord}`}>
-                                      <a
+                                      <button
+                                        type="button"
                                         className="wr-sub-item"
-                                        href={roomHref}
+                                        aria-current={isSelected ? "step" : undefined}
                                         data-status={ns}
-                                        title={`${c.title || "Sub-Way"} · Step ${nst.coord}: ${nst.label}`}
+                                        title={`${childTitle} · Step ${nst.coord}: ${nst.label}`}
+                                        onClick={() => {
+                                          if (p.step) { setAt(p.step.order); setDriven(true) }
+                                          setActiveSubStep({
+                                            parentOrder: parentOrderNum,
+                                            childRunId: c.run_id,
+                                            childTitle,
+                                            coord: String(nst.coord),
+                                            label: nst.label,
+                                            status: ns,
+                                            error: nst.error ?? null,
+                                          })
+                                        }}
                                       >
                                         <span className="wr-sub-mark" aria-hidden="true">
                                           {ns === "done" || ns === "verified" ? "✓" : ns === "failed" ? "!" : ns === "running" ? <i /> : "○"}
                                         </span>
                                         <span className="wr-sub-label">{nst.label}</span>
-                                      </a>
+                                      </button>
                                     </li>
                                   )
                                 })
                               }
                               const cs = (c.status || "queued").toLowerCase()
+                              const isSelected = activeSubStep?.childRunId === c.run_id && !activeSubStep?.coord
                               return [
                                 <li key={c.run_id}>
-                                  <a className="wr-sub-item" href={roomHref} data-status={cs}>
+                                  <button
+                                    type="button"
+                                    className="wr-sub-item"
+                                    aria-current={isSelected ? "step" : undefined}
+                                    data-status={cs}
+                                    onClick={() => {
+                                      if (p.step) { setAt(p.step.order); setDriven(true) }
+                                      setActiveSubStep({
+                                        parentOrder: parentOrderNum,
+                                        childRunId: c.run_id,
+                                        childTitle,
+                                        coord: null,
+                                        label: childTitle,
+                                        status: cs,
+                                        error: c.last_error ?? null,
+                                      })
+                                    }}
+                                  >
                                     <span className="wr-sub-mark" aria-hidden="true">
                                       {cs === "done" || cs === "verified" ? "✓" : cs === "failed" ? "!" : cs === "running" ? <i /> : "○"}
                                     </span>
-                                    <span className="wr-sub-label">{c.title || `Sub-Way ${c.coord || ""}`}</span>
-                                  </a>
+                                    <span className="wr-sub-label">{childTitle}</span>
+                                  </button>
                                 </li>,
                               ]
                             })}

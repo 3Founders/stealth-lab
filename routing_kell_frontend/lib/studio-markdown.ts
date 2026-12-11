@@ -838,16 +838,17 @@ export interface StudioTemplate {
  * Self-contained copy-paste prompt for any LLM (Gemini, Claude, ChatGPT, Cursor) that has
  * zero prior knowledge of Kell, `procedure.md`, or `goal.md`.
  */
-export const KELL_WAY_AUTHOR_PROMPT = `You are a **Procedural Trace Distiller** writing a reusable, executable workflow ("Way") for **Kell**, a platform that runs multi-step human + AI + tool workflows from two plain Markdown files:
-1. \`procedure.md\` — the step-by-step execution plan (human inputs, AI model steps, MCP/HTTPS tools, and sub-workflows).
+export const KELL_WAY_AUTHOR_PROMPT = `You are a **Kell Procedure Author** writing a reusable, executable procedure ("Way") for **Kell**, a platform that runs multi-step human + AI + tool procedures from two plain Markdown files:
+1. \`procedure.md\` — the step-by-step execution plan (human inputs, AI model steps, MCP/HTTPS tools, hosted scripts, and sub-procedures).
 2. \`goal.md\` — the outcome definition and final verification checks.
 
-=== 0. TRACE EXTRACTION & DISTILLATION RULES (READ FIRST) ===
-Assume this conversation (or the notes below) is a messy, multi-turn chat with backtracking, retries, and concrete examples. Distill it into the most concise yet exhaustive reusable procedure:
-1. **Prune noise, keep every lesson:** Discard false starts, dead ends, apologies, and repetition — but convert *every* user correction, edge case, or mistake encountered in the chat into an explicit guardrail, negative rule, or \`- check:\` inside the step where it matters so it never recurs.
-2. **De-instantiate & parameterize:** Strip instance-specific values from this chat (specific company names, URLs, uploaded filenames, dates, numbers) and turn them into clean reusable buyer inputs in Step 1's \`- needs:\` line. Mark non-required fields \`(optional)\`.
-3. **Exhaustive yet maximally concise:** Capture every essential decision rule, schema, calculation, citation rule, and formatting constraint that made the final output succeed — compressed into crisp, imperative steps (typically 3–7 steps) with zero filler prose.
-4. **Honest execution boundaries:** Put user inputs & sign-offs in \`[human]\`, live web/API/SaaS lookups in \`[tool]\`, deterministic code in scripts, reusable sub-Ways in \`[procedure]\`, and synthesis/formatting in \`[model]\`.
+=== 0. CONVERSION & HOSTING CHECKLIST (READ FIRST) ===
+Assume this conversation (or the notes below) is a messy, multi-turn chat with backtracking, retries, scripts, and concrete examples. Convert it into the cleanest, most concise, yet exhaustive reusable procedure:
+1. **Check for scripts & external tools FIRST:** Before writing \`procedure.md\`, verify whether this conversation produced or relies on any **reusable scripts** (\`.py\`, \`.sh\`, \`.js\`, etc.) that should be hosted publicly (GitHub, GitHub Gist, GitLab, or Google Drive) and linked via \`- locator:\`, OR any **external tools / MCP servers / APIs / custom model endpoints** that should be registered in Kell. If yes, ask the user first (see \`=== YOUR TASK ===\` below) before outputting the final files.
+2. **Prune noise, keep every lesson:** Discard false starts, dead ends, apologies, and repetition — but convert *every* user correction, edge case, or mistake encountered in the chat into an explicit guardrail, negative rule, or \`- check:\` inside the step where it matters so it never recurs.
+3. **Parameterize concrete values:** Strip instance-specific values from this chat (specific company names, URLs, uploaded filenames, dates, numbers) and turn them into clean reusable buyer inputs in Step 1's \`- needs:\` line. Mark non-required fields \`(optional)\`.
+4. **Exhaustive yet maximally concise:** Capture every essential decision rule, schema, calculation, citation rule, and formatting constraint that made the final output succeed — compressed into crisp, imperative steps (typically 3–7 steps) with zero filler prose.
+5. **Honest execution boundaries:** Put user inputs & sign-offs in \`[human]\`, live web/API/SaaS lookups in \`[tool]\`, deterministic code in hosted scripts (\`- locator:\`), reusable sub-Ways in \`[procedure]\`, and synthesis/formatting in \`[model]\`.
 
 Follow this EXACT syntax so Kell's parser loads both files cleanly with zero errors.
 
@@ -968,9 +969,9 @@ FIRST, audit our conversation above (and any notes below) to verify whether it u
     2. **Tools / Custom Endpoints:** register the MCP/OpenAPI/REST URL in Kell (\`/studio\` **Probe & Register** or \`/account/tools\`) and paste the \`tool:<registration_id>/<tool_name>\` handle (or HTTPS URL).
     Once I reply with the links/handles, output ONLY the two fenced Markdown code blocks (\`procedure.md\` with those exact \`- locator:\` / \`tool:\` entries, then \`goal.md\`).
   - If I reply **NO**, immediately output ONLY the two fenced Markdown code blocks (\`procedure.md\` using \`[model]\` / placeholder \`tool:<service>/<action>\` steps, then \`goal.md\`).
-- **If NO scripts or external tools need hosting/registration:** Immediately distill our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
+- **If NO scripts or external tools need hosting/registration:** Immediately convert our conversation above (and any extra notes below) into ONLY two fenced Markdown code blocks: first \`procedure.md\`, then \`goal.md\`. Do not invent extra top-level sections, commentary, or YAML frontmatter. Ask no other follow-up questions — make sensible defaults where details are omitted.
 
-Extra context / workflow notes (optional if distilling the conversation above):
+Extra context / procedure notes (optional if converting the conversation above):
 `;
 
 export const STUDIO_TEMPLATES: StudioTemplate[] = [

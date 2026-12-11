@@ -124,6 +124,7 @@
   padding: 20px 22px;
   max-height: 560px;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 .kc-surface-tall {
   max-height: calc(100vh - 140px);
@@ -144,6 +145,7 @@
   font-size: 12.5px;
   line-height: 1.55;
   overflow: auto;
+  overscroll-behavior: contain;
   max-height: 540px;
   color: var(--ink, #171717);
 }
