@@ -558,6 +558,25 @@ export default function CreatorStudio() {
     return onSessionChange(setSession);
   }, [loadWayIntoEditor]);
 
+  const openWayInRoom = useCallback(async (wayId: string) => {
+    const token = await getAccessToken();
+    if (!token) throw new Error("Sign in to run this Way.");
+    const res = await fetch(`${MCP_ORIGIN}/v1/rooms/from-way`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ submission_id: wayId }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body?.error?.message || body?.error || `the server answered ${res.status}`);
+    }
+    window.location.assign(`/chat?room=${encodeURIComponent(body.room_id)}&way=${encodeURIComponent(wayId)}`);
+  }, []);
+
   const deleteWay = useCallback(async (row: SubmissionRow) => {
     const ok = window.confirm(
       `Delete "${row.goal_name}"?\n\nOnly this procedure is withdrawn from Browse and My Ways. The shared Goal and any forks or graph edges stay intact.`,
@@ -1253,7 +1272,14 @@ export default function CreatorStudio() {
                     );
                   })()
                 ) : editingId ? (
-                  <SubmitWay api={api} hideTabs initial={editingId} key={`one-${editingId}`} />
+                  <SubmitWay
+                    api={api}
+                    hideTabs
+                    initial={editingId}
+                    onBack={() => setEditingId(undefined)}
+                    onRunInRoom={openWayInRoom}
+                    key={`one-${editingId}`}
+                  />
                 ) : (
                   <>
                     {waysState === "loading" && <p className="small dim" role="status">Loading your Ways…</p>}

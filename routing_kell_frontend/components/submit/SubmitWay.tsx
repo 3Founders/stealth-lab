@@ -36,6 +36,8 @@ export default function SubmitWay({
   draft,
   onDraftChange,
   onSubmitted,
+  onBack,
+  onRunInRoom,
   hideTabs = false,
 }: {
   api: SubmissionsApi;
@@ -45,6 +47,8 @@ export default function SubmitWay({
   draft?: WayDraft;
   onDraftChange?: (next: WayDraft) => void;
   onSubmitted?: (id: string) => void;
+  onBack?: () => void;
+  onRunInRoom?: (id: string) => Promise<void> | void;
   hideTabs?: boolean;
 }) {
   const [view, setView] = useState<View>(
@@ -75,7 +79,8 @@ export default function SubmitWay({
           api={api}
           id={view.id}
           onOpen={(id) => setView({ kind: "one", id })}
-          onBack={hideTabs ? () => setView({ kind: "list" }) : undefined}
+          onBack={onBack ?? (hideTabs ? () => setView({ kind: "list" }) : undefined)}
+          onRunInRoom={onRunInRoom}
         />
       )}
     </div>
@@ -778,7 +783,13 @@ function Mine({ api, onOpen }: { api: SubmissionsApi; onOpen: (id: string) => vo
 
 // --------------------------------------------------------------------------------------------------------- one submission
 
-function One({ api, id, onOpen, onBack }: { api: SubmissionsApi; id: string; onOpen: (id: string) => void; onBack?: () => void }) {
+function One({ api, id, onOpen, onBack, onRunInRoom }: {
+  api: SubmissionsApi;
+  id: string;
+  onOpen: (id: string) => void;
+  onBack?: () => void;
+  onRunInRoom?: (id: string) => Promise<void> | void;
+}) {
   const [sub, setSub] = useState<Submission | null>(null);
   const [error, setError] = useState("");
   const [fixing, setFixing] = useState<{ order: number; step: StepIn } | null>(null);
@@ -974,7 +985,30 @@ function One({ api, id, onOpen, onBack }: { api: SubmissionsApi; id: string; onO
         </div>
       ))}
       {error && <p className="sw-error" role="alert" key={error}>{error}</p>}
-      {runnable(sub) && <RunBox api={api} id={sub.id} />}
+      {runnable(sub) && (
+        onRunInRoom ? (
+          <section className="sw-run" aria-label="Run this Way">
+            <div className="sw-row">
+              <button
+                type="button"
+                className="btn-ink sw-btn"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError("");
+                  try { await onRunInRoom(sub.id); }
+                  catch (e) { setError((e as Error).message || "Could not open room."); }
+                  finally { setBusy(false); }
+                }}
+              >
+                <span>{busy ? "Opening room…" : "Run in Room →"}</span>
+              </button>
+            </div>
+          </section>
+        ) : (
+          <RunBox api={api} id={sub.id} />
+        )
+      )}
       {/* Three buttons at the end: each opens the rewrite page, seeded with this submission, where the person says what
           should change. Submitting there files a new Way; this one stays as it is. */}
       <div className="sw-row" aria-label="Rewrite this Way">
