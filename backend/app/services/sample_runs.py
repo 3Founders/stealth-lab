@@ -112,13 +112,15 @@ async def _drive(pool: Any, way: dict, result: dict, task: str, *, complete: Any
     turns = 0
     while True:
         status = result.get("status")
-        if status == "running":
-            await asyncio.sleep(15)
+        if status in ("running", "queued"):
+            await asyncio.sleep(5 if status == "queued" else 15)
             result = await get(pool, rid, owner_id=SAMPLE_OWNER)
             continue
         if status == "waiting_human" and turns < MAX_PERSON_TURNS:
-            turns += 1
             waiting = result.get("waiting_on") or {}
+            if str(waiting.get("kind") or "").lower() == "signin":
+                return result
+            turns += 1
             note = await person_reply(way, waiting, task, complete=complete)
             log.warning("sample %s: answered a person's step (%s)", rid[:8], str(waiting.get("title") or "")[:80])
             result = await report(pool, rid, owner_id=SAMPLE_OWNER, done=True, note=note)
@@ -155,6 +157,8 @@ def declared_inputs(way: dict) -> list[dict]:
                     "key": f"{order}.{name}",
                     "label": str(i.get("label") or i.get("description") or name),
                     "type": str(i.get("kind") or i.get("type") or "text").lower(),
+                    "required": bool(i.get("required", True)),
+                    "accept": str(i.get("accept") or ""),
                 })
     return out
 
@@ -313,14 +317,36 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_e
             if val:
                 matched_example[d["key"]] = val
 
+    if use_example and matched_example:
+        missing_required = [d for d in decl if d.get("required", True) and d["key"] not in matched_example]
+        if not missing_required:
+            parts = [
+                f"{d['label']}: {matched_example[d['key']]}"
+                for d in decl
+                if d["key"] in matched_example and matched_example[d["key"]]
+            ]
+            way_name = str(way.get("name") or "this Way").strip()
+            task_text = f"Run {way_name} with the provided inputs. " + "; ".join(parts)
+            return {
+                "task": task_text[:2000],
+                "inputs": dict(matched_example),
+                "document": "",
+                "_author_example": True,
+            }
+
     example_hint = (
-        f"\nAuthor-supplied sanitized example inputs (use as realistic domain anchor): {json.dumps(matched_example)}\n"
+        f"\nAuthor-supplied sanitized example inputs (stay 100% consistent with this exact domain/course/entity; do NOT invent a different university, company, or topic, and leave optional inputs empty unless needed): {json.dumps(matched_example)}\n"
         if (include_example_hint and matched_example) else ""
+    )
+    variation_line = (
+        "Keep every missing field consistent with the author-supplied example above; leave optional fields empty."
+        if (use_example and matched_example)
+        else f"Variation #{seed}: make it different from other samples (another industry, tone or situation)."
     )
     ask = (f"The size is counted in {measure}; this sample should be about {size:g} {measure}.\n"
            f"Declared input keys: {json.dumps(decl)}\n"
            f"{example_hint}"
-           f"Variation #{seed}: make it different from other samples (another industry, tone or situation).")
+           f"{variation_line}")
     messages = [{"role": "system", "content": GEN_PROMPT},
                 {"role": "user", "content": wrap_untrusted(_way_text(way), label="way") + "\n\n" + ask}]
     answer, _model = await complete(messages, json_mode=True, max_tokens=2500)
@@ -330,7 +356,11 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_e
         got = {}
     got = _sanitize_generated(got if isinstance(got, dict) else {})
     if (use_example or seed == 0) and matched_example:
-        merged_inputs = dict(got.get("inputs") or {})
+        req_keys = {d["key"] for d in decl if d.get("required", True)}
+        merged_inputs = {
+            k: v for k, v in (got.get("inputs") or {}).items()
+            if k in req_keys and str(v or "").strip()
+        }
         merged_inputs.update(matched_example)
         got["inputs"] = merged_inputs
         got["_author_example"] = True
@@ -363,10 +393,15 @@ def materialise(measure: str, size: float, got: dict, way: dict, *, seed: int = 
     doc = str(got.get("document") or "")
     supplied: dict[str, Any] = {}
     decl = declared_inputs(way)
+    decl_by_key = {d["key"]: d for d in decl}
     file_keys = [d["key"] for d in decl if d["type"] in ("file", "files", "upload", "document")]
     for d in decl:
         if d["key"] not in file_keys:
-            supplied[d["key"]] = str(inputs.get(d["key"]) or task)[:4000]
+            raw_val = str(inputs.get(d["key"]) or "").strip()
+            if raw_val:
+                supplied[d["key"]] = raw_val[:4000]
+            elif d.get("required", True):
+                supplied[d["key"]] = task[:4000]
 
     # When the author provided an explicit example for a declared file input, materialize that exact
     # sanitized text as the attached file instead of replacing it with LLM-padded filler.
@@ -376,7 +411,7 @@ def materialise(measure: str, size: float, got: dict, way: dict, *, seed: int = 
         if is_author_example and ex_val:
             bare = k.split(".", 1)[-1]
             supplied[k] = _b64(ex_val.encode("utf-8"), f"{bare}.md")
-        else:
+        elif not is_author_example or decl_by_key.get(k, {}).get("required", True):
             remaining_file_keys.append(k)
 
     files: list[dict] = []
@@ -406,9 +441,18 @@ def materialise(measure: str, size: float, got: dict, way: dict, *, seed: int = 
             task = task + "\n" + "\n".join(items[i % len(items)] for i in range(int(size)))
 
     # A declared file input takes the first file; the rest are run-wide attachments.
+    # Never stuff an incompatible generated file (e.g. a synthetic `data.csv`) into an optional file input
+    # whose `accept` list excludes that extension.
     for k in remaining_file_keys:
-        if files:
-            supplied[k] = files.pop(0)
+        if not files:
+            break
+        meta = decl_by_key.get(k, {})
+        accept = str(meta.get("accept") or "").lower()
+        cand_name = str(files[0].get("name") or "").lower()
+        cand_ext = "." + cand_name.rsplit(".", 1)[-1] if "." in cand_name else ""
+        if not meta.get("required", True) and accept and cand_ext and cand_ext not in accept:
+            continue
+        supplied[k] = files.pop(0)
     for i, f in enumerate(files):
         supplied[f"0.file{i + 1}"] = f
     if is_author_example:
@@ -485,9 +529,10 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     except Exception:  # noqa: BLE001 -- older test fakes without goal_submission_steps
         pass
     measure = await way_tiers.measure_for(pool, way)
-    # Samples left "running" by a process that died (one at a time per Way, so none of them is still live).
+    # Samples left "running"/"queued" by a process that died (one at a time per Way, so none of them is still live).
     await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: abandoned' "
-                       "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'", way["id"], SAMPLE_OWNER)
+                       "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status IN ('running', 'queued')",
+                       way["id"], SAMPLE_OWNER)
     spent, report = 0.0, []
     # Two-pass pricing & example pipeline:
     #   Pass 1 (`author_example`): runs using the creator's submitted example inputs -> produces the live Example output on /way/[id].
@@ -536,7 +581,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                     try:
                         await pool.execute(
                             "UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: timed out' "
-                            "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'",
+                            "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status IN ('running', 'queued')",
                             way["id"], SAMPLE_OWNER)
                     except Exception:  # noqa: BLE001
                         log.warning("could not stop the timed-out sample", exc_info=True)
@@ -576,6 +621,13 @@ def main() -> None:
         pool = await create_pool(os.environ["DATABASE_URL"], min_size=0, max_size=4,
                                  max_inactive_connection_lifetime=20)
         try:
+            # Wire the server's tool gateway so `[tool]` steps (e.g. exa/web_search_exa) work from CLI runs too.
+            try:
+                from app.mcp_server import server as _mcp_srv
+
+                _mcp_srv._LIFESPAN_STATE["pool"] = pool
+            except Exception:  # noqa: BLE001 -- best-effort in minimal environments
+                log.warning("sample_runs CLI: could not attach MCP tool gateway", exc_info=True)
             out = await run(pool, args.way, per_size=args.per_size, budget_rupees=args.budget)
             print(json.dumps(out, indent=2, default=str), flush=True)
         finally:

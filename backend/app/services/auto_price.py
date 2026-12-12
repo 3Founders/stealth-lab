@@ -246,7 +246,7 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
                       finished_at = now(),
                       error = 'sample run: abandoned after restart'
                 WHERE owner_id = 'kell-sample-runs'
-                  AND status = 'running'
+                  AND status IN ('running', 'queued')
                   AND COALESCE(updated_at, started_at) < now() - ($1::int * interval '1 minute')""",
             int(stale_minutes),
         )
@@ -277,7 +277,45 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
             ensure_soon(pool, pid)
         except Exception:  # noqa: BLE001
             log.debug("auto-price sweep: skipped %s", pid[:8], exc_info=True)
-    return {"cancelled_stale": cancelled, "seeded": seeded_ids}
+    # Also self-heal active approved Ways whose example run was interrupted by a deploy (they got a
+    # provisional `auto:estimate` price, have 0 completed sample runs, and haven't tried in the last 30m).
+    backfilled_ids: list[str] = []
+    try:
+        missing = await pool.fetch(
+            """SELECT p.id::text AS id
+                 FROM procedures p
+                 JOIN goal_submissions g ON g.parent_procedure_id = p.id
+                WHERE p.t_invalid IS NULL
+                  AND p.availability = 'active'
+                  AND p.approval_status IN ('approved', 'ai_approved')
+                  AND p.priced_by IN ('auto:estimate', 'auto:kernel_estimate')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM way_runs wr
+                       WHERE wr.procedure_row_id = p.id
+                         AND wr.status IN ('done', 'verified')
+                         AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample')
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM way_runs wr
+                       WHERE wr.procedure_row_id = p.id
+                         AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample')
+                         AND wr.started_at > now() - interval '30 minutes'
+                  )
+                ORDER BY p.created_at DESC
+                LIMIT 5"""
+        )
+    except Exception:  # noqa: BLE001
+        missing = []
+    for r in missing or []:
+        pid = str(r["id"])
+        if pid in seeded_ids:
+            continue
+        try:
+            ensure_soon(pool, pid)
+            backfilled_ids.append(pid)
+        except Exception:  # noqa: BLE001
+            log.debug("auto-price sweep: backfill skipped %s", pid[:8], exc_info=True)
+    return {"cancelled_stale": cancelled, "seeded": seeded_ids, "backfilled": backfilled_ids}
 
 
 def ensure_soon(pool: Any, procedure_row_id: str) -> None:
