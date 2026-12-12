@@ -861,7 +861,7 @@ function InputsEditor({ n, inputs, onChange }: { n: number; inputs: StepInput[];
         </div>
       ))}
       <button type="button" className="sw-input-add" onClick={() => onChange([...inputs, { key: "", label: "", required: true }])}>
-        {inputs.length ? "Ask for something else" : "Ask the person for a value"}
+        {inputs.length ? "Ask for something else" : "Ask more questions"}
       </button>
     </div>
   );
