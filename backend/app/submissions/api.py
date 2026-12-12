@@ -591,11 +591,27 @@ async def _sample_run_outcome(
                 entry["html"] = hdoc
             if k == "latex":
                 try:
-                    from app.services.latex_compiler import cached_pdf_url_for_source
+                    # 1. Prefer a persisted `.pdf` artifact saved on this step.
+                    step_arts = item.get("artifacts") if isinstance(item.get("artifacts"), list) else []
+                    pdf_art = next(
+                        (a for a in step_arts if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".pdf") and a.get("object_key")),
+                        None,
+                    )
+                    if pdf_art:
+                        from app.services import object_storage
 
-                    cached_url = cached_pdf_url_for_source(rc, title=step_title)
-                    if cached_url:
-                        entry["pdf_url"] = cached_url
+                        store = object_storage.get_store()
+                        if store is not None:
+                            signed = await store.presign_get(str(pdf_art["object_key"]), ttl_seconds=3600)
+                            if signed:
+                                entry["pdf_url"] = signed
+                    # 2. Otherwise use the cached/public compiled PDF URL if already compiled.
+                    if "pdf_url" not in entry:
+                        from app.services.latex_compiler import cached_pdf_url_for_source
+
+                        cached_url = cached_pdf_url_for_source(rc, title=step_title)
+                        if cached_url:
+                            entry["pdf_url"] = cached_url
                 except Exception:  # noqa: BLE001
                     pass
             deliverables.append(entry)
@@ -631,6 +647,15 @@ async def _sample_run_outcome(
                 }
                 if hdoc:
                     entry["html"] = hdoc
+                if k == "latex":
+                    try:
+                        from app.services.latex_compiler import cached_pdf_url_for_source
+
+                        cached_url = cached_pdf_url_for_source(rc, title=entry["title"])
+                        if cached_url:
+                            entry["pdf_url"] = cached_url
+                    except Exception:  # noqa: BLE001
+                        pass
                 deliverables.append(entry)
 
     if not deliverables and not clean_inputs:
