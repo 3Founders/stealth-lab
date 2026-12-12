@@ -20,9 +20,6 @@ RUN apt-get update \
         texlive-bibtex-extra \
         texlive-xetex \
         libfontconfig1 \
-        libgraphite2-3 \
-        libharfbuzz0b \
-        libicu72 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Tectonic (modern XeTeX engine with on-demand CTAN bundle auto-downloads).
