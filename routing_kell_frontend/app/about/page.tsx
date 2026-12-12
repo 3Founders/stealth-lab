@@ -31,7 +31,11 @@ const Marker = ({ n, label }: { n: string; label: string }) => (
   <div className="marker caption"><b>{n}</b><span>/ {label}</span></div>
 );
 
-export const metadata: Metadata = { title: "About" };
+export const metadata: Metadata = {
+  title: "About",
+  description:
+    "Why keळ is building Services as Code and Startups as Code — turning proven human expertise into repeatable, verifiable Ways.",
+};
 
 export default function About() {
   return (

@@ -15,9 +15,29 @@ import AttributionTracker from "@/components/AttributionTracker";
 import { ThemeWatcher } from "@/components/ThemeToggle";
 
 export const metadata: Metadata = {
-  title: { default: "keळ: Cut LLM API bills by 50% with cache retention and tool search.", template: "%s · keळ" },
+  metadataBase: new URL("https://www.kell.org.in"),
+  title: {
+    default: "keळ — Services as Code",
+    template: "%s · keळ",
+  },
   description:
-    "keळ gives your coding agent a memory of your repo, reuses what's already been solved, and hands each task to the cheapest model that can do it. Nothing reaches your code until your own tests pass.",
+    "Run repeatable, expert-built services (“Ways”) backed by verified AI models, live tools, and real outputs — or turn your expertise into a Way and earn every time it runs.",
+  openGraph: {
+    title: "keळ — Services as Code",
+    description:
+      "Run repeatable, expert-built services (“Ways”) backed by verified AI models, live tools, and real outputs — or turn your expertise into a Way and earn every time it runs.",
+    url: "https://www.kell.org.in",
+    siteName: "keळ",
+    type: "website",
+    images: [{ url: "/kel-icon.png", width: 512, height: 512, alt: "keळ" }],
+  },
+  twitter: {
+    card: "summary",
+    title: "keळ — Services as Code",
+    description:
+      "Run repeatable, expert-built services (“Ways”) backed by verified AI models, live tools, and real outputs.",
+    images: ["/kel-icon.png"],
+  },
   icons: { icon: "/kel-icon.png", apple: "/kel-icon.png" },
 };
 
