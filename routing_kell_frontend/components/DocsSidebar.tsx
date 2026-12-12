@@ -36,9 +36,9 @@ const SECTIONS = [
   {
     id: "authoring",
     group: "Building on keळ",
-    label: "Creating a Way",
+    label: "Creating a Service",
     kicker: "Creator Studio",
-    keywords: "author create studio chat prompt procedure.md syntax.md script host github upload fork",
+    keywords: "author create studio chat prompt procedure.md syntax.md script host github upload fork service method",
   },
   {
     id: "tools",
@@ -354,14 +354,14 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           <>
             <h2>Getting Started</h2>
             <p className="dk-docs-lead">
-              A <b>Way</b> is a repeatable service built by someone who has already solved a hard problem — like writing a
+              A <b>service</b> on keळ is a repeatable method built by someone who has already solved a hard problem — like writing a
               cited market brief, building a slide deck, or auditing a research paper.
             </p>
 
-            <h3 id="start-pick">1. Pick a Way</h3>
+            <h3 id="start-pick">1. Pick a service</h3>
             <ol>
-              <li>Search the <Link href="/task">Ways catalogue</Link> for what you need.</li>
-              <li>Open any Way to preview a real sample output, see who built it, and check the exact price upfront.</li>
+              <li>Search the <Link href="/task">services catalogue</Link> for what you need.</li>
+              <li>Open any service to preview a real example output, see who built it, and check the exact price upfront.</li>
               <li>Click <b>Run</b> to open a fresh, private room in <Link href="/chat">Rooms</Link>.</li>
             </ol>
 
@@ -379,7 +379,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             </ul>
 
             <div className="dk-docs-actions">
-              <Link href="/task" className="dk-docs-btn dk-docs-btn-primary">Browse Ways →</Link>
+              <Link href="/task" className="dk-docs-btn dk-docs-btn-primary">Browse Services →</Link>
               <a href="#canvas" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("canvas"); }}>
                 Next: Reading &amp; Saving Outputs
               </a>
@@ -391,7 +391,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           <>
             <h2>Reading &amp; Saving Outputs</h2>
             <p className="dk-docs-lead">
-              Every report, interactive slide deck, spreadsheet, or PDF a Way produces opens in the <b>Canvas</b> on the right
+              Every report, interactive slide deck, spreadsheet, or PDF a service produces opens in the <b>Canvas</b> on the right
               side of your room.
             </p>
 
@@ -411,7 +411,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
             <div className="dk-docs-actions">
               <Link href="/chat" className="dk-docs-btn dk-docs-btn-primary">Open Rooms →</Link>
               <a href="#authoring" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("authoring"); }}>
-                Next: Creating a Way
+                Next: Creating a Service
               </a>
             </div>
           </>
@@ -419,25 +419,25 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
         {active === "authoring" && (
           <>
-            <h2>Creating a Way</h2>
+            <h2>Creating a Service</h2>
             <p className="dk-docs-lead">
-              If you solved something once in ChatGPT, Gemini, Claude, or Cursor, you can turn it into a reusable Way in under
+              If you solved something once in ChatGPT, Gemini, Claude, or Cursor, you can turn it into a reusable service in under
               two minutes — no coding required.
             </p>
 
-            <h3 id="authoring-ways">Three ways to build in Creator Studio</h3>
+            <h3 id="authoring-ways">Three methods to build in Creator Studio</h3>
             <ol>
               <li>
-                <b>Turn an existing AI chat into a Way (Fastest):</b> In <Link href="/studio">Creator Studio</Link>, click{" "}
+                <b>Turn an existing AI chat into a service (Fastest):</b> In <Link href="/studio">Creator Studio</Link>, click{" "}
                 <b>Copy prompt</b> and paste it at the end of your chat. Your AI will extract what worked, ask you to share links
                 for any helper scripts or templates you created, and give you a clean <code>procedure.md</code> ready to paste into Studio.
               </li>
               <li>
-                <b>Build visually step-by-step:</b> Use the Guided editor to add steps, pick what inputs buyers provide, write
+                <b>Build visually step-by-step:</b> Use the Guided editor to add steps, pick what inputs users provide, write
                 clear instructions, and choose the final output files.
               </li>
               <li>
-                <b>Upload a file or fork a Way:</b> Drop an existing <code>.md</code> file into Studio, or fork any published Way
+                <b>Upload a file or fork a service:</b> Drop an existing <code>.md</code> file into Studio, or fork any published service
                 to specialize it for your domain.
               </li>
             </ol>
@@ -465,9 +465,9 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                   </thead>
                   <tbody>
                     <tr>
-                      <td><b>Buyer input / approval</b></td>
+                      <td><b>User input / approval</b></td>
                       <td><code>[Title][human][human:self]</code></td>
-                      <td>Ask the person running the Way for text, files, images, or a sign-off.</td>
+                      <td>Ask the person running the service for text, files, images, or a sign-off.</td>
                     </tr>
                     <tr>
                       <td><b>Expert checkpoint</b></td>
@@ -486,7 +486,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                     </tr>
                     <tr>
                       <td><b>Connected tool</b></td>
-                      <td><code>[Title][tool][tool:exa/web_search_exa]</code></td>
+                      <td><code>[Title][tool][exa/web_search_exa]</code></td>
                       <td>Call a verified search or app tool (browse live handles in Studio → <b>Models, tools, &amp; MCP</b>).</td>
                     </tr>
                     <tr>
@@ -495,9 +495,9 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                       <td>Attach a public GitHub, Gist, GitLab, or Google Drive script or template to a step.</td>
                     </tr>
                     <tr>
-                      <td><b>Nested Way</b></td>
+                      <td><b>Nested service</b></td>
                       <td><code>[Title][procedure][https://www.kell.org.in/way/&lt;id&gt;]</code></td>
-                      <td>Reuse another published Way as a step with built-in safety limits.</td>
+                      <td>Reuse another published service as a step with built-in safety limits.</td>
                     </tr>
                   </tbody>
                 </table>
@@ -518,15 +518,15 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           <>
             <h2>Connecting Tools &amp; Models</h2>
             <p className="dk-docs-lead">
-              Ways work out of the box with keळ&rsquo;s built-in web search and AI models — buyers never need API keys unless
-              a Way specifically asks for one.
+              Services work out of the box with keळ&rsquo;s built-in web search and AI models — users never need API keys unless
+              a service specifically asks for one.
             </p>
 
             <h3 id="tools-catalog">Using verified tools and models</h3>
             <p>
               Open <b>Models, tools, &amp; MCP</b> inside <Link href="/studio?tab=catalog">Creator Studio</Link> to browse
               ready-to-use search tools, connected apps (MCP / APIs), and AI models. Click any handle to copy it straight into
-              your Way.
+              your service.
             </p>
 
             <h3 id="tools-custom">Adding your own tool or custom AI model</h3>
@@ -540,7 +540,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                 cannot change unexpectedly later.
               </li>
               <li>
-                <b>Set access &amp; pricing:</b> Keep it private, make it free, charge per call / per million tokens, or let buyers
+                <b>Set access &amp; pricing:</b> Keep it private, make it free, charge per call / per million tokens, or let users
                 connect their own key. Verify your domain for a green <b>Verified</b> badge.
               </li>
             </ol>
@@ -571,20 +571,20 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           <>
             <h2>Pricing, Refunds &amp; Payouts</h2>
             <p className="dk-docs-lead">
-              Buyers only pay for completed, checked results. Creators earn automatically every time their Way, tool, or custom
+              Users only pay for completed, checked results. Creators earn automatically every time their service, tool, or custom
               model powers a run.
             </p>
 
-            <h3 id="billing-pricing">How pricing works for buyers</h3>
+            <h3 id="billing-pricing">How pricing works for users</h3>
             <ul>
-              <li><b>Measured, not guessed:</b> Every Way&rsquo;s run price is calculated from real AI, tool, and compute usage and shown clearly before you start.</li>
+              <li><b>Measured, not guessed:</b> Every service&rsquo;s run price is calculated from real AI, tool, and compute usage and shown clearly before you start.</li>
               <li><b>Protected by automatic refunds:</b> Your payment is held until the run finishes and passes its checks. If a run fails or gets rolled back, you are automatically refunded.</li>
             </ul>
 
             <h3 id="billing-payouts">How creators get paid</h3>
             <p>
               Whenever a verified run completes, every contributor&rsquo;s share is recorded automatically — whether you authored
-              the Way, built a connected tool, or hosted a custom AI model. Track your live balance, monthly earnings summaries,
+              the service, built a connected tool, or hosted a custom AI model. Track your live balance, monthly earnings summaries,
               and bank or UPI payouts on <Link href="/account/earnings">Account → Earnings</Link>.
             </p>
 
