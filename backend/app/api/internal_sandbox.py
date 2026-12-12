@@ -19,6 +19,7 @@ Railway the private domain is only a network boundary, not an authentication one
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Header, HTTPException
@@ -26,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from app.services import sandbox_providers as providers
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal/sandbox", tags=["internal"])
 
 #: Agent37's floor. Asking for less is `invalid_request` on every create.
@@ -86,6 +88,12 @@ async def exec_script(
             repo_spec=body.repo_spec)
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("internal sandbox exec failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"sandbox runner failed ({type(exc).__name__}): {str(exc)[:300]}",
+        ) from exc
 
 
 class AgentExecRequest(BaseModel):
@@ -125,3 +133,9 @@ async def exec_agent(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("internal sandbox exec failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"sandbox runner failed ({type(exc).__name__}): {str(exc)[:300]}",
+        ) from exc

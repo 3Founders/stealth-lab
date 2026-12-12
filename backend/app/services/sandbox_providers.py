@@ -155,6 +155,19 @@ def _artifact_mime(name: str) -> str:
     return "application/octet-stream"
 
 
+_MODAL_RUNNER = (
+    "import json, os, shlex, subprocess, sys\n"
+    "os.makedirs('/out', exist_ok=True)\n"
+    "env = json.loads(sys.stdin.read())\n"
+    "path = env['path']\n"
+    "with open(path, 'w', encoding='utf-8') as f:\n"
+    "    f.write(env['script'])\n"
+    "cmd = shlex.split(env['interpreter']) + [path]\n"
+    "p = subprocess.run(cmd, input=env['payload'].encode('utf-8'))\n"
+    "sys.exit(p.returncode)\n"
+)
+
+
 class Modal:
     name = "modal"
     networks = frozenset({"deny-all", "public_only"})    # a hostname allowlist is not expressible as block_network
@@ -179,8 +192,20 @@ class Modal:
         artifacts: list[dict[str, Any]] = []
         try:
             payload = json.dumps(stdin if stdin is not None else {})
-            cmd = f"mkdir -p /out && {shell_command(script, interpreter, f'/tmp/htn_step.{ext}', payload)}"
-            proc = await sb.exec.aio("bash", "-c", cmd, timeout=timeout_s)
+            # Stream script + stdin payload over proc.stdin instead of passing them in argv;
+            # Modal enforces a 64 KiB ARG_MAX on exec arguments, while LaTeX/JSON inputs often exceed 150 KiB.
+            envelope = json.dumps({
+                "path": f"/tmp/htn_step.{ext}",
+                "interpreter": interpreter,
+                "script": script,
+                "payload": payload,
+            }).encode("utf-8")
+            proc = await sb.exec.aio("python3", "-c", _MODAL_RUNNER, timeout=timeout_s)
+            for i in range(0, len(envelope), 32768):
+                proc.stdin.write(envelope[i:i + 32768])
+                await proc.stdin.drain.aio()
+            proc.stdin.write_eof()
+            await proc.stdin.drain.aio()
             code = await proc.wait.aio()
             out = await proc.stdout.read.aio()
             err = await proc.stderr.read.aio()
