@@ -68,7 +68,7 @@ async def test_compile_latex_uses_sandbox_and_caches_by_sha256():
             }),
             "stderr": "",
             "artifacts": [
-                {"name": "document.pdf", "mime": "application/pdf", "content_base64": SAMPLE_PDF_B64},
+                {"filename": "document.pdf", "content_type": "application/pdf", "b64": SAMPLE_PDF_B64},
             ],
         }
     )
@@ -117,7 +117,7 @@ def test_latex_compile_http_endpoint():
             }),
             "stderr": "",
             "artifacts": [
-                {"name": "document.pdf", "mime": "application/pdf", "content_base64": SAMPLE_PDF_B64},
+                {"filename": "document.pdf", "content_type": "application/pdf", "b64": SAMPLE_PDF_B64},
             ],
         }
     )

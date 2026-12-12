@@ -516,8 +516,10 @@ async def compile_latex(
 
         pdf_b64: Optional[str] = None
         for art in raw.get("artifacts") or []:
-            if art.get("name") == "document.pdf" and art.get("content_base64"):
-                pdf_b64 = str(art["content_base64"])
+            art_name = art.get("filename") or art.get("name")
+            art_b64 = art.get("b64") or art.get("content_base64")
+            if art_name == "document.pdf" and art_b64:
+                pdf_b64 = str(art_b64)
                 break
 
         ok = bool(meta.get("ok")) and bool(pdf_b64)
