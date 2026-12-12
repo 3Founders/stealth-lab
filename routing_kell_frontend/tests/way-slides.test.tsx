@@ -248,7 +248,11 @@ describe("a Way run is a step rail beside the chosen page", () => {
     await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" onOpenFile={opened} />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
     await act(async () => { tabs()[1].click(); });
-    const open = [...current()!.querySelectorAll("button")].find((b) => b.textContent === "Open") as HTMLButtonElement;
+    const outlineRow = [...current()!.querySelectorAll(".dg-way-filerow")].find((r) =>
+      (r.textContent || "").includes("outline.md")
+    )!;
+    const open = [...outlineRow.querySelectorAll("button")].find((b) => b.textContent === "Open") as HTMLButtonElement;
+    opened.mockClear();
     await act(async () => { open.click(); });
     // The file row names the file; the canvas (not the step) is where it is read.
     expect(opened).toHaveBeenCalledTimes(1);
@@ -263,14 +267,15 @@ describe("a Way run is a step rail beside the chosen page", () => {
   });
 
   it("says the run's text could not be read when that call fails, instead of pretending nothing was written", async () => {
+    const forbiddenRun = { ...RUN, run: { run_id: "run-forbidden-403", status: "done" } };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       const u = String(url);
-      if (u.includes("/goals/runs/")) return { ok: false, status: 403, json: async () => ({ error: "not yours" }) } as unknown as Response;
-      const body = u.includes("/steps/cost") ? { steps: STEPS } : u.endsWith("/run") ? RUN : FULL;
-      return { ok: true, json: async () => body } as unknown as Response;
+      if (u.includes("/steps/cost")) return { ok: true, json: async () => ({ steps: STEPS }) } as unknown as Response;
+      if (u.endsWith("/run")) return { ok: true, json: async () => forbiddenRun } as unknown as Response;
+      return { ok: false, status: 403, json: async () => ({ error: "not yours" }) } as unknown as Response;
     }));
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
-    await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" />); });
+    await act(async () => { root!.render(<WayRunPanel roomId="room-forbidden-403" wayId="way-1" title="A talk" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
     const text = current()!.textContent || "";
     expect(text).toContain("could not be read");

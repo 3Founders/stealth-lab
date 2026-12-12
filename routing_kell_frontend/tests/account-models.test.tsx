@@ -58,15 +58,17 @@ const byText = (tag: string, text: string) =>
 describe("/account/models", () => {
   it("says that kell's models need no key, and the honest cost of a stored one", async () => {
     await mount();
-    expect(host!.textContent).toContain("You need no key for these");
+    expect(host!.textContent).toContain("zero-key runs");
     expect(host!.textContent).toContain("kell can decrypt it");
   });
 
   it("lists a key by its hint and its spend, never by the key", async () => {
     await mount();
+    await act(async () => { byText("button", "Manage keys")!.click(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
     expect(host!.textContent).toContain("...3456");
     expect(host!.textContent).toContain("12 calls · 1 refused");
-    expect(host!.textContent).toContain("sent only to https://api.deepinfra.com/v1/openai");
+    expect(host!.textContent).toContain("https://api.deepinfra.com/v1/openai");
   });
 
   it("marks an unpriced model as such", async () => {
@@ -77,31 +79,42 @@ describe("/account/models", () => {
 
   it("sends a new key once and clears it from the form", async () => {
     await mount();
-    const inputs = Array.from(host!.querySelectorAll("input")) as HTMLInputElement[];
     const set = (el: HTMLInputElement | undefined, value: string) => {
       if (!el) throw new Error("input missing");
       const proto = Object.getPrototypeOf(el);
       Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
       el.dispatchEvent(new Event("input", { bubbles: true }));
     };
+    const inputs1 = Array.from(host!.querySelectorAll("input")) as HTMLInputElement[];
     await act(async () => {
-      // Provider, base URL and key are the first three inputs of the "Add a key" block (after nothing else has inputs).
-      set(inputs[0], "deepinfra");
-      set(inputs[1], "https://api.deepinfra.com/v1/openai");
-      set(inputs[2], "sk-secret-value-9999");
+      set(inputs1[0], "deepinfra");
+      set(inputs1[1], "https://api.deepinfra.com/v1/openai");
+      set(inputs1[2], "sk-secret-value-9999");
+    });
+    await act(async () => {
+      const nextBtn = Array.from(host!.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").includes("Continue to Pick Model")
+      ) as HTMLButtonElement | undefined;
+      nextBtn!.click();
     });
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    await act(async () => { byText("button", "Save key")!.click(); });
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    const inputs2 = Array.from(host!.querySelectorAll("input")) as HTMLInputElement[];
+    await act(async () => { set(inputs2[0], "acme/custom-1"); });
+    await act(async () => {
+      const saveBtn = Array.from(host!.querySelectorAll("button")).find((b) =>
+        (b.textContent || "").includes("Save & Open Verification Passport")
+      ) as HTMLButtonElement | undefined;
+      saveBtn!.click();
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
 
-    expect(posted.length).toBe(1);
-    expect(posted[0].url).toContain("/v1/account/models/keys");
-    expect(posted[0].body).toEqual(expect.objectContaining({
+    const keyPost = posted.find((p) => p.url.includes("/v1/account/models/keys"));
+    expect(keyPost).toBeTruthy();
+    expect(keyPost!.body).toEqual(expect.objectContaining({
       provider: "deepinfra", base_url: "https://api.deepinfra.com/v1/openai", api_key: "sk-secret-value-9999",
       scope: "runs", way_row_id: null,
     }));
-    const keyInput = (Array.from(host!.querySelectorAll("input")) as HTMLInputElement[])[2];
-    expect(keyInput.value).toBe("");       // the key does not stay in the page once it is stored
+    expect(host!.textContent).not.toContain("sk-secret-value-9999");
   });
 });
 

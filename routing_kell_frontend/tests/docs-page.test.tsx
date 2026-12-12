@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 // @ts-ignore createRoot runtime only
 import { createRoot } from "react-dom/client";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
 import DocsSidebar from "@/components/DocsSidebar";
 import type { LegalDoc } from "@/lib/legal";
 
@@ -32,11 +37,11 @@ describe("DocsSidebar (/docs)", () => {
       root.render(<DocsSidebar legalDocs={SAMPLE_LEGAL} />);
     });
     const text = host.textContent || "";
-    expect(text).toContain("Quickstart & Running");
-    expect(text).toContain("Authoring Ways & Skills");
-    expect(text).toContain("MCP & HTTPS Tools");
-    expect(text).toContain("Models & BYO Keys");
-    expect(text).toContain("Pricing, Quality & Payouts");
+    expect(text).toContain("Getting Started");
+    expect(text).toContain("Reading & Saving Outputs");
+    expect(text).toContain("Creating a Way");
+    expect(text).toContain("Connecting Tools & Models");
+    expect(text).toContain("Pricing, Refunds & Payouts");
     expect(text).not.toContain("The desktop app");
     expect(text).not.toContain("25% of what kell receives");
   });
@@ -46,14 +51,13 @@ describe("DocsSidebar (/docs)", () => {
     await act(async () => {
       root.render(<DocsSidebar legalDocs={SAMPLE_LEGAL} />);
     });
-    expect(host.textContent).toContain("Authoring Ways (procedure.md & goal.md)");
-    expect(host.textContent).toContain("SKILL.md");
+    expect(host.textContent).toContain("Creating a Way");
+    expect(host.textContent).toContain("procedure.md");
 
     const toolsLink = host.querySelector('a[href="#tools"]') as HTMLAnchorElement | null;
     expect(toolsLink).not.toBeNull();
     await act(async () => { toolsLink!.click(); });
-    expect(host.textContent).toContain("Exa AI");
-    expect(host.textContent).toContain("Parallel");
-    expect(host.textContent).toContain("Monid");
+    expect(host.textContent).toContain("Connecting Tools & Models");
+    expect(host.textContent).toContain("Models, tools, & MCP");
   });
 });

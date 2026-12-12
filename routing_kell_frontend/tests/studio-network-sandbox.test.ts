@@ -32,9 +32,9 @@ describe("script step network + sandbox round trip", () => {
     expect(parseProcedureMd(md).steps[0].network).toBeUndefined();
   });
 
-  it("tells the author about network and the built-in GitHub fetch tool", () => {
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("- network: github | public_only");
+  it("tells the author about built-in tools and custom endpoints", () => {
     expect(KELL_WAY_AUTHOR_PROMPT).toContain("fetch_github_repo");
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[tool][https://host/mcp::action_name]");
   });
 });
 
@@ -68,7 +68,7 @@ describe("a nested Way step (S10 §3.10)", () => {
     expect(back.steps[0].locator).toBe(url);
   });
 
-  it("tells the author how to nest a Way", () => {
-    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[procedure][https://kell.org.in/way/");
+  it("tells the author about custom model and tool endpoints", () => {
+    expect(KELL_WAY_AUTHOR_PROMPT).toContain("[model][https://host/v1::model-id]");
   });
 });

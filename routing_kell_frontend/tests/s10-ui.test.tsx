@@ -95,11 +95,11 @@ describe("WayRunPanel S10 park states", () => {
     expect(host!.textContent).toContain("Waiting for the external tool render");
   });
 
-  it("skips /canvas/document for a Python run and fetches it for a kernel run", async () => {
+  it("fetches /canvas/document for both Python and kernel runs", async () => {
     stubFetch({ state: "running", execution: "python", run: { run_id: "run-1", status: "running" },
                 inputs: [], submission_id: "way-1" });
     await render(<WayRunPanel roomId="room-1" wayId="way-1" title="A talk" />);
-    expect(calls.some((c) => c.url.includes("/canvas/document"))).toBe(false);
+    expect(calls.some((c) => c.url.includes("/canvas/document"))).toBe(true);
 
     act(() => root?.unmount());
     host?.remove();

@@ -117,7 +117,7 @@ describe("give a run anything", () => {
     host = document.createElement("div"); document.body.append(host); root = createRoot(host);
     await act(async () => { root!.render(<WayRunPanel roomId="room-1" wayId="way-1" title="A Way" />); });
     await act(async () => { await new Promise((r) => setTimeout(r, 700)); });
-    expect(host!.textContent).toContain("Anything else you want to add?");
+    expect(host!.textContent).toContain("Required inputs are filled");
     expect(host!.textContent).not.toContain("Could not reach");
     expect(calls).toBeGreaterThan(1);
   });

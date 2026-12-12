@@ -127,6 +127,7 @@ describe("the deck's file row", () => {
     expect(row.textContent).not.toContain("View");
 
     const open = [...row.querySelectorAll("button")].find((b) => b.textContent === "Open") as HTMLButtonElement;
+    opened.mockClear();
     await act(async () => { open.click(); });
     // The canvas gets the full record (its url, media type and size), not the step's trimmed copy.
     expect(opened).toHaveBeenCalledTimes(1);
