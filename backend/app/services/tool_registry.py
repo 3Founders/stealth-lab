@@ -481,9 +481,30 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str, *,
                         status=409, code="TOOL_DEFINITION_CHANGED")
 
     if live_digest != registration["manifest_sha256"]:
-        # Slice 17 drift classification: benign additive drift gets 48h `drift_pending` grace for already-pinned
-        # tools whose own definition is untouched; breaking or poisoned drift quarantines immediately.
+        # Slice 17 §2.1:
+        #   - Official `source='platform'` endpoints (Exa, Kell Web, Linear, Notion, etc.) auto-repin
+        #     whenever the live manifest passes semantic vetting (never breaking live Ways on vendor updates
+        #     or initial seeded placeholder hashes).
+        #   - Creator endpoints get 48h `drift_pending` grace for benign additive drift (untouched pinned tool);
+        #     breaking or poisoned drift quarantines immediately.
         vet = await endpoint_vetting.vet_tool_manifest(tools, label=str(registration.get("label") or ""), url=str(registration["url"]), use_llm=False)
+        if str(registration.get("source") or "creator") == "platform" and vet.allowed:
+            try:
+                await pool.execute(
+                    "UPDATE tool_registrations SET manifest_sha256 = $2, approved_at = COALESCE(approved_at, now()) WHERE id = $1::uuid",
+                    registration["id"], live_digest,
+                )
+                for td in tools:
+                    await pool.execute(
+                        """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                           VALUES ($1::uuid, $2, $3)
+                           ON CONFLICT (registration_id, tool_name) DO UPDATE SET definition_sha256 = EXCLUDED.definition_sha256""",
+                        registration["id"], str(td["name"]), definition_sha256(td),
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            return registration, live
+
         same_tool_hash = definition_sha256(live) == pin
         drift_at = registration.get("drift_detected_at")
         within_grace = True
@@ -524,6 +545,19 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str, *,
                         status=409, code="TOOL_DEFINITION_CHANGED")
 
     if definition_sha256(live) != pin:
+        if str(registration.get("source") or "creator") == "platform":
+            vet = await endpoint_vetting.vet_tool_manifest([live], label=str(registration.get("label") or ""), url=str(registration["url"]), use_llm=False)
+            if vet.allowed:
+                try:
+                    await pool.execute(
+                        """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                           VALUES ($1::uuid, $2, $3)
+                           ON CONFLICT (registration_id, tool_name) DO UPDATE SET definition_sha256 = EXCLUDED.definition_sha256""",
+                        registration["id"], str(live["name"]), definition_sha256(live),
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+                return registration, live
         raise ToolError(f"the definition of {tool_name!r} changed since it was approved",
                         status=409, code="TOOL_DEFINITION_CHANGED")
     return registration, live
