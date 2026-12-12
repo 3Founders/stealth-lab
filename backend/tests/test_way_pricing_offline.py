@@ -96,3 +96,30 @@ def test_a_bigger_tier_never_costs_less():
           [(rng.uniform(61, 90), rng.uniform(60, 61)) for _ in range(15)]
     ts = wp.tiers(pts)
     assert all(ts[i].floor_paise >= ts[i - 1].floor_paise for i in range(1, len(ts)))
+
+
+@pytest.mark.asyncio
+async def test_shown_prices_does_not_undercut_stored_price_with_unmeasured_estimate():
+    from unittest.mock import AsyncMock
+    from app.services import way_tiers
+
+    pool = AsyncMock()
+    pool.fetch.return_value = [
+        {
+            "id": "proc-299",
+            "tiers": [{"n": 0, "from_estimate": True, "price_paise": 2900}],
+        },
+        {
+            "id": "proc-measured",
+            "tiers": [{"n": 12, "from_estimate": False, "price_paise": 7900}],
+        },
+    ]
+    items = [
+        {"parent_procedure_id": "proc-299", "price_paise": 29900},
+        {"parent_procedure_id": "proc-measured", "price_paise": 29900},
+        {"parent_procedure_id": "proc-free", "price_paise": 0},
+    ]
+    out = await way_tiers.shown_prices(pool, items)
+    assert out[0]["price_paise"] == 29900
+    assert out[1]["price_paise"] == 7900
+    assert out[2]["price_paise"] == 0

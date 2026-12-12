@@ -258,8 +258,21 @@ async def quote(pool: Any, row_id: str, *, task: str = "", files: Sequence[dict]
         return {"refused": f"this is {size:g} {measure}; this Way takes {describe_limit(measure, tiers[-1].get('size_max'))}",
                 "size": size, "measure": measure}
     tier = tiers[i]
-    return {"size": size, "measure": measure, "tier": i, "price_paise": int(tier["price_paise"]),
-            "desktop_price_paise": int(tier.get("desktop_price_paise") or tier["price_paise"]),
+    tier_price = int(tier["price_paise"])
+    tier_desktop = int(tier.get("desktop_price_paise") or tier_price)
+    if tier.get("from_estimate") or int(tier.get("n") or 0) == 0:
+        try:
+            stored = await pool.fetchval(
+                "SELECT price_paise FROM procedures WHERE id = $1::uuid AND t_invalid IS NULL",
+                str(row_id),
+            )
+            if stored is not None and int(stored) > tier_price:
+                tier_price = way_pricing.at_least_min(int(stored))
+                tier_desktop = max(tier_desktop, tier_price)
+        except Exception:  # noqa: BLE001
+            pass
+    return {"size": size, "measure": measure, "tier": i, "price_paise": tier_price,
+            "desktop_price_paise": tier_desktop,
             "limit": tier.get("size_max"), "limit_text": describe_limit(measure, tier.get("size_max")),
             "cap_rupees": float(tier["cap_rupees"]) if tier.get("cap_rupees") is not None else None,
             "hash": run_hash(task=task, files=files, step_inputs=step_inputs),
@@ -323,7 +336,7 @@ async def shown_prices(pool: Any, items: list[dict], *, key: str = "parent_proce
     the minimum. Free stays free. Pages showed the raw stored price (Rs 1 for the NeurIPS Way, 2026-12-04) while the
     checkout charged the tier price; one rule for both. Never raises: an item it cannot read keeps the minimum rule."""
     ids = [str(i[key]) for i in items if i.get(key) and (i.get("price_paise") or 0) > 0]
-    first: dict[str, int] = {}
+    first: dict[str, tuple[int, bool]] = {}
     if ids and pool is not None and hasattr(pool, "fetch"):
         try:
             for r in await pool.fetch("SELECT procedure_row_id::text AS id, tiers FROM way_price_tiers "
@@ -332,12 +345,21 @@ async def shown_prices(pool: Any, items: list[dict], *, key: str = "parent_proce
                 while isinstance(tiers, str):
                     tiers = json.loads(tiers)
                 if isinstance(tiers, list) and tiers and isinstance(tiers[0], dict) and tiers[0].get("price_paise"):
-                    first[r["id"]] = int(tiers[0]["price_paise"])
+                    t0 = tiers[0]
+                    is_estimate = bool(t0.get("from_estimate")) or int(t0.get("n") or 0) == 0
+                    first[r["id"]] = (int(t0["price_paise"]), is_estimate)
         except Exception:  # noqa: BLE001
             log.warning("could not read tier prices for a listing", exc_info=True)
     for i in items:
         price = i.get("price_paise")
         if price is None or int(price) <= 0:
             continue
-        i["price_paise"] = way_pricing.at_least_min(first.get(str(i.get(key) or ""), int(price)))
+        stored_price = int(price)
+        hit = first.get(str(i.get(key) or ""))
+        if hit is not None:
+            tier_price, is_estimate = hit
+            effective = max(tier_price, stored_price) if is_estimate else tier_price
+        else:
+            effective = stored_price
+        i["price_paise"] = way_pricing.at_least_min(effective)
     return items
