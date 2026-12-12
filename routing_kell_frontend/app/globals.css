@@ -568,18 +568,37 @@ main, footer { position: relative; z-index: 1; }
 .cform-result b { font-weight: 400; font-size: 20px; display: block; margin-bottom: 8px; }
 .cform-result p { font-size: 15.5px; color: var(--text-2); margin-bottom: 6px; }
 
-/* footer */
-.footer { border-top: 1px solid var(--rule-strong); background: var(--ink); color: var(--paper); padding-block: clamp(56px, 7vw, 96px) 28px; position: relative; z-index: 2; }
-.footer a { color: #d9d7cf; }
-.footer a:hover { color: var(--yellow); }
+/* footer — Official Liquid Glass surface (docs/design.md §5) */
+.footer {
+  border-top: 0;
+  background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
+  -webkit-backdrop-filter: var(--liquid-glass-blur);
+  backdrop-filter: var(--liquid-glass-blur);
+  box-shadow: var(--liquid-glass-shadow);
+  color: var(--ink);
+  padding-block: clamp(56px, 7vw, 96px) 28px;
+  position: relative;
+  z-index: 2;
+}
+.footer a { color: var(--text-2); transition: color var(--dg-micro-d, 200ms) var(--dg-micro, cubic-bezier(.2, .85, .25, 1)); }
+.footer a:hover { color: var(--ink); }
 .footer-mark { grid-column: 1 / span 4; }
-.footer-logo { display: inline-block; background: var(--paper); border-radius: 4px; padding: 4px 14px; }
+.footer-logo { display: inline-block; background: transparent; border-radius: 8px; padding: 0; }
 .footer-logo img { height: 64px; width: auto; display: block; }
-.footer-mark p { margin-top: 20px; color: #b9b7ae; font-size: 16px; max-width: 20em; }
+.footer-mark p { margin-top: 20px; color: var(--grey); font-size: 16px; max-width: 20em; }
 .footer-col { grid-column: span 2; }
-.footer-col h4 { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: #8d8b83; font-weight: 400; margin-bottom: 14px; }
+.footer-col h4 { font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--grey); font-weight: 500; margin-bottom: 14px; }
 .footer-col ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 16px; }
-.footer-base { grid-column: 1 / -1; margin-top: clamp(48px, 7vw, 96px); padding-top: 18px; border-top: 1px solid rgba(255,255,255,.15); display: flex; flex-wrap: wrap; gap: 8px 28px; justify-content: space-between; font-size: 13px; color: #8d8b83; }
+.footer-base { grid-column: 1 / -1; margin-top: clamp(48px, 7vw, 96px); padding-top: 18px; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 8px 28px; justify-content: space-between; font-size: 13px; color: var(--grey); }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .footer { background: var(--surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .footer { background: var(--surface) !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .footer a { transition: none; }
+}
 @media (max-width: 900px) { .footer-mark { grid-column: 1 / -1; margin-bottom: 36px; } .footer-col, .footer-col:first-of-type { grid-column: span 6; margin-bottom: 28px; } }
 
 /* motion — opt-in: html.motion is set by an inline script only when reduced-motion is off */
@@ -624,7 +643,7 @@ main, footer { position: relative; z-index: 1; }
 .prose th, .prose td { border-bottom: 1px solid var(--rule); padding: 8px 14px 8px 0; text-align: left; vertical-align: top; min-width: 120px; }
 .prose th { font-weight: 400; border-bottom-color: var(--rule-strong); }
 .footer-legal { grid-column: 1 / -1; margin-top: clamp(32px, 4vw, 56px); display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 14px; }
-.footer-legal span { color: #8d8b83; text-transform: uppercase; letter-spacing: .1em; font-size: 12px; align-self: center; }
+.footer-legal span { color: var(--grey); text-transform: uppercase; letter-spacing: .1em; font-size: 12px; align-self: center; }
 .footer-legal + .footer-base { margin-top: 24px; }
 
 /* homepage demo (components/ActionWalkthrough.tsx): task tabs, the terminal replay, cost meters, .kell peek */
@@ -1056,10 +1075,8 @@ main, footer { position: relative; z-index: 1; }
 .nav-links a[aria-current="page"] { color: var(--ink); }
 .nav-links a:hover { color: var(--ink); }
 
-/* The footer is dark in both themes. It used --ink/--paper, which swap in dark mode and left a pale slab with dark text and a dark logo box. */
-.footer { background: #171717; color: #f8f6ef; }
-:root[data-theme="dark"] .footer { background: #0d0c09; }
-.footer-logo { background: #f8f6ef; }
+/* Footer uses Liquid Glass tokens in both themes (docs/design.md §5), with the matching light/dark wordmark straight on the glass. */
+.footer-logo { background: transparent; padding: 0; }
 .footer-logo .wm-light { display: inline-block !important; }
 .footer-logo .wm-dark { display: none !important; }
 /* "Talk to a founder" and the other outlined buttons: the yellow hover needs dark text in dark mode, and a theme switch must not animate the glass. */

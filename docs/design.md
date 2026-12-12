@@ -200,8 +200,8 @@ Floating menus, navigation panels, command palettes, notification panels, and sh
 
 ### 5.3 Complete Registry of Every Liquid Glass Menu & Surface in `routing_kell_frontend/`
 
-* **Global Header & Account Menus (`components/`, `app/globals.css`):**
-  [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide` with `useSlideHighlight`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
+* **Global Header, Footer & Account Menus (`components/`, `app/globals.css`):**
+  [`Header.tsx`](../routing_kell_frontend/components/Header.tsx) (`.nav`, mobile `.nav-panel.kell-slide` with `useSlideHighlight`), [`Footer.tsx`](../routing_kell_frontend/components/Footer.tsx) (`.footer`), [`AccountMenu.tsx`](../routing_kell_frontend/components/AccountMenu.tsx) (`.account-trigger`, `.account-menu.kell-slide` with `useSlideHighlight`).
 * **Chat Room Menus, Palettes & Notifications (`components/chat/`, `app/chat/chat.css`):**
   [`HamburgerMenu.tsx`](../routing_kell_frontend/components/chat/HamburgerMenu.tsx) (`.dg-burger`, `.dg-menu-pop`), [`NotificationBell.tsx`](../routing_kell_frontend/components/chat/NotificationBell.tsx) (`.dg-bell-pop`), [`NotificationSettings.tsx`](../routing_kell_frontend/components/chat/NotificationSettings.tsx), [`Popover.tsx`](../routing_kell_frontend/components/chat/Popover.tsx), [`OnboardButton.tsx`](../routing_kell_frontend/components/chat/OnboardButton.tsx) (`.dg-onboard-menu`), [`Composer.tsx`](../routing_kell_frontend/components/chat/Composer.tsx) (`.dg-mentions`), [`SearchPalette.tsx`](../routing_kell_frontend/components/chat/SearchPalette.tsx) (`.dg-search`), [`DocPanel.tsx`](../routing_kell_frontend/components/chat/DocPanel.tsx) (`.dg-picker-list`).
 * **Creator Studio Sidebar, Sheets & Buttons (`components/studio/`, `components/submit/`):**
