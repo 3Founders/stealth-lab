@@ -9,7 +9,7 @@ type EndpointKind = "tool" | "model";
 type RetentionPolicy = "zero_data_retention" | "ephemeral_30d" | "retains_for_training" | "unknown";
 
 const MODEL_PRESETS: ReadonlyArray<{ provider: string; name: string; base_url: string }> = [
-  { provider: "hinoki", name: "Hinoki", base_url: "https://api.hinoki.ai/v1" },
+  { provider: "hinoki", name: "Hinoki", base_url: "https://inference.hinoki.security/v1" },
   { provider: "deepinfra", name: "DeepInfra", base_url: "https://api.deepinfra.com/v1/openai" },
   { provider: "together", name: "Together AI", base_url: "https://api.together.xyz/v1" },
   { provider: "groq", name: "Groq", base_url: "https://api.groq.com/openai/v1" },
@@ -456,7 +456,7 @@ export default function EndpointVerificationModal({
                       setUrl(e.target.value);
                       setProviderSlug("");
                     }}
-                    placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://api.hinoki.ai/v1"}
+                    placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://inference.hinoki.security/v1"}
                   />
                   <button type="button" className="st-btn st-btn-primary" disabled={probing || !url.trim()} onClick={() => void runProbe()}>
                     {probing ? "Probing…" : "Probe"}

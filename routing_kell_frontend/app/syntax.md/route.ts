@@ -128,6 +128,37 @@ Needs: Company ticker
 ## Example
 - Company ticker: NVDA
 \`\`\`
+
+## Example: Custom Model Endpoint + Sandbox Harness (Hinoki)
+\`\`\`markdown
+# Repo Security Audit
+Clone an authorized repository and run an offensive security review with a custom OpenAI-compatible model endpoint.
+Specializes: Security
+Visibility: public
+Pricing: auto_paid
+Needs: Repo URL, Authorization confirmation
+
+## Steps
+1. [Collect repo and authorization][human][human:self]
+   - assignee: buyer
+   - do: Provide the GitHub repository URL and written authorization to audit it.
+   - needs: Repo URL, Authorization confirmation
+2. [Clone and scan repository][model][https://inference.hinoki.security/v1::hinoki-offensive][pi]
+   - network: public_only
+   - prompt: Clone Repo URL, inspect auth and state-machine flows, and write evidence-backed findings to /out/findings.md.
+   - outputs: findings_md
+   - produces: findings.md
+   - check: $.findings_md != ''
+3. [Prioritize fixes][model][https://inference.hinoki.security/v1::hinoki-offensive]
+   - prompt: Rank findings_md by exploitability and impact and emit minimal patch guidance.
+   - outputs: action_plan_md
+   - produces: action_plan.md
+   - check: $.action_plan_md != ''
+
+## Example
+- Repo URL: https://github.com/example/nextjs-saas
+- Authorization confirmation: I own this repository and authorize local/staging security testing.
+\`\`\`
 `;
 
 export function GET() {

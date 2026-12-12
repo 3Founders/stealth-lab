@@ -19,8 +19,8 @@ PRESETS: tuple[dict[str, Any], ...] = (
     {"provider": "deepinfra", "name": "DeepInfra", "base_url": "https://api.deepinfra.com/v1/openai", "verified": True,
      "notes": "Docs say memory-only inference with limited debug storage; no explicit zero-retention promise. US "
               "datacenters, no region pinning on serverless."},
-    {"provider": "hinoki", "name": "Hinoki", "base_url": "https://api.hinoki.ai/v1", "verified": True,
-     "notes": "OpenAI-compatible inference and routing endpoint. Confirm retention terms on Hinoki's documentation."},
+    {"provider": "hinoki", "name": "Hinoki", "base_url": "https://inference.hinoki.security/v1", "verified": True,
+     "notes": "OpenAI-compatible inference endpoint for Hinoki Offensive One (`hinoki-offensive`). Confirm retention terms on Hinoki's documentation."},
     {"provider": "general-compute", "name": "General Compute", "base_url": "https://api.generalcompute.com/v1",
      "verified": True, "notes": "Request a data processing agreement."},
     {"provider": "novita", "name": "Novita", "base_url": "https://api.novita.ai/openai/v1", "verified": True,

@@ -46,7 +46,7 @@ KNOWN_HOSTS: dict[str, tuple[str, ...]] = {
     "together": ("api.together.xyz",),
     "mistral": ("api.mistral.ai",),
     "huggingface": ("api-inference.huggingface.co", "router.huggingface.co"),
-    "hinoki": ("api.hinoki.ai", "inference.hinoki.security"),
+    "hinoki": ("inference.hinoki.security", "api.hinoki.ai"),
 }
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
 

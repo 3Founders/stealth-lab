@@ -16,7 +16,7 @@ import { submissionsApi, type SubmissionRow } from "@/lib/submissions-api";
 import "./models.css";
 
 const QUICK_PRESETS: ReadonlyArray<{ provider: string; name: string; base_url: string; auth_url?: string }> = [
-  { provider: "hinoki", name: "Hinoki", base_url: "https://api.hinoki.ai/v1", auth_url: "https://hinoki.ai" },
+  { provider: "hinoki", name: "Hinoki", base_url: "https://inference.hinoki.security/v1", auth_url: "https://hinoki.security" },
   { provider: "deepinfra", name: "DeepInfra", base_url: "https://api.deepinfra.com/v1/openai", auth_url: "https://deepinfra.com/dash/api_keys" },
   { provider: "together", name: "Together AI", base_url: "https://api.together.xyz/v1" },
   { provider: "groq", name: "Groq", base_url: "https://api.groq.com/openai/v1" },
@@ -266,8 +266,8 @@ function UnifiedAddModelWizard({
 }) {
   const [wizardStep, setWizardStep] = useState<1 | 2>(1);
   const [provider, setProvider] = useState("hinoki");
-  const [baseUrl, setBaseUrl] = useState("https://api.hinoki.ai/v1");
-  const [authUrl, setAuthUrl] = useState("https://hinoki.ai");
+  const [baseUrl, setBaseUrl] = useState("https://inference.hinoki.security/v1");
+  const [authUrl, setAuthUrl] = useState("https://hinoki.security");
   const [apiKey, setApiKey] = useState("");
   const [existingKeyId, setExistingKeyId] = useState("");
   const [probing, setProbing] = useState(false);
@@ -409,7 +409,7 @@ function UnifiedAddModelWizard({
               <input className="mdl-input" value={provider} placeholder="hinoki" onChange={(e) => setProvider(e.target.value)} />
             </label>
             <label className="mdl-field">Base URL (OpenAI-compatible)
-              <input className="mdl-input" value={baseUrl} placeholder="https://api.hinoki.ai/v1" onChange={(e) => setBaseUrl(e.target.value)} />
+              <input className="mdl-input" value={baseUrl} placeholder="https://inference.hinoki.security/v1" onChange={(e) => setBaseUrl(e.target.value)} />
             </label>
             <label className="mdl-field">API Key (encrypted at rest; never sent to sandboxes)
               <input className="mdl-input" type="password" autoComplete="off" value={apiKey} placeholder="Paste key (or pick a saved key below)" onChange={(e) => setApiKey(e.target.value)} />
