@@ -23,7 +23,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import SampleOutputCanvas, { type SampleRunData } from "@/components/way/SampleOutputCanvas";
+import ExampleOutputCanvas, { type ExampleRunData } from "@/components/way/ExampleOutputCanvas";
 import { useRouter } from "next/navigation";
 import { getAccessToken } from "@/lib/session";
 import { MCP_ORIGIN } from "@/lib/connector";
@@ -91,7 +91,7 @@ export type Submission = {
   /** The artefact this version produces (docs/procedure_outputs.md). The bytes live in object storage; this is a
    *  locator plus metadata. Absent = nothing published yet, which the page says rather than hiding the section. */
   output?: WayOutput | null;
-  sample_run?: SampleRunData | null;
+  sample_run?: ExampleRunData | null;
   /** Others like this, for the rail at the foot of the page — the "more like this" a video site would show. */
   similar?: WaySibling[];
   /** The Way's thumbnail (app/services/way_thumbnails.py). Null while it is being drawn: the text tile stands in. */
@@ -846,7 +846,7 @@ export function WayCard({ way }: { way: Submission }) {
       {/* A sample produced by this version, when there is one. */}
       {output && (
         <section className="kwm-card kwm-output" aria-labelledby="kwm-output-h">
-          <h2 id="kwm-output-h">Sample output</h2>
+          <h2 id="kwm-output-h">Example output</h2>
           <div className="kwm-output-body">
             <a className="kwm-output-preview" href={output.url} target="_blank" rel="noopener noreferrer">
               {output.thumb_url ? (
@@ -866,7 +866,7 @@ export function WayCard({ way }: { way: Submission }) {
               </span>
               <p>
                 <a className="kwm-cta" href={output.url} target="_blank" rel="noopener noreferrer">
-                  {output.kind === "pdf" ? "Open the PDF" : "Open the sample"}
+                  {output.kind === "pdf" ? "Open the PDF" : "Open the example"}
                 </a>
               </p>
             </div>
@@ -877,10 +877,10 @@ export function WayCard({ way }: { way: Submission }) {
       {/* Measured sample run inputs + outcome excerpt (when a completed sample run exists for this version). */}
       {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview) && (
         <section className="kwm-card kwm-output" aria-labelledby="kwm-sample-run-h">
-          <h2 id="kwm-sample-run-h">Sample run outcome</h2>
+          <h2 id="kwm-sample-run-h">Example run outcome</h2>
           {Object.keys(way.sample_run.inputs || {}).length > 0 && (
             <div style={{ marginBottom: 14 }}>
-              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>Sample inputs used</p>
+              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>Example inputs used</p>
               <dl style={{ margin: 0, display: "grid", gap: 6 }}>
                 {Object.entries(way.sample_run.inputs).map(([k, v]) => (
                   <div key={k} style={{ display: "grid", gridTemplateColumns: "minmax(110px, 180px) 1fr", gap: 10, fontSize: 13.5 }}>
@@ -892,7 +892,7 @@ export function WayCard({ way }: { way: Submission }) {
             </div>
           )}
           {(way.sample_run.content || way.sample_run.html || way.sample_run.preview) && (
-            <SampleOutputCanvas title={way.goal_name} sample={way.sample_run} />
+            <ExampleOutputCanvas title={way.goal_name} example={way.sample_run} />
           )}
         </section>
       )}

@@ -7,7 +7,7 @@ import { springVars } from "@/lib/chat/spring";
 import type { ArtifactFile } from "@/lib/chat/run-files";
 import "@/components/chat/artifact-canvas.css";
 
-export interface SampleOutputItem {
+export interface ExampleOutputItem {
   step: number;
   title: string;
   output_kind: string;
@@ -15,32 +15,32 @@ export interface SampleOutputItem {
   html?: string | null;
 }
 
-export interface SampleRunData {
+export interface ExampleRunData {
   run_id: string;
   inputs: Record<string, string>;
   output_kind: string;
   preview: string;
   content?: string;
   html?: string;
-  outputs?: SampleOutputItem[];
+  outputs?: ExampleOutputItem[];
   primary_index?: number;
   finished_at?: string | null;
 }
 
 const EXT_FOR_KIND: Record<string, string> = {
-  html: "sample_output.html",
-  latex: "sample_output.tex",
-  tex: "sample_output.tex",
-  csv: "sample_output.csv",
-  json: "sample_output.json",
-  markdown: "sample_output.md",
+  html: "example_output.html",
+  latex: "example_output.tex",
+  tex: "example_output.tex",
+  csv: "example_output.csv",
+  json: "example_output.json",
+  markdown: "example_output.md",
 };
 
 const LATEX_DOC_RE = /\\documentclass\b|\\begin\{document\}/;
 const LATEX_FENCE_RE = /```(?:latex|tex)\s*\n([\s\S]*?)```/i;
 
-/** Detect raw or fenced LaTeX documents even when a sample step stored `output_kind: "markdown"`. */
-export function resolveSampleContent(
+/** Detect raw or fenced LaTeX documents even when an example step stored `output_kind: "markdown"`. */
+export function resolveExampleContent(
   rawKind: string,
   rawSource: string,
 ): { kind: string; source: string } {
@@ -62,29 +62,29 @@ export function resolveSampleContent(
   return { kind: k, source: src };
 }
 
-function fileNameForSample(kind: string, deliverableTitle?: string): string {
+function fileNameForExample(kind: string, deliverableTitle?: string): string {
   const base = (deliverableTitle || "")
     .trim()
     .replace(/[^a-zA-Z0-9._ -]+/g, "")
     .replace(/\s+/g, "_")
     .slice(0, 64);
   if (kind === "latex" && base) return base.endsWith(".tex") ? base : `${base}.tex`;
-  return EXT_FOR_KIND[kind] || "sample_output.md";
+  return EXT_FOR_KIND[kind] || "example_output.md";
 }
 
 /**
- * Unified sample output canvas on `/way/[id]`.
+ * Unified example output canvas on `/way/[id]`.
  *
  * Delegates rendering directly to the shared `ArtifactView` (PapaParse CSV, react-json-view-lite
- * JSON tree, react-markdown + KaTeX, HtmlViewer, Latex Beamer, pdf.js) and follows `docs/design.md`
+ * JSON tree, react-markdown + KaTeX, HtmlViewer, Latex PDF/Beamer, pdf.js) and follows `docs/design.md`
  * (no-stroke soft elevation) + `docs/ios_animation.md` (`--dg-apple` sheet & sliding pill).
  */
-export default function SampleOutputCanvas({
+export default function ExampleOutputCanvas({
   title,
-  sample,
+  example,
 }: {
   title: string;
-  sample: SampleRunData;
+  example: ExampleRunData;
 }) {
   const [view, setView] = useState<"rendered" | "source">("rendered");
   const [expanded, setExpanded] = useState(false);
@@ -93,36 +93,36 @@ export default function SampleOutputCanvas({
   const slideModal = useSlideHighlight();
   const vars = useMemo(() => springVars(), []);
 
-  const outputs = useMemo<SampleOutputItem[]>(() => {
-    if (Array.isArray(sample.outputs) && sample.outputs.length > 0) {
-      return sample.outputs.filter((o) => Boolean(o?.content || o?.html));
+  const outputs = useMemo<ExampleOutputItem[]>(() => {
+    if (Array.isArray(example.outputs) && example.outputs.length > 0) {
+      return example.outputs.filter((o) => Boolean(o?.content || o?.html));
     }
-    const fallbackKind = (sample.output_kind || (sample.html ? "html" : "markdown")).toLowerCase();
-    const fallbackSource = sample.content || sample.html || sample.preview || "";
+    const fallbackKind = (example.output_kind || (example.html ? "html" : "markdown")).toLowerCase();
+    const fallbackSource = example.content || example.html || example.preview || "";
     if (!fallbackSource) return [];
-    return [{ step: 1, title: title || "Outcome", output_kind: fallbackKind, content: fallbackSource, html: sample.html }];
-  }, [sample, title]);
+    return [{ step: 1, title: title || "Outcome", output_kind: fallbackKind, content: fallbackSource, html: example.html }];
+  }, [example, title]);
 
   const initialIdx = useMemo(() => {
-    const p = typeof sample.primary_index === "number" ? sample.primary_index : 0;
+    const p = typeof example.primary_index === "number" ? example.primary_index : 0;
     return p >= 0 && p < outputs.length ? p : 0;
-  }, [sample.primary_index, outputs.length]);
+  }, [example.primary_index, outputs.length]);
 
   const [activeIdx, setActiveIdx] = useState(initialIdx);
   useEffect(() => {
     setActiveIdx(initialIdx);
-  }, [initialIdx, sample.run_id]);
+  }, [initialIdx, example.run_id]);
 
   const active = outputs[activeIdx] ?? outputs[0];
   const rawKind = (active?.output_kind || (active?.html ? "html" : "markdown")).toLowerCase();
   const rawSource = active?.content || active?.html || "";
-  const resolved = useMemo(() => resolveSampleContent(rawKind, rawSource), [rawKind, rawSource]);
+  const resolved = useMemo(() => resolveExampleContent(rawKind, rawSource), [rawKind, rawSource]);
   const kind = resolved.kind;
   const source = resolved.source;
 
   const artifactFile = useMemo<ArtifactFile>(
     () => ({
-      name: fileNameForSample(kind, active?.title || title),
+      name: fileNameForExample(kind, active?.title || title),
       url: "",
       inlineText: kind === "html" ? (active?.html || source) : source,
     }),
@@ -198,7 +198,7 @@ export default function SampleOutputCanvas({
               ‹
             </button>
             <select
-              aria-label="Select sample deliverable"
+              aria-label="Select example deliverable"
               className="kc-pill"
               value={activeIdx}
               onChange={(e) => setActiveIdx(Number(e.target.value))}
@@ -263,7 +263,7 @@ export default function SampleOutputCanvas({
           className="kc-modal-backdrop"
           role="dialog"
           aria-modal="true"
-          aria-label={`${title} — sample output canvas`}
+          aria-label={`${title} — example output canvas`}
           style={vars}
           data-lenis-prevent=""
           onClick={(e) => {
