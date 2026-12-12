@@ -371,20 +371,82 @@ async def room_open(
     }
 
 
+async def _fetch_descendant_children(pool: Any, root_run_key: str, max_depth: int = 6) -> list[dict[str, Any]]:
+    """BFS over `way_runs.parent_room_key` to return direct children AND nested grandchildren."""
+    bare_root = root_run_key[4:] if root_run_key.startswith("run-") else root_run_key
+    frontier: list[tuple[str, str, int, list[str]]] = [(root_run_key, bare_root, 1, [])]
+    visited: set[str] = {root_run_key, bare_root}
+    collected: list[dict[str, Any]] = []
+    while frontier:
+        next_frontier: list[tuple[str, str, int, list[str]]] = []
+        for parent_key, parent_bare, depth, lineage in frontier:
+            if depth > max_depth:
+                continue
+            try:
+                rows = await pool.fetch(
+                    """SELECT id::text AS run_id, 'run-' || id::text AS room_key, status,
+                              parent_room_key, parent_coord AS coord, started_at, updated_at, last_error
+                         FROM way_runs
+                        WHERE parent_room_key IN ($1, $2)
+                        ORDER BY started_at ASC""",
+                    parent_key,
+                    parent_bare,
+                )
+            except Exception:  # noqa: BLE001 -- older schema without parent_coord
+                rows = []
+            for r in rows:
+                item = dict(r)
+                rkey = str(item.get("room_key") or "")
+                rid = str(item.get("run_id") or "")
+                if not rid or rid in visited or rkey in visited:
+                    continue
+                visited.add(rid)
+                if rkey:
+                    visited.add(rkey)
+                item["depth"] = depth
+                step_tag = f"Step {item['coord']}" if item.get("coord") else "Nested Way"
+                item["lineage"] = [*lineage, step_tag]
+                collected.append(item)
+                if depth < max_depth:
+                    next_frontier.append((rkey or f"run-{rid}", rid, depth + 1, item["lineage"]))
+        frontier = next_frontier
+    return collected
+
+
+async def _is_descendant_run(pool: Any, root_run_key: str, target_run_id: str, max_depth: int = 8) -> bool:
+    """Verify `target_run_id` belongs to `root_run_key`'s descendant tree (prevents cross-room callback spoofing)."""
+    root_bare = root_run_key[4:] if root_run_key.startswith("run-") else root_run_key
+    cur = target_run_id[4:] if target_run_id.startswith("run-") else target_run_id
+    if cur == root_bare:
+        return True
+    seen: set[str] = {cur}
+    for _ in range(max_depth):
+        try:
+            row = await pool.fetchrow(
+                "SELECT parent_room_key FROM way_runs WHERE id::text = $1",
+                cur,
+            )
+        except Exception:  # noqa: BLE001
+            return False
+        if not row or not row.get("parent_room_key"):
+            return False
+        pkey = str(row["parent_room_key"])
+        pbare = pkey[4:] if pkey.startswith("run-") else pkey
+        if pbare == root_bare or pkey == root_run_key:
+            return True
+        if pbare in seen:
+            return False
+        seen.add(pbare)
+        cur = pbare
+    return False
+
+
 async def fetch_room_children_snapshot(pool: Any, room_id: str, subject: str) -> dict[str, Any]:
-    """Return `{children, refutations}` for a room, with each child enriched with its live kernel steps."""
+    """Return `{children, refutations}` for a room, with every nested descendant enriched with live kernel steps."""
     room = await _room_for_caller(pool, room_id, subject)
     run_key = str(room.get("way_run_id") or room.get("id"))
     bare = run_key[4:] if run_key.startswith("run-") else run_key
-    try:
-        children = await pool.fetch(
-            """SELECT id::text AS run_id, 'run-' || id::text AS room_key, status,
-                      parent_coord AS coord, started_at, updated_at, last_error
-                 FROM way_runs
-                WHERE parent_room_key IN ($1, $2)
-                ORDER BY started_at ASC""", run_key, bare)
-    except Exception:  # noqa: BLE001 -- an older schema has no parent_coord: an empty tree, not a 500
-        children = []
+    children = await _fetch_descendant_children(pool, run_key)
     try:
         refutations = await pool.fetch(
             """SELECT id, run_id, coord, code, outcome, violated, read_set, values, minimal,
@@ -396,8 +458,7 @@ async def fetch_room_children_snapshot(pool: Any, room_id: str, subject: str) ->
         refutations = []
     enriched_children: list[dict[str, Any]] = []
     if children:
-        async def _enrich_child(row: Any) -> dict[str, Any]:
-            item = dict(row)
+        async def _enrich_child(item: dict[str, Any]) -> dict[str, Any]:
             rkey = str(item.get("room_key") or item.get("run_id") or "")
             if rkey:
                 try:
@@ -406,18 +467,34 @@ async def fetch_room_children_snapshot(pool: Any, room_id: str, subject: str) ->
                         snap = resp.json()
                         if snap.get("title"):
                             item["title"] = str(snap["title"])
+                        suspended_map: dict[str, str] = {}
+                        for sup in snap.get("suspended") or []:
+                            if isinstance(sup, dict) and sup.get("coord") and sup.get("callback_id"):
+                                suspended_map[str(sup["coord"])] = str(sup["callback_id"])
+                        if isinstance(snap.get("pause"), dict):
+                            item["pause"] = snap["pause"]
                         raw_steps = snap.get("steps") or []
                         if isinstance(raw_steps, list):
-                            item["steps"] = [
-                                {
-                                    "coord": str(s.get("coord") or ""),
-                                    "label": str(s.get("label") or f"Step {s.get('coord') or ''}").strip(),
+                            enriched_steps = []
+                            for s in raw_steps:
+                                if not isinstance(s, dict):
+                                    continue
+                                sc = str(s.get("coord") or "")
+                                cb = s.get("callback_id") or suspended_map.get(sc)
+                                cb_is_human = bool(cb and not str(cb).startswith(("tool:", "cred:")))
+                                is_human = bool(s.get("is_human") or s.get("kind") == "human" or cb_is_human)
+                                enriched_steps.append({
+                                    "coord": sc,
+                                    "label": str(s.get("label") or f"Step {sc}").strip(),
                                     "status": str(s.get("status") or "PENDING").lower(),
+                                    "kind": str(s.get("kind") or ("human" if is_human else "step")),
+                                    "is_human": is_human,
+                                    "description": s.get("description"),
+                                    "assignee": s.get("assignee"),
+                                    "callback_id": cb,
                                     "error": (s.get("detail") or {}).get("message") if isinstance(s.get("detail"), dict) else None,
-                                }
-                                for s in raw_steps
-                                if isinstance(s, dict)
-                            ]
+                                })
+                            item["steps"] = enriched_steps
                 except Exception:  # noqa: BLE001 -- never break parent room if child snapshot is unavailable
                     pass
             return item
@@ -618,6 +695,7 @@ async def canvas_fields(
 class HumanAnswer(BaseModel):
     callback_id: str = Field(min_length=8, max_length=200)
     payload: Any = None
+    child_run_id: Optional[str] = Field(default=None, max_length=120)
 
 
 @router.post("/{room_id}/canvas/steps/{coord}/human-callback")
@@ -629,10 +707,17 @@ async def canvas_callback(
     principal: AuthContext = Depends(require_authenticated_user),
 ):
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
-    run_id = _run_id(room)
+    root_run_id = _run_id(room)
+    target_run_id = root_run_id
+    if body.child_run_id:
+        candidate = body.child_run_id.strip()
+        ok_desc = await _is_descendant_run(request.app.state.pool, root_run_id, candidate)
+        if not ok_desc:
+            raise HTTPException(status_code=403, detail="Target child run does not belong to this room.")
+        target_run_id = candidate if candidate.startswith("run-") else f"run-{candidate}"
     response = await _kernel_call(
         "POST",
-        f"/api/rooms/{quote(run_id)}/steps/{quote(coord)}/human-callback",
+        f"/api/rooms/{quote(target_run_id)}/steps/{quote(coord)}/human-callback",
         json_body={"callback_id": body.callback_id, "payload": body.payload},
         subject=principal.subject,
         tenant=principal.tenant_id or principal.subject,

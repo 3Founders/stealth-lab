@@ -156,15 +156,27 @@ type FileOut = { name: string; size_bytes?: number; media_type?: string; text?: 
 /** Cache `/steps/cost` per submission id across room switches so steps appear immediately with zero waterfall. */
 const STEPS_CACHE = new Map<string, StepDef[]>()
 type FileAuthor = { sub?: string; name?: string; username?: string; display_name?: string }
-export type ChildStep = { coord: string; label: string; status: string; error?: string | null }
+export type ChildStep = {
+  coord: string
+  label: string
+  status: string
+  kind?: string | null
+  is_human?: boolean
+  description?: string | null
+  assignee?: string | null
+  callback_id?: string | null
+  error?: string | null
+}
 export type ChildRoom = {
-  run_id: string;
-  room_key: string;
-  status: string;
-  coord?: string | null;
-  last_error?: string | null;
-  title?: string | null;
-  steps?: ChildStep[];
+  run_id: string
+  room_key: string
+  status: string
+  coord?: string | null
+  depth?: number
+  lineage?: string[]
+  last_error?: string | null
+  title?: string | null
+  steps?: ChildStep[]
 }
 export type Refutation = { id: number | string; run_id: string; coord: string; code: string; outcome: string;
   violated: string; read_set?: string[]; values?: Record<string, unknown>; minimal?: boolean;
@@ -907,6 +919,9 @@ export default function WayRunPanel({
   const [agentMessages, setAgentMessages] = useState<{ id: string; from: string; role: string; text: string; at: string }[]>([])
   const [agentReply, setAgentReply] = useState("")
   const [collapsedSubways, setCollapsedSubways] = useState<Record<string, boolean>>({})
+  const [humanIdx, setHumanIdx] = useState(0)
+  const [humanDriven, setHumanDriven] = useState(false)
+  const [nestedNote, setNestedNote] = useState("")
   const [activeSubStep, setActiveSubStep] = useState<{
     parentOrder: number
     childRunId: string
@@ -926,6 +941,9 @@ export default function WayRunPanel({
   useEffect(() => {
     setActiveSubStep(null)
     setChildRunsCache({})
+    setHumanIdx(0)
+    setHumanDriven(false)
+    setNestedNote("")
   }, [roomId])
   useEffect(() => {
     if (!activeSubStep) return
@@ -1486,6 +1504,33 @@ export default function WayRunPanel({
         },
       })
       setNote(""); setAnswerFiles([])
+      await load()
+    } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
+  }
+
+  /** Answer a suspended `[human]` step inside a nested/linked child (or grandchild) Way. */
+  async function resumeNestedHumanStep(
+    childRunId: string,
+    coord: string,
+    callbackId: string,
+    replyText: string,
+  ) {
+    if (!roomId) return
+    const trimmed = replyText.trim()
+    setBusy(true); setError(null)
+    try {
+      await call(
+        `/v1/rooms/${encodeURIComponent(roomId)}/canvas/steps/${encodeURIComponent(coord)}/human-callback`,
+        {
+          method: "POST",
+          body: {
+            callback_id: callbackId,
+            child_run_id: childRunId,
+            payload: trimmed ? { note: trimmed, text: trimmed, approved: true } : { approved: true },
+          },
+        },
+      )
+      setNestedNote("")
       await load()
     } catch (e) { setError(String((e as Error)?.message || e)) } finally { setBusy(false) }
   }
@@ -2148,175 +2193,324 @@ export default function WayRunPanel({
       {pane === "human" && (() => {
         const boardStepFor = (order: number) =>
           (board?.steps || []).find((bs) => String(bs.coord) === String(order) || String(bs.coord).startsWith(`${order}.`))
-        const humanSteps = steps.filter((s) => {
-          const info = stepInfo(s.order)
-          const st = stateOf(s.order)
-          const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
-          const isHuman = Boolean(s.is_human || info?.kind === "human")
-          const needsAttention = st === "review"
-            || bStatus === "SUSPENDED"
-            || bStatus === "FAILED"
-            || recordOf(s.order)?.state === "failed"
-            || stageOf(s.order)?.stage === "failed"
-          const hasIntake = inputsForStep(s.order).length > 0
-          return isHuman || needsAttention || hasIntake
-        })
-        const doneCount = steps.filter((s) => stateOf(s.order) === "done").length
-        const autoRunning = running && !paused
-        return (
-          <section key="human-pane" className="dg-way-pane is-active dg-human-view" data-pane="human" aria-label="Your steps">
-            <header className="dg-human-head">
-              <div>
-                <h2 className="dg-human-title">Your steps</h2>
-                <p className="wr-meta">
-                  {humanSteps.length} step{humanSteps.length === 1 ? "" : "s"} needing your input · {doneCount} of {steps.length} total done
-                </p>
-              </div>
-              {autoRunning && (
-                <span className="dg-human-pill" data-tone="running" role="status">
-                  <span className="dg-human-dot" aria-hidden="true" />
-                  Running automated steps…
-                </span>
-              )}
-            </header>
 
-            {humanSteps.length === 0 ? (
-              <div className="dg-human-card">
-                <p className="dg-way-note" style={{ margin: 0 }}>
-                  This Way runs fully automatically — no human checkpoints are required.
+        type HumanDeckItem =
+          | {
+              key: string
+              source: "root"
+              step: StepDef
+              state: string
+              label: string
+              meta: string
+              description: string
+              needsInputNow: boolean
+            }
+          | {
+              key: string
+              source: "nested"
+              child: ChildRoom
+              childStep: ChildStep
+              state: string
+              label: string
+              meta: string
+              description: string
+              needsInputNow: boolean
+            }
+
+        const rootHumanItems: HumanDeckItem[] = steps
+          .filter((s) => {
+            const info = stepInfo(s.order)
+            const st = stateOf(s.order)
+            const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
+            const isHuman = Boolean(s.is_human || info?.kind === "human")
+            const needsAttention = st === "review"
+              || bStatus === "SUSPENDED"
+              || bStatus === "FAILED"
+              || recordOf(s.order)?.state === "failed"
+              || stageOf(s.order)?.stage === "failed"
+            const hasIntake = inputsForStep(s.order).length > 0
+            return isHuman || needsAttention || hasIntake
+          })
+          .map((s) => {
+            const info = stepInfo(s.order)
+            const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
+            const st = bStatus === "SUSPENDED" ? "review" : bStatus === "DONE" ? "done" : stateOf(s.order)
+            return {
+              key: `root:${s.order}`,
+              source: "root" as const,
+              step: s,
+              state: st,
+              label: s.title,
+              meta: `Step ${s.order} of ${steps.length}`,
+              description: info?.description || "",
+              needsInputNow: st === "review" || formOpen,
+            }
+          })
+
+        const nestedHumanItems: HumanDeckItem[] = []
+        for (const child of children) {
+          const childTitle = child.title || `Nested Way (${child.coord ? `Step ${child.coord}` : child.run_id.slice(0, 8)})`
+          const lineageText = Array.isArray(child.lineage) && child.lineage.length > 0
+            ? `${child.lineage.join(" → ")} · ${childTitle}`
+            : child.coord
+              ? `Step ${child.coord} → ${childTitle}`
+              : childTitle
+          for (const cs of child.steps || []) {
+            const cb = cs.callback_id || null
+            const cbIsHuman = Boolean(cb && !cb.startsWith("tool:") && !cb.startsWith("cred:"))
+            const csStatus = String(cs.status || "pending").toLowerCase()
+            const isHuman = Boolean(cs.is_human || cs.kind === "human" || (csStatus === "suspended" && cbIsHuman))
+            if (!isHuman) continue
+            const mappedState = csStatus === "suspended"
+              ? "review"
+              : csStatus === "done" || csStatus === "verified"
+                ? "done"
+                : csStatus === "running"
+                  ? "running"
+                  : csStatus === "failed"
+                    ? "failed"
+                    : "waiting"
+            nestedHumanItems.push({
+              key: `nested:${child.run_id}:${cs.coord}`,
+              source: "nested",
+              child,
+              childStep: cs,
+              state: mappedState,
+              label: cs.label || `Step ${cs.coord}`,
+              meta: `${lineageText} · Step ${cs.coord}`,
+              description: cs.description || "",
+              needsInputNow: mappedState === "review",
+            })
+          }
+        }
+
+        const humanDeck: HumanDeckItem[] = [...rootHumanItems, ...nestedHumanItems]
+        const firstWaitingIdx = humanDeck.findIndex((it) => it.state === "review")
+        const safeHumanIdx = humanDeck.length === 0
+          ? 0
+          : !humanDriven && firstWaitingIdx >= 0
+            ? firstWaitingIdx
+            : Math.min(humanIdx, humanDeck.length - 1)
+        const current = humanDeck[safeHumanIdx]
+        const goHuman = (next: number) => {
+          setHumanDriven(true)
+          setHumanIdx(Math.max(0, Math.min(humanDeck.length - 1, next)))
+        }
+
+        if (humanDeck.length === 0) {
+          return (
+            <div key="human-pane" className="dg-way-pane is-active" data-pane="human" aria-label="Your steps">
+              <article className="wr-page">
+                <h2>No input needed</h2>
+                <p className="dg-way-note">
+                  This Way runs automatically — no human input steps are required.
                 </p>
                 {formOpen && (
-                  <div className="dg-human-actions">
+                  <div className="wr-ask-row">
                     <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
                       {busy ? "Starting…" : "Start Way"}
                     </button>
                   </div>
                 )}
-              </div>
-            ) : (
-              <ol className="dg-human-list">
-                {humanSteps.map((s, idx) => {
-                  const info = stepInfo(s.order)
-                  const bStatus = String(boardStepFor(s.order)?.status || "").toUpperCase()
-                  const st = bStatus === "SUSPENDED" ? "review" : bStatus === "DONE" ? "done" : stateOf(s.order)
-                  const mine = inputsForStep(s.order)
-                  const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
-                  const startedEntries = Object.entries(startedWith || {})
-                  const gave = Object.entries(info?.supplied || {})
-                  const isFirstIntake = formOpen && idx === 0
-                  const statusText = st === "review" ? "Needs input" : st === "done" ? "Done" : st === "running" ? "Running" : formOpen ? "Start here" : "Upcoming"
-                  return (
-                    <li key={s.order} className="dg-human-card" data-state={st} style={{ ["--h-i" as string]: idx }}>
-                      <div className="dg-human-card-top">
-                        <span className="wr-meta">Step {s.order} of {steps.length}</span>
-                        <span className="dg-human-status" data-state={st}>{statusText}</span>
+              </article>
+            </div>
+          )
+        }
+
+        const renderCurrentPage = () => {
+          if (!current) return null
+          if (current.source === "nested") {
+            const { child, childStep, state: st, meta, label, description } = current
+            const statusText = st === "review" ? "Needs input" : st === "done" ? "Done" : st === "running" ? "Running" : st === "failed" ? "Failed" : "Upcoming"
+            return (
+              <article key={current.key} className="wr-page" data-state={st} aria-label={label}>
+                <div className="dg-way-slide-top">
+                  <span className="wr-meta">{meta}</span>
+                  <span className="dg-way-kind" data-tone={st === "review" ? "review" : st === "done" ? "done" : undefined}>
+                    {statusText}
+                  </span>
+                </div>
+                <h2>{label}</h2>
+                {description && <p className="dg-way-ask-text">{description}</p>}
+                {childStep.error && <p className="dg-way-err" role="alert">{childStep.error}</p>}
+                {st === "review" && childStep.callback_id ? (
+                  <section className="dg-way-pause wr-ask" aria-label="Answer nested step">
+                    <form
+                      className="dg-way-pause-form"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void resumeNestedHumanStep(child.run_id, childStep.coord, childStep.callback_id!, nestedNote)
+                      }}
+                    >
+                      <label htmlFor={`dg-nested-note-${child.run_id}-${childStep.coord}`}>
+                        Your input for this nested Way step
+                      </label>
+                      <textarea
+                        id={`dg-nested-note-${child.run_id}-${childStep.coord}`}
+                        className="dg-way-answer"
+                        rows={3}
+                        value={nestedNote}
+                        onChange={(e) => setNestedNote(e.target.value)}
+                        placeholder="Write your answer or confirmation to continue this nested procedure…"
+                        disabled={busy}
+                      />
+                      <div className="wr-ask-row">
+                        <button type="submit" className="dg-way-start" disabled={busy}>
+                          {busy ? "Continuing…" : "Continue"}
+                        </button>
                       </div>
-                      <h3 className="dg-human-card-title">{s.title}</h3>
-                      {info?.description && (
-                        <p className="dg-way-ask-text">{info.description}</p>
-                      )}
-                      {(formOpen || st === "review") && mine.length > 0 && inputRows(mine)}
-                      {isFirstIntake && (
-                        <div className="dg-human-actions">
-                          <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
-                            {busy ? "Starting…" : mine.length > 0 ? "Start with these answers" : "Start Way"}
-                          </button>
-                        </div>
-                      )}
-                      {st === "review" && (
-                        <form className="dg-human-reply" onSubmit={(e) => {
-                          e.preventDefault()
-                          const stepAns: Record<string, unknown> = {}
-                          for (const d of mine) {
-                            const k = `${s.order}.${d.key}`
-                            if (d.kind === "file") {
-                              const f = pickedFiles[k]
-                              stepAns[d.key] = f ? f.name : ""
-                            } else {
-                              stepAns[d.key] = (values[k] || "").trim()
-                            }
+                    </form>
+                  </section>
+                ) : st === "done" ? (
+                  <p className="dg-way-note">Completed in nested Way.</p>
+                ) : (
+                  <p className="dg-way-note">This nested step will ask for your input once earlier steps finish.</p>
+                )}
+              </article>
+            )
+          }
+
+          const s = current.step
+          const info = stepInfo(s.order)
+          const st = current.state
+          const mine = inputsForStep(s.order)
+          const startedWith = view?.resume?.steps?.find((r) => r.order === s.order)?.given
+          const startedEntries = Object.entries(startedWith || {})
+          const gave = Object.entries(info?.supplied || {})
+          const isFirstIntake = formOpen && safeHumanIdx === 0
+          const statusText = st === "review" ? "Needs input" : st === "done" ? "Done" : st === "running" ? "Running" : formOpen ? "Start here" : "Upcoming"
+          const waitingForThis = paused && activeWaiting?.order === s.order ? activeWaiting : undefined
+
+          return (
+            <article key={current.key} className="wr-page" data-state={st} aria-label={s.title}>
+              <div className="dg-way-slide-top">
+                <span className="wr-meta">{current.meta}</span>
+                <span className="dg-way-kind" data-tone={st === "review" ? "review" : st === "done" ? "done" : undefined}>
+                  {statusText}
+                </span>
+              </div>
+              <h2>{s.title}</h2>
+              {current.description && <p className="dg-way-ask-text">{current.description}</p>}
+              {(formOpen || st === "review") && mine.length > 0 && inputRows(mine)}
+              {isFirstIntake && (
+                <div className="wr-ask-row">
+                  <button type="button" className="dg-way-start" disabled={busy} onClick={() => void start()}>
+                    {busy ? "Starting…" : mine.length > 0 ? "Start with these answers" : "Start Way"}
+                  </button>
+                </div>
+              )}
+              {st === "review" && (
+                <section className="dg-way-pause wr-ask" aria-label="Continue this step">
+                  {hasFields(waitingForThis?.form_schema as FormSchema) ? (
+                    <HumanForm
+                      key={`human-${roomId}:${s.order}`}
+                      schema={waitingForThis!.form_schema as FormSchema}
+                      busy={busy}
+                      error={error}
+                      submitLabel={waitingForThis?.kind === "question" ? "Answer and continue" : "Continue"}
+                      onSubmit={(payload, extra) => {
+                        const said = summarize(payload, waitingForThis!.form_schema as FormSchema)
+                        void resume(extra ? `${said}\n\n${extra}` : said, payload as Record<string, unknown>)
+                      }}
+                    />
+                  ) : (
+                    <form
+                      className="dg-way-pause-form"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const stepAns: Record<string, unknown> = {}
+                        for (const d of mine) {
+                          const k = `${s.order}.${d.key}`
+                          if (d.kind === "file") {
+                            const f = pickedFiles[k]
+                            stepAns[d.key] = f ? f.name : ""
+                          } else {
+                            stepAns[d.key] = (values[k] || "").trim()
                           }
-                          const summary = mine.length > 0
-                            ? Object.entries(stepAns).filter(([, v]) => String(v || "").trim()).map(([k, v]) => `${k}: ${v}`).join("\n")
-                            : note.trim()
-                          void resume(summary, mine.length > 0 ? stepAns : undefined)
-                        }}>
-                          {mine.length === 0 && (
-                            <textarea
-                              className="dg-way-answer"
-                              rows={3}
-                              value={note}
-                              onChange={(e) => setNote(e.target.value)}
-                              placeholder="Write your reply or confirmation to continue this step…"
-                              disabled={busy}
-                            />
-                          )}
-                          <div className="dg-human-actions">
-                            <button type="submit" className="dg-way-start" disabled={busy}>
-                              {busy ? "Continuing…" : "Continue"}
-                            </button>
-                          </div>
-                        </form>
+                        }
+                        const summary = mine.length > 0
+                          ? Object.entries(stepAns).filter(([, v]) => String(v || "").trim()).map(([k, v]) => `${k}: ${v}`).join("\n")
+                          : note.trim()
+                        void resume(summary, mine.length > 0 ? stepAns : undefined)
+                      }}
+                    >
+                      {mine.length === 0 && (
+                        <textarea
+                          className="dg-way-answer"
+                          rows={3}
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          placeholder="Write your reply or confirmation to continue this step…"
+                          disabled={busy}
+                        />
                       )}
-                      {!formOpen && st !== "review" && (startedEntries.length > 0 || gave.length > 0) && (
-                        <dl className="dg-way-given">
-                          {(startedEntries.length > 0 ? startedEntries : gave).map(([k, v]) => (
-                            <div key={k}>
-                              <dt>{k}</dt>
-                              <dd>{typeof v === "string" ? v : (v as { name?: string })?.name || shownAnswer(v as string)}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      )}
-                      <div className="dg-human-card-foot">
+                      <div className="wr-ask-row">
+                        <button type="submit" className="dg-way-start" disabled={busy}>
+                          {busy ? "Continuing…" : "Continue"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </section>
+              )}
+              {!formOpen && st !== "review" && (startedEntries.length > 0 || gave.length > 0) && (
+                <dl className="dg-way-given">
+                  {(startedEntries.length > 0 ? startedEntries : gave).map(([k, v]) => (
+                    <div key={k}>
+                      <dt>{k}</dt>
+                      <dd>{typeof v === "string" ? v : (v as { name?: string })?.name || shownAnswer(v as string)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </article>
+          )
+        }
+
+        return (
+          <div key="human-pane" className="dg-way-pane is-active" data-pane="human" aria-label="Your steps">
+            <div className="wr-body">
+              <nav className="wr-rail" aria-label="Your steps">
+                <ol>
+                  {humanDeck.map((item, hi) => (
+                    <li key={item.key} style={{ "--i": hi } as CSSProperties}>
+                      <div className="wr-item-row">
                         <button
                           type="button"
-                          className="dg-way-swap"
-                          onClick={() => {
-                            const targetIdx = steps.findIndex((x) => x.order === s.order)
-                            setPane("guided")
-                            if (targetIdx >= 0) go(targetIdx)
-                          }}
+                          className="wr-item"
+                          aria-current={hi === safeHumanIdx ? "step" : undefined}
+                          data-state={item.state}
+                          onClick={() => goHuman(hi)}
+                          title={item.meta}
                         >
-                          Inspect in Guided →
+                          <span className="wr-mark" aria-hidden="true">
+                            {item.state === "done" ? "✓" : item.source === "nested" ? "↳" : item.step.order}
+                          </span>
+                          <span className="wr-label">
+                            {item.source === "nested" ? `${item.child.title || "Nested"}: ${item.label}` : item.label}
+                          </span>
+                          {item.state === "review" && <span className="wr-flag">you</span>}
                         </button>
                       </div>
                     </li>
-                  )
-                })}
-              </ol>
-            )}
-
-            {files.length > 0 && (
-              <section className="dg-human-card" aria-label="Delivered files">
-                <div className="dg-human-card-top">
-                  <h3 className="dg-human-card-title" style={{ margin: 0 }}>Delivered files ({files.length})</h3>
-                  {files.length > 1 && (
-                    <button type="button" className="dg-way-all" disabled={busy} onClick={() => void downloadZip()}>
-                      Download all
-                    </button>
-                  )}
-                </div>
-                <ul className="dg-way-files">
-                  {files.map((f) => (
-                    <li key={f.name}>
-                      <span className="dg-way-fname">{f.name}</span>
-                      <button
-                        type="button"
-                        className="dg-way-swap"
-                        onClick={() => {
-                          setPane("guided")
-                          go(pages.length - 1)
-                        }}
-                      >
-                        Open →
-                      </button>
-                    </li>
                   ))}
-                </ul>
-              </section>
-            )}
-          </section>
+                </ol>
+              </nav>
+              <div className="wr-pane">
+                <div className="wr-scroll">
+                  {renderCurrentPage()}
+                  <div className="wr-pager">
+                    <button type="button" className="dg-way-swap" onClick={() => goHuman(safeHumanIdx - 1)} disabled={safeHumanIdx === 0}>
+                      ← Previous
+                    </button>
+                    <button type="button" className="dg-way-swap" onClick={() => goHuman(safeHumanIdx + 1)} disabled={safeHumanIdx === humanDeck.length - 1}>
+                      Next →
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         )
       })()}
       {pane === "guided" && (<div key="guided-pane" className="dg-way-pane is-active" data-pane="guided">

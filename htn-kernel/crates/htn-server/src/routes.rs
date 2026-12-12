@@ -1803,8 +1803,74 @@ async fn room_json(
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
     let doc = board_for(&row)?;
+    let parsed_steps: std::collections::HashMap<String, htn_core::parser::Step> =
+        htn_core::parser::parse_procedure(&row.procedure_text)
+            .map(|proc| {
+                proc.steps
+                    .into_iter()
+                    .map(|s| (s.coord.raw_id.clone(), s))
+                    .collect()
+            })
+            .unwrap_or_default();
     let mut view = doc.snapshot_json();
     if let Some(object) = view.as_object_mut() {
+        if let Some(steps_arr) = object.get_mut("steps").and_then(|v| v.as_array_mut()) {
+            for item in steps_arr.iter_mut() {
+                if let Some(obj) = item.as_object_mut() {
+                    let coord_id = obj
+                        .get("coord")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let suspended_cb = doc
+                        .steps
+                        .values()
+                        .find(|r| r.coord.raw_id == coord_id)
+                        .and_then(|r| match &r.status {
+                            StepStatus::Suspended { callback_id, .. } => Some(callback_id.clone()),
+                            _ => None,
+                        });
+                    let suspended_is_human = suspended_cb
+                        .as_deref()
+                        .map(|cb| !cb.starts_with("tool:") && !cb.starts_with("cred:"))
+                        .unwrap_or(false);
+                    if let Some(step) = parsed_steps.get(&coord_id) {
+                        let is_human = matches!(step.executor, htn_core::parser::Executor::Human)
+                            || htn_core::urn::legacy(&step.url).starts_with("htn://human")
+                            || suspended_is_human;
+                        let kind = if is_human {
+                            "human"
+                        } else {
+                            match step.executor {
+                                htn_core::parser::Executor::Model => "model",
+                                htn_core::parser::Executor::Python => "script",
+                                htn_core::parser::Executor::Procedure
+                                | htn_core::parser::Executor::Goal => "way",
+                                htn_core::parser::Executor::Mcp
+                                | htn_core::parser::Executor::Stdio
+                                | htn_core::parser::Executor::Webmcp => "tool",
+                                htn_core::parser::Executor::A2a => "agent",
+                                _ => "http",
+                            }
+                        };
+                        obj.insert("is_human".to_string(), json!(is_human));
+                        obj.insert("kind".to_string(), json!(kind));
+                        if let Some(desc) = &step.prompt {
+                            obj.insert("description".to_string(), json!(desc));
+                        }
+                        if let Some(assignee) = &step.assignee {
+                            obj.insert("assignee".to_string(), json!(assignee));
+                        }
+                    } else if suspended_is_human {
+                        obj.insert("is_human".to_string(), json!(true));
+                        obj.insert("kind".to_string(), json!("human"));
+                    }
+                    if let Some(cb) = suspended_cb {
+                        obj.insert("callback_id".to_string(), json!(cb));
+                    }
+                }
+            }
+        }
         object.insert("room_id".to_string(), json!(row.room_id()));
         object.insert("room_status".to_string(), json!(row.status));
         object.insert("attempt_count".to_string(), json!(row.attempt_count));

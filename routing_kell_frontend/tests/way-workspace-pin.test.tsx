@@ -226,7 +226,9 @@ describe("pin / unpin", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
     await click(Array.from(host!.querySelectorAll(".dg-way-pane-tab"))[1]);
 
-    const cards = Array.from(host!.querySelectorAll(".dg-human-card .dg-human-card-title")).map((el) => el.textContent);
-    expect(cards).toEqual(["Describe decision", "Pick option checkpoint"]);
+    const labels = Array.from(host!.querySelectorAll('[data-pane="human"] .wr-rail .wr-item .wr-label')).map((el) => el.textContent);
+    expect(labels).toEqual(["Describe decision", "Pick option checkpoint"]);
+    expect(host!.querySelector('[data-pane="human"] .wr-body')).not.toBeNull();
+    expect(host!.querySelector('[data-pane="human"] .wr-page')).not.toBeNull();
   });
 });
