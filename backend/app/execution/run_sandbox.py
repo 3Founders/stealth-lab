@@ -111,14 +111,16 @@ class Agent37:
         self.host = (os.environ.get("AGENT37_SANDBOX_URL") or "https://sandbox.agent37.app").rstrip("/")
         self.key = _key()
         self._http = http
+        self._pooled = False
 
     async def _client(self) -> httpx.AsyncClient:
-        if getattr(self, "_http", None) is None:
+        if getattr(self, "_http", None) is None or getattr(self._http, "is_closed", False):
             # Reuse the loop's keep-alive client instead of a new TLS handshake per run. The long
             # sandbox timeout is set once; callers must not close it (S08 A3A.2).
             from app.utils.tls import pooled_async_client
 
             self._http = pooled_async_client(timeout=httpx.Timeout(960, connect=30))
+            self._pooled = True
         return self._http
 
     async def create(self, *, run_id: str) -> str:
@@ -248,7 +250,7 @@ class Agent37:
             log.warning("could not delete sandbox %s (it auto-sleeps; delete it by hand)", iid)
 
     async def aclose(self) -> None:
-        if self._http is not None:
+        if self._http is not None and not getattr(self, "_pooled", False):
             await self._http.aclose()
 
 
