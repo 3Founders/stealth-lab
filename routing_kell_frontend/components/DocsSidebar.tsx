@@ -2,13 +2,14 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { LegalDoc } from "@/lib/legal";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import "@/app/docs/docs.css";
 
-type SectionId = "start" | "authoring" | "tools" | "models" | "billing" | "legal";
+type SectionId = "start" | "canvas" | "authoring" | "tools" | "billing" | "legal";
 
 interface DocSectionMeta {
   id: SectionId;
-  group: "Quickstart" | "Creator Guides" | "Economics & Legal";
+  group: "Using keळ" | "Building on keळ" | "Pricing & Trust";
   label: string;
   kicker: string;
   keywords: string;
@@ -17,61 +18,63 @@ interface DocSectionMeta {
 const SECTIONS = [
   {
     id: "start",
-    group: "Quickstart",
-    label: "Quickstart & Running",
-    kicker: "Tutorial · 30-second guide",
-    keywords: "quickstart start run room guided deck workspace retry artifacts",
+    group: "Using keळ",
+    label: "Getting Started",
+    kicker: "30-second guide",
+    keywords: "quickstart start run room inputs retry fallback pause checkpoint",
+  },
+  {
+    id: "canvas",
+    group: "Using keळ",
+    label: "Reading & Saving Outputs",
+    kicker: "Canvas & files",
+    keywords: "canvas output files pdf html slides markdown latex csv json download print copy switch",
   },
   {
     id: "authoring",
-    group: "Creator Guides",
-    label: "Authoring Ways & Skills",
-    kicker: "How-to · Creator Studio",
-    keywords: "author create procedure.md goal.md skill.md locator runner upload github specializes verify check human self expert",
+    group: "Building on keळ",
+    label: "Creating a Way",
+    kicker: "Creator Studio",
+    keywords: "author create studio chat prompt procedure.md syntax.md script host github upload fork",
   },
   {
     id: "tools",
-    group: "Creator Guides",
-    label: "MCP & HTTPS Tools",
-    kicker: "How-to · Tools & MCP",
-    keywords: "mcp tool exa parallel monid github slack linear notion google drive oauth async 202 webhook manifest",
-  },
-  {
-    id: "models",
-    group: "Creator Guides",
-    label: "Models & BYO Keys",
-    kicker: "Reference · Model Routing",
-    keywords: "models deepinfra hinoki hugging face byo api key pin retry model",
+    group: "Building on keळ",
+    label: "Connecting Tools & Models",
+    kicker: "Tools, models & trust",
+    keywords: "tools models mcp exa parallel monid github slack notion api key verified badge private zdr",
   },
   {
     id: "billing",
-    group: "Economics & Legal",
-    label: "Pricing, Quality & Payouts",
-    kicker: "Reference · Trust & Settlements",
-    keywords: "price pricing escrow refund quality verification earnings payout bank upi sponsorship ads",
+    group: "Pricing & Trust",
+    label: "Pricing, Refunds & Payouts",
+    kicker: "Trust & earnings",
+    keywords: "price pricing refund hold quality earnings payout bank upi creator share",
   },
   {
     id: "legal",
-    group: "Economics & Legal",
-    label: "Legal",
-    kicker: "Reference · Policies",
+    group: "Pricing & Trust",
+    label: "Legal & Policies",
+    kicker: "Policies",
     keywords: "legal terms privacy refunds acceptable use",
   },
 ] as const satisfies readonly DocSectionMeta[];
 
-const GROUPS: readonly DocSectionMeta["group"][] = ["Quickstart", "Creator Guides", "Economics & Legal"];
+const GROUPS: readonly DocSectionMeta["group"][] = ["Using keळ", "Building on keळ", "Pricing & Trust"];
 
-// Keep legacy deep-links working cleanly if someone opens an older anchor.
+// Keep every legacy deep-link working cleanly.
 const LEGACY_ALIASES: Record<string, SectionId> = {
   run: "start",
-  publish: "authoring",
-  earn: "billing",
-  pay: "billing",
   feedback: "start",
   desktop: "start",
+  outputs: "canvas",
+  publish: "authoring",
+  models: "tools",
   agents: "tools",
   coding: "tools",
-  teams: "models",
+  teams: "tools",
+  earn: "billing",
+  pay: "billing",
 };
 
 function resolveSection(raw: string): SectionId | null {
@@ -103,33 +106,32 @@ function CodeCard({ filename, code }: { filename: string; code: string }) {
   );
 }
 
-const SAMPLE_PROCEDURE_MD = `# Live Web Research Brief
-Query a live MCP search server and write a cited decision memo.
+const SAMPLE_PROCEDURE_MD = `# Cited Market Brief
+Search live web sources and produce a cited executive brief.
 Specializes: Deep Research
-Needs: Research question
+Needs: Topic
 
 ## Steps
-1. [Define the research question][human][human:self]
+1. [Enter your topic][human][human:self]
    - assignee: buyer
-   - do: Enter the topic and constraints.
-   - needs: Research question
-2. [Search live sources][tool][tool://<registration_id>/web_search_exa]
-   - outputs: sources_json
-3. [Synthesize cited brief][model][deepseek-v4.1-flash]
-   - prompt: Write a 5-point cited brief from the MCP search results.
-   - outputs: memo_md
-   - check: $.memo_md != ''`;
-
-const SAMPLE_SKILL_STEP = `2. [Run codebase audit skill][model][auto]
-   - locator: skill://bb:sha256/9f86d081...
-   - runner: sandbox_opencode
-   - prompt: Focus on auth boundaries and state transitions.
-   - outputs: audit_html
-   - check: $.audit_html != ''`;
+   - do: Tell us the market, company, or question you want researched.
+   - needs: Topic
+2a. [Search the live web][tool][tool:web/web_search]
+   - prompt: Find recent reports, numbers, and official docs for the topic.
+   - outputs: web_results
+2b. [Find deep research sources][tool][tool:exa/web_search_exa]
+   - prompt: Find primary engineering write-ups and papers with exact URLs.
+   - outputs: exa_results
+3. [Write the cited brief][model][auto]
+   - prompt: Combine web_results and exa_results into a crisp 5-point brief with real citations. Never invent URLs.
+   - outputs: brief_md
+   - produces: executive_brief.md
+   - check: $.brief_md != ''`;
 
 export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
   const [active, setActive] = useState<SectionId>("start");
   const [query, setQuery] = useState("");
+  const slide = useSlideHighlight();
 
   useEffect(() => {
     const sync = () => {
@@ -169,7 +171,11 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <nav className="dk-docs-nav" aria-label="Documentation sections">
+        <nav
+          className="dk-docs-nav"
+          aria-label="Documentation sections"
+          ref={slide("a.dk-docs-link", '[aria-current="page"]')}
+        >
           {GROUPS.map((group) => {
             const items = filtered.filter((s) => s.group === group);
             if (!items.length) return null;
@@ -206,119 +212,163 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
         {active === "start" && (
           <>
-            <h2>Quickstart &amp; Running a Way</h2>
+            <h2>Getting Started</h2>
             <p className="dk-docs-lead">
-              A <b>Way</b> is an executable, step-by-step workflow backed by verified models, registered MCP/HTTPS tools,
-              and optional human checkpoints.
+              A <b>Way</b> is a repeatable service built by someone who has already solved a hard problem — like writing a
+              cited market brief, building a slide deck, or auditing a research paper.
             </p>
 
-            <h3>1. Find &amp; start a Way</h3>
+            <h3>1. Pick a Way</h3>
             <ol>
-              <li>Browse published Ways on the <Link href="/task">Goals &amp; Ways catalogue</Link> and open any Way page to inspect its description, sample output, and price.</li>
-              <li>Buy a run (or start a free Way) to open a fresh execution room in <Link href="/chat">Rooms</Link>.</li>
-              <li>Fill in the Way&rsquo;s inputs (text or file uploads via drag-and-drop) and press <b>Start</b>.</li>
+              <li>Search the <Link href="/task">Ways catalogue</Link> for what you need.</li>
+              <li>Open any Way to preview a real sample output, see who built it, and check the exact price upfront.</li>
+              <li>Click <b>Run</b> to open a fresh, private room in <Link href="/chat">Rooms</Link>.</li>
             </ol>
 
-            <h3>2. Follow progress in Guided Deck or Workspace</h3>
-            <ul>
-              <li><b>Guided view:</b> Step-by-step cards with inputs, outputs, and downloadable artifacts.</li>
-              <li><b>Workspace view:</b> Inspect live execution state, tool calls, and child sub-Ways.</li>
-              <li><b>Every run is its own room:</b> Starting a new run opens a clean room in your left sidebar while keeping all previous runs accessible at any time.</li>
-            </ul>
-
-            <h3>3. Human checkpoints &amp; model fallback</h3>
+            <h3>2. Add your inputs and press Start</h3>
             <p>
-              If a step requires your input or a free-tier tool credential (such as Exa, Parallel, or Monid), the room pauses
-              with a direct prompt and resumes automatically once you submit. If a pinned model is unavailable on a step, you
-              can pick another model right on that step&rsquo;s card and retry without re-typing your inputs.
+              Drop in your files (PDFs, docs, images, spreadsheets) or type your topic, then click <b>Start</b>. Every run gets
+              its own room in your left sidebar so your past runs stay neatly organized and easy to revisit.
             </p>
+
+            <h3>3. Checkpoints and automatic recovery</h3>
+            <ul>
+              <li><b>Human checkpoints:</b> If a step needs your approval, a quick answer, or your own app key, the room pauses with a clear prompt and resumes automatically once you reply.</li>
+              <li><b>Switch models on the fly:</b> If an AI model is busy or unavailable on a step, pick another model right on that step and retry without re-typing your inputs.</li>
+              <li><b>Automatic refunds:</b> If a paid run fails or does not complete cleanly, you are not charged.</li>
+            </ul>
 
             <div className="dk-docs-actions">
               <Link href="/task" className="dk-docs-btn dk-docs-btn-primary">Browse Ways →</Link>
-              <Link href="/studio" className="dk-docs-btn">Open Creator Studio</Link>
+              <a href="#canvas" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("canvas"); }}>
+                Next: Reading &amp; Saving Outputs
+              </a>
+            </div>
+          </>
+        )}
+
+        {active === "canvas" && (
+          <>
+            <h2>Reading &amp; Saving Outputs</h2>
+            <p className="dk-docs-lead">
+              Every report, interactive slide deck, spreadsheet, or PDF a Way produces opens in the <b>Canvas</b> on the right
+              side of your room.
+            </p>
+
+            <h3>What you can inspect in Canvas</h3>
+            <ul>
+              <li><b>Interactive pages &amp; slide decks (HTML):</b> Browse live slides, click controls, or open them in a full browser tab.</li>
+              <li><b>Formatted reports (Markdown &amp; LaTeX):</b> Read cleanly typeset headings, tables, math equations, and citations.</li>
+              <li><b>PDFs, images, spreadsheets &amp; data (CSV / JSON):</b> View pages inline, explore structured data trees, or switch to the raw source text at any time.</li>
+            </ul>
+
+            <h3>Switching between files and saving</h3>
+            <ul>
+              <li><b>Step switcher:</b> Use the file bar at the top of Canvas (or press <code>[</code> and <code>]</code>) to flip smoothly between outputs from earlier steps.</li>
+              <li><b>Export anywhere:</b> Use <b>Copy</b>, <b>Print / PDF</b>, <b>Pop-out</b>, <b>Download</b>, or <b>Fullscreen</b> right from the Canvas header.</li>
+            </ul>
+
+            <div className="dk-docs-actions">
+              <Link href="/chat" className="dk-docs-btn dk-docs-btn-primary">Open Rooms →</Link>
+              <a href="#authoring" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("authoring"); }}>
+                Next: Creating a Way
+              </a>
             </div>
           </>
         )}
 
         {active === "authoring" && (
           <>
-            <h2>Authoring Ways (<code>procedure.md</code> &amp; <code>goal.md</code>)</h2>
+            <h2>Creating a Way</h2>
             <p className="dk-docs-lead">
-              Every Way pairs a <b>Goal</b> (<code>goal.md</code>) with an executable multi-step <b>Procedure</b> (<code>procedure.md</code>).
-              Use <Link href="/studio">Creator Studio</Link> to build visually in the Guided Form, live-edit both Markdown files
-              side-by-side, copy our AI format prompt for Gemini/Claude/ChatGPT, or import a GitHub repo.
+              If you solved something once in ChatGPT, Gemini, Claude, or Cursor, you can turn it into a reusable Way in under
+              two minutes — no coding required.
             </p>
 
-            <h3>Ways to start in Creator Studio</h3>
-            <ul>
-              <li><b>Draft with your AI:</b> Click <b>Copy format prompt</b> to paste Kell&rsquo;s exact spec into Gemini, Claude, or ChatGPT with your workflow and get ready-to-drop <code>procedure.md</code> &amp; <code>goal.md</code> files.</li>
-              <li><b>Upload a file:</b> Drop any <code>procedure.md</code> or <code>goal.md</code> into the upload bar to hydrate both panes.</li>
-              <li><b>Starter templates &amp; GitHub import:</b> Start from a 1-click template or pin a public GitHub repo commit with upstream attribution.</li>
-            </ul>
-
-            <h3>Step types &amp; canonical syntax</h3>
-            <table className="dk-docs-table">
-              <thead>
-                <tr>
-                  <th>Step kind</th>
-                  <th>Markdown target</th>
-                  <th>When to use</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><b>User intake / self-step</b></td>
-                  <td><code>[Title][human][human:self]</code></td>
-                  <td>Collect files or answers from the person running the Way.</td>
-                </tr>
-                <tr>
-                  <td><b>Expert review</b></td>
-                  <td><code>[Title][human][human:expert]</code></td>
-                  <td>Route a checkpoint to a specialist reviewer in the review queue.</td>
-                </tr>
-                <tr>
-                  <td><b>Model step</b></td>
-                  <td><code>[Title][model][auto]</code></td>
-                  <td>Run an LLM step with <code>- prompt:</code>, optional model pin, and <code>- check:</code>.</td>
-                </tr>
-                <tr>
-                  <td><b>MCP / HTTPS tool</b></td>
-                  <td><code>[Title][tool][tool://&lt;reg&gt;/&lt;tool&gt;]</code></td>
-                  <td>Invoke a pinned Remote MCP or HTTPS tool directly in the kernel.</td>
-                </tr>
-                <tr>
-                  <td><b>Skill step (<code>SKILL.md</code>)</b></td>
-                  <td><code>- locator: skill://...</code></td>
-                  <td>Run a reusable <code>SKILL.md</code> as a step executor via a Kell model or sandbox agent harness (OpenCode / OpenHands).</td>
-                </tr>
-                <tr>
-                  <td><b>Sub-Way (child room)</b></td>
-                  <td><code>[Title][goal][goal:&lt;slug&gt;]</code></td>
-                  <td>Delegate a step to another reusable Way with cycle &amp; depth guards.</td>
-                </tr>
-              </tbody>
-            </table>
-
-            <h3>Example: procedure.md with MCP + Verification</h3>
-            <CodeCard filename="procedure.md" code={SAMPLE_PROCEDURE_MD} />
-
-            <h3>Using a Skill (<code>SKILL.md</code>) inside a step</h3>
-            <p>
-              Instead of replacing a Way, a <code>SKILL.md</code> attaches as a step-level locator (alongside <b>Link</b>, <b>Script</b>,
-              and <b>Tool / MCP</b>). Supply a pinned URL or uploaded digest, and optionally choose a runner (<code>model</code> by default,
-              or headless <code>sandbox_opencode</code> / <code>sandbox_openhands</code> for repo/shell work).
-            </p>
-            <CodeCard filename="procedure.md (Skill step)" code={SAMPLE_SKILL_STEP} />
+            <h3>Three ways to build in Creator Studio</h3>
+            <ol>
+              <li>
+                <b>Turn an existing AI chat into a Way (Fastest):</b> In <Link href="/studio">Creator Studio</Link>, click{" "}
+                <b>Copy prompt</b> and paste it at the end of your chat. Your AI will extract what worked, ask you to share links
+                for any helper scripts or templates you created, and give you a clean <code>procedure.md</code> ready to paste into Studio.
+              </li>
+              <li>
+                <b>Build visually step-by-step:</b> Use the Guided editor to add steps, pick what inputs buyers provide, write
+                clear instructions, and choose the final output files.
+              </li>
+              <li>
+                <b>Upload a file or fork a Way:</b> Drop an existing <code>.md</code> file into Studio, or fork any published Way
+                to specialize it for your domain.
+              </li>
+            </ol>
 
             <div className="dk-docs-callout">
-              <b>Goal hierarchy &amp; forking:</b> Set <code>Specializes: &lt;Parent Goal&gt;</code> in Way settings (or fork any Way
-              from its page) so specialized Ways appear right beside the original under broader goals like <i>Deep Research</i> or <i>Code Review</i>.
+              <b>One file is enough:</b> You only ever need to write or paste <code>procedure.md</code> — Studio builds the
+              matching goal &amp; verification file automatically in the background.
             </div>
 
+            <details className="dk-dev-details">
+              <summary>For developers: <code>procedure.md</code> quick reference &amp; <code>syntax.md</code></summary>
+              <div className="dk-dev-body">
+                <p>
+                  Every step is written as <code>N. [Title][kind][target]</code>. For the complete, machine-readable spec that
+                  AI assistants can fetch directly, see{" "}
+                  <a href="/syntax.md" target="_blank" rel="noreferrer"><code>https://www.kell.org.in/syntax.md</code></a>.
+                </p>
+                <table className="dk-docs-table">
+                  <thead>
+                    <tr>
+                      <th>Step kind</th>
+                      <th>Syntax</th>
+                      <th>When to use</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><b>Buyer input / approval</b></td>
+                      <td><code>[Title][human][human:self]</code></td>
+                      <td>Ask the person running the Way for text, files, images, or a sign-off.</td>
+                    </tr>
+                    <tr>
+                      <td><b>Expert checkpoint</b></td>
+                      <td><code>[Title][human][human:expert]</code></td>
+                      <td>Route a review step to a domain specialist.</td>
+                    </tr>
+                    <tr>
+                      <td><b>AI step</b></td>
+                      <td><code>[Title][model][auto]</code></td>
+                      <td>Run an AI step with <code>- prompt:</code>, <code>- outputs:</code>, and <code>- check:</code>.</td>
+                    </tr>
+                    <tr>
+                      <td><b>Code / shell / browser step</b></td>
+                      <td><code>[Title][model][auto][pi]</code></td>
+                      <td>Clone repos, run Python/Node scripts, compile LaTeX/PDF, or browse live pages in a sandbox.</td>
+                    </tr>
+                    <tr>
+                      <td><b>Connected tool</b></td>
+                      <td><code>[Title][tool][tool:exa/web_search_exa]</code></td>
+                      <td>Call a verified search or app tool (browse live handles in Studio → <b>Models, tools, &amp; MCP</b>).</td>
+                    </tr>
+                    <tr>
+                      <td><b>Hosted script or template</b></td>
+                      <td><code>- locator: https://...</code></td>
+                      <td>Attach a public GitHub, Gist, GitLab, or Google Drive script or template to a step.</td>
+                    </tr>
+                    <tr>
+                      <td><b>Nested Way</b></td>
+                      <td><code>[Title][procedure][https://www.kell.org.in/way/&lt;id&gt;]</code></td>
+                      <td>Reuse another published Way as a step with built-in safety limits.</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <CodeCard filename="procedure.md" code={SAMPLE_PROCEDURE_MD} />
+              </div>
+            </details>
+
             <div className="dk-docs-actions">
-              <Link href="/studio" className="dk-docs-btn dk-docs-btn-primary">Create a Way in Studio →</Link>
+              <Link href="/studio" className="dk-docs-btn dk-docs-btn-primary">Open Creator Studio →</Link>
               <a href="#tools" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("tools"); }}>
-                Next: MCP &amp; HTTPS Tools
+                Next: Connecting Tools &amp; Models
               </a>
             </div>
           </>
@@ -326,110 +376,90 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
         {active === "tools" && (
           <>
-            <h2>MCP &amp; HTTPS Tools</h2>
+            <h2>Connecting Tools &amp; Models</h2>
             <p className="dk-docs-lead">
-              Connect Remote MCP servers or HTTPS/OpenAPI endpoints on <Link href="/account/tools">Account → Tools</Link>, pin
-              their manifests, and drop them into any Way step with one click.
+              Ways work out of the box with keळ&rsquo;s built-in web search and AI models — buyers never need API keys unless
+              a Way specifically asks for one.
             </p>
 
-            <h3>1-click presets &amp; free-tier providers</h3>
+            <h3>Using verified tools and models</h3>
             <p>
-              On <Link href="/account/tools">Tools &amp; MCP</Link>, paste any MCP or OpenAPI URL to auto-detect its transport
-              and auth mode, or pick a 1-click preset:
+              Open <b>Models, tools, &amp; MCP</b> inside <Link href="/studio?tab=catalog">Creator Studio</Link> to browse
+              ready-to-use search tools, connected apps (MCP / APIs), and AI models. Click any handle to copy it straight into
+              your Way.
             </p>
+
+            <h3>Adding your own tool or custom AI model</h3>
+            <ol>
+              <li>
+                <b>Paste the link:</b> Add a tool on <Link href="/account/tools">Account → Tools</Link> or a custom OpenAI-compatible
+                model on <Link href="/account/models">Account → Models</Link> (or paste an <code>https://</code> link right inside Studio).
+              </li>
+              <li>
+                <b>Test &amp; lock it in:</b> keळ checks the connection live and locks in the tool&rsquo;s exact list of actions so it
+                cannot change unexpectedly later.
+              </li>
+              <li>
+                <b>Set access &amp; pricing:</b> Keep it private, make it free, charge per call / per million tokens, or let buyers
+                connect their own key. Verify your domain for a green <b>Verified</b> badge.
+              </li>
+            </ol>
+
+            <h3>What the trust badges mean</h3>
             <ul>
-              <li><b>Search &amp; Research (free tiers):</b> Exa AI (<code>https://mcp.exa.ai/mcp</code>), Parallel (<code>https://mcp.parallel.ai/mcp</code>), and Monid (<code>https://mcp.monid.ai/v1</code>).</li>
-              <li><b>Workspace &amp; Engineering:</b> GitHub MCP, Slack, Linear, Notion, and Google Drive.</li>
+              <li><b>Platform:</b> Run and maintained directly by keळ.</li>
+              <li><b>Verified:</b> Tested live, checked for safety, and confirmed by the domain owner.</li>
+              <li><b>Creator-Attested:</b> Tested live with the creator&rsquo;s privacy and pricing disclosures.</li>
+              <li><b>Private mode (no-training):</b> Rooms marked private only allow tools and models that never save or train on your files.</li>
             </ul>
 
-            <h3>How credentials work for users</h3>
-            <p>
-              If a Way uses a BYO tool (like Exa, Parallel, or Monid) and the user has not connected their key yet, the
-              execution room pauses with a one-click <b>Open free tier &amp; keys ↗</b> redirect and a paste/OAuth box — then
-              resumes the step automatically once saved. Secrets are encrypted at rest and never exposed to prompts or logs.
-            </p>
-
-            <h3>Using a tool inside a Way</h3>
-            <p>
-              In Creator Studio, switch an automated step&rsquo;s locator to <b>Tool / MCP</b> and click any registered tool chip.
-              Studio fills the canonical URI (<code>tool://&lt;registration_id&gt;/&lt;tool_name&gt;</code>) automatically.
-            </p>
-
-            <h3>Async tool jobs (202 Accepted)</h3>
-            <p>
-              Long-running external renders or research jobs can return HTTP <code>202 Accepted</code> with a <code>job_id</code>.
-              The kernel parks the room without holding a worker, tracks the deadline, and resumes automatically via signed
-              webhook callback or polling.
+            <p className="small dim" style={{ marginTop: 14 }}>
+              Long-running external tools work in the background — you can close your tab and keळ resumes the room automatically
+              when the result arrives. Any personal API keys you connect are encrypted at rest and never shown in prompts or logs.
             </p>
 
             <div className="dk-docs-actions">
-              <Link href="/account/tools" className="dk-docs-btn dk-docs-btn-primary">Connect Tools &amp; MCP →</Link>
-              <Link href="/studio" className="dk-docs-btn">Use in Creator Studio</Link>
-            </div>
-          </>
-        )}
-
-        {active === "models" && (
-          <>
-            <h2>Models &amp; BYO Keys</h2>
-            <p className="dk-docs-lead">
-              Leave a step&rsquo;s model set to <code>auto</code> for automatic routing, or pin a specific model id per step
-              for predictable reasoning, speed, and cost.
-            </p>
-
-            <h3>Adding your own keys or specialized models</h3>
-            <ul>
-              <li>Open <Link href="/account/models">Account → Models</Link> to add BYO provider keys (DeepInfra, OpenAI, Anthropic, Google, Hugging Face, Hinoki, or any OpenAI-compatible endpoint).</li>
-              <li>Keys are sealed server-side and scoped to your account or organization.</li>
-              <li>You can list specialized endpoints so your Ways (or public users) can call them deterministically.</li>
-            </ul>
-
-            <h3>Step-level model retry</h3>
-            <p>
-              If a pinned model is unavailable or rate-limited during a run, the step displays the exact error alongside a
-              <b> Try another model</b> picker so you can re-run immediately on another configured model without losing your inputs.
-            </p>
-
-            <div className="dk-docs-actions">
-              <Link href="/account/models" className="dk-docs-btn dk-docs-btn-primary">Manage Models &amp; Keys →</Link>
+              <Link href="/studio?tab=catalog" className="dk-docs-btn dk-docs-btn-primary">Browse Models, tools, &amp; MCP →</Link>
+              <a href="#billing" className="dk-docs-btn" onClick={(e) => { e.preventDefault(); go("billing"); }}>
+                Next: Pricing, Refunds &amp; Payouts
+              </a>
             </div>
           </>
         )}
 
         {active === "billing" && (
           <>
-            <h2>Pricing, Quality &amp; Creator Payouts</h2>
+            <h2>Pricing, Refunds &amp; Payouts</h2>
             <p className="dk-docs-lead">
-              Every paid run is protected by escrow and automated verification. Users only pay for verified results, and
-              creators earn through transparent monthly settlements.
+              Buyers only pay for completed, checked results. Creators earn automatically every time their Way, tool, or custom
+              model powers a run.
             </p>
 
-            <h3>How pricing works</h3>
+            <h3>How pricing works for buyers</h3>
             <ul>
-              <li><b>Measured, not guessed:</b> Paid Ways are auto-priced from real model, tool, and sandbox execution cost. Creators can also publish free Ways.</li>
-              <li><b>Escrow &amp; automatic refunds:</b> Payment is held until the run finishes and passes its checks. If a run fails or rolls back, the hold is released so the user is not charged for a broken result.</li>
-              <li><b>Prepaid balance &amp; sponsorships:</b> Free Ways can be supported by privacy-safe contextual sponsorships managed from <Link href="/account/billing">Billing &amp; Sponsorships</Link>.</li>
+              <li><b>Measured, not guessed:</b> Every Way&rsquo;s run price is calculated from real AI, tool, and compute usage and shown clearly before you start.</li>
+              <li><b>Protected by automatic refunds:</b> Your payment is held until the run finishes and passes its checks. If a run fails or gets rolled back, you are automatically refunded.</li>
             </ul>
 
-            <h3>Creator statements &amp; payouts</h3>
+            <h3>How creators get paid</h3>
             <p>
-              Track estimated earnings, monthly reconciled statements, and scheduled bank or UPI payouts on{" "}
-              <Link href="/account/earnings">Account → Earnings</Link>. Creator shares are finalized monthly after quality and
-              invalid-traffic reconciliation.
+              Whenever a verified run completes, every contributor&rsquo;s share is recorded automatically — whether you authored
+              the Way, built a connected tool, or hosted a custom AI model. Track your live balance, monthly earnings summaries,
+              and bank or UPI payouts on <Link href="/account/earnings">Account → Earnings</Link>.
             </p>
 
             <div className="dk-docs-actions">
               <Link href="/account/earnings" className="dk-docs-btn dk-docs-btn-primary">View Earnings →</Link>
-              <Link href="/account/billing" className="dk-docs-btn">Billing &amp; Sponsorships</Link>
+              <Link href="/studio" className="dk-docs-btn">Open Creator Studio</Link>
             </div>
           </>
         )}
 
         {active === "legal" && (
           <>
-            <h2>Legal</h2>
+            <h2>Legal &amp; Policies</h2>
             <p className="dk-docs-lead">
-              The terms, privacy policy, refund rules, and acceptable-use policies that govern Kell.
+              The terms, privacy policy, refund rules, and acceptable-use policies that govern keळ.
             </p>
             <ul className="dk-legal-list">
               {legalDocs.map((d) => (
@@ -445,25 +475,21 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
       <aside className="dk-docs-aside" aria-label="Quick actions">
         <div className="dk-aside-card">
-          <span className="dk-aside-title mono">Jump into Kell</span>
+          <span className="dk-aside-title mono">Jump into keळ</span>
+          <Link href="/task" className="dk-aside-link">
+            <span>Browse Ways</span>
+            <span aria-hidden="true">→</span>
+          </Link>
           <Link href="/studio" className="dk-aside-link">
             <span>Creator Studio</span>
             <span aria-hidden="true">→</span>
           </Link>
-          <Link href="/account/tools" className="dk-aside-link">
-            <span>Tools &amp; MCP</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-          <Link href="/account/models" className="dk-aside-link">
-            <span>Models &amp; Keys</span>
+          <Link href="/studio?tab=catalog" className="dk-aside-link">
+            <span>Models, tools, &amp; MCP</span>
             <span aria-hidden="true">→</span>
           </Link>
           <Link href="/account/earnings" className="dk-aside-link">
             <span>Earnings</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-          <Link href="/task" className="dk-aside-link">
-            <span>Browse Ways</span>
             <span aria-hidden="true">→</span>
           </Link>
         </div>

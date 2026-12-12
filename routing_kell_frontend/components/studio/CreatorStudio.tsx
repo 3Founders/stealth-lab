@@ -1543,13 +1543,13 @@ export default function CreatorStudio() {
           <div className="st-guide-body">
             <ol className="st-guide-steps">
               <li>
-                <b>Add Ways &amp; earn money:</b> Publish your workflows, tools, or models — every time someone runs your verified Way in an isolated room, you earn automatically through monthly settlements.
+                <b>Share your expertise &amp; earn:</b> Publish repeatable Ways, tools, or custom models — every time someone runs your Way, your share is recorded automatically.
               </li>
               <li>
-                <b>Write, upload, or import:</b> Author in the Guided Form, live-edit <code>procedure.md</code> / <code>goal.md</code>, drop an existing Markdown file, or import a GitHub repo.
+                <b>Start from a chat, build visually, or upload:</b> Copy our end-of-chat prompt into ChatGPT, Gemini, or Claude, edit steps visually, or drop in a <code>procedure.md</code> file.
               </li>
               <li>
-                <b>Wire MCP tools &amp; models:</b> Switch any automated step to <b>Tool / MCP</b> to probe &amp; register Exa, Parallel, Hugging Face, Monid, or custom MCP servers inline, and pin models per step.
+                <b>Connect verified tools &amp; models:</b> Browse <b>Models, tools, &amp; MCP</b> in the sidebar or paste any <code>https://</code> endpoint to test and verify it inline.
               </li>
             </ol>
 
