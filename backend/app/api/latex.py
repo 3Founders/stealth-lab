@@ -6,11 +6,12 @@ from collections import defaultdict, deque
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import get_auth_context
 from app.services.auth_context import Principal
-from app.services.latex_compiler import MAX_SOURCE_BYTES, compile_latex
+from app.services.latex_compiler import MAX_SOURCE_BYTES, compile_latex, get_cached_pdf_bytes
 
 router = APIRouter(prefix="/v1/latex", tags=["latex"])
 
@@ -64,3 +65,19 @@ async def compile_latex_route(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return res.to_dict()
+
+
+@router.get("/pdf/{digest}.pdf")
+async def get_compiled_pdf(digest: str) -> Response:
+    """Serve a compiled LaTeX PDF by SHA-256 digest."""
+    pdf_bytes = get_cached_pdf_bytes(digest)
+    if pdf_bytes is None:
+        raise HTTPException(status_code=404, detail="Compiled PDF not found in cache.")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Content-Disposition": f'inline; filename="{digest[:12]}.pdf"',
+        },
+    )

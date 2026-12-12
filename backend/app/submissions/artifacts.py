@@ -322,6 +322,11 @@ async def artifacts_from_step_output(
 
     body = strip_fence(text)
     made: list[Artifact] = []
+    declared_stems_pdf = {
+        posixpath.splitext(n.lower())[0]
+        for n in names
+        if n.lower().endswith(".pdf")
+    }
     for name in names:
         try:
             # A JSON reply written into a `.md`/`.txt` deliverable becomes a readable document (as_document); a
@@ -330,6 +335,23 @@ async def artifacts_from_step_output(
             made.append(await put_artifact(data, name=name, order=order, store=store))
         except Exception as exc:  # noqa: BLE001 -- a storage fault must not lose the step's text
             return made, f"{name} could not be stored: {exc}"
+        # Keep the rendered PDF directly in the step's outputs alongside every `.tex` deliverable.
+        if name.lower().endswith(".tex"):
+            stem = posixpath.splitext(name)[0]
+            if stem.lower() not in declared_stems_pdf:
+                try:
+                    import base64 as _b64
+                    from app.services.latex_compiler import compile_latex
+
+                    compiled = await compile_latex(body, title=name, timeout_s=90)
+                    if compiled.ok and compiled.pdf_base64:
+                        pdf_bytes = _b64.b64decode(compiled.pdf_base64)
+                        if pdf_bytes.startswith(b"%PDF"):
+                            pdf_name = safe_name(f"{stem}.pdf")
+                            made.append(await put_artifact(pdf_bytes, name=pdf_name, order=order, store=store))
+                            declared_stems_pdf.add(stem.lower())
+                except Exception:  # noqa: BLE001 -- best-effort: keep the `.tex` even if PDF compile fails
+                    pass
     return made, None
 
 

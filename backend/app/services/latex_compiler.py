@@ -53,6 +53,7 @@ class LatexCompileResult:
     engine: str
     digest: str
     pdf_base64: Optional[str] = None
+    pdf_url: Optional[str] = None
     provider: Optional[str] = None
     cached: bool = False
     packages_downloaded: list[str] = field(default_factory=list)
@@ -67,6 +68,7 @@ class LatexCompileResult:
             "engine": self.engine,
             "digest": self.digest,
             "pdf_base64": self.pdf_base64,
+            "pdf_url": self.pdf_url,
             "provider": self.provider,
             "cached": self.cached,
             "packages_downloaded": list(self.packages_downloaded),
@@ -458,6 +460,51 @@ def clear_latex_cache() -> None:
     _CACHE.clear()
 
 
+def get_cached_pdf_bytes(digest: str) -> Optional[bytes]:
+    """Return raw PDF bytes for a compiled LaTeX digest if cached in memory."""
+    clean = re.sub(r"[^a-fA-F0-9]", "", str(digest or ""))
+    if len(clean) != 64:
+        return None
+    hit = _CACHE.get(clean.lower())
+    if hit is None or not hit.ok or not hit.pdf_base64:
+        return None
+    try:
+        return base64.b64decode(hit.pdf_base64)
+    except Exception:
+        return None
+
+
+def cached_pdf_url_for_source(source: str, *, title: Optional[str] = None, engine: EngineChoice = "auto") -> Optional[str]:
+    """Return the persisted/cached PDF URL for a LaTeX source if already compiled, without triggering a compile."""
+    try:
+        normalized = normalize_latex_source(source, title=title)
+        digest = _cache_key(normalized, engine, {})
+        hit = _CACHE.get(digest)
+        if hit is not None and hit.ok and hit.pdf_url:
+            return hit.pdf_url
+    except Exception:
+        pass
+    return None
+
+
+async def _persist_pdf_url(digest: str, pdf_b64: str) -> str:
+    """Persist compiled PDF bytes to object storage (if configured) and return a directly-fetchable URL."""
+    fallback = f"/v1/latex/pdf/{digest}.pdf"
+    try:
+        from app.services import object_storage
+
+        store = object_storage.get_public_store()
+        if store is not None:
+            pdf_bytes = base64.b64decode(pdf_b64)
+            sha, _locator = await store.put(pdf_bytes, content_type="application/pdf")
+            pub = store.public_url(key=object_storage._key(sha))
+            if pub:
+                return pub
+    except Exception:  # noqa: BLE001 -- fall back cleanly to the API route
+        pass
+    return fallback
+
+
 async def compile_latex(
     source: str,
     *,
@@ -532,11 +579,13 @@ async def compile_latex(
             except Exception:
                 ok = False
 
+        pdf_url = await _persist_pdf_url(digest, pdf_b64) if (ok and pdf_b64) else None
         res = LatexCompileResult(
             ok=ok,
             engine=str(meta.get("engine") or chosen_engine),
             digest=digest,
             pdf_base64=pdf_b64 if ok else None,
+            pdf_url=pdf_url,
             provider=str(raw.get("provider") or ""),
             cached=False,
             packages_downloaded=list(meta.get("packages_downloaded") or []),

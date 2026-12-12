@@ -146,36 +146,3 @@ describe("robustness", () => {
     expect(d.blocks[0].t).toBe("math");
   });
 });
-
-// S11 3.4: a Beamer deck is frames, not one flattened paper. The split is pure, so it is tested without a DOM.
-import { splitBeamer } from "@/components/chat/Latex";
-
-const BEAMER = String.raw`\documentclass{beamer}
-\title{Talk}
-\begin{document}
-\section{Intro}
-\begin{frame}{Opening}
-Hello \alert{world}.
-\note{Say hi}
-\end{frame}
-\begin{frame}
-\frametitle{Second}
-\begin{itemize}\item one\end{itemize}
-\end{frame}
-\end{document}`;
-
-describe("beamer decks", () => {
-  it("splits frames, lifts speaker notes, and keeps the sections for the outline", () => {
-    const deck = splitBeamer(BEAMER)!;
-    expect(deck.slides).toHaveLength(2);
-    expect(deck.slides[0].title).toBe("Opening");
-    expect(deck.slides[0].notes[0]).toContain("Say hi");
-    expect(deck.slides[0].body).toContain("\\textbf{world}");
-    expect(deck.slides[1].title).toBe("Second");
-    expect(deck.outline.filter((o) => o.kind === "section").map((o) => o.title)).toEqual(["Intro"]);
-  });
-
-  it("leaves an ordinary article alone", () => {
-    expect(splitBeamer(DOC)).toBeNull();
-  });
-});

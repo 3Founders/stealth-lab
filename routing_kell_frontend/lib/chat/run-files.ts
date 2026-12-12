@@ -20,6 +20,8 @@ export type ArtifactFile = {
   author?: { sub?: string; name?: string; username?: string; display_name?: string }
   /** In-memory text for HTML/LaTeX outputs returned directly in step text (opens straight in Canvas). */
   inlineText?: string
+  /** Optional pre-rendered PDF URL for LaTeX outputs so Canvas displays the persisted PDF immediately. */
+  pdfUrl?: string
 }
 
 export type ArtifactKind =

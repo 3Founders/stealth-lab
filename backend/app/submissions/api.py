@@ -589,6 +589,15 @@ async def _sample_run_outcome(
             }
             if hdoc:
                 entry["html"] = hdoc
+            if k == "latex":
+                try:
+                    from app.services.latex_compiler import cached_pdf_url_for_source
+
+                    cached_url = cached_pdf_url_for_source(rc, title=step_title)
+                    if cached_url:
+                        entry["pdf_url"] = cached_url
+                except Exception:  # noqa: BLE001
+                    pass
             deliverables.append(entry)
 
     if not deliverables:

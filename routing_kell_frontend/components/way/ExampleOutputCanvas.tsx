@@ -13,6 +13,7 @@ export interface ExampleOutputItem {
   output_kind: string;
   content: string;
   html?: string | null;
+  pdf_url?: string | null;
 }
 
 export interface ExampleRunData {
@@ -125,8 +126,9 @@ export default function ExampleOutputCanvas({
       name: fileNameForExample(kind, active?.title || title),
       url: "",
       inlineText: kind === "html" ? (active?.html || source) : source,
+      pdfUrl: active?.pdf_url || undefined,
     }),
-    [kind, active?.html, active?.title, title, source],
+    [kind, active?.html, active?.pdf_url, active?.title, title, source],
   );
 
   useEffect(() => {

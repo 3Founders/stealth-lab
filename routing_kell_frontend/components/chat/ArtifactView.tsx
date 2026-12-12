@@ -385,8 +385,8 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   }
   if (kind === "latex") {
     return variant === "canvas"
-      ? <div className="dg-canvas-doc" tabIndex={0} aria-label={file.name}><Latex text={state.text} title={file.name} /></div>
-      : <div className="dg-way-slide-out"><Latex text={state.text} title={file.name} /></div>;
+      ? <div className="dg-canvas-doc" tabIndex={0} aria-label={file.name}><Latex text={state.text} title={file.name} pdfUrl={file.pdfUrl} /></div>
+      : <div className="dg-way-slide-out"><Latex text={state.text} title={file.name} pdfUrl={file.pdfUrl} /></div>;
   }
   if (kind === "csv") return <CsvTable text={state.text} />;
   if (kind === "json") return <JsonTree text={state.text} />;
