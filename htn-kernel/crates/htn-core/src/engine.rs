@@ -333,6 +333,7 @@ impl Engine {
                 _ => procedure.max_cost_inr,
             },
         };
+        doc.depth = depth;
         escrow::lock_run(&mut doc, max_cost_inr, now_ms)?;
 
         let mut sanitizers = procedure.sanitizers.clone();
@@ -563,9 +564,20 @@ impl Engine {
                 None => continue,
             };
             if step.is_human() || step.is_sub_workflow() {
-                break;
+                // Do not block independent ready siblings behind a human or sub-workflow step.
+                continue;
             }
-            let inputs = self.prepare(doc, &step)?;
+            let inputs = match self.prepare(doc, &step) {
+                Ok(inputs) => inputs,
+                Err(err) => {
+                    // Transactional batch preparation: release any reservations already taken by
+                    // earlier siblings in this batch so no holds are leaked.
+                    for prev in &batch {
+                        let _ = escrow::release_reservation(doc, &self.frame_id, &prev.coord);
+                    }
+                    return Err(err);
+                }
+            };
             batch.push(StepInvocation {
                 coord: step.coord.clone(),
                 url: step.url.clone(),
@@ -1150,6 +1162,10 @@ impl Engine {
                 .ok_or_else(|| KernelError::UnknownStep(coord.raw_id.clone()))?;
             for key in step.outputs.keys() {
                 if let Some(previous) = seen.get(key) {
+                    // Release all active reservations in the rejected batch before returning.
+                    for (c, _, _) in &results {
+                        let _ = escrow::release_reservation(doc, &self.frame_id, c);
+                    }
                     return Err(KernelError::ParallelWriteConflict {
                         key: key.clone(),
                         a: previous.raw_id.clone(),
@@ -1160,9 +1176,19 @@ impl Engine {
             }
         }
         let mut ended = None;
-        for (coord, raw, cost) in results {
+        let mut iter = results.into_iter();
+        while let Some((coord, raw, cost)) = iter.next() {
             if let Some(action) = self.complete_step(doc, &coord, raw, cost, now_ms)? {
+                let is_rollback = matches!(action, KernelAction::RollbackAndFail { .. });
                 ended = Some(action);
+                if is_rollback {
+                    // Short-circuit: release remaining sibling holds instead of crashing with
+                    // `IllegalTransition("the run was rolled back")`.
+                    for (rem_coord, _, _) in iter {
+                        let _ = escrow::release_reservation(doc, &self.frame_id, &rem_coord);
+                    }
+                    break;
+                }
             }
         }
         Ok(ended)
@@ -1440,11 +1466,12 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     if let Some(locator) = &step.locator {
         body.insert("locator".to_string(), Value::String(locator.clone()));
     }
+    let defer_sweep = step.sweep.is_some();
     let mut messages = Vec::new();
     if let Some(system) = &step.system {
         messages.push(serde_json::json!({
             "role": "system",
-            "content": interpolate(system, inputs),
+            "content": interpolate(system, inputs, defer_sweep),
         }));
     }
     // `prompt` is the explicit instruction; without one the step's goal (its label) is the
@@ -1452,7 +1479,7 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     let instruction = step.prompt.as_deref().unwrap_or(step.label.as_str());
     messages.push(serde_json::json!({
         "role": "user",
-        "content": interpolate(instruction, inputs),
+        "content": interpolate(instruction, inputs, defer_sweep),
     }));
     body.insert("messages".to_string(), Value::Array(messages));
     Value::Object(body)
@@ -1460,10 +1487,9 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
 
 /// Replace `{{name}}` with the value of that input.
 ///
-/// The placeholder set was validated at parse time, so a name here is always declared. It can still
-/// be absent from the projected map (a field a `when:` skipped), and renders as empty rather than
-/// panicking: a prompt that lost an input should be visibly thin, not fatal.
-fn interpolate(text: &str, inputs: &Value) -> String {
+/// When `defer_sweep_item` is true (a `sweep` step), `{{item}}` and `{{item.*}}` are preserved
+/// verbatim so `run_sweep` can bind each fan-out item lexically at its exact placeholder position.
+fn interpolate(text: &str, inputs: &Value, defer_sweep_item: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
@@ -1474,7 +1500,13 @@ fn interpolate(text: &str, inputs: &Value) -> String {
             return out;
         };
         let name = after[..end].trim();
-        out.push_str(&render(inputs.get(name).unwrap_or(&Value::Null)));
+        if defer_sweep_item && (name == "item" || name.starts_with("item.")) {
+            out.push_str("{{");
+            out.push_str(&after[..end]);
+            out.push_str("}}");
+        } else {
+            out.push_str(&render(inputs.get(name).unwrap_or(&Value::Null)));
+        }
         rest = &after[end + 2..];
     }
     out.push_str(rest);

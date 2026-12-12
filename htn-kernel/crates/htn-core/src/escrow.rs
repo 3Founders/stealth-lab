@@ -46,6 +46,12 @@ pub enum EscrowEvent {
         child_frame: String,
         amount_inr: f64,
     },
+    /// Unused or rolled-back child slice returned to the parent frame's available budget.
+    SubBudgetReturned {
+        parent_frame: String,
+        child_frame: String,
+        amount_inr: f64,
+    },
     StepReserved {
         frame_id: String,
         step: StepCoord,
@@ -171,7 +177,8 @@ fn frame_inflow(doc: &BlackboardDoc, frame: &str) -> f64 {
 }
 
 fn frame_sliced_out(doc: &BlackboardDoc, frame: &str) -> f64 {
-    doc.escrow_events
+    let sliced: f64 = doc
+        .escrow_events
         .iter()
         .filter_map(|event| match event {
             EscrowEvent::SubBudgetSliced {
@@ -181,7 +188,20 @@ fn frame_sliced_out(doc: &BlackboardDoc, frame: &str) -> f64 {
             } if parent_frame == frame => Some(*amount_inr),
             _ => None,
         })
-        .sum()
+        .sum();
+    let returned: f64 = doc
+        .escrow_events
+        .iter()
+        .filter_map(|event| match event {
+            EscrowEvent::SubBudgetReturned {
+                parent_frame,
+                amount_inr,
+                ..
+            } if parent_frame == frame => Some(*amount_inr),
+            _ => None,
+        })
+        .sum();
+    (sliced - returned).max(0.0)
 }
 
 fn frame_settled(doc: &BlackboardDoc, frame: &str) -> f64 {
@@ -257,12 +277,16 @@ pub fn available_inr(doc: &BlackboardDoc, frame: &str) -> f64 {
 // ---------------------------------------------------------------- operations
 
 pub fn lock_run(doc: &mut BlackboardDoc, total_inr: f64, now_ms: u64) -> Result<()> {
-    if total_inr < 0.0 {
+    if !total_inr.is_finite() || total_inr < 0.0 {
         return Err(KernelError::InvalidDocument(format!(
-            "cannot lock a negative budget ({total_inr})"
+            "cannot lock an invalid or negative budget ({total_inr})"
         )));
     }
-    if locked_inr(doc) > 0.0 {
+    if doc
+        .escrow_events
+        .iter()
+        .any(|event| matches!(event, EscrowEvent::RunLocked { .. }))
+    {
         return Err(KernelError::IllegalTransition {
             coord: ROOT_FRAME.to_string(),
             detail: "the run budget is already locked".to_string(),
@@ -279,10 +303,10 @@ pub fn slice_sub_budget(
     child_frame: &str,
     amount_inr: f64,
 ) -> Result<()> {
-    if amount_inr < 0.0 {
-        return Err(KernelError::InvalidDocument(
-            "a sub-budget cannot be negative".to_string(),
-        ));
+    if !amount_inr.is_finite() || amount_inr < 0.0 {
+        return Err(KernelError::InvalidDocument(format!(
+            "a sub-budget must be a finite, non-negative amount ({amount_inr})"
+        )));
     }
     let available = available_inr(doc, parent_frame);
     if amount_inr > available + 1e-9 {
@@ -298,6 +322,56 @@ pub fn slice_sub_budget(
         amount_inr,
     });
     Ok(())
+}
+
+/// Return unused or rolled-back sub-budget from `child_frame` back to `parent_frame`.
+/// Clamped to the net outstanding slice so a child can never inflate its parent's budget.
+pub fn return_sub_budget(
+    doc: &mut BlackboardDoc,
+    parent_frame: &str,
+    child_frame: &str,
+    amount_inr: f64,
+) -> Result<f64> {
+    if !amount_inr.is_finite() || amount_inr < 0.0 {
+        return Err(KernelError::InvalidDocument(format!(
+            "a returned sub-budget must be finite and non-negative ({amount_inr})"
+        )));
+    }
+    let sliced: f64 = doc
+        .escrow_events
+        .iter()
+        .filter_map(|event| match event {
+            EscrowEvent::SubBudgetSliced {
+                parent_frame: p,
+                child_frame: c,
+                amount_inr: a,
+            } if p == parent_frame && c == child_frame => Some(*a),
+            _ => None,
+        })
+        .sum();
+    let already_returned: f64 = doc
+        .escrow_events
+        .iter()
+        .filter_map(|event| match event {
+            EscrowEvent::SubBudgetReturned {
+                parent_frame: p,
+                child_frame: c,
+                amount_inr: a,
+            } if p == parent_frame && c == child_frame => Some(*a),
+            _ => None,
+        })
+        .sum();
+    let outstanding = (sliced - already_returned).max(0.0);
+    let to_return = round2(amount_inr.min(outstanding));
+    if to_return <= 0.0 {
+        return Ok(0.0);
+    }
+    doc.escrow_events.push(EscrowEvent::SubBudgetReturned {
+        parent_frame: parent_frame.to_string(),
+        child_frame: child_frame.to_string(),
+        amount_inr: to_return,
+    });
+    Ok(to_return)
 }
 
 /// Hold `max_inr` for a step. Idempotent: asking twice for the same step keeps one hold.
@@ -398,15 +472,19 @@ pub fn release_run(
     authors: &[(String, f64)],
     now_ms: u64,
 ) -> Result<(f64, u32)> {
-    if released_inr(doc) > 0.0 {
+    if doc
+        .escrow_events
+        .iter()
+        .any(|event| matches!(event, EscrowEvent::RunReleased { .. }))
+    {
         return Err(KernelError::IllegalTransition {
             coord: ROOT_FRAME.to_string(),
             detail: "the run has already been released".to_string(),
         });
     }
     let locked = locked_inr(doc);
-    let spent = settled_inr(doc);
-    let net = round2(locked - spent);
+    let spent = spent_inr(doc);
+    let net = round2((locked - spent).max(0.0));
     let dispute_window_hours = if has_human_step || locked > 25_000.0 {
         72
     } else {
@@ -449,7 +527,7 @@ pub fn rollback_and_refund(doc: &mut BlackboardDoc, reason: &str, now_ms: u64) -
     {
         return Ok(0.0);
     }
-    let amount = round2(locked_inr(doc) - settled_inr(doc));
+    let amount = round2((locked_inr(doc) - spent_inr(doc)).max(0.0));
     doc.escrow_events.push(EscrowEvent::RunRefunded {
         amount_inr: amount,
         reason: reason.to_string(),

@@ -254,7 +254,7 @@ pub async fn run_room(
             return fail(state, &run_id, &format!("workspace.html: {error}"), &lease).await
         }
     };
-    let mut engine = match Engine::restore(&procedure, goal.as_ref(), &doc, 0, "0") {
+    let mut engine = match Engine::restore(&procedure, goal.as_ref(), &doc, doc.depth, "0") {
         Ok(engine) => engine,
         Err(error) => return fail(state, &run_id, &error.to_string(), &lease).await,
     };
@@ -319,9 +319,19 @@ pub async fn run_room(
                     continue;
                 }
                 let output = tool_output(&value);
-                let _ = engine.resume_human(&mut doc, &coord, &callback_id, output, state.now());
-            } else {
-                let _ = engine.resume_human(&mut doc, &coord, &callback_id, value, state.now());
+                if let Ok(Some(KernelAction::RollbackAndFail { .. })) =
+                    engine.resume_human(&mut doc, &coord, &callback_id, output, state.now())
+                {
+                    flush_refutations(state, &mut engine, &run_id, &room_id, &lease).await;
+                    let _ = state.rooms.consume_callback(&run_id, &coord.raw_id, state.now() as i64).await;
+                    return rollback(state, &doc, &room_id, &lease).await;
+                }
+            } else if let Ok(Some(KernelAction::RollbackAndFail { .. })) =
+                engine.resume_human(&mut doc, &coord, &callback_id, value, state.now())
+            {
+                flush_refutations(state, &mut engine, &run_id, &room_id, &lease).await;
+                let _ = state.rooms.consume_callback(&run_id, &coord.raw_id, state.now() as i64).await;
+                return rollback(state, &doc, &room_id, &lease).await;
             }
             state.forget_callback(&run_id, &coord.raw_id);
             applied.push(coord.raw_id.clone());
@@ -851,7 +861,34 @@ async fn drive(
                         Ok(AdapterOutcome::Completed { output, meter }) => {
                             results.push((coord, output, meter.cost_inr));
                         }
-                        Ok(_) => {
+                        Ok(AdapterOutcome::AsyncPending {
+                            task_handle,
+                            poll_url,
+                            ..
+                        }) => {
+                            let _ = engine.mark_running(doc, &coord, task_handle, poll_url, now);
+                            parked = true;
+                        }
+                        Ok(AdapterOutcome::ToolJobPending { job_id, .. }) => {
+                            let _ = engine.mark_running(doc, &coord, Some(job_id), None, now);
+                            parked = true;
+                        }
+                        Ok(AdapterOutcome::Suspended {
+                            callback_id,
+                            expires_at_ms,
+                            ..
+                        }) => {
+                            let _ = engine.suspend_step(doc, &coord, callback_id.clone(), expires_at_ms, now);
+                            let _ = state
+                                .rooms
+                                .open_callback(
+                                    &run_id,
+                                    &coord.raw_id,
+                                    &callback_id,
+                                    expires_at_ms.map(|t| t as i64),
+                                    now as i64,
+                                )
+                                .await;
                             parked = true;
                         }
                         Err(error) => {
@@ -862,7 +899,7 @@ async fn drive(
                 // Apply every branch that completed first so outputs & spend are never lost on a
                 // park or partial failure.
                 if let Err(outcome) =
-                    apply_parallel_results(state, engine, doc, &run_id, results, now, lease).await
+                    apply_parallel_results(state, engine, doc, room_id, results, now, lease).await
                 {
                     return outcome;
                 }
@@ -887,6 +924,9 @@ async fn drive(
                         }
                     }
                 } else if parked {
+                    if !persist(state, doc, db::RUNNING, None, lease).await {
+                        return RoomOutcome::LeaseLost;
+                    }
                     return RoomOutcome::Parked {
                         status: db::RUNNING.to_string(),
                         wake_at_ms: Some(now as i64 + config.poll_backoff_ms),
@@ -959,10 +999,15 @@ async fn drive(
                     .await
                 {
                     Ok(AdapterOutcome::Completed { output, meter }) => {
-                        if let Err(error) =
-                            engine.complete_step(doc, &coord, output, meter.cost_inr, now)
-                        {
-                            return fail(state, &run_id, &error.to_string(), lease).await;
+                        match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
+                            Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+                                flush_refutations(state, engine, &run_id, room_id, lease).await;
+                                return rollback(state, doc, room_id, lease).await;
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                return fail(state, &run_id, &error.to_string(), lease).await;
+                            }
                         }
                         if !persist(state, doc, db::RUNNING, None, lease).await {
                             return RoomOutcome::LeaseLost;
@@ -1011,10 +1056,15 @@ async fn drive(
                     .await
                 {
                     Ok(AdapterOutcome::Completed { output, meter }) => {
-                        if let Err(error) =
-                            engine.complete_step(doc, &coord, output, meter.cost_inr, now)
-                        {
-                            return fail(state, &run_id, &error.to_string(), lease).await;
+                        match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
+                            Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+                                flush_refutations(state, engine, &run_id, room_id, lease).await;
+                                return rollback(state, doc, room_id, lease).await;
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                return fail(state, &run_id, &error.to_string(), lease).await;
+                            }
                         }
                         if !persist(state, doc, db::RUNNING, None, lease).await {
                             return RoomOutcome::LeaseLost;
@@ -1413,7 +1463,7 @@ async fn apply_parallel_results(
     state: &AppState,
     engine: &mut Engine,
     doc: &mut BlackboardDoc,
-    run_id: &str,
+    room_id: &str,
     results: Vec<(StepCoord, Value, f64)>,
     now: u64,
     lease: &db::Lease,
@@ -1421,8 +1471,16 @@ async fn apply_parallel_results(
     if results.is_empty() {
         return Ok(());
     }
-    if let Err(error) = engine.complete_parallel_batch(doc, results, now) {
-        return Err(fail(state, run_id, &error.to_string(), lease).await);
+    let run_id = doc.run_id.clone();
+    match engine.complete_parallel_batch(doc, results, now) {
+        Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+            flush_refutations(state, engine, &run_id, room_id, lease).await;
+            return Err(rollback(state, doc, room_id, lease).await);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(fail(state, &run_id, &error.to_string(), lease).await);
+        }
     }
     if !persist(state, doc, db::RUNNING, None, lease).await {
         return Err(RoomOutcome::LeaseLost);

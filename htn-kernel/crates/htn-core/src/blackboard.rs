@@ -184,6 +184,9 @@ pub struct BlackboardDoc {
     /// this is the *parent's* name for it, and it is the edge in the tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_budget_frame: Option<String>,
+    /// Nesting depth of this run (`0` for root rooms, incremented per child Way).
+    #[serde(default)]
+    pub depth: u32,
     pub revision: u32,
     /// `RUNNING` | `SUSPENDED` | `READY_FOR_COMMIT` | `VERIFIED` | `ROLLED_BACK`.
     pub status: String,
@@ -204,6 +207,7 @@ impl Default for BlackboardDoc {
             goal_ref: None,
             parent_run_id: None,
             parent_budget_frame: None,
+            depth: 0,
             revision: 1,
             status: "PENDING".to_string(),
             steps: IndexMap::new(),
@@ -603,6 +607,9 @@ impl BlackboardDoc {
         if let Some(frame) = &self.parent_budget_frame {
             out.push_str(&meta("htn-parent-budget-frame", frame));
         }
+        if self.depth > 0 {
+            out.push_str(&meta("htn-depth", &self.depth.to_string()));
+        }
         out.push_str("</head>\n<body>\n<main id=\"workspace\">\n");
 
         out.push_str("<section id=\"execution-status\">\n<table>\n");
@@ -674,6 +681,9 @@ impl BlackboardDoc {
                                     "htn-parent-run-id" => doc.parent_run_id = Some(content),
                                     "htn-parent-budget-frame" => {
                                         doc.parent_budget_frame = Some(content)
+                                    }
+                                    "htn-depth" => {
+                                        doc.depth = content.parse::<u32>().unwrap_or(0);
                                     }
                                     _ => {}
                                 }

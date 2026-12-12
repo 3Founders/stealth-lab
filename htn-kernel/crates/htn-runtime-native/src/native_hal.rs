@@ -843,15 +843,15 @@ impl NativeHal {
         caller: Option<&str>,
     ) -> Result<AdapterOutcome, HalError> {
         if items.is_empty() {
-            return Err(HalError::Protocol(format!(
-                "step {}: sweep input list is empty (0 items to fan out)",
-                invocation.coord.raw_id
-            )));
+            return Ok(AdapterOutcome::Completed {
+                output: serde_json::json!({ "items": [], "count": 0, "text": "[]" }),
+                meter: MeterReading::default(),
+            });
         }
 
         const SWEEP_CONCURRENCY: usize = 5;
         let total = items.len();
-        let per_item_budget = (invocation.max_cost_inr / (total as f64)).max(0.01);
+        let per_item_budget = invocation.max_cost_inr / (total as f64);
 
         let mut base_inputs = invocation.inputs.clone();
         if let Some(obj) = base_inputs.as_object_mut() {
@@ -1905,21 +1905,42 @@ impl NativeHal {
             _ => IndexMap::new(),
         };
 
-        let (mut engine, mut doc) = Engine::init_child(
-            &child,
-            goal.as_ref(),
-            inputs,
-            &child_run_id,
-            ParentLink {
-                run_id: parent_run_id.to_string(),
-                budget_frame: invocation.coord.raw_id.clone(),
-            },
-            depth + 1,
-            self.now_epoch_ms(),
-        )
-        .map_err(|e| HalError::Workflow(e.to_string()))?;
+        let parent_link = ParentLink {
+            run_id: parent_run_id.to_string(),
+            budget_frame: invocation.coord.raw_id.clone(),
+        };
+        let (mut engine, mut doc) = if invocation.max_cost_inr > 0.0 {
+            let child_cap = if child.max_cost_inr > 0.0 {
+                invocation.max_cost_inr.min(child.max_cost_inr)
+            } else {
+                invocation.max_cost_inr
+            };
+            Engine::init_child_with_slice(
+                &child,
+                goal.as_ref(),
+                inputs,
+                &child_run_id,
+                parent_link,
+                depth + 1,
+                child_cap,
+                self.now_epoch_ms(),
+            )
+            .map_err(|e| HalError::Workflow(e.to_string()))?
+        } else {
+            Engine::init_child(
+                &child,
+                goal.as_ref(),
+                inputs,
+                &child_run_id,
+                parent_link,
+                depth + 1,
+                self.now_epoch_ms(),
+            )
+            .map_err(|e| HalError::Workflow(e.to_string()))?
+        };
 
         let mut now = self.now_epoch_ms();
+        let mut finished = false;
         for _ in 0..512 {
             now += 1;
             let action = engine
@@ -1927,12 +1948,12 @@ impl NativeHal {
                 .map_err(|e| HalError::Workflow(e.to_string()))?;
             match action {
                 KernelAction::InvokeStep(child_invocation) => {
-                    let outcome = self
+                    match self
                         .dispatch_as(&child_invocation, &child_run_id, depth + 1, caller)
-                        .await?;
-                    match outcome {
-                        AdapterOutcome::Completed { output, meter } => {
-                            engine
+                        .await
+                    {
+                        Ok(AdapterOutcome::Completed { output, meter }) => {
+                            if let Some(KernelAction::RollbackAndFail { message, .. }) = engine
                                 .complete_step(
                                     &mut doc,
                                     &child_invocation.coord,
@@ -1940,22 +1961,37 @@ impl NativeHal {
                                     meter.cost_inr,
                                     now,
                                 )
-                                .map_err(|e| HalError::Workflow(e.to_string()))?;
+                                .map_err(|e| HalError::Workflow(e.to_string()))?
+                            {
+                                return Err(HalError::Workflow(format!(
+                                    "child run rolled back: {message}"
+                                )));
+                            }
                         }
-                        _ => {
+                        Ok(_) => {
                             return Err(HalError::Workflow(
                                 "a child step needs a person or a device; run it on the server"
                                     .to_string(),
                             ))
                         }
+                        Err(err) => {
+                            if let Some(KernelAction::RollbackAndFail { message, .. }) = engine
+                                .fail_step(
+                                    &mut doc,
+                                    &child_invocation.coord,
+                                    "ADAPTER_ERROR",
+                                    &err.to_string(),
+                                    now,
+                                )
+                                .map_err(|e| HalError::Workflow(e.to_string()))?
+                            {
+                                return Err(HalError::Workflow(format!(
+                                    "child run rolled back: {message}"
+                                )));
+                            }
+                        }
                     }
                 }
-                // A child that runs another procedure goes through the same door a room's first
-                // child does: `dispatch_as` routes the URL back into `run_child`, so a grandchild
-                // is a grandchild. This used to be the `other` arm, which meant nesting worked
-                // exactly one level deep and said "run it on the server" while running on the
-                // server. The depth cap and the budget slice stay the engine's — the host adds no
-                // second limit of its own.
                 KernelAction::SpawnSubWorkflow {
                     coord,
                     url,
@@ -1966,7 +2002,7 @@ impl NativeHal {
                         .step_def(&coord)
                         .map(|step| (step.trust, step.max_cost_inr))
                         .unwrap_or((TrustLevel::SessionSandbox, 0.0));
-                    let invocation = StepInvocation {
+                    let sub_invocation = StepInvocation {
                         coord: coord.clone(),
                         url,
                         executor: engine
@@ -1977,40 +2013,65 @@ impl NativeHal {
                         inputs,
                         max_cost_inr,
                     };
-                    let outcome = self
-                        .dispatch_as(&invocation, &child_run_id, depth + 1, caller)
-                        .await?;
-                    match outcome {
-                        AdapterOutcome::Completed { output, meter } => {
-                            engine
+                    match self
+                        .dispatch_as(&sub_invocation, &child_run_id, depth + 1, caller)
+                        .await
+                    {
+                        Ok(AdapterOutcome::Completed { output, meter }) => {
+                            if let Some(KernelAction::RollbackAndFail { message, .. }) = engine
                                 .complete_step(
                                     &mut doc,
-                                    &invocation.coord,
+                                    &sub_invocation.coord,
                                     output,
                                     meter.cost_inr,
                                     now,
                                 )
-                                .map_err(|e| HalError::Workflow(e.to_string()))?;
+                                .map_err(|e| HalError::Workflow(e.to_string()))?
+                            {
+                                return Err(HalError::Workflow(format!(
+                                    "child run rolled back: {message}"
+                                )));
+                            }
                         }
-                        _ => {
+                        Ok(_) => {
                             return Err(HalError::Workflow(
                                 "a nested procedure needs a person or a device; run it as a room"
                                     .to_string(),
                             ))
                         }
+                        Err(err) => {
+                            if let Some(KernelAction::RollbackAndFail { message, .. }) = engine
+                                .fail_step(
+                                    &mut doc,
+                                    &sub_invocation.coord,
+                                    "ADAPTER_ERROR",
+                                    &err.to_string(),
+                                    now,
+                                )
+                                .map_err(|e| HalError::Workflow(e.to_string()))?
+                            {
+                                return Err(HalError::Workflow(format!(
+                                    "child run rolled back: {message}"
+                                )));
+                            }
+                        }
                     }
                 }
-                KernelAction::FlushCommitsAndFinish { .. } => {
-                    // The inline child path does not deliver commits either; the release is what
-                    // makes the child's document say VERIFIED.
+                KernelAction::FlushCommitsAndFinish { commits, .. } => {
+                    for c in &commits {
+                        self.commit(&c.url, &c.payload, &c.idempotency_key).await?;
+                    }
                     let _ = engine.release_after_commit(&mut doc, now);
+                    finished = true;
                     break;
-                }                KernelAction::Idle => break,
+                }
+                KernelAction::Idle => {
+                    finished = true;
+                    break;
+                }
                 KernelAction::RollbackAndFail { message, .. } => {
                     return Err(HalError::Workflow(format!("child run rolled back: {message}")))
                 }
-                // A fan-out or an async poll inside a child is the room worker's job, not this
-                // loop's: it drives one child at a time and has no queue to poll from.
                 other => {
                     return Err(HalError::Workflow(format!(
                         "a child run fanned out or polled ({other:?}); run it as a room"
@@ -2018,8 +2079,13 @@ impl NativeHal {
                 }
             }
         }
+        if !finished {
+            return Err(HalError::Workflow(
+                "child run exceeded 512 step transitions without finishing".to_string(),
+            ));
+        }
 
-        let settled = htn_core::escrow::settled_inr(&doc);
+        let spent = htn_core::escrow::spent_inr(&doc);
         let mut output = serde_json::Map::new();
         for (key, field) in &doc.fields {
             output.insert(key.clone(), field.value.clone());
@@ -2032,7 +2098,7 @@ impl NativeHal {
             meter: MeterReading {
                 fuel: 0,
                 elapsed_ms: 0,
-                cost_inr: settled,
+                cost_inr: spent,
             },
         })
     }

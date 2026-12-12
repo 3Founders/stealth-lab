@@ -37,7 +37,8 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-          targets: wasm32-unknown-unknown
+      - name: Install wasm32 target for verifier build.rs
+        run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: htn-kernel

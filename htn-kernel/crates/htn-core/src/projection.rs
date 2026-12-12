@@ -169,7 +169,7 @@ enum Tok {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '[' | ']' | '?')
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | '?')
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, KernelError> {
@@ -281,8 +281,22 @@ fn lex(src: &str) -> Result<Vec<Tok>, KernelError> {
             }
             _ if is_word_char(c) => {
                 let start = i;
-                while i < chars.len() && is_word_char(chars[i]) {
-                    i += 1;
+                while i < chars.len() {
+                    if is_word_char(chars[i]) {
+                        i += 1;
+                    } else if chars[i] == '[' {
+                        // Consume path indexing segments like `$.items[0].name` as part of the path word,
+                        // while leaving list-literal delimiters like `[$.a]` as `LBracket` / `RBracket`.
+                        i += 1;
+                        while i < chars.len() && chars[i] != ']' {
+                            i += 1;
+                        }
+                        if i < chars.len() && chars[i] == ']' {
+                            i += 1;
+                        }
+                    } else {
+                        break;
+                    }
                 }
                 let word: String = chars[start..i].iter().collect();
                 match word.as_str() {
@@ -839,7 +853,7 @@ fn resolve(
                 if !head.is_empty() && root.get(head).is_some() {
                     reads.insert(head.to_string());
                 }
-                walk(root, rest)
+                walk(root, rest, optional)
             }
             None => {
                 let (head, tail) = split_head(rest);
@@ -849,7 +863,7 @@ fn resolve(
                         if tail.is_empty() {
                             Ok(field.value.clone())
                         } else {
-                            walk(&field.value, tail)
+                            walk(&field.value, tail, optional)
                         }
                     }
                     // `$.key?`: the buyer skipped it. Absent is not an error, and it is not a
@@ -869,7 +883,7 @@ fn resolve(
             if tail.is_empty() {
                 Ok(field.value.clone())
             } else {
-                walk(&field.value, tail)
+                walk(&field.value, tail, optional)
             }
         }
         None if optional => Ok(Value::Null),
@@ -891,7 +905,7 @@ enum Segment {
     Index(usize),
 }
 
-fn segments(rest: &str) -> Vec<Segment> {
+fn segments(rest: &str) -> Result<Vec<Segment>, KernelError> {
     let chars: Vec<char> = rest.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -902,11 +916,16 @@ fn segments(rest: &str) -> Vec<Segment> {
             while j < chars.len() && chars[j] != ']' {
                 j += 1;
             }
-            let digits: String = chars[start..j.min(chars.len())].iter().collect();
-            if let Ok(index) = digits.trim().parse::<usize>() {
-                out.push(Segment::Index(index));
+            if j >= chars.len() {
+                return Err(syntax(rest, i));
             }
-            i = (j + 1).min(chars.len());
+            let digits: String = chars[start..j].iter().collect();
+            let index = digits
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| syntax(rest, start))?;
+            out.push(Segment::Index(index));
+            i = j + 1;
             continue;
         }
         let start = i;
@@ -920,17 +939,20 @@ fn segments(rest: &str) -> Vec<Segment> {
             i += 1;
         }
     }
-    out
+    Ok(out)
 }
 
-fn walk(base: &Value, rest: &str) -> Result<Value, KernelError> {
+fn walk(base: &Value, rest: &str, optional: bool) -> Result<Value, KernelError> {
     let mut current = base.clone();
-    for segment in segments(rest) {
+    for segment in segments(rest)? {
         current = match (segment, &current) {
             (Segment::Key(key), Value::Object(map)) => map.get(&key).cloned().unwrap_or(Value::Null),
             (Segment::Index(index), Value::Array(items)) => {
                 items.get(index).cloned().unwrap_or(Value::Null)
             }
+            (_, Value::Null) if optional => return Ok(Value::Null),
+            (Segment::Key(_), _) if optional => return Ok(Value::Null),
+            (Segment::Index(_), _) if optional => return Ok(Value::Null),
             (Segment::Key(key), other) => {
                 return Err(KernelError::TypeMismatch(format!(
                     "`{key}` is not a field of {other}"
@@ -949,16 +971,20 @@ fn walk(base: &Value, rest: &str) -> Result<Value, KernelError> {
 // ------------------------------------------------------------------- helpers
 
 fn as_f64(value: &Value) -> Option<f64> {
-    match value {
+    let n = match value {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
         Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         _ => None,
-    }
+    }?;
+    n.is_finite().then_some(n)
 }
 
 /// Keep integers as integers so a round-trip through JSON does not turn `3` into `3.0`.
 fn number_value(value: f64) -> Value {
+    if !value.is_finite() {
+        return Value::Null;
+    }
     if value.fract() == 0.0 && value.abs() < 9.0e15 {
         Value::from(value as i64)
     } else {
@@ -967,9 +993,12 @@ fn number_value(value: f64) -> Value {
 }
 
 fn loose_eq(a: &Value, b: &Value) -> bool {
-    if let (Some(x), Some(y)) = (as_f64(a), as_f64(b)) {
-        if matches!(a, Value::Number(_)) || matches!(b, Value::Number(_)) {
-            return x == y;
+    // Never coerce Bool to f64 in equality: prevents non-transitive `"1" == 1 == true` != `"1" == true`.
+    if !matches!(a, Value::Bool(_)) && !matches!(b, Value::Bool(_)) {
+        if let (Some(x), Some(y)) = (as_f64(a), as_f64(b)) {
+            if matches!(a, Value::Number(_)) || matches!(b, Value::Number(_)) {
+                return x == y;
+            }
         }
     }
     a == b

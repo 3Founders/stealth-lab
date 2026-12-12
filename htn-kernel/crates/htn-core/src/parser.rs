@@ -790,9 +790,8 @@ impl Step {
         if let Some(when) = &self.when {
             out.extend(projection::reads_of(when)?);
         }
-        if let Some(assert) = &self.assert {
-            out.extend(projection::reads_of(assert)?);
-        }
+        // `assert` evaluates against the step's own raw output, not blackboard fields,
+        // so it must not be recorded as a blackboard read for staleness or IFC taint.
         if let Some(sweep) = &self.sweep {
             out.extend(projection::reads_of(sweep)?);
         }
@@ -947,8 +946,13 @@ fn parse(
         .and_then(TrustLevel::parse)
         .unwrap_or_default();
     let max_cost_inr = fm_f64(&meta, "max_cost_inr").unwrap_or(0.0);
+    if !max_cost_inr.is_finite() || max_cost_inr < 0.0 {
+        return Err(KernelError::Parse(format!(
+            "frontmatter max_cost_inr must be a finite non-negative number (got {max_cost_inr})"
+        )));
+    }
     let total: f64 = steps.iter().map(|s| s.max_cost_inr).sum();
-    if total > max_cost_inr + 1e-9 {
+    if !total.is_finite() || total > max_cost_inr + 1e-9 {
         return Err(KernelError::BudgetOverflow {
             total,
             ceiling: max_cost_inr,
@@ -1036,15 +1040,46 @@ fn check_prompt(step: &Step) -> Result<()> {
             step.executor.label()
         )));
     }
+    if step.sweep.is_some()
+        && !matches!(
+            step.executor,
+            Executor::Mcp | Executor::Model | Executor::Http | Executor::Python
+        )
+    {
+        return Err(KernelError::Parse(format!(
+            "step {}: `sweep` is only supported on `mcp`, `model`, `http`, or `python` steps (not `{}`)",
+            step.coord.raw_id,
+            step.executor.label()
+        )));
+    }
     if step.prompt.is_none() {
         // No `prompt:` is not an error any more: the step's goal (its label) is the instruction, so
         // a `model` step may carry `system`, `model_name` and `context_group` without repeating
-        // itself in a `prompt:`. What must still hold is that a *declared* prompt is on a model step.
+        // itself in a `prompt:`. What must still hold is that a *declared* prompt is on a model step,
+        // and any placeholders in `system:` must still name declared inputs.
         if step.context_group.is_some() && step.executor != Executor::Model {
             return Err(KernelError::Parse(format!(
                 "step {}: `context_group` only means something on a `model` step",
                 step.coord.raw_id
             )));
+        }
+        if let Some(sys) = step.system.as_deref() {
+            for name in placeholders(sys)? {
+                if name == "item" && step.sweep.is_some() {
+                    continue;
+                }
+                if !step.inputs.contains_key(&name) {
+                    let declared = if step.inputs.is_empty() {
+                        "it declares none".to_string()
+                    } else {
+                        step.inputs.keys().cloned().collect::<Vec<_>>().join(", ")
+                    };
+                    return Err(KernelError::Parse(format!(
+                        "step {}: `{{{{{name}}}}}` in `system` is not one of this step's inputs ({declared})",
+                        step.coord.raw_id
+                    )));
+                }
+            }
         }
         return Ok(());
     }
@@ -1466,9 +1501,16 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
                 })?
             }
             "max_cost_inr" => {
-                step.max_cost_inr = value.as_f64().ok_or_else(|| {
+                let cost = value.as_f64().ok_or_else(|| {
                     KernelError::Parse(format!("step {}: max_cost_inr is not a number", step.coord.raw_id))
-                })?
+                })?;
+                if !cost.is_finite() || cost < 0.0 {
+                    return Err(KernelError::Parse(format!(
+                        "step {}: max_cost_inr must be a finite non-negative number (got {cost})",
+                        step.coord.raw_id
+                    )));
+                }
+                step.max_cost_inr = cost;
             }
             "when" => step.when = Some(scalar(value)),
             "assert" => step.assert = Some(scalar(value)),
@@ -1861,6 +1903,12 @@ fn build_dag(steps: &mut [Step]) -> Result<()> {
             }
         }
         if !steps[i].after.is_empty() {
+            if steps[i].after.contains(&coord) {
+                return Err(KernelError::Parse(format!(
+                    "step {}: dependency cycle (step depends on itself)",
+                    coord.raw_id
+                )));
+            }
             edges = steps[i].after.clone();
         }
         steps[i].depends_on = edges;
@@ -1874,6 +1922,127 @@ fn build_dag(steps: &mut [Step]) -> Result<()> {
                     coord: step.coord.raw_id.clone(),
                     dep: dep.raw_id.clone(),
                 });
+            }
+        }
+    }
+    // Reject any cyclic dependency graph (Tarjan / Kahn topological pass) at compile time
+    // instead of letting `Engine::step` spin forever on `Idle`.
+    validate_acyclic(steps)?;
+    Ok(())
+}
+
+/// Topological ordering of `steps` based on `depends_on` (ties broken by listing order).
+/// Returns an error naming the steps trapped in a cycle if the graph is not a DAG.
+pub fn validate_acyclic(steps: &[Step]) -> Result<Vec<usize>> {
+    let n = steps.len();
+    let mut idx_by_coord: std::collections::HashMap<&StepCoord, usize> =
+        std::collections::HashMap::with_capacity(n);
+    for (i, s) in steps.iter().enumerate() {
+        idx_by_coord.insert(&s.coord, i);
+    }
+
+    let mut in_deg = vec![0usize; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, s) in steps.iter().enumerate() {
+        for dep in &s.depends_on {
+            if let Some(&d_idx) = idx_by_coord.get(dep) {
+                if d_idx == i {
+                    return Err(KernelError::Parse(format!(
+                        "step {}: dependency cycle (step depends on itself)",
+                        s.coord.raw_id
+                    )));
+                }
+                dependents[d_idx].push(i);
+                in_deg[i] += 1;
+            }
+        }
+    }
+
+    // Min-heap by listing index keeps topological order deterministic and close to source order.
+    let mut ready: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
+        std::collections::BinaryHeap::new();
+    for (i, &deg) in in_deg.iter().enumerate() {
+        if deg == 0 {
+            ready.push(std::cmp::Reverse(i));
+        }
+    }
+
+    let mut order = Vec::with_capacity(n);
+    while let Some(std::cmp::Reverse(u)) = ready.pop() {
+        order.push(u);
+        for &v in &dependents[u] {
+            in_deg[v] -= 1;
+            if in_deg[v] == 0 {
+                ready.push(std::cmp::Reverse(v));
+            }
+        }
+    }
+
+    if order.len() != n {
+        let cycle_nodes: Vec<&str> = in_deg
+            .iter()
+            .enumerate()
+            .filter(|(_, &deg)| deg > 0)
+            .map(|(i, _)| steps[i].coord.raw_id.as_str())
+            .collect();
+        return Err(KernelError::Parse(format!(
+            "dependency cycle detected involving step(s): {}",
+            cycle_nodes.join(", ")
+        )));
+    }
+    Ok(order)
+}
+
+/// Best-effort topological order for already-validated step slices (used by IFC static taint).
+pub fn topo_order(steps: &[Step]) -> Vec<usize> {
+    validate_acyclic(steps).unwrap_or_else(|_| (0..steps.len()).collect())
+}
+
+/// Static antichain write-set disjointness check: rejects any pair of unguarded steps that can
+/// run concurrently (neither reaches the other in the DAG) and write the same output key.
+pub fn check_parallel_write_conflicts(steps: &[Step]) -> Result<()> {
+    let n = steps.len();
+    let order = validate_acyclic(steps)?;
+    let mut idx_by_coord: std::collections::HashMap<&StepCoord, usize> =
+        std::collections::HashMap::with_capacity(n);
+    for (i, s) in steps.iter().enumerate() {
+        idx_by_coord.insert(&s.coord, i);
+    }
+
+    // Ancestor bitset (Vec<Vec<bool>>) in topological order: ancestors[u][v] == true iff v precedes u.
+    let mut ancestors = vec![vec![false; n]; n];
+    for &u in &order {
+        for dep in &steps[u].depends_on {
+            if let Some(&d) = idx_by_coord.get(dep) {
+                ancestors[u][d] = true;
+                let dep_anc = ancestors[d].clone();
+                for (slot, &has) in ancestors[u].iter_mut().zip(dep_anc.iter()) {
+                    *slot |= has;
+                }
+            }
+        }
+    }
+
+    for i in 0..n {
+        if steps[i].when.is_some() || steps[i].outputs.is_empty() {
+            continue;
+        }
+        for j in (i + 1)..n {
+            if steps[j].when.is_some() || steps[j].outputs.is_empty() {
+                continue;
+            }
+            // Ordered pair: one must finish before the other starts -> no parallel WAW hazard.
+            if ancestors[i][j] || ancestors[j][i] {
+                continue;
+            }
+            for key in steps[i].outputs.keys() {
+                if steps[j].outputs.contains_key(key) {
+                    return Err(KernelError::ParallelWriteConflict {
+                        key: key.clone(),
+                        a: steps[i].coord.raw_id.clone(),
+                        b: steps[j].coord.raw_id.clone(),
+                    });
+                }
             }
         }
     }

@@ -69,7 +69,9 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
         });
     }
 
-    // 2. static taint, in listing order (which is a topological order by construction)
+    // 2. static taint, in topological order so forward `after:` edges cannot bypass taint checks
+    let owned_steps: Vec<crate::parser::Step> = steps.iter().map(|s| (*s).clone()).collect();
+    let order = crate::parser::topo_order(&owned_steps);
     let mut declared: IndexMap<String, Sensitivity> = IndexMap::new();
     for (key, input) in &procedure.inputs {
         declared.insert(key.clone(), input.sensitivity);
@@ -81,7 +83,8 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
         }
     }
 
-    for step in &steps {
+    for &idx in &order {
+        let step = &steps[idx];
         let reads = step.read_keys()?;
         let read_sensitivity = reads
             .iter()
