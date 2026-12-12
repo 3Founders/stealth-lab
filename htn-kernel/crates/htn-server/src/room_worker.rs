@@ -2104,21 +2104,24 @@ fn child_output(child: &RoomRow) -> Value {
     }
 }
 
-/// Extract `<id>` from a Kell Way URL (`https://kell.org.in/way/<id>`).
+/// Extract `<id>` from a Kell procedure/Way URL (`https://kell.org.in/proc/<id>` or `/way/<id>`).
 fn kell_way_id_of(url: &str) -> Option<&str> {
     let trimmed = url.trim().split(['?', '#']).next()?;
     let lower = trimmed.to_ascii_lowercase();
-    let prefix_len = if lower.starts_with("https://kell.org.in/way/") {
-        "https://kell.org.in/way/".len()
-    } else if lower.starts_with("https://www.kell.org.in/way/") {
-        "https://www.kell.org.in/way/".len()
-    } else if lower.starts_with("http://kell.org.in/way/") {
-        "http://kell.org.in/way/".len()
-    } else if lower.starts_with("http://www.kell.org.in/way/") {
-        "http://www.kell.org.in/way/".len()
-    } else {
-        return None;
-    };
+    let prefixes = [
+        "https://kell.org.in/proc/",
+        "https://www.kell.org.in/proc/",
+        "http://kell.org.in/proc/",
+        "http://www.kell.org.in/proc/",
+        "https://kell.org.in/way/",
+        "https://www.kell.org.in/way/",
+        "http://kell.org.in/way/",
+        "http://www.kell.org.in/way/",
+    ];
+    let prefix_len = prefixes
+        .iter()
+        .find(|p| lower.starts_with(**p))
+        .map(|p| p.len())?;
     let id = trimmed[prefix_len..].trim_end_matches('/');
     if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
         None

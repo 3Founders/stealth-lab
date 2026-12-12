@@ -496,7 +496,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
                     </tr>
                     <tr>
                       <td><b>Nested service</b></td>
-                      <td><code>[Title][procedure][https://www.kell.org.in/way/&lt;id&gt;]</code></td>
+                      <td><code>[Title][procedure][https://www.kell.org.in/proc/&lt;id&gt;]</code></td>
                       <td>Reuse another published service as a step with built-in safety limits.</td>
                     </tr>
                   </tbody>

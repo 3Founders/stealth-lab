@@ -528,10 +528,14 @@ pub fn classify_path(path: &str) -> Option<HypertextKind> {
         return Some(HypertextKind::Procedure);
     }
 
-    // A Kell Way URL (`https://kell.org.in/way/<id>`) names a stored procedure resolved over the
-    // host's authenticated internal bridge, never fetched as public HTML.
+    // A Kell procedure/Way URL (`https://kell.org.in/proc/<id>` or `/way/<id>`) names a stored
+    // procedure resolved over the host's authenticated internal bridge, never fetched as public HTML.
     if let Some(after_host) = lower
-        .strip_prefix("https://kell.org.in/way/")
+        .strip_prefix("https://kell.org.in/proc/")
+        .or_else(|| lower.strip_prefix("https://www.kell.org.in/proc/"))
+        .or_else(|| lower.strip_prefix("http://kell.org.in/proc/"))
+        .or_else(|| lower.strip_prefix("http://www.kell.org.in/proc/"))
+        .or_else(|| lower.strip_prefix("https://kell.org.in/way/"))
         .or_else(|| lower.strip_prefix("https://www.kell.org.in/way/"))
         .or_else(|| lower.strip_prefix("http://kell.org.in/way/"))
         .or_else(|| lower.strip_prefix("http://www.kell.org.in/way/"))

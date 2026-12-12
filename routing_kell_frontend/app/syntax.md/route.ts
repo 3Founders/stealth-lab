@@ -58,7 +58,7 @@ When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public 
 - **Strict Stage Barriers:** Stage \`N\` waits for ALL steps in stages \`< N\` to complete before dispatching. Sibling branches (\`2a.\`, \`2b.\`) run concurrently (isolated from each other) and join at \`3.\`. Multi-step branch tracks (\`2a.\` -> \`2a.1.\` beside \`2b.\` -> \`2b.1.\`) stay isolated until \`3.\`. \`- group:\` is for context-window grouping only, NOT dependency ordering.
 - **Fan-Out Sweep:** \`- sweep: $.array_key\` with \`{{item}}\` in \`- prompt:\` runs up to 25 parallel child calls (one per item).
 - **\`- check:\` Evaluator:** Bounded expression language supporting JSON paths (\`$.key\`, \`$.nested.field\`, optional \`$.key?\`), literals, arithmetic, comparisons (\`==\`, \`!=\`, \`<\`, \`<=\`, \`>\`, \`>=\`), and \`and\`/\`or\`/\`not\`. Built-in checks automatically reject empty outputs, refusals, and placeholders; for JSON outputs, assert concrete parsed fields (e.g. \`$.verified == true\`, \`$.count > 0\`) instead of only \`!= ''\`.
-- **Nested Way:** \`[Title][procedure][https://www.kell.org.in/way/<id>]\`.
+- **Nested Service:** \`[Title][procedure][https://www.kell.org.in/proc/<id>]\` (also accepts \`/way/<id>\`).
 
 ## Mandatory \`## Example\` Section (Required for Every Compulsory Input)
 A \`## Example\` section at the bottom of \`procedure.md\` is **MANDATORY** whenever your Way declares any required \`- needs:\` inputs (submission is blocked if any required input is missing an example):

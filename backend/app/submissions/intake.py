@@ -134,14 +134,14 @@ def classify_produces(raw: Any, where: str) -> Optional[list[str]]:
 
 
 _WAY_URL_RE = re.compile(
-    r"^(?:https?://(?:www\.)?kell\.org\.in)?/way/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
+    r"^(?:https?://(?:www\.)?kell\.org\.in)?/(?:way|proc)/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
     re.I,
 )
 _DB_PROC_RE = re.compile(r"^db://procedures?/([^/\s?#]+)/?(?:[?#].*)?$", re.I)
 
 
 def extract_way_id(value: str) -> Optional[str]:
-    """Return the Way id from `https://kell.org.in/way/<id>`, `/way/<id>`, or legacy `db://procedures/<id>`."""
+    """Return the id from `https://kell.org.in/proc/<id>`, `/way/<id>`, or legacy `db://procedures/<id>`."""
     raw = str(value or "").strip()
     if not raw:
         return None
