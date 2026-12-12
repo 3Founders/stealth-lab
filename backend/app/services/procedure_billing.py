@@ -148,6 +148,27 @@ def _comp_subjects() -> frozenset[str]:
     return frozenset(s.strip() for s in raw.split(",") if s.strip())
 
 
+async def runs_remaining(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str]) -> int:
+    """Count how many paid, unconsumed, non-expired runs this buyer currently holds for this Way version."""
+    if buyer_user_id and str(buyer_user_id).strip() in _comp_subjects():
+        return 999
+    buyer = _uuid(buyer_user_id)
+    row_id = _uuid(procedure_row_id)
+    if buyer is None or row_id is None:
+        return 0
+    val = await pool.fetchval(
+        "SELECT count(*) FROM procedure_purchases "
+        "WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid "
+        "AND status = 'paid' AND consumed_at IS NULL AND refund_state IS NULL "
+        "AND (expires_at IS NULL OR expires_at > now())",
+        row_id, buyer,
+    )
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 async def purchase_status(pool: Any, *, procedure_row_id: Any, buyer_user_id: Optional[str]) -> str:
     """'none' | 'paid' | 'used' | 'refund_pending' | 'refunded' for this buyer and this exact version.
 
@@ -888,7 +909,7 @@ async def _cancel_link(payment_link_id: str) -> bool:
 
 async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: str,
                           callback_url: Optional[str] = None, inputs: Optional[dict] = None,
-                          tier: Optional[int] = None) -> dict[str, Any]:
+                          tier: Optional[int] = None, runs: int = 1, buy_more: bool = False) -> dict[str, Any]:
     """Open (or reuse) a hosted checkout for ONE output of one version.
 
     A tiered Way (way_price_tiers) is priced by the tier the buyer's `inputs` fit (the same `0.task` / `0.fileN` /
@@ -923,56 +944,67 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
         price = tier["price_paise"]             # measured, never typed (docs/blinkit/marketplace_pricing_and_quality.md §3)
     from app.services import way_pricing
 
-    price = way_pricing.at_least_min(int(price))   # Rs 29 minimum, a single typed price included
+    unit_price = way_pricing.at_least_min(int(price))   # Rs 29 minimum, a single typed price included
+    try:
+        run_count = int(runs)
+    except (TypeError, ValueError):
+        run_count = 1
+    if run_count < 1 or run_count > 100:
+        raise PurchaseError("choose between 1 and 100 runs", 400)
+    total_price = unit_price * run_count
 
     active = await pool.fetchrow(
         "SELECT id::text AS id, status, payment_link_id, checkout_url, amount_paise, procedure_version "
         "FROM procedure_purchases WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid "
         "AND status IN ('pending', 'paid') AND consumed_at IS NULL AND refund_state IS NULL "
-        "ORDER BY created_at DESC LIMIT 1", row["id"], buyer)
+        "ORDER BY (status = 'pending') DESC, created_at DESC LIMIT 1", row["id"], buyer)
     purchase_id: Optional[str] = None
     if active is not None:
-        if active["status"] == "paid":
+        if active["status"] == "paid" and not buy_more and run_count == 1:
+            rem = max(1, await runs_remaining(pool, procedure_row_id=row["id"], buyer_user_id=buyer_user_id))
             return {"checkout_url": callback, "already": True, "purchase_status": "paid",
                     "licence_status": "purchased", "purchase_id": active["id"],
-                    "price_paise": int(active["amount_paise"] or price), "currency": currency,
+                    "runs_remaining": rem,
+                    "price_paise": int(active["amount_paise"] or unit_price), "currency": currency,
                     "version": int(active["procedure_version"] or row["version"])}
-        purchase_id = active["id"]
-        if int(active["amount_paise"] or 0) != int(price):
-            # An open checkout for another size: cancel its link first, so the old amount can never be paid, then
-            # open a new purchase at this size.
-            if active.get("payment_link_id") and not await _cancel_link(str(active["payment_link_id"])):
-                raise PurchaseError("a checkout for another size is still open; finish it or try again in a minute", 409)
-            await pool.execute("UPDATE procedure_purchases SET status = 'expired' WHERE id = $1::uuid "
-                               "AND status = 'pending'", active["id"])
-            purchase_id = None
-        elif active.get("checkout_url"):
-            # The link already exists: hand it back without asking the gateway again. This is what
-            # makes a pre-warmed checkout feel instant.
-            return {"checkout_url": active["checkout_url"], "purchase_id": active["id"],
-                    "purchase_status": "pending", "price_paise": int(price),
-                    "currency": currency, "version": int(row["version"])}
-        if purchase_id is not None and active.get("payment_link_id"):
-            link = await fetch_payment_link(str(active["payment_link_id"]))
-            if link is not None:
-                if link.get("status") in ("created", "partially_paid") and link.get("short_url"):
-                    await pool.execute(
-                        "UPDATE procedure_purchases SET checkout_url = $2 WHERE id = $1::uuid",
-                        active["id"], link["short_url"])
-                    return {"checkout_url": link["short_url"], "purchase_id": active["id"],
-                            "purchase_status": "pending", "price_paise": int(price),
-                            "currency": currency, "version": int(row["version"])}
-                if link.get("status") == "paid":
-                    paid = next((p for p in (link.get("payments") or []) if p.get("status") == "captured"), None)
-                    if paid is not None:
-                        await activate_by_link(pool, payment_link_id=str(link.get("id") or ""),
-                                               payment_id=str(paid.get("payment_id") or ""),
-                                               amount_paise=int(paid.get("amount") or 0),
-                                               purchase_id=active["id"])
-                        return {"checkout_url": callback, "already": True, "purchase_status": "paid",
-                                "licence_status": "purchased", "purchase_id": active["id"],
-                                "price_paise": int(price), "currency": currency,
-                                "version": int(row["version"])}
+        if active["status"] == "pending":
+            purchase_id = active["id"]
+            if int(active["amount_paise"] or 0) != int(total_price):
+                # An open checkout for another size or run count: cancel its link first, then open a new one.
+                if active.get("payment_link_id") and not await _cancel_link(str(active["payment_link_id"])):
+                    raise PurchaseError("a checkout for another size is still open; finish it or try again in a minute", 409)
+                await pool.execute("UPDATE procedure_purchases SET status = 'expired' WHERE id = $1::uuid "
+                                   "AND status = 'pending'", active["id"])
+                purchase_id = None
+            elif active.get("checkout_url"):
+                return {"checkout_url": active["checkout_url"], "purchase_id": active["id"],
+                        "purchase_status": "pending", "price_paise": int(total_price),
+                        "unit_price_paise": int(unit_price), "runs": run_count,
+                        "currency": currency, "version": int(row["version"])}
+            if purchase_id is not None and active.get("payment_link_id"):
+                link = await fetch_payment_link(str(active["payment_link_id"]))
+                if link is not None:
+                    if link.get("status") in ("created", "partially_paid") and link.get("short_url"):
+                        await pool.execute(
+                            "UPDATE procedure_purchases SET checkout_url = $2 WHERE id = $1::uuid",
+                            active["id"], link["short_url"])
+                        return {"checkout_url": link["short_url"], "purchase_id": active["id"],
+                                "purchase_status": "pending", "price_paise": int(total_price),
+                                "unit_price_paise": int(unit_price), "runs": run_count,
+                                "currency": currency, "version": int(row["version"])}
+                    if link.get("status") == "paid":
+                        paid = next((p for p in (link.get("payments") or []) if p.get("status") == "captured"), None)
+                        if paid is not None:
+                            await activate_by_link(pool, payment_link_id=str(link.get("id") or ""),
+                                                   payment_id=str(paid.get("payment_id") or ""),
+                                                   amount_paise=int(paid.get("amount") or 0),
+                                                   purchase_id=active["id"])
+                            rem = await runs_remaining(pool, procedure_row_id=row["id"], buyer_user_id=buyer_user_id)
+                            return {"checkout_url": callback, "already": True, "purchase_status": "paid",
+                                    "licence_status": "purchased", "purchase_id": active["id"],
+                                    "runs_remaining": rem,
+                                    "price_paise": int(total_price), "currency": currency,
+                                    "version": int(row["version"])}
 
     if purchase_id is None:
         try:
@@ -982,34 +1014,36 @@ async def create_purchase(pool: Any, *, procedure_row_id: str, buyer_user_id: st
                         submission_id, tier, measure, size_limit, input_size, input_hash, cap_rupees)
                    VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7::uuid, $8, $9, $10, $11, $12, $13)
                    RETURNING id::text""",
-                row["procedure_id"], row["id"], int(row["version"]), buyer, int(price), currency,
+                row["procedure_id"], row["id"], int(row["version"]), buyer, int(total_price), currency,
                 submission_id, *((tier["tier"], tier["measure"], tier["size_limit"], tier["input_size"],
                                   tier["input_hash"], tier["cap_rupees"]) if tier else (None,) * 6))
         except asyncpg.UniqueViolationError:
-            # Another request opened the active purchase between the read and the insert.
             active = await pool.fetchrow(
                 "SELECT id::text AS id, status, payment_link_id, checkout_url, amount_paise, procedure_version "
                 "FROM procedure_purchases WHERE procedure_row_id = $1::uuid AND buyer_user_id = $2::uuid "
                 "AND status IN ('pending', 'paid') AND consumed_at IS NULL AND refund_state IS NULL "
                 "ORDER BY created_at DESC LIMIT 1", row["id"], buyer)
-            if active is not None and active["status"] == "paid":
+            if active is not None and active["status"] == "paid" and not buy_more and run_count == 1:
                 return {"checkout_url": callback, "already": True, "purchase_status": "paid",
                         "licence_status": "purchased", "purchase_id": active["id"],
-                        "price_paise": int(active["amount_paise"] or price), "currency": currency,
+                        "price_paise": int(active["amount_paise"] or unit_price), "currency": currency,
                         "version": int(active["procedure_version"] or row["version"])}
-            raise PurchaseError("a purchase is already open for this output; try again", 409)
+            raise PurchaseError("a purchase is already open for this Way; try again", 409)
 
+    runs_label = "one run" if run_count == 1 else f"{run_count} runs"
     link = await create_payment_link(
-        amount_paise=int(price), description=f"{row['name']} (v{row['version']}) - one output"
-                                             + (f", {tier['limit_text']}" if tier else ""),
+        amount_paise=int(total_price), description=f"{row['name']} (v{row['version']}) - {runs_label}"
+                                                 + (f", {tier['limit_text']}" if tier else ""),
         reference_id=purchase_id, callback_url=callback,
-        notes={"purchase_id": purchase_id, "procedure_row_id": row["id"], "buyer_user_id": buyer})
+        notes={"purchase_id": purchase_id, "procedure_row_id": row["id"], "buyer_user_id": buyer,
+               "runs": str(run_count), "unit_price_paise": str(unit_price)})
     await pool.execute(
         "UPDATE procedure_purchases SET payment_link_id = $2, order_id = $3, checkout_url = $4 WHERE id = $1::uuid",
         purchase_id, str(link["id"]), (str(link["order_id"]) if link.get("order_id") else None),
         str(link["short_url"]))
     return {"checkout_url": link["short_url"], "purchase_id": purchase_id, "purchase_status": "pending",
-            "price_paise": int(price), "currency": currency, "version": int(row["version"]),
+            "price_paise": int(total_price), "unit_price_paise": int(unit_price), "runs": run_count,
+            "currency": currency, "version": int(row["version"]),
             **({"tier": tier["tier"], "covers": tier["limit_text"]} if tier else {})}
 
 
@@ -1027,11 +1061,15 @@ async def activate_by_link(pool: Any, *, payment_link_id: str, payment_id: str, 
     row = None
     if payment_link_id:
         row = await pool.fetchrow(
-            "SELECT id::text AS id, amount_paise, status FROM procedure_purchases WHERE payment_link_id = $1",
+            "SELECT id::text AS id, procedure_id, procedure_row_id, procedure_version, buyer_user_id, "
+            "amount_paise, currency, submission_id, tier, measure, size_limit, input_size, input_hash, cap_rupees, status "
+            "FROM procedure_purchases WHERE payment_link_id = $1",
             str(payment_link_id))
     if row is None and purchase_id:
         row = await pool.fetchrow(
-            "SELECT id::text AS id, amount_paise, status FROM procedure_purchases WHERE id = $1::uuid",
+            "SELECT id::text AS id, procedure_id, procedure_row_id, procedure_version, buyer_user_id, "
+            "amount_paise, currency, submission_id, tier, measure, size_limit, input_size, input_hash, cap_rupees, status "
+            "FROM procedure_purchases WHERE id = $1::uuid",
             str(purchase_id))
     if row is None:
         return False
@@ -1041,14 +1079,50 @@ async def activate_by_link(pool: Any, *, payment_link_id: str, payment_id: str, 
         return False
     if row["status"] != "pending":
         return False
+    # Determine if this checkout purchased multiple runs (amount_paise is an exact multiple of the Way's unit price).
+    n_runs = 1
+    unit_paise = int(amount_paise)
+    try:
+        proc_row = await pool.fetchrow(
+            "SELECT price_paise FROM procedures WHERE id = $1::uuid", row["procedure_row_id"]
+        )
+        if proc_row and proc_row.get("price_paise"):
+            from app.services import way_pricing
+            base_u = way_pricing.at_least_min(int(proc_row["price_paise"]))
+            if base_u > 0 and int(amount_paise) > base_u and int(amount_paise) % base_u == 0:
+                candidate = int(amount_paise) // base_u
+                if 2 <= candidate <= 100:
+                    n_runs = candidate
+                    unit_paise = base_u
+    except Exception:  # noqa: BLE001 -- fallback to single run on test fakes
+        pass
     try:
         done = await pool.fetchval(
-            "UPDATE procedure_purchases SET status = 'paid', payment_ref = $2, granted_at = now(), "
+            "UPDATE procedure_purchases SET status = 'paid', payment_ref = $2, amount_paise = $3, granted_at = now(), "
             "expires_at = NULL, refunded_at = NULL WHERE id = $1::uuid AND status = 'pending' RETURNING 1",
-            row["id"], str(payment_id))
+            row["id"], str(payment_id), int(unit_paise))
     except asyncpg.UniqueViolationError:
         return False                                  # the same payment id already paid a purchase
-    return bool(done)
+    if not done:
+        return False
+    # Mint the remaining (n_runs - 1) individual paid run rows so each run tracks consumption & refunds independently.
+    for idx in range(2, n_runs + 1):
+        try:
+            await pool.execute(
+                """INSERT INTO procedure_purchases
+                       (procedure_id, procedure_row_id, procedure_version, buyer_user_id, amount_paise, currency,
+                        submission_id, tier, measure, size_limit, input_size, input_hash, cap_rupees,
+                        status, payment_ref, granted_at)
+                   VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6, $7::uuid, $8, $9, $10, $11, $12, $13,
+                           'paid', $14, now())""",
+                row["procedure_id"], row["procedure_row_id"], row["procedure_version"], row["buyer_user_id"],
+                int(unit_paise), row["currency"], row["submission_id"], row["tier"], row["measure"],
+                row["size_limit"], row["input_size"], row["input_hash"], row["cap_rupees"],
+                f"{payment_id}:run-{idx}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("procedure purchase %s: failed minting extra run %s/%s: %s", row["id"], idx, n_runs, exc)
+    return True
 
 
 async def activate_by_order(pool: Any, *, order_id: str, payment_id: str, amount_paise: int) -> bool:

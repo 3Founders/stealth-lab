@@ -32,7 +32,7 @@ import { type CostEstimate, type WayInputDef } from "@/components/way/WayChat";
 import WayThumb from "@/components/way/WayThumb";
 import PersonAvatar from "@/components/chat/PersonAvatar";
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner";
-import WayThumbTools, { type ThumbnailState } from "@/components/way/WayThumbTools";
+import { type ThumbnailState } from "@/components/way/WayThumbTools";
 import ObjectionDialog, { type ObjectionTarget } from "@/components/way/ObjectionDialog";
 import "@/app/way/way.css";
 import "@/app/way/chat.css";
@@ -77,6 +77,8 @@ export type Submission = {
   price_currency?: string | null;
   /** One-run purchase state for THIS person and THIS version: paid = an output is bought and not produced. */
   purchase_status?: "none" | "paid" | "used" | "refund_pending" | "refunded" | null;
+  /** Number of paid, unconsumed runs this person currently holds for this Way (999 = comp/unlimited). */
+  runs_remaining?: number | null;
   /** The old field, kept for clients that have not moved: paid reads as purchased, used reads as none. */
   licence_status?: "none" | "purchased" | "refunded" | null;
   /** The typical cost of ONE run, in paise - the models and tools the steps call, not the price. Absent when the
@@ -180,9 +182,118 @@ function Rate({ successes, total }: { successes: number | null; total: number | 
 /** One size a tiered Way is sold in (backend POST /v1/procedures/{id}/quote, db/234). */
 export type PriceTier = { covers: string; price_paise: number; desktop_price_paise?: number };
 
-function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, onTier, currency }: {
+const RUN_PRESETS = [1, 5, 10, 25] as const;
+
+function RunCountStepper({
+  runs,
+  onChange,
+  disabled,
+}: {
+  runs: number;
+  onChange: (next: number) => void;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState(String(runs));
+  useEffect(() => {
+    setDraft(String(runs));
+  }, [runs]);
+
+  const commit = (raw: string) => {
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      onChange(1);
+      setDraft("1");
+      return;
+    }
+    const clamped = Math.min(100, Math.max(1, parsed));
+    onChange(clamped);
+    setDraft(String(clamped));
+  };
+
+  return (
+    <div className="wp-runs-picker" role="group" aria-label="Number of runs">
+      <div className="wp-stepper">
+        <button
+          type="button"
+          className="wp-step-btn"
+          aria-label="Decrease runs"
+          disabled={disabled || runs <= 1}
+          onClick={() => onChange(Math.max(1, runs - 1))}
+        >
+          −
+        </button>
+        <input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={100}
+          step={1}
+          aria-label="Number of runs to buy"
+          className="wp-runs-input"
+          value={draft}
+          disabled={disabled}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft(v);
+            const parsed = parseInt(v, 10);
+            if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
+              onChange(parsed);
+            }
+          }}
+          onBlur={() => commit(draft)}
+        />
+        <button
+          type="button"
+          className="wp-step-btn"
+          aria-label="Increase runs"
+          disabled={disabled || runs >= 100}
+          onClick={() => onChange(Math.min(100, runs + 1))}
+        >
+          +
+        </button>
+      </div>
+      <div className="wp-run-presets" aria-label="Quick run counts">
+        {RUN_PRESETS.map((n) => (
+          <button
+            key={n}
+            type="button"
+            className="wp-preset-chip"
+            data-active={runs === n || undefined}
+            aria-pressed={runs === n}
+            disabled={disabled}
+            onClick={() => onChange(n)}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PriceBlock({
+  way,
+  unitPrice,
+  totalPrice,
+  runs,
+  onRunsChange,
+  runsRemaining,
+  onBuy,
+  onWarm,
+  busy,
+  error,
+  run,
+  tiers,
+  tier,
+  onTier,
+  currency,
+}: {
   way: Submission;
-  price: string;
+  unitPrice: string;
+  totalPrice: string;
+  runs: number;
+  onRunsChange: (next: number) => void;
+  runsRemaining: number;
   /** The sizes this Way is sold in, smallest first; absent or one entry = a single size. */
   tiers?: PriceTier[] | null;
   tier?: number;
@@ -193,34 +304,98 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, 
   onWarm: () => void;
   busy: boolean;
   error: string | null;
-  /** The run panel, once this person has paid. The purchased section IS the run section. */
+  /** The run button, once this person has at least one run available. */
   run?: ReactNode;
 }) {
-  const purchased = way.purchase_status === "paid" || way.licence_status === "purchased";
+  const [showTopUp, setShowTopUp] = useState(false);
+  const hasRuns = runsRemaining > 0;
+  const isUnlimited = runsRemaining >= 999;
   const used = way.purchase_status === "used";
   const refunded = way.purchase_status === "refunded" || way.licence_status === "refunded";
   // Failed twice on a purchase (backend db/232): it can never run again and the money is on its way back.
   const refundPending = way.purchase_status === "refund_pending";
 
-  // One price, one button, two promises (owner, 2026-12-04: "make the price card look professional, too much
-  // redundant info"). A note appears only when this buyer's own purchase needs one.
-  const note = used ? "You already have this output. Buying again makes a new one."
+  const note = used ? "You already have an earlier output. Buying more runs lets you run it again."
     : refundPending ? "Your last purchase failed twice and is being refunded."
     : refunded ? "Your earlier purchase was refunded."
     : null;
   const many = !!tiers && tiers.length > 1;
+  const runNoun = runs === 1 ? "run" : "runs";
+  const buyLabel = busy
+    ? "Opening payment…"
+    : `Buy ${runs} ${runNoun} · ${totalPrice}`;
+
   return (
-    <section className="kwm-price wp-pricebox" aria-labelledby={purchased ? "kwm-run-h" : "kwm-price-h"}>
-      {purchased ? (
+    <section className="kwm-price wp-pricebox" aria-labelledby={hasRuns ? "kwm-run-h" : "kwm-price-h"}>
+      {hasRuns ? (
         <>
-          <h2 id="kwm-run-h" className="wp-box-h">Ready to run</h2>
-          <p className="kwm-small kwm-muted">You have paid for one run.</p>
-          {run ?? null}
+          <div className="wp-bar-row">
+            <div className="wp-bar-primary">
+              <h2 id="kwm-run-h" className="visually-hidden">Run this Way</h2>
+              {run ?? null}
+              <span className="wp-runs-badge" data-tone="good" role="status">
+                {isUnlimited ? "Unlimited runs" : `${runsRemaining} ${runsRemaining === 1 ? "run" : "runs"} left`}
+              </span>
+            </div>
+            {!isUnlimited && (
+              <button
+                type="button"
+                className="wp-topup-toggle"
+                aria-expanded={showTopUp}
+                onClick={() => setShowTopUp((v) => !v)}
+              >
+                {showTopUp ? "Hide" : "Buy more runs"}
+              </button>
+            )}
+          </div>
+          {showTopUp && !isUnlimited && (
+            <div className="wp-topup-panel">
+              <div className="wp-buy-controls">
+                <div className="wp-price-meta">
+                  <p className="wp-price"><b>{unitPrice}</b><span className="kwm-muted"> per run</span></p>
+                  <RunCountStepper runs={runs} onChange={onRunsChange} disabled={busy} />
+                </div>
+                <button
+                  type="button"
+                  className="kwm-cta wp-cta"
+                  onClick={onBuy}
+                  onMouseEnter={onWarm}
+                  onFocus={onWarm}
+                  onTouchStart={onWarm}
+                  disabled={busy}
+                  aria-busy={busy || undefined}
+                >
+                  {buyLabel}
+                </button>
+              </div>
+              {error && <p className="kwm-small kwm-reject"><span className="kwm-k">not charged</span> {error}</p>}
+            </div>
+          )}
         </>
       ) : (
         <>
-          <h2 id="kwm-price-h" className="visually-hidden">Price</h2>
-          <p className="wp-price"><b>{price}</b><span className="kwm-muted"> per run</span></p>
+          <h2 id="kwm-price-h" className="visually-hidden">Buy runs</h2>
+          <div className="wp-buy-controls">
+            <div className="wp-price-meta">
+              <div className="wp-price-head">
+                <p className="wp-price"><b>{unitPrice}</b><span className="kwm-muted"> per run</span></p>
+                <span className="wp-runs-badge" data-tone="quiet">0 runs</span>
+              </div>
+              <RunCountStepper runs={runs} onChange={onRunsChange} disabled={busy} />
+            </div>
+            <button
+              type="button"
+              className="kwm-cta wp-cta"
+              onClick={onBuy}
+              onMouseEnter={onWarm}
+              onFocus={onWarm}
+              onTouchStart={onWarm}
+              disabled={busy}
+              aria-busy={busy || undefined}
+            >
+              {buyLabel}
+            </button>
+          </div>
           {many && (
             <fieldset className="kwm-tiers">
               <legend className="kwm-small kwm-muted">Size of what you give it</legend>
@@ -234,18 +409,6 @@ function PriceBlock({ way, price, onBuy, onWarm, busy, error, run, tiers, tier, 
             </fieldset>
           )}
           {note && <p className="kwm-small kwm-muted">{note}</p>}
-          <button
-            type="button"
-            className="kwm-cta wp-cta"
-            onClick={onBuy}
-            onMouseEnter={onWarm}
-            onFocus={onWarm}
-            onTouchStart={onWarm}
-            disabled={busy}
-            aria-busy={busy || undefined}
-          >
-            {busy ? "Opening payment…" : used || refunded || refundPending ? "Buy again" : "Buy now"}
-          </button>
           {error && <p className="kwm-small kwm-reject"><span className="kwm-k">not charged</span> {error}</p>}
           <ul className="wp-promises">
             <li>Charged only if the result passes kell&apos;s quality check</li>
@@ -405,10 +568,7 @@ export function WayCard({ way }: { way: Submission }) {
   const [buyError, setBuyError] = useState<string | null>(null);
   /** A `422 InputExceedsTier` from the checkout: shown as numbers, not as a failure. */
   const [tierLimit, setTierLimit] = useState<TierLimit | null>(null);
-  // The thumbnail is the one part of the Way its author changes from this page, so it is kept here and replaced by
-  // the server's answer after an upload, a new look, or a switch back.
-  const [thumb, setThumb] = useState({ url: way.thumb_url ?? null, state: way.thumbnail ?? null });
-  // "Raise an objection": one dialog, opened about the Way or about its thumbnail.
+  // "Raise an objection": one dialog, opened about the Way.
   const [objecting, setObjecting] = useState<ObjectionTarget | null>(null);
   // The review summary, read once by the Reviews section and shown under the title.
   const [rating, setRating] = useState<{ average: number | null; count: number } | null>(null);
@@ -416,10 +576,20 @@ export function WayCard({ way }: { way: Submission }) {
   // without tiers, the Way's own single price stands.
   const [tiers, setTiers] = useState<PriceTier[] | null>(null);
   const [tier, setTier] = useState(0);
-  const basePrice = priceLabel(way.price_paise, way.price_currency ?? "INR");
-  const price = basePrice && tiers && tiers[tier]
-    ? priceLabel(tiers[tier].price_paise, way.price_currency ?? "INR") ?? basePrice
+  const [runs, setRuns] = useState(1);
+  const currency = way.price_currency ?? "INR";
+  const basePrice = priceLabel(way.price_paise, currency);
+  const unitPaise = tiers && tiers[tier] ? tiers[tier].price_paise : (way.price_paise ?? null);
+  const price = basePrice && unitPaise
+    ? priceLabel(unitPaise, currency) ?? basePrice
     : basePrice;
+  const totalPrice = unitPaise
+    ? priceLabel(unitPaise * runs, currency) ?? price ?? ""
+    : price ?? "";
+  const runsRemaining = typeof way.runs_remaining === "number"
+    ? way.runs_remaining
+    : (way.purchase_status === "paid" || way.licence_status === "purchased" ? 1 : 0);
+  const hasRuns = runsRemaining > 0;
   const output = way.output ?? null;
 
   useEffect(() => {
@@ -449,6 +619,17 @@ export function WayCard({ way }: { way: Submission }) {
     setTierLimit(null);
   }
 
+  function changeRuns(next: number) {
+    const clamped = Math.max(1, Math.min(100, Math.floor(next) || 1));
+    if (clamped === runs) return;
+    tierGen.current += 1;                 // invalidate any checkout prepared for the old run count
+    setRuns(clamped);
+    checkout.current = null;
+    setReadyUrl(null);
+    setBuyError(null);
+    setTierLimit(null);
+  }
+
   // The hosted checkout is created ahead of the click: a Razorpay link takes about five seconds to
   // make, so hover/focus starts the request and the click only redirects. One in-flight promise is
   // shared, so a fast hover-then-click never opens two purchases.
@@ -463,10 +644,16 @@ export function WayCard({ way }: { way: Submission }) {
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), 25000);
     try {
+      const payload: Record<string, unknown> = {
+        procedure_row_id: way.id,
+        runs,
+        buy_more: hasRuns,
+      };
+      if (tiers && tiers.length > 1) payload.tier = tier;
       const res = await fetch(`${MCP_ORIGIN}/v1/procedures/${encodeURIComponent(way.parent_procedure_id ?? way.id)}/purchase`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(tiers && tiers.length > 1 ? { procedure_row_id: way.id, tier } : { procedure_row_id: way.id }),
+        body: JSON.stringify(payload),
         signal: stop.signal,
       });
       if (res.status === 404 || res.status === 501) {
@@ -545,7 +732,7 @@ export function WayCard({ way }: { way: Submission }) {
   const steps = [...(way.steps || [])].sort((a, b) => a.order - b.order);
   const runnable = way.status === "approved" || way.status === "ai_approved";
   // A priced Way the reader has not bought: the page must not offer a run it cannot deliver.
-  const needsPurchase = !!price && !(way.purchase_status === "paid" || way.licence_status === "purchased");
+  const needsPurchase = !!price && !hasRuns;
 
   return (
     <section className="kwm wp frame grid">
@@ -558,20 +745,44 @@ export function WayCard({ way }: { way: Submission }) {
         </div>
       )}
 
-      {/* The product block, as a store lays it out (owner, 2026-12-04: "a layout like amazon"): the picture, what it is,
-          and the buy box side by side on a desktop; on a phone the name first, then the picture, the price, the rest.
-          The Way's steps are not shown: they are what the buyer pays for. */}
+      {/* Action / Buy bar first, followed directly by the left-aligned title, creator byline, and description.
+          No hero thumbnail on the procedure page — buyers see runs, buy any number of runs, or launch immediately. */}
       <div className="wp-top">
-        <div className="wp-gallery">
-          <WayThumb url={thumb.url} title={way.goal_name} className="way-hero-thumb" eager sizes="(max-width: 900px) 100vw, 480px" />
-          {way.can_edit_thumbnail && thumb.state && (
-            <WayThumbTools
-              wayId={way.id}
-              state={thumb.state}
-              onChange={(next) => setThumb({ url: next.thumb_url, state: next.thumbnail })}
+        <aside className="wp-buy" aria-label="Run or buy">
+          {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
+          {price ? (
+            <PriceBlock
+              way={way}
+              unitPrice={price}
+              totalPrice={totalPrice}
+              runs={runs}
+              onRunsChange={changeRuns}
+              runsRemaining={runsRemaining}
+              onBuy={buy}
+              onWarm={prewarm}
+              busy={buying}
+              error={buyError}
+              tiers={tiers}
+              tier={tier}
+              onTier={pickTier}
+              currency={currency}
+              run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} label="Run this" /> : null}
             />
+          ) : (
+            <section className="kwm-price wp-free">
+              <div className="wp-bar-row">
+                <div className="wp-bar-primary">
+                  {runnable ? (
+                    <OpenInRoom wayId={way.id} label="Run this" />
+                  ) : (
+                    <p className="kwm-small kwm-muted">Not open for runs yet.</p>
+                  )}
+                  <span className="wp-runs-badge" data-tone="good">Free · Unlimited runs</span>
+                </div>
+              </div>
+            </section>
           )}
-        </div>
+        </aside>
 
         <header className="wp-head">
           <div className="wp-titlelock">
@@ -610,51 +821,16 @@ export function WayCard({ way }: { way: Submission }) {
           </ul>
         </header>
 
-        <aside className="wp-buy" aria-label="Buy">
-          {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
-          {price ? (
-            <PriceBlock
-              way={way}
-              price={price}
-              onBuy={buy}
-              onWarm={prewarm}
-              busy={buying}
-              error={buyError}
-              tiers={tiers}
-              tier={tier}
-              onTier={pickTier}
-              currency={way.price_currency ?? "INR"}
-              run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} /> : null}
-            />
-          ) : (
-            <section className="kwm-price wp-free">
-              <p className="wp-price"><b>Free</b></p>
-              {runnable ? (
-                <OpenInRoom wayId={way.id} />
-              ) : (
-                <p className="kwm-small kwm-muted">Not open for runs yet.</p>
-              )}
-            </section>
-          )}
-        </aside>
-
         <section className="wp-about" aria-labelledby="wp-about-h">
           <h2 id="wp-about-h">About this Way</h2>
           <p>{way.description || way.goal_name}</p>
-          {!thumb.state && (
-            <div className="wp-actions">
-              <Link className="wp-link" href={`/studio?fork=${encodeURIComponent(way.id)}`}>
-                Fork &amp; Remix in Studio
-              </Link>
-              <ReportMenu hasThumbnail={!!thumb.url} onPick={(t) => setObjecting(t)} />
-              <Suggest wayId={way.id} />
-              {!way.can_edit_thumbnail && (
-                <Link className="wp-link" href={`/submit?thumbnail=${encodeURIComponent(way.id)}#suggest-thumbnail`}>
-                  Suggest a thumbnail
-                </Link>
-              )}
-            </div>
-          )}
+          <div className="wp-actions">
+            <Link className="wp-link" href={`/studio?fork=${encodeURIComponent(way.id)}`}>
+              Fork &amp; Remix in Studio
+            </Link>
+            <ReportMenu hasThumbnail={false} onPick={(t) => setObjecting(t)} />
+            <Suggest wayId={way.id} />
+          </div>
         </section>
       </div>
 
@@ -663,7 +839,7 @@ export function WayCard({ way }: { way: Submission }) {
         wayName={way.goal_name}
         open={objecting !== null}
         initialTarget={objecting ?? "way"}
-        hasThumbnail={!!thumb.url}
+        hasThumbnail={false}
         onClose={() => setObjecting(null)}
       />
 
@@ -723,10 +899,7 @@ export function WayCard({ way }: { way: Submission }) {
 
       {/* The creator's own view: what buyers suggested (never shown to anyone else). */}
       {way.can_edit_thumbnail && (
-        <CreatorSuggestions
-          wayId={way.id}
-          onThumb={(next) => setThumb({ url: next.thumb_url ?? null, state: next.thumbnail ?? null })}
-        />
+        <CreatorSuggestions wayId={way.id} />
       )}
 
       <Reviews submissionId={way.id} onSummary={setRating} />

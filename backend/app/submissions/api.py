@@ -242,14 +242,18 @@ async def _price_and_licence(pool: Any, row: dict, viewer_id: Optional[str]) -> 
         price = (await way_tiers.shown_prices(pool, [{"parent_procedure_id": parent, "price_paise": price}]))[0]["price_paise"]
     currency = proc["price_currency"] or "INR"
     purchase = "none"
+    remaining = 0
     if price is not None and int(price) > 0 and viewer_id:
         purchase = await procedure_billing.purchase_status(
+            pool, procedure_row_id=parent, buyer_user_id=viewer_id)
+        remaining = await procedure_billing.runs_remaining(
             pool, procedure_row_id=parent, buyer_user_id=viewer_id)
     # The old field stays for clients that have not moved yet; "used" means the output was already
     # produced, so a new output needs a new purchase and the old field reads as "none".
     legacy = "purchased" if purchase == "paid" else ("refunded" if purchase == "refunded" else "none")
     return {"price_paise": price, "price_currency": currency,
             "purchase_status": purchase, "licence_status": legacy,
+            "runs_remaining": remaining,
             # Declared inputs live on the procedure version, beside its price. Absent/empty = the Way takes nothing.
             "inputs": (proc["parameter_schema"] or {}).get("inputs", [])
             if isinstance(proc["parameter_schema"], dict) else []}

@@ -261,9 +261,14 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             inputs = body.get("inputs") if isinstance(body.get("inputs"), dict) else None
             # A size picked on the Way page before any input exists (ignored when inputs are given).
             tier = body.get("tier") if isinstance(body.get("tier"), int) and not isinstance(body.get("tier"), bool) else None
+            runs = body.get("runs", 1)
+            if not isinstance(runs, int) or isinstance(runs, bool):
+                runs = 1
+            buy_more = bool(body.get("buy_more", False))
             result = await procedure_billing.create_purchase(
                 pool_getter(), procedure_row_id=ref.strip(),
-                buyer_user_id=str(who.actor_id), inputs=inputs, tier=None if inputs else tier)
+                buyer_user_id=str(who.actor_id), inputs=inputs, tier=None if inputs else tier,
+                runs=runs, buy_more=buy_more)
         except procedure_billing.ProcedureBillingError as exc:
             return _err(request, exc.status_code, str(exc))
         return _json(request, result)
