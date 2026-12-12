@@ -91,6 +91,11 @@ const SUPPLY_CARDS = [
     title: "Earnings & Settlements",
     desc: "Track estimated earnings, monthly reconciled statements, and scheduled payouts to your bank or UPI.",
   },
+  {
+    href: "/account/sponsorships",
+    title: "Sponsorships",
+    desc: "Run reviewed, prepaid sponsored placements to promote your Ways, tools, or products.",
+  },
 ];
 
 function formatPrice(row: SubmissionRow): string {
@@ -913,7 +918,7 @@ export default function CreatorStudio() {
                 onClick={() => switchTab("supply")}
               >
                 <span>Supply &amp; Revenue</span>
-                <span className="st-tab-count mono">03</span>
+                <span className="st-tab-count mono">04</span>
               </button>
               <Link href="/account/earnings" className="st-tab">
                 <span>Earnings</span>

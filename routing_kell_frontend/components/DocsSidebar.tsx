@@ -1,11 +1,14 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import type { LegalDoc } from "@/lib/legal";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
+import { buildDocsIndex, searchDocs, type DocsSearchHit, type DocsSectionId } from "@/lib/docs-search";
 import "@/app/docs/docs.css";
 
-type SectionId = "start" | "canvas" | "authoring" | "tools" | "billing" | "legal";
+type SectionId = DocsSectionId;
 
 interface DocSectionMeta {
   id: SectionId;
@@ -129,9 +132,16 @@ Needs: Topic
    - check: $.brief_md != ''`;
 
 export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
+  const router = useRouter();
   const [active, setActive] = useState<SectionId>("start");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const slide = useSlideHighlight();
+
+  const { index, byId } = useMemo(() => buildDocsIndex(legalDocs), [legalDocs]);
+  const hits = useMemo(() => searchDocs(index, byId, query, 8), [index, byId, query]);
 
   useEffect(() => {
     const sync = () => {
@@ -143,41 +153,87 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
     return () => window.removeEventListener("hashchange", sync);
   }, []);
 
-  const go = (id: SectionId) => {
+  // Global Cmd+K / Ctrl+K shortcut to open the Liquid Glass docs search palette
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (e.key === "Escape" && paletteOpen) {
+        e.preventDefault();
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [paletteOpen]);
+
+  useEffect(() => {
+    if (paletteOpen) {
+      setCursor(0);
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [paletteOpen]);
+
+  useEffect(() => {
+    setCursor(0);
+  }, [query]);
+
+  const go = useCallback((id: SectionId, anchorId?: string) => {
     setActive(id);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", `#${id}`);
+      if (anchorId) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            const el = document.getElementById(anchorId);
+            if (el) {
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+              el.setAttribute("data-flash", "true");
+              window.setTimeout(() => el.removeAttribute("data-flash"), 1400);
+            }
+          });
+        });
+      }
     }
-  };
+  }, []);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return SECTIONS;
-    return SECTIONS.filter(
-      (s) => s.label.toLowerCase().includes(q) || s.keywords.includes(q),
-    );
-  }, [query]);
+  const pickHit = useCallback((hit: DocsSearchHit) => {
+    setPaletteOpen(false);
+    setQuery("");
+    if (hit.block.href) {
+      router.push(hit.block.href);
+      return;
+    }
+    go(hit.block.sectionId, hit.block.anchorId);
+  }, [go, router]);
 
   const currentMeta = SECTIONS.find((s) => s.id === active) ?? SECTIONS[0];
 
   return (
     <div className="dk-docs-shell">
       <aside className="dk-docs-rail" aria-label="Documentation navigation">
-        <input
-          type="search"
-          className="dk-docs-search"
-          aria-label="Filter documentation topics"
-          placeholder="Filter docs…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <button
+          type="button"
+          className="dk-search-trigger"
+          aria-label="Search documentation (Command K)"
+          onClick={() => setPaletteOpen(true)}
+        >
+          <span className="dk-search-trigger-left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" />
+            </svg>
+            <span>Search docs…</span>
+          </span>
+          <kbd className="mono">⌘K</kbd>
+        </button>
         <nav
           className="dk-docs-nav"
           aria-label="Documentation sections"
           ref={slide("a.dk-docs-link", '[aria-current="page"]')}
         >
           {GROUPS.map((group) => {
-            const items = filtered.filter((s) => s.group === group);
+            const items = SECTIONS.filter((s) => s.group === group);
             if (!items.length) return null;
             return (
               <div key={group} className="dk-docs-group">
@@ -199,13 +255,97 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               </div>
             );
           })}
-          {filtered.length === 0 && (
-            <p className="small dim" style={{ padding: "8px 10px", margin: 0 }}>
-              No matching sections.
-            </p>
-          )}
         </nav>
       </aside>
+
+      {paletteOpen && typeof document !== "undefined" && createPortal(
+        <div
+          className="dk-cmd-scrim"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search documentation"
+          onClick={(e) => { if (e.target === e.currentTarget) setPaletteOpen(false); }}
+          data-lenis-prevent=""
+        >
+          <div className="dk-cmd-sheet" data-lenis-prevent="">
+            <div className="dk-cmd-head">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" />
+              </svg>
+              <input
+                ref={searchInputRef}
+                type="search"
+                className="dk-cmd-input"
+                placeholder="Search guides, Canvas, custom endpoints, payouts, legal…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" && hits.length > 0) {
+                    e.preventDefault();
+                    setCursor((c) => (c + 1) % hits.length);
+                  } else if (e.key === "ArrowUp" && hits.length > 0) {
+                    e.preventDefault();
+                    setCursor((c) => (c - 1 + hits.length) % hits.length);
+                  } else if (e.key === "Enter" && hits[cursor]) {
+                    e.preventDefault();
+                    pickHit(hits[cursor]);
+                  }
+                }}
+              />
+              <button type="button" className="dk-cmd-esc mono" onClick={() => setPaletteOpen(false)}>Esc</button>
+            </div>
+
+            <div className="dk-cmd-body">
+              {!query.trim() ? (
+                <div className="dk-cmd-empty">
+                  <p className="small dim" style={{ margin: "0 0 10px" }}>Try searching for:</p>
+                  <div className="dk-cmd-suggestions">
+                    {["canvas", "custom model", "refund", "upi payout", "private mode", "syntax.md"].map((s) => (
+                      <button key={s} type="button" className="dk-cmd-chip" onClick={() => setQuery(s)}>
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : hits.length === 0 ? (
+                <p className="small dim" style={{ padding: "18px 14px", margin: 0 }}>
+                  No results for “{query}”. Try a shorter word or check another topic.
+                </p>
+              ) : (
+                <ul
+                  className="dk-cmd-list"
+                  role="listbox"
+                  aria-label="Search results"
+                  ref={slide("li.dk-cmd-item", '[data-active="true"]')}
+                >
+                  {hits.map((hit, i) => (
+                    <li
+                      key={hit.block.id}
+                      role="option"
+                      aria-selected={i === cursor}
+                      data-active={i === cursor ? "true" : undefined}
+                      className="dk-cmd-item"
+                      onMouseEnter={() => setCursor(i)}
+                      onClick={() => pickHit(hit)}
+                    >
+                      <div className="dk-cmd-item-top">
+                        <b>{hit.block.heading}</b>
+                        <span className="dk-cmd-crumb mono">{hit.block.title}</span>
+                      </div>
+                      <p className="dk-cmd-snippet">
+                        {hit.snippet.map((part, idx) =>
+                          part.hit ? <mark key={idx}>{part.text}</mark> : <span key={idx}>{part.text}</span>
+                        )}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
 
       <article key={active} className="dk-docs-main" id={active}>
         <span className="dk-docs-kicker mono">{currentMeta.kicker}</span>
@@ -218,20 +358,20 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               cited market brief, building a slide deck, or auditing a research paper.
             </p>
 
-            <h3>1. Pick a Way</h3>
+            <h3 id="start-pick">1. Pick a Way</h3>
             <ol>
               <li>Search the <Link href="/task">Ways catalogue</Link> for what you need.</li>
               <li>Open any Way to preview a real sample output, see who built it, and check the exact price upfront.</li>
               <li>Click <b>Run</b> to open a fresh, private room in <Link href="/chat">Rooms</Link>.</li>
             </ol>
 
-            <h3>2. Add your inputs and press Start</h3>
+            <h3 id="start-inputs">2. Add your inputs and press Start</h3>
             <p>
               Drop in your files (PDFs, docs, images, spreadsheets) or type your topic, then click <b>Start</b>. Every run gets
               its own room in your left sidebar so your past runs stay neatly organized and easy to revisit.
             </p>
 
-            <h3>3. Checkpoints and automatic recovery</h3>
+            <h3 id="start-checkpoints">3. Checkpoints and automatic recovery</h3>
             <ul>
               <li><b>Human checkpoints:</b> If a step needs your approval, a quick answer, or your own app key, the room pauses with a clear prompt and resumes automatically once you reply.</li>
               <li><b>Switch models on the fly:</b> If an AI model is busy or unavailable on a step, pick another model right on that step and retry without re-typing your inputs.</li>
@@ -255,14 +395,14 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               side of your room.
             </p>
 
-            <h3>What you can inspect in Canvas</h3>
+            <h3 id="canvas-formats">What you can inspect in Canvas</h3>
             <ul>
               <li><b>Interactive pages &amp; slide decks (HTML):</b> Browse live slides, click controls, or open them in a full browser tab.</li>
               <li><b>Formatted reports (Markdown &amp; LaTeX):</b> Read cleanly typeset headings, tables, math equations, and citations.</li>
               <li><b>PDFs, images, spreadsheets &amp; data (CSV / JSON):</b> View pages inline, explore structured data trees, or switch to the raw source text at any time.</li>
             </ul>
 
-            <h3>Switching between files and saving</h3>
+            <h3 id="canvas-export">Switching between files and saving</h3>
             <ul>
               <li><b>Step switcher:</b> Use the file bar at the top of Canvas (or press <code>[</code> and <code>]</code>) to flip smoothly between outputs from earlier steps.</li>
               <li><b>Export anywhere:</b> Use <b>Copy</b>, <b>Print / PDF</b>, <b>Pop-out</b>, <b>Download</b>, or <b>Fullscreen</b> right from the Canvas header.</li>
@@ -285,7 +425,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               two minutes — no coding required.
             </p>
 
-            <h3>Three ways to build in Creator Studio</h3>
+            <h3 id="authoring-ways">Three ways to build in Creator Studio</h3>
             <ol>
               <li>
                 <b>Turn an existing AI chat into a Way (Fastest):</b> In <Link href="/studio">Creator Studio</Link>, click{" "}
@@ -307,7 +447,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               matching goal &amp; verification file automatically in the background.
             </div>
 
-            <details className="dk-dev-details">
+            <details id="authoring-syntax" className="dk-dev-details">
               <summary>For developers: <code>procedure.md</code> quick reference &amp; <code>syntax.md</code></summary>
               <div className="dk-dev-body">
                 <p>
@@ -382,14 +522,14 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               a Way specifically asks for one.
             </p>
 
-            <h3>Using verified tools and models</h3>
+            <h3 id="tools-catalog">Using verified tools and models</h3>
             <p>
               Open <b>Models, tools, &amp; MCP</b> inside <Link href="/studio?tab=catalog">Creator Studio</Link> to browse
               ready-to-use search tools, connected apps (MCP / APIs), and AI models. Click any handle to copy it straight into
               your Way.
             </p>
 
-            <h3>Adding your own tool or custom AI model</h3>
+            <h3 id="tools-custom">Adding your own tool or custom AI model</h3>
             <ol>
               <li>
                 <b>Paste the link:</b> Add a tool on <Link href="/account/tools">Account → Tools</Link> or a custom OpenAI-compatible
@@ -405,7 +545,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               </li>
             </ol>
 
-            <h3>What the trust badges mean</h3>
+            <h3 id="tools-badges">What the trust badges mean</h3>
             <ul>
               <li><b>Platform:</b> Run and maintained directly by keळ.</li>
               <li><b>Verified:</b> Tested live, checked for safety, and confirmed by the domain owner.</li>
@@ -435,13 +575,13 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
               model powers a run.
             </p>
 
-            <h3>How pricing works for buyers</h3>
+            <h3 id="billing-pricing">How pricing works for buyers</h3>
             <ul>
               <li><b>Measured, not guessed:</b> Every Way&rsquo;s run price is calculated from real AI, tool, and compute usage and shown clearly before you start.</li>
               <li><b>Protected by automatic refunds:</b> Your payment is held until the run finishes and passes its checks. If a run fails or gets rolled back, you are automatically refunded.</li>
             </ul>
 
-            <h3>How creators get paid</h3>
+            <h3 id="billing-payouts">How creators get paid</h3>
             <p>
               Whenever a verified run completes, every contributor&rsquo;s share is recorded automatically — whether you authored
               the Way, built a connected tool, or hosted a custom AI model. Track your live balance, monthly earnings summaries,
