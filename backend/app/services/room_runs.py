@@ -934,29 +934,45 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         ]
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
-        # Extract any clean declared output identifier from `produces` (e.g. `youtube_candidates_json`) so
-        # downstream `$.<name>` references resolve natively on the blackboard alongside `step_{coord_slug}`.
-        declared_out_key = ""
+        # Extract ALL declared output identifiers from `produces` (supports comma-separated `- outputs: a, b, c`
+        # or JSON arrays) so multi-output steps bind every named field on the blackboard alongside `step_{coord_slug}`.
+        declared_out_keys: list[str] = []
         raw_produces = step.get("produces") if "produces" in step else None
+        raw_cands: list[str] = []
         if isinstance(raw_produces, str) and raw_produces.strip():
             cand = raw_produces.strip()
             if cand.startswith("["):
                 try:
                     arr = json.loads(cand)
-                    cand = str(arr[0] if arr else "").strip()
+                    if isinstance(arr, list):
+                        raw_cands = [str(x).strip() for x in arr if x]
                 except ValueError:
-                    cand = ""
-            if re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", cand) and not cand.startswith("step_"):
-                declared_out_key = cand
-        elif isinstance(raw_produces, (list, tuple)) and raw_produces:
-            cand = str(raw_produces[0] or "").strip()
-            if re.match(r"^[A-Za-z][A-Za-z0-9_]{1,63}$", cand) and not cand.startswith("step_"):
-                declared_out_key = cand
+                    raw_cands = []
+            else:
+                raw_cands = [p.strip() for p in cand.split(",") if p.strip()]
+        elif isinstance(raw_produces, (list, tuple)):
+            raw_cands = [str(x).strip() for x in raw_produces if x]
+        for cand in raw_cands:
+            slug = re.sub(r"[^A-Za-z0-9_]+", "_", cand).strip("_")
+            if re.match(r"^[A-Za-z][A-Za-z0-9_]{0,63}$", slug) and not slug.startswith("step_") and slug not in declared_out_keys:
+                declared_out_keys.append(slug)
+        declared_out_key = declared_out_keys[0] if declared_out_keys else ""
 
-        def _out_clause(src_expr: str) -> str:
-            if declared_out_key:
-                return f"{{ step_{coord_slug}: {src_expr}, {declared_out_key}: {src_expr} }}"
-            return f"{{ step_{coord_slug}: {src_expr} }}"
+        def _out_clause(src_expr: str, *, is_script: bool = False) -> str:
+            bindings: list[str] = [f"step_{coord_slug}: {src_expr}"]
+            if is_script:
+                bindings.append(f"step_{coord_slug}_artifacts: $.artifacts?")
+                for dk in declared_out_keys:
+                    if len(declared_out_keys) == 1 and not dk.endswith(("_pdf", "_png", "_jpg", "_html", "_csv")):
+                        bindings.append(f"{dk}: {src_expr}")
+                    else:
+                        bindings.append(f"{dk}: $.{dk}?")
+            elif len(declared_out_keys) == 1:
+                bindings.append(f"{declared_out_keys[0]}: {src_expr}")
+            else:
+                for dk in declared_out_keys:
+                    bindings.append(f"{dk}: $.{dk}?")
+            return "{ " + ", ".join(bindings) + " }"
         loc = step.get("locator")
         if isinstance(loc, str) and loc.strip().startswith("{"):
             try:
@@ -1087,8 +1103,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.body')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
-            if declared_out_key:
-                declared_outputs.append((stage, coord, declared_out_key))
+            for dk in declared_out_keys:
+                declared_outputs.append((stage, coord, dk))
         elif is_script_step:
             script_url = _resolve_raw_script_url(loc_val)
             step_lines.append(f"{coord}. [{title}][python][{script_url}]")
@@ -1109,10 +1125,10 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if script_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
-            step_lines.append(f"   - outputs: {_out_clause('$.stdout')}")
+            step_lines.append(f"   - outputs: {_out_clause('$.stdout', is_script=True)}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
-            if declared_out_key:
-                declared_outputs.append((stage, coord, declared_out_key))
+            for dk in declared_out_keys:
+                declared_outputs.append((stage, coord, dk))
         elif loc_type == "agent" and loc_val:
             step_lines.append(f"{coord}. [{title}][agent][{loc_val}]")
             step_lines.append("   - trust: PinnedDomain")
@@ -1189,8 +1205,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
             step_lines.append(f"   - outputs: {_out_clause('$.text')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
-            if declared_out_key:
-                declared_outputs.append((stage, coord, declared_out_key))
+            for dk in declared_out_keys:
+                declared_outputs.append((stage, coord, dk))
     doc_ceiling = max(50, total_step_budget)
     lines = [
         "---",

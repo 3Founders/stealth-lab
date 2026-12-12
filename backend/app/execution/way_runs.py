@@ -2063,8 +2063,31 @@ def project_kernel(run: dict, snap: Mapping[str, Any]) -> None:
                         seen_vals.add(sval)
                         parts.append(sval)
             text = "\n\n".join(parts)
-        if text:
-            outputs.append({"order": i, "coord": step_coord, "title": step.get("label") or f"Step {i}", "output": text})
+        # Harvest any disk artifacts sealed by htn-kernel (`step_<coord>_artifacts`) onto the step's files list.
+        step_files: list[dict[str, Any]] = []
+        art_entry = fields.get(f"step_{coord_slug}_artifacts")
+        raw_arts = art_entry.get("value") if isinstance(art_entry, Mapping) else None
+        if isinstance(raw_arts, list):
+            for a in raw_arts:
+                if not isinstance(a, Mapping):
+                    continue
+                fname = str(a.get("name") or a.get("filename") or "").strip()
+                furl = str(a.get("url") or "").strip()
+                if not fname or not furl:
+                    continue
+                step_files.append({
+                    "name": fname,
+                    "url": furl,
+                    "media_type": str(a.get("media_type") or a.get("content_type") or "application/octet-stream"),
+                    "size_bytes": int(a.get("size_bytes") or 0),
+                    "sha256": str(a.get("sha256") or ""),
+                    "order": i,
+                })
+        if text or step_files:
+            out_row: dict[str, Any] = {"order": i, "coord": step_coord, "title": step.get("label") or f"Step {i}", "output": text}
+            if step_files:
+                out_row["files"] = step_files
+            outputs.append(out_row)
         state = ("produced" if tag in ("DONE", "SKIPPED") else
                  "failed" if tag in ("FAILED", "ROLLED_BACK") else
                  "started" if tag == "RUNNING" else "queued")

@@ -526,10 +526,117 @@ async fn dispatch(
     let url = htn_core::urn::legacy(&invocation.url);
     let delegated = hybrid
         && (url.starts_with("mcp+stdio://") || url.starts_with("webmcp://"));
-    if delegated {
+    let mut outcome = if delegated {
         state.hal.delegate_hybrid(invocation, run_id)
     } else {
         state.hal.dispatch(invocation, run_id, 0).await
+    };
+    if let Ok(AdapterOutcome::Completed { ref mut output, .. }) = outcome {
+        seal_step_artifacts(state, run_id, output).await;
+    }
+    outcome
+}
+
+fn artifact_slug(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_us = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_us = false;
+        } else if !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
+/// Seal any binary `/out/` artifacts returned by a sandboxed step into `room_blobs`, replacing
+/// raw base64 bytes with lightweight blob descriptors + download URLs and binding each file
+/// under its slugified name (e.g. `Exam_Guide.pdf` -> `exam_guide_pdf`) for multi-output steps.
+async fn seal_step_artifacts(state: &AppState, run_id: &str, output: &mut serde_json::Value) {
+    use base64::Engine as _;
+
+    let Some(obj) = output.as_object_mut() else {
+        return;
+    };
+    let Some(raw_list) = obj.get("artifacts").and_then(serde_json::Value::as_array).cloned() else {
+        return;
+    };
+    if raw_list.is_empty() {
+        return;
+    }
+    let room_id = match state.rooms.load(run_id).await {
+        Ok(Some(row)) => row.room_id().to_string(),
+        _ => run_id.to_string(),
+    };
+    let now_ms = state.now() as i64;
+    let mut descriptors = Vec::with_capacity(raw_list.len());
+    let mut slug_bindings: Vec<(String, serde_json::Value)> = Vec::new();
+    for item in raw_list {
+        let Some(map) = item.as_object() else {
+            continue;
+        };
+        let filename = map
+            .get("filename")
+            .or_else(|| map.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let b64 = map
+            .get("b64")
+            .or_else(|| map.get("content_base64"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if filename.is_empty() || b64.is_empty() {
+            continue;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            continue;
+        };
+        let content_type = map
+            .get("content_type")
+            .or_else(|| map.get("media_type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let digest = crate::blobs::digest_of(&bytes);
+        let uri = crate::blobs::uri_for(&bytes);
+        let Ok(sealed) = crate::blobs::encrypt(&state.blob_key, &bytes) else {
+            continue;
+        };
+        if state
+            .rooms
+            .put_blob(&digest, &room_id, &sealed, &content_type, now_ms)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let blob_url = format!("/api/rooms/{room_id}/blobs/{digest}");
+        descriptors.push(json!({
+            "name": filename,
+            "filename": filename,
+            "media_type": content_type,
+            "content_type": content_type,
+            "size_bytes": bytes.len(),
+            "sha256": digest,
+            "blob": uri,
+            "url": blob_url,
+        }));
+        let slug = artifact_slug(&filename);
+        if !slug.is_empty() {
+            slug_bindings.push((slug, serde_json::Value::String(uri)));
+        }
+    }
+    if !descriptors.is_empty() {
+        obj.insert("artifacts".to_string(), serde_json::Value::Array(descriptors));
+        for (slug, uri_val) in slug_bindings {
+            obj.entry(slug).or_insert(uri_val);
+        }
     }
 }
 

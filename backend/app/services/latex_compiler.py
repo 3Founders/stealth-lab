@@ -79,9 +79,55 @@ class LatexCompileResult:
         }
 
 
+def _sanitize_texttt_blocks(seg: str) -> str:
+    """Escape bare ^, ~, &, _, %, # and math-only \\sim inside every \\texttt{...} block."""
+    out: list[str] = []
+    i = 0
+    n = len(seg)
+    needle = r"\texttt{"
+    while i < n:
+        pos = seg.find(needle, i)
+        if pos == -1:
+            out.append(seg[i:])
+            break
+        out.append(seg[i:pos])
+        out.append(needle)
+        j = pos + len(needle)
+        depth = 1
+        inner_chars: list[str] = []
+        while j < n and depth > 0:
+            ch = seg[j]
+            if ch == "\\" and j + 1 < n:
+                inner_chars.append(seg[j : j + 2])
+                j += 2
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            inner_chars.append(ch)
+            j += 1
+        inner = "".join(inner_chars)
+        fixed = re.sub(r"\\sim(?![A-Za-z])", r"\\textasciitilde{}", inner)
+        fixed = re.sub(r"(?<!\\)\^", r"\\textasciicircum{}", fixed)
+        fixed = re.sub(r"(?<!\\)~", r"\\textasciitilde{}", fixed)
+        fixed = re.sub(r"(?<!\\)&", r"\\&", fixed)
+        fixed = re.sub(r"(?<!\\)_", r"\\_", fixed)
+        fixed = re.sub(r"(?<!\\)%", r"\\%", fixed)
+        fixed = re.sub(r"(?<!\\)#", r"\\#", fixed)
+        out.append(fixed)
+        if depth == 0:
+            out.append("}")
+        i = j
+    return "".join(out)
+
+
 def normalize_latex_source(source: str, title: Optional[str] = None) -> str:
     """Wrap bare LaTeX fragments in a clean article preamble; keep full documents intact."""
-    text = (source or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _sanitize_texttt_blocks((source or "").replace("\r\n", "\n").replace("\r", "\n"))
     if _DOC_CLASS_RE.search(text):
         return text
     safe_title = re.sub(r"[\\{}$&#_%^~]", " ", (title or "").strip())

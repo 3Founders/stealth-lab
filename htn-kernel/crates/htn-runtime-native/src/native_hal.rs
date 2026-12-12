@@ -1433,7 +1433,15 @@ impl NativeHal {
         let mut output = response.body;
         if let Some(stdout) = output.get("stdout").and_then(Value::as_str).map(str::to_string) {
             if let Some(obj) = output.as_object_mut() {
-                obj.entry("text".to_string()).or_insert(Value::String(stdout));
+                obj.entry("text".to_string()).or_insert(Value::String(stdout.clone()));
+                // If the script printed a JSON object on stdout, expose its top-level keys on `output`
+                // so multi-output steps (`- outputs: report_json, ...`) and `- check: $.verified == true`
+                // can project fields directly without re-parsing stdout.
+                if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(stdout.trim()) {
+                    for (k, v) in parsed {
+                        obj.entry(k).or_insert(v);
+                    }
+                }
             }
         }
         Ok(AdapterOutcome::Completed {
@@ -1503,7 +1511,15 @@ impl NativeHal {
         let mut output = response.body;
         if let Some(stdout) = output.get("stdout").and_then(Value::as_str).map(str::to_string) {
             if let Some(obj) = output.as_object_mut() {
-                obj.entry("text".to_string()).or_insert(Value::String(stdout));
+                obj.entry("text".to_string()).or_insert(Value::String(stdout.clone()));
+                // If the script printed a JSON object on stdout, expose its top-level keys on `output`
+                // so multi-output steps (`- outputs: report_json, ...`) and `- check: $.verified == true`
+                // can project fields directly without re-parsing stdout.
+                if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(stdout.trim()) {
+                    for (k, v) in parsed {
+                        obj.entry(k).or_insert(v);
+                    }
+                }
             }
         }
         Ok(AdapterOutcome::Completed {

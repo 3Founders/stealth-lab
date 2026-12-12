@@ -3074,7 +3074,9 @@ export default function WayRunPanel({
                 return (
                   <>
                     {asks && wrote?.output && !(info?.inputs?.length ?? 0) && <p className="wr-meta">Your answer</p>}
-                    {primaryCanvasDoc && onOpenFile
+                    {(wrote?.files?.length ?? 0) > 0
+                      ? null
+                      : primaryCanvasDoc && onOpenFile
                       ? <section className="wr-files" aria-label="Rendered output in canvas">
                           <h3>{canvasDocHeading(primaryCanvasDoc)}</h3>
                           <ul className="dg-way-files">{fileItem(primaryCanvasDoc, `inline-s${s.order}`)}</ul>

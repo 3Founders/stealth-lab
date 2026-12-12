@@ -121,10 +121,10 @@ _ARTIFACT_LS_PY = (
     "import os, base64, json; out=[]\n"
     "root=os.path.realpath('/out')\n"
     "if os.path.isdir(root):\n"
-    " for fn in sorted(os.listdir(root))[:4]:\n"
+    " for fn in sorted(os.listdir(root))[:8]:\n"
     "  p=os.path.join(root, fn)\n"
     "  rp=os.path.realpath(p)\n"
-    "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=4*1024*1024:\n"
+    "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=8*1024*1024:\n"
     "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
     "print(json.dumps(out))"
 )
@@ -192,7 +192,7 @@ class Agent37:
                 payload = json.dumps(stdin if stdin is not None else {})
                 script_path = f"/tmp/htn_step.{ext}"
                 if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
-                    cmd = f"mkdir -p /out && {shell_command(script, interpreter, script_path, payload)}"
+                    cmd = f"mkdir -p /out && export KELL_OUTPUT_DIR=/out && {shell_command(script, interpreter, script_path, payload)}"
                     ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
                 else:
                     await client.post(exec_url, headers=exec_headers, json={"command": "mkdir -p /out"})
@@ -201,7 +201,7 @@ class Agent37:
                     await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
                     ran = await client.post(
                         exec_url, headers=exec_headers,
-                        json={"command": f"{interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+                        json={"command": f"export KELL_OUTPUT_DIR=/out && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
                     )
                 if ran.status_code >= 400:
                     raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
@@ -253,6 +253,7 @@ def _artifact_mime(name: str) -> str:
 _MODAL_RUNNER = (
     "import json, os, shlex, subprocess, sys\n"
     "os.makedirs('/out', exist_ok=True)\n"
+    "os.environ['KELL_OUTPUT_DIR'] = '/out'\n"
     "env = json.loads(sys.stdin.read())\n"
     "path = env['path']\n"
     "with open(path, 'w', encoding='utf-8') as f:\n"
