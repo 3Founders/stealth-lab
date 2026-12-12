@@ -203,7 +203,7 @@ export function draftToProcedureMd(draft: WayDraft): string {
       (typeof step.locator === "object" && step.locator?.type === "tool") ||
       /^tool:(?:\/\/)?/i.test(locatorValue(step.locator).trim())
     ) {
-      const toolUri = locatorValue(step.locator).trim();
+      const toolUri = locatorValue(step.locator).trim().replace(/^tool:(?:\/\/)?/i, "");
       lines.push(`${coord}. [${heading}][tool][${toolUri}]`);
       if (step.sweep?.trim()) {
         lines.push(`   - sweep: ${step.sweep.trim()}`);
@@ -257,6 +257,32 @@ export function draftToProcedureMd(draft: WayDraft): string {
     }
   });
 
+  // Emit `## Example` whenever any human step or input supplies a sample value for sample runs.
+  const exampleLines: string[] = [];
+  const seenEx = new Set<string>();
+  steps.forEach((step, idx) => {
+    const coord = (step.coord || "").trim().replace(/\.$/, "") || String(idx + 1);
+    const heading = (step.title || "").trim() || `Step ${coord}`;
+    for (const inp of step.inputs || []) {
+      const ex = (inp.example || "").trim();
+      const lbl = (inp.label || inp.key || "").trim();
+      if (ex && lbl && !seenEx.has(lbl.toLowerCase())) {
+        seenEx.add(lbl.toLowerCase());
+        exampleLines.push(`- ${lbl}: ${ex}`);
+      }
+    }
+    if (step.kind === "human" && step.example_response?.trim()) {
+      const key = `Step ${coord} (${heading})`;
+      if (!seenEx.has(key.toLowerCase())) {
+        seenEx.add(key.toLowerCase());
+        exampleLines.push(`- ${key}: ${step.example_response.trim()}`);
+      }
+    }
+  });
+  if (exampleLines.length > 0) {
+    lines.push("", "## Example", ...exampleLines);
+  }
+
   return lines.join("\n") + "\n";
 }
 
@@ -302,6 +328,8 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
   let topNeeds: StepInput[] = [];
   const steps: StepIn[] = [];
   let inSteps = false;
+  let inExample = false;
+  const examplePairs: Array<{ label: string; value: string }> = [];
   let current: StepIn | null = null;
   let activeField: "prompt" | "description" | null = null;
 
@@ -354,12 +382,27 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
 
     if (/^##\s+steps\b/i.test(trimmed)) {
       inSteps = true;
+      inExample = false;
+      continue;
+    }
+
+    if (/^##\s+examples?\b/i.test(trimmed)) {
+      pushCurrent();
+      inSteps = false;
+      inExample = true;
       continue;
     }
 
     if (/^##\s+/.test(trimmed)) {
       pushCurrent();
       inSteps = false;
+      inExample = false;
+      continue;
+    }
+
+    if (inExample) {
+      const kv = trimmed.match(/^[-*]\s+([^:]{1,100}):\s*(.+)$/);
+      if (kv) examplePairs.push({ label: kv[1].trim(), value: kv[2].trim() });
       continue;
     }
 
@@ -532,6 +575,40 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
 
   if (topNeeds.length > 0 && steps.length > 0 && !steps.some((s) => (s.inputs || []).length > 0)) {
     steps[0] = { ...steps[0], inputs: topNeeds };
+  }
+
+  // Hydrate `## Example` values back onto matching StepInputs and human steps.
+  if (examplePairs.length > 0 && steps.length > 0) {
+    for (const { label, value } of examplePairs) {
+      const low = label.toLowerCase();
+      const slug = slugify(label);
+      const stepRef = label.match(/^step\s+(\d+[a-z]?(?:\.\d+[a-z]?)*)\b/i);
+      if (stepRef) {
+        const wantCoord = stepRef[1].toLowerCase();
+        const target = steps.find((s, idx) => ((s.coord || String(idx + 1)).toLowerCase() === wantCoord));
+        if (target && target.kind === "human") {
+          target.example_response = value;
+          continue;
+        }
+      }
+      let matched = false;
+      for (const s of steps) {
+        for (const inp of s.inputs || []) {
+          if (
+            (inp.label && inp.label.toLowerCase() === low) ||
+            (inp.key && (inp.key.toLowerCase() === low || inp.key.toLowerCase() === slug)) ||
+            (inp.label && slugify(inp.label) === slug)
+          ) {
+            inp.example = value;
+            matched = true;
+          }
+        }
+      }
+      if (!matched) {
+        const byTitle = steps.find((s) => s.kind === "human" && s.title && s.title.toLowerCase() === low);
+        if (byTitle) byTitle.example_response = value;
+      }
+    }
   }
 
   return {
@@ -894,26 +971,28 @@ Look back over our entire conversation above and turn what we just solved and bu
 </task>
 
 <syntax_spec>
-Fetch and follow the full syntax spec at: https://www.kell.org.in/syntax.md
+Fetch and follow the full syntax & runtime contract at: https://www.kell.org.in/syntax.md
 Live tool/model catalogs (if you can fetch): https://mcp.kell.org.in/v1/tools/catalog?q=<q> · https://mcp.kell.org.in/v1/models/catalog?q=<q>
-Offline fallback cheat-sheet (only if you cannot fetch URLs):
+Runtime contract & offline cheat-sheet (follow strictly):
 - Header: \`# Title\`, 1–2 sentence description, \`Specializes:\`, \`Visibility: public\`, \`Pricing: auto_paid\`, \`Needs:\`.
 - \`## Steps\` numbered \`N. [Title][kind][target]\` (3-space indented \`- key: value\`):
-  - Human: \`[human][human:self]\` with \`- assignee: buyer\`, \`- do:\`, \`- needs: Label, Doc (file:.pdf,.md,.txt), Shot (image, optional)\` (NEVER \`- prompt:\`).
-  - Model: \`[model][auto]\`, catalog ID, or custom OpenAI-compatible \`[model][https://host/v1::model-id]\` (+ optional 4th bracket \`[pi]\` for shell/git/code/LaTeX/browser) with \`- prompt:\`, \`- outputs:\`, optional \`- produces:\`, \`- locator:\`, \`- check: $.out != ''\` (NEVER \`- do:\`).
-  - Tool: \`[tool][tool:web/web_search | tool:web/web_fetch | tool:exa/web_search_exa | tool:github/fetch_github_repo]\` or custom \`[tool][https://host/mcp::action_name]\` with \`- prompt:\`, \`- outputs:\` (NEVER invent catalog handles or put API keys in the file).
-  - Parallel siblings: \`2a.\`, \`2b.\` joined by \`3.\`; fan-out: \`- sweep: $.list\` with \`{{item}}\`. Optional \`## Example\` at bottom.
+  - **Human (\`[human][human:self | human:expert]\`):** \`- assignee: buyer | reviewer\`, \`- do:\`, \`- needs: Topic, Notes (file:.pdf,.md,.txt, optional), Diagram (image, optional)\`, \`- outputs: key\`. Every \`- needs:\` field is **required** unless \`optional\` is inside its parentheses; commas inside parentheses are ONLY for extensions + \`, optional\` (keep labels plain, no extra commas/parens). NEVER put \`- prompt:\` on human steps.
+  - **Model (\`[model][auto | <catalog-id> | https://host/v1::model-id]\` + optional 4th \`[pi]\`):** \`- prompt:\`, \`- outputs: snake_case\`, optional \`- produces:\`, \`- locator:\`, \`- check: <expr>\` (NEVER \`- do:\`). **Token budget:** single stateless model steps have ~4k–8k output token cap — split long LaTeX/HTML/report outputs across chunked steps (\`4a.\`, \`4b.\`) and merge in \`5.\`.
+  - **Hosted Script (\`- locator: https://.../*.py | *.js | *.sh\`):** NO CLI args. Kell pipes **one JSON object** into \`sys.stdin\` with Step 1 text inputs (\`<slug>\`), Step 1 file texts (\`<slug>_text\`), and upstream outputs keyed BOTH as \`step_<coord>\` AND their declared \`- outputs:\` key (read \`data.get("<out_key>") or data.get("step_<coord>")\`). Print final JSON/text to \`stdout\` (logs to \`stderr\`). Write binary/file deliverables (e.g. \`.pdf\`, \`.png\`, \`.html\`) to \`/out/<filename>\` (Kell auto-harvests up to 4 files <= 4 MB from \`/out/\`). \`pdflatex\`/LaTeX is auto-provisioned when invoked. Default network is \`deny-all\`; set \`- network: public_only\` if the script needs outbound HTTP.
+  - **Tool (\`[tool][<server>/<tool>]\` — NEVER write a \`tool:\` prefix!):** Verified catalog handles: \`web/web_search\`, \`web/web_fetch\`, \`exa/web_search_exa\`, \`github/fetch_github_repo\`, etc., or custom \`[tool][https://host/mcp::action_name]\`. A \`[tool]\` step executes **ONE direct tool call** and returns raw text/Markdown (NOT an agentic LLM loop); use \`- sweep: $.queries\` + \`{{item}}\` for multiple queries, and add a downstream \`[model]\` step to parse raw Markdown into structured JSON.
+  - **Barriers & \`- check:\`:** Stage \`N\` strictly waits for ALL steps in stages \`< N\`. Siblings (\`2a.\`, \`2b.\`) run in parallel and join at \`3.\`. \`- group:\` is context grouping only, NOT dependency ordering. \`- check:\` evaluates parsed JSON paths (\`$.verified == true\`, \`$.count > 0\`, \`and\`/\`or\`/\`not\`) — for JSON outputs assert concrete fields, not just \`!= ''\`.
+- **REQUIRED \`## Example\` section (every \`[human]\` step):** Always end \`procedure.md\` with \`## Example\` giving realistic, non-secret example inputs for **every \`[human]\` step** — \`- <Exact field label>: <realistic value>\` for every Step 1 \`- needs:\` field, AND \`- Step <coord> (<Step title>): <realistic human reply>\` for every mid-run \`[human]\` checkpoint. Kell runs this exact example during sample runs to generate the preview shown to buyers.
 </syntax_spec>
 
 <extraction_rules>
 Purify our conversation above into a clean, generalizable executable procedure (following frontier post-training trajectory curation: SCoRe/CAFT steer extraction, PROVER/CSO contrastive pivots, SRFT/CLEANER pruning, AutoManual negative constraints, and SSPO evidence anchoring):
 1. **MANDATORY FIRST CHECK — Reusable scripts, files, templates, or custom endpoints:** Before writing \`procedure.md\`, scan our entire chat above for ANY script (\`.py\`, \`.sh\`, \`.js\`), template/asset/file (\`.tex\`, \`.html\`, \`.json\`, \`.csv\`, rubric, style guide), or custom external MCP/API tool or self-hosted model endpoint we created or relied on.
-   - **If ANY exist:** **STOP — do NOT output \`procedure.md\` yet.** List each file/script/endpoint and ask me to host any local script/file (GitHub, Gist, GitLab, or public Google Drive) or confirm the live \`https://\` MCP/API tool URL (\`https://host/mcp::action\`) or custom model endpoint (\`https://host/v1::model-id\`) and paste the link(s) here in chat. **Only after** I reply with the link(s) (or tell you to skip), output the final \`procedure.md\` wiring those exact URLs into \`- locator:\`, \`[tool][https://...]\`, or \`[model][https://...::model-id]\`.
+   - **If ANY exist:** **STOP — do NOT output \`procedure.md\` yet.** List each file/script/endpoint and ask me to host any local script/file (GitHub, Gist, GitLab, or public Google Drive) or confirm the live \`https://\` MCP/API tool URL (\`https://host/mcp::action\`) or custom model endpoint (\`https://host/v1::model-id\`) and paste the link(s) here in chat. **Only after** I reply with the link(s) (or tell you to skip), output the final \`procedure.md\` wiring those exact URLs into \`- locator:\`, \`[tool][https://...]\`, or \`[model][https://...::model-id]\` (making sure any script reads \`json.load(sys.stdin)\` using \`step_<coord>\` / declared output keys and writes binary deliverables to \`/out/\`).
    - **If NONE exist:** Proceed immediately and output ONLY one fenced Markdown block containing \`procedure.md\` (no commentary, no YAML frontmatter).
 2. **Important steers & critiques from me (SCoRe / CAFT):** Every time I interrupted, rejected an output, redirected your approach, or corrected a priority above marks a critical decision boundary. Extract both the **rule AND its rationale ("why")** into \`- prompt:\` if universal, or turn it into a \`[human][human:self]\` / \`[human][human:expert]\` checkpoint if it requires per-run taste or approval.
 3. **Success after repeated trials — contrastive pivots (PROVER / CSO / Reflexion):** Whenever an approach failed 1+ times above before finally working, isolate the exact **diff between the last failed attempt and the winning attempt**. Encode that pivot explicitly (*"Do X instead of Y, because Y failed when Z"*) in \`- prompt:\` + add a deterministic \`- check:\` blocking the earlier failure mode.
 4. **State-delta pruning, negative constraints & shortcut removal (SRFT / CLEANER / AutoManual):** Delete zero-delta turns from our chat (dead-end probes, syntax-error loops, apologies, retries) and strip lucky shortcuts or hardcoded/mocked values. Keep explicit \`DO NOT\` anti-patterns and applicability preconditions we discovered above.
-5. **Evidence anchors & parameterization (SSPO / Kimi Long2Short):** Never emit vague prompts ("analyze", "summarize") — name the exact upstream field, threshold, or source that must ground each step, and retain a final verification step when accuracy/citations/formatting matter. Parameterize chat-specific details into Step 1 \`- needs:\` (marking non-required ones \`(optional)\`).
+5. **Evidence anchors, parameterization & concrete \`## Example\` (SSPO / Kimi Long2Short):** Never emit vague prompts ("analyze", "summarize") — name the exact upstream field, threshold, or source that must ground each step, and retain a final verification step when accuracy/citations/formatting matter. Parameterize chat-specific details into Step 1 \`- needs:\` (marking non-required ones \`(optional)\`), and populate \`## Example\` with concrete, domain-authentic example values for **every \`[human]\` step** so Kell's sample run produces a realistic output preview.
 </extraction_rules>
 
 Extra notes (optional):

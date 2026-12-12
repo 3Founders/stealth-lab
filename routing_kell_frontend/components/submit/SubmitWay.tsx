@@ -604,6 +604,30 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
         <>
           <textarea rows={2} aria-label={`What the person does in step ${n}`} value={step.description || ""} onChange={(e) => set("description", e.target.value)}
             placeholder="Exactly what the person does, e.g. Search 'diffusion transformers' on arxiv.org and copy the top 5 links" />
+          <input
+            aria-label={`Example input or reply for step ${n} (used in sample run)`}
+            value={step.example_response || ""}
+            onChange={(e) => onChange({ ...step, example_response: e.target.value })}
+            placeholder="Example reply for sample run (optional — helps kell produce an accurate sample output)"
+          />
+          {Array.isArray(step.inputs) && step.inputs.length > 0 && (
+            <div className="sw-step-opts-grid" aria-label={`Example inputs for step ${n}`}>
+              {step.inputs.map((inp, idx) => (
+                <input
+                  key={inp.key || idx}
+                  aria-label={`Example value for ${inp.label || inp.key}`}
+                  value={inp.example || ""}
+                  onChange={(e) => {
+                    const nextInputs = (step.inputs || []).map((item, j) =>
+                      j === idx ? { ...item, example: e.target.value } : item,
+                    );
+                    onChange({ ...step, inputs: nextInputs });
+                  }}
+                  placeholder={`Example for "${inp.label || inp.key}" (used in sample run)`}
+                />
+              ))}
+            </div>
+          )}
           <div className="sw-step-meta">
             <span className="sw-seg" role="radiogroup" aria-label={`Who is assigned step ${n}`}>
               <button

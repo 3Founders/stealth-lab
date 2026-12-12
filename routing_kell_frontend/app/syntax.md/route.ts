@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-const SYNTAX_MD = `# keळ \`procedure.md\` Syntax (Compact Spec)
+const SYNTAX_MD = `# keळ \`procedure.md\` Syntax & Runtime Contract
 
 > Write ONLY \`procedure.md\` (\`goal.md\` is auto-generated). No YAML frontmatter; no API keys.
 
@@ -19,31 +19,49 @@ Needs: <comma-separated Step 1 input labels>
 \`<coord>. [<Title>][<kind>][<target>]\` (optional 4th \`[<harness>]\`), 3-space indented \`- key: value\`.
 
 ### 1. Human (\`[human][human:self | human:expert]\`)
-- \`- assignee: buyer | reviewer\`, \`- do:\`, \`- needs: Text, File (file:.pdf,.md,.txt,.csv,.json), Shot (image, optional)\`, \`- outputs: key\`
-- NEVER put \`- prompt:\` on human steps; no \`.zip\` archives; keep URLs separate from files.
+- \`- assignee: buyer | reviewer\`, \`- do:\`, \`- needs:\`, \`- outputs: key\`
+- **\`- needs:\` exact grammar:** Comma-separated fields at top level. Every field is **required** unless \`optional\` is inside its parentheses. Commas inside parentheses are ONLY allowed for file extension lists and \`, optional\`:
+  - \`- needs: Topic, Notes (file:.pdf,.md,.txt, optional), Whiteboard (image, optional)\`
+  - Keep field labels plain (no extra commas or parentheses inside the label text itself).
+  - Supported file extensions: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\`; raw photos/diagrams via \`(image)\` or \`(image, optional)\` (\`.png,.jpg,.jpeg,.webp,.gif\`). Scanned image-only PDFs are automatically rendered as page images for vision models.
+- NEVER put \`- prompt:\` on human steps; no \`.zip\` archives; keep URLs separate from file uploads.
 
 ### 2. Model (\`[model][<target>]\`) + Optional Harness (\`[model][<target>][<harness>]\`)
-- **Catalog-First Rule:** Always check \`https://mcp.kell.org.in/v1/models/catalog?q=<q>\` first. If listed, use its clean model ID (e.g. \`[model][auto]\`, \`[model][deepseek-v4.1-flash]\`, \`[model][hinoki-offensive]\`).
-- **Custom OpenAI-Compatible Model Endpoint:** Write \`[model][https://host/v1::model-id]\` (works with any OpenAI-compatible host — vLLM, Modal, Fireworks, Together, DeepInfra, self-hosted, keyed or keyless). keळ checks the catalog first, **deduplicates repeated references across steps into ONE listing**, auto-probes \`GET /models\`, and lets the creator verify (API key, pricing, ZDR, domain proof) inline in Studio before canonicalizing all matching steps to \`model-id\`.
-- **Harnesses (4th bracket or \`- harness:\`):** \`none\` (stateless default), \`auto\` (\`pi\`), \`pi\`, \`opencode\`, \`dsh\`, \`kell-loop\`, \`claude-code\`, \`codex\`, \`openhands\`. Combines with any catalog or custom model (e.g. \`[model][https://inference.hinoki.security/v1::hinoki-offensive][pi]\`).
-- **Sandbox Isolation:** Each harness step runs in its own fresh container (never assume \`/tmp\` persists across steps). Write deliverables to \`/out/<file>\`; set \`- network: public_only\` when cloning repos or fetching web (\`strict_zdr\` forces \`deny-all\`). Stateless steps (no harness) emit content directly via \`- outputs:\` + \`- produces: report.md\`.
-- **Properties:** \`- prompt:\`, \`- outputs: snake_case\`, optional \`- produces: file.md|.html|.tex|.pdf\`, \`- locator: https://...\` (GitHub/Gist/Drive script or asset), \`- context: auto|compact|full\`, \`- max_input_kb: 1..4096\`, \`- check: $.out != ''\`. NEVER put \`- do:\`.
+- **Catalog-First Rule:** Check \`https://mcp.kell.org.in/v1/models/catalog?q=<q>\` first. If listed, use its clean model ID (e.g. \`[model][auto]\`, \`[model][deepseek-v4.1-flash]\`, \`[model][hinoki-offensive]\`).
+- **Custom OpenAI-Compatible Model Endpoint:** Write \`[model][https://host/v1::model-id]\` (works with any OpenAI-compatible host — vLLM, Modal, Fireworks, Together, DeepInfra, self-hosted, keyed or keyless). keळ checks the catalog first, deduplicates repeated references into ONE listing, auto-probes \`GET /models\`, and lets the creator verify inline in Studio.
+- **Harnesses (4th bracket or \`- harness:\`):** \`none\` (stateless default), \`auto\` (\`pi\`), \`pi\`, \`opencode\`, \`dsh\`, \`kell-loop\`, \`claude-code\`, \`codex\`, \`openhands\`. Combines with any catalog or custom model (e.g. \`[model][auto][pi]\`).
+- **Per-Step Output Token Budget:** Single stateless \`[model]\` steps have a finite output budget (~4k–8k tokens). Never ask one step to emit an entire multi-chapter LaTeX/HTML/report document — split long deliverables across chunked steps (\`4a.\`, \`4b.\`, \`4c.\`) and merge/compile in a final step (\`5.\`).
+- **Properties:** \`- prompt:\`, \`- outputs: snake_case\`, optional \`- produces: file.md|.html|.tex|.pdf\`, \`- locator: https://...\` (hosted script or asset), \`- network: deny-all | github | public_only\`, \`- context: auto|compact|full\`, \`- max_input_kb: 1..4096\`, \`- check: <expr>\`. NEVER put \`- do:\`.
 
-### 3. Tool / MCP (\`[tool][<target>]\`) & External Agent (\`[agent][https://...]\`)
-- **Catalog-First Rule:** Check \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` first. Pre-seeded verified handles: \`tool:web/web_search\`, \`tool:web/web_fetch\`, \`tool:github/fetch_github_repo\`, \`tool:exa/web_search_exa\`, \`tool:linear/list_issues\`, \`tool:notion/search\`, \`tool:stripe/list_invoices\`, \`tool:slack/search_messages\`, \`tool:supabase/execute_sql\`, \`tool:figma/get_design_context\`, \`tool:composio/execute_action\`.
-- **Custom Tool / MCP / OpenAPI / REST Endpoint:** Write \`[tool][https://host/mcp]\` or \`[tool][https://host/mcp::action_name]\` (also works with OpenAPI JSON URLs or plain HTTPS REST endpoints). keळ checks existing registrations first, deduplicates repeated steps into ONE registration, runs 6-shape auto-probe + semantic poisoning scan, pins \`manifest_sha256\`, and opens the inline Verification screen in Studio before canonicalizing matching steps to \`tool:<id>/<action>\`.
-- **Trust & Privacy:** Unverified custom endpoints start as \`unreviewed\` (blocked in \`strict_zdr\` rooms) and upgrade to \`creator_attested\` (after live smoke test + disclosures) or \`verified\` (after \`/.well-known/kell-verify.txt\` or DNS \`TXT\` domain proof).
+### 3. Script Steps (\`- locator: https://.../*.py | *.js | *.sh\`) — Exact Sandbox & I/O Contract
+When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public URL ending in \`.py\`, \`.js\`, \`.sh\`):
+- **Input (\`stdin\` JSON — NO CLI arguments):** keळ pipes **one JSON object** into \`sys.stdin\` containing:
+  - Every Step 1 text input keyed by its slugified label (e.g. \`"topic"\`), and every Step 1 file input's extracted text keyed as \`"<slug>_text"\`.
+  - Every visible upstream step's output keyed BOTH as \`"step_<coord>"\` (e.g. \`"step_2"\`, \`"step_3a"\`) AND under its declared \`- outputs:\` key (e.g. \`"youtube_candidates_json"\`).
+  - Always read with \`data = json.load(sys.stdin)\` and check \`data.get("<output_key>") or data.get("step_<coord>")\`.
+- **Output (\`stdout\` vs \`stderr\`):** Print the step's final result (clean JSON, Markdown, or text — up to 200 KB) to \`stdout\`; send debug logs to \`stderr\`.
+- **Binary & Disk Artifacts (\`/out/\`):** Write deliverable files (including binary \`.pdf\`, \`.png\`, \`.docx\`, \`.html\`, \`.md\`, \`.csv\`, \`.json\`) into \`/out/<filename>\`. keळ automatically harvests up to 4 regular files (<= 4 MB each) from \`/out/\` into the step's Workspace/Canvas.
+- **Sandbox Environment & Network:** Ephemeral fresh container per step (never assume \`/tmp\` persists across steps). Python 3, Node.js, and Bash are pre-installed; if the script invokes \`pdflatex\` / LaTeX, keळ automatically provisions the LaTeX sandbox template. Default egress is \`deny-all\`; set \`- network: public_only\` (or \`github\`) when the script needs outbound HTTP (\`strict_zdr\` forbids \`public_only\`).
+
+### 4. Tool / MCP (\`[tool][<server>/<tool>]\`) & External Agent (\`[agent][https://...]\`)
+- **NO \`tool:\` prefix!** Always write \`[tool][<server>/<tool>]\` (keळ's validator rejects \`tool:exa/web_search_exa\`).
+- **Pre-seeded verified handles:** \`web/web_search\`, \`web/web_fetch\`, \`github/fetch_github_repo\`, \`exa/web_search_exa\`, \`linear/list_issues\`, \`notion/search\`, \`stripe/list_invoices\`, \`slack/search_messages\`, \`supabase/execute_sql\`, \`figma/get_design_context\`, \`composio/execute_action\`. Check \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` for others.
+- **Custom Tool / MCP / OpenAPI / REST Endpoint:** Write \`[tool][https://host/mcp]\` or \`[tool][https://host/mcp::action_name]\`. keळ auto-probes, scans, deduplicates repeated references, and opens inline verification in Studio.
+- **Single-Call Runtime Semantics:** A \`[tool]\` step executes **one direct tool call** (NOT an agentic multi-call LLM loop) and returns the tool's raw payload (often raw Markdown or text, NOT formatted JSON).
+  - For multiple queries, fan out with \`- sweep: $.queries\` and \`{{item}}\` in \`- prompt:\`.
+  - If downstream steps need structured JSON from raw search Markdown, follow the \`[tool]\` step with a \`[model]\` parser step.
 - Always include \`- prompt:\` and \`- outputs:\`; NEVER put \`- needs:\` or API keys in \`procedure.md\`.
 
-### 4. Parallelism & Nested Ways
-- **Fork-Join Siblings (\`2a.\`, \`2b.\` → \`3.\`):** Run concurrently (up to 8/batch, isolated from each other); \`3.\` waits for all \`2*\` branches and receives all outputs.
-- **Multi-Step Parallel Tracks (\`2a.\` → \`2a.1.\` beside \`2b.\` → \`2b.1.\` → \`3.\`):** \`2a.1\` sees \`2a\` while staying isolated from \`2b\` until \`3.\`.
-- **Fan-Out Sweep:** \`- sweep: $.array_key\` with \`{{item}}\` in \`- prompt:\` runs one parallel branch per item.
-- **Long Deliverables:** Split large HTML/LaTeX outputs across parallel chunks (\`4a.\` / \`4b.\`) and merge in \`5.\`.
+### 5. Execution Barriers, Parallelism, Checks & Nested Ways
+- **Strict Stage Barriers:** Stage \`N\` waits for ALL steps in stages \`< N\` to complete before dispatching. Sibling branches (\`2a.\`, \`2b.\`) run concurrently (isolated from each other) and join at \`3.\`. Multi-step branch tracks (\`2a.\` -> \`2a.1.\` beside \`2b.\` -> \`2b.1.\`) stay isolated until \`3.\`. \`- group:\` is for context-window grouping only, NOT dependency ordering.
+- **Fan-Out Sweep:** \`- sweep: $.array_key\` with \`{{item}}\` in \`- prompt:\` runs up to 25 parallel child calls (one per item).
+- **\`- check:\` Evaluator:** Bounded expression language supporting JSON paths (\`$.key\`, \`$.nested.field\`, optional \`$.key?\`), literals, arithmetic, comparisons (\`==\`, \`!=\`, \`<\`, \`<=\`, \`>\`, \`>=\`), and \`and\`/\`or\`/\`not\`. Built-in checks automatically reject empty outputs, refusals, and placeholders; for JSON outputs, assert concrete parsed fields (e.g. \`$.verified == true\`, \`$.count > 0\`) instead of only \`!= ''\`.
 - **Nested Way:** \`[Title][procedure][https://www.kell.org.in/way/<id>]\`.
 
-## Optional \`## Example\`
-Realistic non-secret sample values matching Step 1 \`- needs:\` labels.
+## Required \`## Example\` Section (Every \`[human]\` Step)
+Always include a \`## Example\` section at the bottom with realistic, non-secret sample inputs for **every \`[human]\` step** — both Step 1 \`- needs:\` fields AND any mid-run \`[human]\` checkpoints. keळ runs this exact example during sample runs to generate the live sample output buyers see on the Way's page:
+- For Step 1 \`- needs:\` fields: \`- <Exact field label>: <realistic value>\` (for file inputs, provide a representative excerpt or public sample URL).
+- For mid-run \`[human]\` checkpoints: \`- Step <coord> (<Step title>): <realistic human reply>\` (plus \`- <Label>: <value>\` for any \`- needs:\` on that checkpoint).
 
 ## Minimal Example
 \`\`\`markdown
@@ -52,27 +70,33 @@ Compare systems from live sources and deliver a verified HTML deck.
 Specializes: Deep Research
 Visibility: public
 Pricing: auto_paid
-Needs: Topic
+Needs: Topic, Focus areas (optional)
 
 ## Steps
 1. [Define scope][human][human:self]
    - assignee: buyer
-   - do: Enter the systems to compare.
-   - needs: Topic
-2a. [Search web][tool][tool:web/web_search]
+   - do: Enter the systems to compare and any specific focus areas.
+   - needs: Topic, Focus areas (optional)
+2a. [Search web][tool][web/web_search]
    - prompt: Find recent benchmarks and official docs for Topic.
    - outputs: web_results
-2b. [Search papers][tool][tool:exa/web_search_exa]
+2b. [Search papers][tool][exa/web_search_exa]
    - prompt: Find peer-reviewed benchmarks answering Topic with URLs.
    - outputs: paper_results
-3. [Build deck][model][auto][pi]
-   - prompt: Combine Topic, web_results, and paper_results into /out/deck.html with real citations.
+3. [Review outline][human][human:self]
+   - assignee: buyer
+   - do: Confirm or adjust the proposed comparison outline before building the deck.
+   - outputs: approved_outline
+4. [Build deck][model][auto][pi]
+   - prompt: Combine Topic, web_results, paper_results, and approved_outline into /out/deck.html with real citations.
    - outputs: deck_html
    - produces: deck.html
    - check: $.deck_html != ''
 
 ## Example
 - Topic: Firecracker microVMs vs gVisor for multi-tenant AI sandboxes
+- Focus areas: Cold-start latency, memory overhead per tenant, and syscall isolation
+- Step 3 (Review outline): Outline looks good — prioritize p99 cold-start numbers and real production benchmarks.
 \`\`\`
 
 ## Example: Custom Tool + Custom Model Endpoints

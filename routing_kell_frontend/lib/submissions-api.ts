@@ -13,7 +13,7 @@ export type LocatorType = "url" | "file" | "script" | "tool" | "procedure" | "go
  * The step's own words stay frozen; these are what the run fills in. `key` is what a run is keyed by ("2.topic"), so it
  * is letters, digits, dot, dash or underscore only — the same rule the server enforces.
  */
-export interface StepInput { key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string }
+export interface StepInput { key: string; label?: string; required?: boolean; help?: string; kind?: "text" | "file"; accept?: string; example?: string }
 export interface StepIn {
   kind: StepKind;
   title?: string;
@@ -21,6 +21,8 @@ export interface StepIn {
   prompt?: string;
   locator?: string | { type: LocatorType; value: string };
   inputs?: StepInput[];
+  /** Example buyer/reviewer reply for this human step, used to drive accurate sample runs. */
+  example_response?: string;
   /** Optional parallel/hierarchical step coordinate (e.g. "2a", "2b", "2a.1") for concurrent branches. */
   coord?: string;
   /** Optional declarative fan-out sweep expression (e.g. "$.queries" or "$.step_2") that decomposes this step into parallel child calls. */
@@ -155,6 +157,8 @@ export function cleanInputs(list: StepInput[] | undefined): StepInput[] | undefi
     if (raw.required === false) one.required = false;
     const help = (raw.help || "").trim();
     if (help) one.help = help;
+    const example = (raw.example || "").trim();
+    if (example) one.example = example;
     out.push(one);
   }
   return out.length ? out : undefined;

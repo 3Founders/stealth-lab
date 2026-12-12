@@ -237,6 +237,9 @@ def normalize_declared_input(item: Mapping[str, Any], *, strict: bool = True,
         "required": bool(item.get("required", True)),
         "help": str(item.get("help") or "")[:300],
     }
+    example = str(item.get("example") or "").strip()[:1000]
+    if example:
+        out["example"] = example
     if kind == "file":
         accept = str(item.get("accept") or "").strip()[:200]
         if accept:
@@ -892,6 +895,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
     # while sibling parallel branches (e.g. `2a`, `2b`) do NOT try to read each other's unfinished outputs.
     buyer_inputs: list[tuple[str, bool, bool]] = []
     prior_outputs: list[tuple[int, str, str, str]] = []
+    declared_outputs: list[tuple[int, str, str]] = []
 
     def _path(key: str, required: bool) -> str:
         """The kernel expression for one declared input.
@@ -924,6 +928,10 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             return False
 
         visible_prior = [(out_key, out_label) for st, pc, out_key, out_label in prior_outputs if _is_visible_prior(st, pc)]
+        visible_declared = [
+            dk for st, pc, dk in declared_outputs
+            if dk and _is_visible_prior(st, pc)
+        ]
         title = (step.get("title") or "Step").replace("[", "(").replace("]", ")")
         kind = str(step.get("kind") or "prompt").lower()
         # Extract any clean declared output identifier from `produces` (e.g. `youtube_candidates_json`) so
@@ -1079,6 +1087,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.body')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            if declared_out_key:
+                declared_outputs.append((stage, coord, declared_out_key))
         elif is_script_step:
             script_url = _resolve_raw_script_url(loc_val)
             step_lines.append(f"{coord}. [{title}][python][{script_url}]")
@@ -1093,11 +1103,16 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 script_inputs[var] = _path(var, req)
             for out_key, _out_label in visible_prior:
                 script_inputs[out_key] = f"$.{out_key}"
+            for dk in visible_declared:
+                if dk not in script_inputs:
+                    script_inputs[dk] = f"$.{dk}"
             if script_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.stdout')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            if declared_out_key:
+                declared_outputs.append((stage, coord, declared_out_key))
         elif loc_type == "agent" and loc_val:
             step_lines.append(f"{coord}. [{title}][agent][{loc_val}]")
             step_lines.append("   - trust: PinnedDomain")
@@ -1174,6 +1189,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
             step_lines.append(f"   - outputs: {_out_clause('$.text')}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
+            if declared_out_key:
+                declared_outputs.append((stage, coord, declared_out_key))
     doc_ceiling = max(50, total_step_budget)
     lines = [
         "---",

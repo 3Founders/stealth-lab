@@ -70,7 +70,28 @@ MAX_PERSON_TURNS = 8
 
 
 async def person_reply(way: dict, waiting: dict, task: str, *, complete: Any = None) -> str:
-    """What the sample's 'customer' says at a step that waits on a person."""
+    """What the sample's 'customer' says at a step that waits on a person.
+
+    Prefers the author's sanitized example reply (from `## Example` or the step's declared example inputs)
+    so sample outputs match what real buyers provide at every human checkpoint.
+    """
+    example = example_inputs_for_way(way)
+    if example:
+        order = waiting.get("order") or waiting.get("step_order")
+        coord = str(waiting.get("coord") or order or "").strip().lower()
+        title = str(waiting.get("title") or "").strip()
+        candidates: list[str] = []
+        if coord:
+            candidates.extend([f"step_{coord}", f"step {coord}", f"step_{coord}_{_slug(title)}"])
+            for k, v in example.items():
+                if re.match(rf"^step\s+{re.escape(coord)}\b", k, re.I) or k.lower().startswith(f"step_{coord}_"):
+                    return v
+        if title:
+            candidates.extend([title, _slug(title)])
+        for c in candidates:
+            if c and example.get(c):
+                return example[c]
+
     if complete is None:
         from app.submissions.review import complete
     from app.services.untrusted import wrap_untrusted
@@ -193,15 +214,74 @@ def _sanitize_generated(got: dict) -> dict:
     return cleaned
 
 
-async def generate(way: dict, measure: str, size: float, *, seed: int = 0, complete: Any = None) -> dict:
-    """One sample input: prefers sanitized `## Example` inputs from `procedure.md` (on seed 0),
+def _sanitize_example_value(val: str) -> Optional[str]:
+    """Screen a single author-supplied example value for prompt injection and non-PII secrets."""
+    text = (val or "").strip()
+    if not text:
+        return None
+    from app.services.screening import redact_document_text
+    from app.services.trace_redaction import PERSONAL_DATA_PATTERNS
+    from app.services.untrusted import scan_for_injection
+
+    if scan_for_injection(text):
+        return None
+    personal = {label for label, _ in PERSONAL_DATA_PATTERNS}
+    redacted, found = redact_document_text(text)
+    if any(lbl not in personal for lbl in found):
+        return None
+    return redacted[:4000]
+
+
+def example_inputs_for_way(way: dict) -> dict[str, str]:
+    """Collect sanitized example inputs from both `body_md` (`## Example`) and structured `steps[*].inputs[*].example`."""
+    out = parse_example_inputs(str(way.get("body_md") or ""))
+    steps = way.get("steps") or []
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            steps = []
+    for idx, s in enumerate(steps if isinstance(steps, list) else [], start=1):
+        if not isinstance(s, dict):
+            continue
+        order = int(s.get("order") or s.get("step_order") or idx)
+        coord = str(s.get("coord") or order).strip().lower()
+        step_ex = _sanitize_example_value(str(s.get("example_response") or ""))
+        if step_ex:
+            out.setdefault(f"step_{coord}", step_ex)
+            title = str(s.get("title") or "").strip()
+            if title:
+                out.setdefault(title, step_ex)
+                out.setdefault(_slug(title), step_ex)
+        for inp in s.get("inputs") or []:
+            if not isinstance(inp, dict):
+                continue
+            ex = _sanitize_example_value(str(inp.get("example") or ""))
+            if not ex:
+                continue
+            name = str(inp.get("key") or inp.get("name") or "").strip()
+            label = str(inp.get("label") or "").strip()
+            if name:
+                out.setdefault(f"{order}.{name}", ex)
+                out.setdefault(name, ex)
+            if label:
+                out.setdefault(label, ex)
+                slug = _slug(label)
+                if slug:
+                    out.setdefault(slug, ex)
+    return out
+
+
+async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_example: bool = False,
+                   complete: Any = None) -> dict:
+    """One sample input: prefers sanitized `## Example` / step example inputs on the primary sample run,
     falling back to LLM synthesis for any missing fields or size variations, with injection scanning on both."""
     if complete is None:
         from app.submissions.review import complete
     from app.services.untrusted import wrap_untrusted
 
     decl = declared_inputs(way)
-    example = parse_example_inputs(str(way.get("body_md") or ""))
+    example = example_inputs_for_way(way)
     matched_example: dict[str, str] = {}
     if example:
         for d in decl:
@@ -231,7 +311,7 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, compl
     except ValueError:
         got = {}
     got = _sanitize_generated(got if isinstance(got, dict) else {})
-    if seed == 0 and matched_example:
+    if (use_example or seed == 0) and matched_example:
         merged_inputs = dict(got.get("inputs") or {})
         merged_inputs.update(matched_example)
         got["inputs"] = merged_inputs
@@ -318,7 +398,10 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     head = await procedure_row(pool, ref)
     if head is None:
         raise LookupError(f"no active Way {ref}")
-    row = await pool.fetchrow("SELECT id::text AS id, name, goal, steps FROM procedures WHERE id = $1::uuid", head["id"])
+    row = await pool.fetchrow(
+        "SELECT id::text AS id, name, goal, steps, body_md FROM procedures WHERE id = $1::uuid",
+        head["id"],
+    )
     way = dict(row)
     if isinstance(way["steps"], str):
         way["steps"] = json.loads(way["steps"])
@@ -327,19 +410,22 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: abandoned' "
                        "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'", way["id"], SAMPLE_OWNER)
     spent, report = 0.0, []
+    run_idx = 0
     for size in plan_sizes(measure):
         for k in range(per_size):
             if spent >= budget_rupees:
                 report.append({"size": size, "skipped": "budget reached"})
                 continue
             seed = int(size) * 10 + k
+            is_primary = run_idx == 0
+            run_idx += 1
 
             def progress(event: dict, _size: float = size) -> None:
                 log.warning("sample %s %g %s: %s", way["id"][:8], _size, measure,
                             {k: event.get(k) for k in ("type", "order", "title", "status") if event.get(k) is not None})
 
             try:
-                got = await generate(way, measure, size, seed=seed, complete=complete)
+                got = await generate(way, measure, size, seed=seed, use_example=is_primary, complete=complete)
                 task, supplied = materialise(measure, size, got, way, seed=seed)
                 # on_progress keeps the run in the foreground: without it a Way that wants a sandbox is handed to a
                 # background task and start() returns "running", which a sample would mistake for a finished attempt.
