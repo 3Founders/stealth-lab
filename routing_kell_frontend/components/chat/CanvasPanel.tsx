@@ -107,7 +107,7 @@ export default function CanvasPanel({ open, onClose, canvases, room, selectedId,
         ) : view === "markdown" ? (
           <div className="dg-canvas-doc" tabIndex={0} aria-label={cur.canvas.title}><Markdown text={text} /></div>
         ) : view === "latex" ? (
-          <div className="dg-canvas-doc" tabIndex={0} aria-label={cur.canvas.title}><Latex text={text} /></div>
+          <div className="dg-canvas-doc" tabIndex={0} aria-label={cur.canvas.title}><Latex text={text} title={cur.canvas.title} /></div>
         ) : (
           <pre className="dg-canvas-pre" data-kind={cur.canvas.kind} tabIndex={0} aria-label={cur.canvas.title}>{text}</pre>
         )}

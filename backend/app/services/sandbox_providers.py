@@ -278,7 +278,18 @@ class Modal:
         app = await modal.App.lookup.aio("htn-sandbox", create_if_missing=True)
         if _needs_latex(script):
             image = modal.Image.debian_slim(python_version="3.12").apt_install(
-                "nodejs", "texlive-latex-base", "texlive-latex-extra", "texlive-fonts-recommended"
+                "ca-certificates",
+                "curl",
+                "nodejs",
+                "latexmk",
+                "biber",
+                "texlive-latex-base",
+                "texlive-latex-extra",
+                "texlive-fonts-recommended",
+                "texlive-pictures",
+                "texlive-science",
+                "texlive-bibtex-extra",
+                "texlive-xetex",
             )
         else:
             image = modal.Image.debian_slim(python_version="3.12").apt_install("nodejs")

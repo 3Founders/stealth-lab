@@ -1,7 +1,9 @@
 "use client";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { Fragment, useMemo, useRef, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import PdfViewer from "@/components/chat/PdfViewer";
+import { compileLatexToPdf, type CompiledLatexResult } from "@/lib/latex-compile";
 import { parseLatex, type Block, type Inline, type LatexDoc, type MathRenderer } from "@/lib/chat/latex";
 
 /**
@@ -239,19 +241,163 @@ function BeamerDeck({ deck }: { deck: NonNullable<ReturnType<typeof splitBeamer>
   );
 }
 
-export default function Latex({ text }: { text: string }) {
+export default function Latex({ text, title = "Document.tex" }: { text: string; title?: string }) {
   const deck = useMemo(() => { try { return splitBeamer(text); } catch { return null; } }, [text]);
   const doc = useMemo(() => {
     if (deck) return null;
     try { return parseLatex(text, typeset); } catch { return null; }
   }, [text, deck]);
+
+  const [mode, setMode] = useState<"pdf" | "preview">("pdf");
+  const [status, setStatus] = useState<"idle" | "compiling" | "ready" | "error">("idle");
+  const [compiled, setCompiled] = useState<CompiledLatexResult | null>(null);
+  const [pdfUrl, setPdfUrl] = useState<string>("");
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  useEffect(() => {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setStatus("idle");
+      setCompiled(null);
+      setPdfUrl("");
+      return;
+    }
+
+    const ctrl = new AbortController();
+    let objectUrl = "";
+    setStatus("compiling");
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await compileLatexToPdf(text, {
+            title,
+            signal: ctrl.signal,
+            bypassCache: retryNonce > 0,
+          });
+          if (ctrl.signal.aborted) return;
+          setCompiled(res);
+          if (res.ok && res.pdfBlob && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+            objectUrl = URL.createObjectURL(res.pdfBlob);
+            setPdfUrl(objectUrl);
+            setStatus("ready");
+          } else {
+            setPdfUrl("");
+            setStatus("error");
+          }
+        } catch (e) {
+          if (ctrl.signal.aborted || (e as Error)?.name === "AbortError") return;
+          setPdfUrl("");
+          setCompiled({
+            ok: false,
+            engine: "auto",
+            pdfBlob: null,
+            cached: false,
+            packagesDownloaded: [],
+            warnings: [],
+            error: String((e as Error)?.message || "Could not reach the LaTeX compiler."),
+            logTail: "",
+            durationMs: 0,
+          });
+          setStatus("error");
+        }
+      })();
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [text, title, retryNonce]);
+
+  const downloadPdf = useCallback(() => {
+    if (!compiled?.pdfBlob) return;
+    const href = URL.createObjectURL(compiled.pdfBlob);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = title.replace(/\.tex$/i, "") + ".pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  }, [compiled, title]);
+
   if (!text.trim()) return null;
-  if (deck) return <article className="dg-tex" lang="en"><BeamerDeck deck={deck} /></article>;
-  if (!doc) return <pre className="dg-md-pre"><code>{text}</code></pre>;
-  return (
+
+  const fallbackPreview = deck ? (
+    <article className="dg-tex" lang="en"><BeamerDeck deck={deck} /></article>
+  ) : !doc ? (
+    <pre className="dg-md-pre"><code>{text}</code></pre>
+  ) : (
     <article className="dg-tex" lang="en">
       <Blks bs={doc.blocks} doc={doc} />
-      {doc.errors > 0 && <p className="dg-tex-warn small dim" role="status">Some of this document was too complex to show, so part may be missing.</p>}
+      {doc.errors > 0 && <p className="dg-tex-warn small dim" role="status">Some of this document was too complex to show in fast preview; switch to PDF for full TeX output.</p>}
     </article>
+  );
+
+  return (
+    <div className="dg-tex-shell">
+      <div className="kc-toolbar" role="toolbar" aria-label={`LaTeX viewer controls for ${title}`}>
+        <div className="kc-toolbar-group">
+          <button
+            type="button"
+            className="kc-pill"
+            aria-pressed={mode === "pdf"}
+            onClick={() => setMode("pdf")}
+          >
+            PDF
+          </button>
+          <button
+            type="button"
+            className="kc-pill"
+            aria-pressed={mode === "preview"}
+            onClick={() => setMode("preview")}
+          >
+            Fast preview
+          </button>
+        </div>
+        <div className="kc-toolbar-group">
+          {status === "compiling" && <span className="kc-meta" aria-live="polite">Compiling TeX…</span>}
+          {status === "ready" && compiled && (
+            <span className="kc-meta">
+              {compiled.engine}
+              {compiled.cached ? " · cached" : compiled.durationMs > 0 ? ` · ${(compiled.durationMs / 1000).toFixed(1)}s` : ""}
+              {compiled.packagesDownloaded.length > 0 ? ` · fetched ${compiled.packagesDownloaded.join(", ")}` : ""}
+            </span>
+          )}
+          {status === "ready" && compiled?.pdfBlob && (
+            <button type="button" className="kc-pill" onClick={downloadPdf}>
+              Download PDF
+            </button>
+          )}
+          {status === "error" && (
+            <button type="button" className="kc-pill" onClick={() => setRetryNonce((n) => n + 1)}>
+              Retry compile
+            </button>
+          )}
+        </div>
+      </div>
+
+      {status === "error" && compiled?.error && mode === "pdf" && (
+        <div className="dg-tex-compile-err" role="status">
+          <p className="small">
+            <strong>LaTeX compile notice:</strong> {compiled.error}
+          </p>
+          {compiled.logTail && (
+            <details className="dg-tex-note">
+              <summary>Compiler log</summary>
+              <pre className="dg-md-pre"><code>{compiled.logTail}</code></pre>
+            </details>
+          )}
+        </div>
+      )}
+
+      {mode === "pdf" && status === "ready" && pdfUrl ? (
+        <PdfViewer src={pdfUrl} title={title.replace(/\.tex$/i, "") + ".pdf"} />
+      ) : (
+        fallbackPreview
+      )}
+    </div>
   );
 }
