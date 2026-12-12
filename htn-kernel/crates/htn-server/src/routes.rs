@@ -15,7 +15,7 @@
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::Html;
@@ -67,15 +67,23 @@ async fn healthz() -> Json<Value> {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    const WORKSPACE_BODY_LIMIT: usize = 16 * 1024 * 1024;
+    const BLOB_BODY_LIMIT: usize = 64 * 1024 * 1024;
+
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/api/runs", post(create_run))
+        .route(
+            "/api/runs",
+            post(create_run).layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
+        )
         .route("/api/runs/{run_id}/state", get(state_json))
         .route("/api/runs/{run_id}/document", get(document_json))
         .route("/api/runs/{run_id}/fields", patch(patch_field))
         .route(
             "/api/runs/{run_id}/workspace.html",
-            get(get_workspace).put(put_workspace),
+            get(get_workspace)
+                .put(put_workspace)
+                .layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
         )
         .route(
             "/api/runs/{run_id}/steps/{coord}/human-callback",
@@ -88,8 +96,14 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/runs/{run_id}/escrow", get(escrow_json))
         .route("/api/runs/{run_id}/dispute", post(dispute))
-        .route("/api/rooms", post(create_room))
-        .route("/api/rooms/preflight", post(preflight))
+        .route(
+            "/api/rooms",
+            post(create_room).layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
+        )
+        .route(
+            "/api/rooms/preflight",
+            post(preflight).layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
+        )
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/children", get(room_children))
@@ -103,7 +117,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/rooms/{room_id}/steps/{coord}/hybrid-result",
             post(room_hybrid_result),
         )
-        .route("/api/rooms/{room_id}/blobs", post(room_put_blob))
+        .route(
+            "/api/rooms/{room_id}/blobs",
+            post(room_put_blob).layer(DefaultBodyLimit::max(BLOB_BODY_LIMIT)),
+        )
         .route("/api/rooms/{room_id}/blobs/{digest}", get(room_get_blob))
         .route("/rooms/{room_id}", get(room_canvas))
         .route("/rooms/{room_id}/events", get(room_events))
@@ -418,10 +435,13 @@ fn render_canvas(_state: &AppState, row: &RoomRow) -> ApiResult<String> {
 
 
 fn canvas_script(run_id: &str) -> String {
+    let safe_run_id = htn_core::blackboard::escape_json_for_html_script(
+        &serde_json::to_string(run_id).unwrap_or_else(|_| "\"\"".to_string()),
+    );
     format!(
         r#"<script>
 (function () {{
-  var runId = {run_id:?};
+  var runId = {safe_run_id};
   var revision = null;
   var shape = "";
   var stream = new EventSource("/runs/" + encodeURIComponent(runId) + "/events");

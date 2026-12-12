@@ -1,5 +1,6 @@
 "use client";
 import { CanvasContext } from "@/components/chat/CanvasCard";
+import { pageDoc } from "@/components/chat/pageDoc";
 import { useState, useContext } from "react";
 import Markdown from "@/components/chat/Markdown";
 import { splitArtifacts, type Artifact } from "@/lib/chat/artifacts";
@@ -57,8 +58,8 @@ export function ArtifactCard({ artifact }: { artifact: Artifact }) {
       {view === "rendered" && (
         <>
           <iframe
-            className="dg-artifact-frame" title={artifact.title} srcDoc={artifact.html}
-            sandbox="allow-scripts allow-forms allow-modals allow-popups" referrerPolicy="no-referrer"
+            className="dg-artifact-frame" title={artifact.title} srcDoc={pageDoc(artifact.html)}
+            sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
             loading="lazy"
           />
           <p className="small dim dg-artifact-note">Rendered in a sandbox: it cannot read this page or your account.</p>

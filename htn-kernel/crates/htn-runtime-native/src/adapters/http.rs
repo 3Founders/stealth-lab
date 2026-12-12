@@ -29,11 +29,57 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// 60 s aborts the whole Way right before the provider returns `200 OK`.
 pub const MODEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(240);
 
-/// How many requests may be in flight to one host at once.
+/// How many requests may be in flight to one *external* host at once.
 ///
 /// One slow external host used to be able to hold every worker and every room behind it. The
 /// permit is taken per host, so a stalled `api.slow.example` blocks only itself.
 pub const MAX_IN_FLIGHT_PER_HOST: usize = 4;
+
+/// Default concurrency ceiling for trusted internal Kell platform gateways (model / tool / sandbox).
+/// Prevents all rooms from bottlenecking behind 4 permits on the single internal gateway host.
+pub const DEFAULT_INTERNAL_GATEWAY_CONCURRENCY: usize = 32;
+
+/// Maximum number of distinct host semaphores cached in memory before evicting idle entries.
+const MAX_TRACKED_HOSTS: usize = 256;
+
+/// How long a request waits for a host bulkhead permit before failing fast.
+const BULKHEAD_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn internal_gateway_concurrency() -> usize {
+    std::env::var("HTN_GATEWAY_CONCURRENCY")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(4, 256))
+        .unwrap_or(DEFAULT_INTERNAL_GATEWAY_CONCURRENCY)
+}
+
+pub fn is_internal_gateway_host(host: &str) -> bool {
+    let low = host.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if matches!(
+        low.as_str(),
+        "kell-mcp.railway.internal" | "mcp.kell.org.in" | "api.kell.org.in" | "localhost" | "127.0.0.1" | "::1" | "[::1]"
+    ) || low.ends_with(".railway.internal")
+    {
+        return true;
+    }
+    for env_key in ["HTN_MODEL_ENDPOINT", "HTN_TOOL_GATEWAY", "HTN_SCRIPT_RUNNER_URL"] {
+        if let Ok(raw) = std::env::var(env_key) {
+            if let Ok(parsed) = url::Url::parse(raw.trim()) {
+                if parsed
+                    .host_str()
+                    .map(|h| h.eq_ignore_ascii_case(&low))
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
 
 #[derive(Clone, Debug)]
 pub struct HttpOutcome {
@@ -74,19 +120,36 @@ fn bulkheads() -> &'static Mutex<HashMap<String, Arc<Semaphore>>> {
     BULKHEADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Take one of a host's permits, waiting rather than refusing: a queue at one host is backpressure,
-/// not an error. The permit is released when it is dropped, which is when the response is read.
+/// Take one of a host's permits, waiting up to `BULKHEAD_ACQUIRE_TIMEOUT` before failing fast.
+/// Trusted internal Kell gateways get a higher concurrency ceiling than untrusted external hosts,
+/// and idle entries are evicted when the host map reaches `MAX_TRACKED_HOSTS`.
 async fn enter(host: &str) -> Result<OwnedSemaphorePermit, HalError> {
+    let limit = if is_internal_gateway_host(host) {
+        internal_gateway_concurrency()
+    } else {
+        MAX_IN_FLIGHT_PER_HOST
+    };
     let semaphore = {
         let mut map = bulkheads().lock().unwrap_or_else(|p| p.into_inner());
-        Arc::clone(map.entry(host.to_string()).or_insert_with(|| {
-            Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_HOST))
-        }))
+        if !map.contains_key(host) && map.len() >= MAX_TRACKED_HOSTS {
+            // Evict idle host semaphores (strong_count == 1 means no in-flight requests or waiters).
+            map.retain(|_, sem| Arc::strong_count(sem) > 1);
+        }
+        Arc::clone(
+            map.entry(host.to_string())
+                .or_insert_with(|| Arc::new(Semaphore::new(limit))),
+        )
     };
-    semaphore
-        .acquire_owned()
-        .await
-        .map_err(|_| HalError::Transport(format!("the bulkhead for {host} was closed")))
+    match tokio::time::timeout(BULKHEAD_ACQUIRE_TIMEOUT, semaphore.acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(HalError::Transport(format!(
+            "the bulkhead for {host} was closed"
+        ))),
+        Err(_) => Err(HalError::Transport(format!(
+            "the bulkhead for {host} timed out after {}s (host saturated)",
+            BULKHEAD_ACQUIRE_TIMEOUT.as_secs()
+        ))),
+    }
 }
 
 pub async fn post_json(
@@ -105,13 +168,29 @@ pub async fn post_json_with_timeout(
     headers: &[(String, String)],
     timeout: Duration,
 ) -> Result<HttpOutcome, HalError> {
+    post_json_inner(client, url, body, headers, timeout, None).await
+}
+
+async fn post_json_inner(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    headers: &[(String, String)],
+    timeout: Duration,
+    bulkhead_host: Option<&str>,
+) -> Result<HttpOutcome, HalError> {
     let mut last_err = String::new();
     for attempt in 0..3u64 {
+        let permit = match bulkhead_host {
+            Some(host) => Some(enter(host).await?),
+            None => None,
+        };
         let mut request = client.post(url).json(body).timeout(timeout);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        match request.send().await {
+        let outcome = request.send().await;
+        match outcome {
             Ok(response) => {
                 let status = response.status().as_u16();
                 if attempt < 2 && matches!(status, 429 | 502 | 503 | 504) {
@@ -122,12 +201,18 @@ pub async fn post_json_with_timeout(
                         .and_then(|s| s.trim().parse::<u64>().ok())
                         .map(|secs| secs.clamp(1, 8) * 1000)
                         .unwrap_or(1500 * (attempt + 1));
+                    // Release the bulkhead permit BEFORE sleeping so retry backoffs never starve slots.
+                    drop(response);
+                    drop(permit);
                     tokio::time::sleep(Duration::from_millis(retry_after_ms)).await;
                     continue;
                 }
-                return read(response, url).await;
+                let parsed = read(response, url).await;
+                drop(permit);
+                return parsed;
             }
             Err(e) => {
+                drop(permit);
                 let kind = if e.is_timeout() {
                     "timeout"
                 } else if e.is_connect() {
@@ -174,8 +259,8 @@ pub async fn guarded_post_json_with_timeout(
     resolve: bool,
     timeout: Duration,
 ) -> Result<HttpOutcome, HalError> {
-    let _permit = enter(&outbound_host(url, resolve).await?).await?;
-    post_json_with_timeout(client, url, body, headers, timeout).await
+    let host = outbound_host(url, resolve).await?;
+    post_json_inner(client, url, body, headers, timeout, Some(&host)).await
 }
 
 /// The host to hold a bulkhead permit for. With `resolve`, the URL is checked as well, so a private

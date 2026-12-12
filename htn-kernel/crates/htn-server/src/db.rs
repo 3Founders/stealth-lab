@@ -19,8 +19,11 @@
 //! The pool is free to run every other room meanwhile, and the room comes back when it is due.
 
 use std::path::Path;
+use std::time::Duration;
 
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{
+    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
+};
 use sqlx::Row;
 
 const SCHEMA: &str = r#"
@@ -526,9 +529,13 @@ impl Db {
     pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true);
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_secs(5))
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true);
         let pool = SqlitePoolOptions::new()
-            .max_connections(4)
+            .max_connections(12)
             .connect_with(options)
             .await?;
         sqlx::query(SCHEMA).execute(&pool).await?;
@@ -775,7 +782,50 @@ impl Db {
     /// Create a child room, idempotently: `uq_run_child` makes `(parent, coord)` unique, so a
     /// retried spawn answers with the child that already exists.
     pub async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
-        self.insert(row).await?;
+        sqlx::query(
+            "INSERT INTO runs (
+                run_id, procedure_text, goal_text, workspace_html, status, hybrid,
+                procedure_id, goal_uri, created_at_ms, updated_at_ms,
+                room_id, current_revision, inputs_json, outputs_json,
+                escrow_locked_inr, escrow_spent_inr, lease_owner, lease_expires_at_ms,
+                next_wake_at_ms, attempt_count, last_error, webhook_url,
+                owner_id, tenant_id, parent_room_id, parent_coord, goal_id, purchase_id
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28
+             )
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(&row.run_id)
+        .bind(&row.procedure_text)
+        .bind(&row.goal_text)
+        .bind(&row.workspace_html)
+        .bind(&row.status)
+        .bind(row.hybrid as i64)
+        .bind(&row.procedure_id)
+        .bind(&row.goal_uri)
+        .bind(row.created_at_ms)
+        .bind(row.updated_at_ms)
+        .bind(&row.room_id)
+        .bind(row.current_revision)
+        .bind(&row.inputs_json)
+        .bind(&row.outputs_json)
+        .bind(row.escrow_locked_inr)
+        .bind(row.escrow_spent_inr)
+        .bind(&row.lease_owner)
+        .bind(row.lease_expires_at_ms)
+        .bind(row.next_wake_at_ms)
+        .bind(row.attempt_count)
+        .bind(&row.last_error)
+        .bind(&row.webhook_url)
+        .bind(&row.owner_id)
+        .bind(&row.tenant_id)
+        .bind(&row.parent_room_id)
+        .bind(&row.parent_coord)
+        .bind(&row.goal_id)
+        .bind(&row.purchase_id)
+        .execute(&self.pool)
+        .await?;
         let existing = sqlx::query(
             "SELECT * FROM runs WHERE parent_room_id = ?1 AND parent_coord = ?2",
         )

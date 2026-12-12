@@ -156,6 +156,58 @@ pub struct PendingCommit {
     pub idempotency_key: String,
 }
 
+/// Maximum number of inline historical snapshots kept in `#htn-ledger` to prevent O(N²) HTML bloat.
+pub const MAX_INLINE_REVISIONS: usize = 12;
+
+/// Cap individual field payloads inside *historical* snapshots (current `doc.fields` is always lossless).
+const MAX_SNAPSHOT_FIELD_BYTES: usize = 16_384;
+
+/// Escape JSON for safe embedding inside an HTML5 RAWTEXT `<script type="application/json">` tag.
+/// Keeps the body valid JSON for browser `JSON.parse()` AND valid XML for `quick_xml` while
+/// preventing `</script>` or `<!--` breakout.
+pub fn escape_json_for_html_script(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn bounded_snapshot_field(entry: &FieldEntry) -> FieldEntry {
+    let mut cloned = entry.clone();
+    match &cloned.value {
+        Value::String(s) if s.len() > MAX_SNAPSHOT_FIELD_BYTES => {
+            let mut cut = MAX_SNAPSHOT_FIELD_BYTES;
+            while cut > 0 && !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            cloned.value = Value::String(format!(
+                "{}... [snapshot truncated: {} bytes total]",
+                &s[..cut],
+                s.len()
+            ));
+        }
+        other => {
+            if let Ok(raw) = serde_json::to_string(other) {
+                if raw.len() > MAX_SNAPSHOT_FIELD_BYTES {
+                    cloned.value = serde_json::json!({
+                        "_snapshot_truncated": true,
+                        "bytes": raw.len()
+                    });
+                }
+            }
+        }
+    }
+    cloned
+}
+
 /// A copy-on-write snapshot, kept so a rollback and a diff are both possible.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct RevisionSnapshot {
@@ -250,9 +302,17 @@ impl BlackboardDoc {
             at_ms,
             reason: reason.into(),
             steps: self.steps.values().cloned().collect(),
-            fields: self.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            fields: self
+                .fields
+                .iter()
+                .map(|(k, v)| (k.clone(), bounded_snapshot_field(v)))
+                .collect(),
         };
         self.revisions.push(snapshot);
+        if self.revisions.len() > MAX_INLINE_REVISIONS {
+            let excess = self.revisions.len() - MAX_INLINE_REVISIONS;
+            self.revisions.drain(0..excess);
+        }
     }
 
     /// Restore the state captured at `revision`. The snapshot itself is kept.
@@ -638,10 +698,18 @@ impl BlackboardDoc {
             revisions: &self.revisions,
             notes_html: &self.notes_html,
         };
-        let json = serde_json::to_string(&ledger).unwrap_or_else(|_| "{}".to_string());
+        let json = serde_json::to_string(&ledger).unwrap_or_else(|_| {
+            serde_json::json!({
+                "pending_commits": self.pending_commits,
+                "escrow_events": self.escrow_events,
+                "revisions": [],
+                "notes_html": {},
+            })
+            .to_string()
+        });
         out.push_str(&format!(
             "<script type=\"application/json\" id=\"htn-ledger\">{}</script>\n",
-            escape(&json)
+            escape_json_for_html_script(&json)
         ));
 
         out.push_str("</main>\n</body>\n</html>\n");
@@ -661,7 +729,12 @@ impl BlackboardDoc {
         loop {
             match reader.read_event() {
                 Ok(Event::Eof) => break,
-                Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
+                Ok(ev @ Event::Start(_)) | Ok(ev @ Event::Empty(_)) => {
+                    let is_empty = matches!(&ev, Event::Empty(_));
+                    let event = match ev {
+                        Event::Start(e) | Event::Empty(e) => e,
+                        _ => unreachable!(),
+                    };
                     match event.name().as_ref() {
                         b"meta" => {
                             let attrs = attributes(&event)?;
@@ -699,7 +772,12 @@ impl BlackboardDoc {
                         }
                         b"data" => {
                             let attrs = attributes(&event)?;
-                            open_field = Some(field_from_attrs(&attrs)?);
+                            let (key, field) = field_from_attrs(&attrs)?;
+                            if is_empty {
+                                doc.fields.insert(key, field);
+                            } else {
+                                open_field = Some((key, field));
+                            }
                         }
                         b"script" => {
                             let attrs = attributes(&event)?;

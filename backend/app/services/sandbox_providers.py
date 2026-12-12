@@ -117,16 +117,19 @@ def _agent37_template(script: str) -> str:
     return _env("AGENT37_TEMPLATE") or "agent37-base"
 
 
-_ARTIFACT_LS_CMD = (
-    "python3 -c \""
+_ARTIFACT_LS_PY = (
     "import os, base64, json; out=[]\n"
-    "if os.path.isdir('/out'):\n"
-    " for fn in sorted(os.listdir('/out'))[:4]:\n"
-    "  p=os.path.join('/out', fn)\n"
-    "  if os.path.isfile(p) and os.path.getsize(p)<=4*1024*1024:\n"
-    "   out.append({'filename':fn,'b64':base64.b64encode(open(p,'rb').read()).decode()})\n"
-    "print(json.dumps(out))\""
+    "root=os.path.realpath('/out')\n"
+    "if os.path.isdir(root):\n"
+    " for fn in sorted(os.listdir(root))[:4]:\n"
+    "  p=os.path.join(root, fn)\n"
+    "  rp=os.path.realpath(p)\n"
+    "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=4*1024*1024:\n"
+    "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
+    "print(json.dumps(out))"
 )
+
+_ARTIFACT_LS_CMD = f'python3 -c "{_ARTIFACT_LS_PY}"'
 
 
 def _parse_artifacts(raw_art: str) -> list[dict[str, Any]]:
@@ -305,12 +308,7 @@ class Modal:
             try:
                 ls = await sb.exec.aio(
                     "python3", "-c",
-                    "import os, base64, json; out=[]\n"
-                    "for fn in sorted(os.listdir('/out'))[:4]:\n"
-                    " p=os.path.join('/out', fn)\n"
-                    " if os.path.isfile(p) and os.path.getsize(p)<=4*1024*1024:\n"
-                    "  out.append({'filename':fn,'b64':base64.b64encode(open(p,'rb').read()).decode()})\n"
-                    "print(json.dumps(out))",
+                    _ARTIFACT_LS_PY,
                     timeout=15,
                 )
                 await ls.wait.aio()

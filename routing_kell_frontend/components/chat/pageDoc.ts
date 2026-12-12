@@ -189,20 +189,30 @@ function repairTruncatedHtml(t: string): string {
   return t;
 }
 
+/**
+ * Immutable CSP injected into every AI-generated HTML artifact rendered in a sandboxed iframe.
+ * Blocks `fetch`/beacon (`connect-src 'none'`) and external image-beacon exfiltration (`img-src data: blob:`)
+ * while allowing self-contained inline scripts, styles, SVGs, data-URI images, and charts.
+ */
+export const CANVAS_CSP_META =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none';">`;
+
+const HEAD_SHIM = CANVAS_CSP_META + ERROR_SHIM;
+
 const inject = (t: string): string => {
   const safe = repairTruncatedHtml(t);
   const head = safe.match(/<head[^>]*>/i);
-  if (head && head.index !== undefined) return safe.slice(0, head.index + head[0].length) + ERROR_SHIM + safe.slice(head.index + head[0].length);
+  if (head && head.index !== undefined) return safe.slice(0, head.index + head[0].length) + HEAD_SHIM + safe.slice(head.index + head[0].length);
   const html = safe.match(/<html[^>]*>/i);
-  if (html && html.index !== undefined) return safe.slice(0, html.index + html[0].length) + ERROR_SHIM + safe.slice(html.index + html[0].length);
+  if (html && html.index !== undefined) return safe.slice(0, html.index + html[0].length) + HEAD_SHIM + safe.slice(html.index + html[0].length);
   const doctype = safe.match(/<!doctype[^>]*>/i);        // never put anything ahead of it: that would drop the page into quirks mode
-  if (doctype && doctype.index !== undefined) return safe.slice(0, doctype.index + doctype[0].length) + ERROR_SHIM + safe.slice(doctype.index + doctype[0].length);
-  return ERROR_SHIM + safe;
+  if (doctype && doctype.index !== undefined) return safe.slice(0, doctype.index + doctype[0].length) + HEAD_SHIM + safe.slice(doctype.index + doctype[0].length);
+  return HEAD_SHIM + safe;
 };
 
 export const pageDoc = (t: string): string => /<html[\s>]|<!doctype/i.test(t)
   ? inject(t)
-  : `<!DOCTYPE html><html><head><meta charset="utf-8">${ERROR_SHIM}<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font-family:system-ui,sans-serif;background:#fff;color:#171717}</style></head><body>${t}</body></html>`;
+  : `<!DOCTYPE html><html><head><meta charset="utf-8">${HEAD_SHIM}<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font-family:system-ui,sans-serif;background:#fff;color:#171717}</style></head><body>${t}</body></html>`;
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 

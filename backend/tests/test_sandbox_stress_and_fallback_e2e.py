@@ -75,7 +75,7 @@ async def test_agent37_large_payload_220kb_uses_chunked_staging_and_collects_out
                 # Verify staged payload reassembles to exact 220 KB JSON input.
                 data = json.loads(staged_files["/tmp/htn_payload.json"].decode("utf-8"))
                 return httpx.Response(200, json={"exit_code": 0, "stdout": str(len(data["tex"])), "stderr": ""})
-            if "os.listdir('/out')" in cmd:
+            if "os.listdir(" in cmd:
                 pdf_b64 = base64.b64encode(b"%PDF-1.4\n%%EOF\n").decode("ascii")
                 return httpx.Response(
                     200,
@@ -250,3 +250,8 @@ async def test_explicit_provider_pin_never_silently_falls_back(monkeypatch):
         await sp.run(language="python", script="print(1)", stdin={}, timeout_s=60, network="deny-all", provider="agent37")
     assert exc.value.status == 502
     assert calls == ["agent37"]
+
+
+def test_out_artifact_collector_rejects_symlinks_and_enforces_realpath_containment():
+    assert "not os.path.islink(p)" in sp._ARTIFACT_LS_PY
+    assert "rp.startswith(root + os.sep)" in sp._ARTIFACT_LS_PY
