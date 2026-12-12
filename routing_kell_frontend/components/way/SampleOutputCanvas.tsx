@@ -30,10 +30,47 @@ export interface SampleRunData {
 const EXT_FOR_KIND: Record<string, string> = {
   html: "sample_output.html",
   latex: "sample_output.tex",
+  tex: "sample_output.tex",
   csv: "sample_output.csv",
   json: "sample_output.json",
   markdown: "sample_output.md",
 };
+
+const LATEX_DOC_RE = /\\documentclass\b|\\begin\{document\}/;
+const LATEX_FENCE_RE = /```(?:latex|tex)\s*\n([\s\S]*?)```/i;
+
+/** Detect raw or fenced LaTeX documents even when a sample step stored `output_kind: "markdown"`. */
+export function resolveSampleContent(
+  rawKind: string,
+  rawSource: string,
+): { kind: string; source: string } {
+  const k = (rawKind || "markdown").toLowerCase();
+  const src = rawSource || "";
+  if (k === "latex" || k === "tex") {
+    const fenced = LATEX_FENCE_RE.exec(src);
+    return { kind: "latex", source: fenced ? fenced[1].trim() : src };
+  }
+  if (k === "markdown" || k === "text" || k === "plain") {
+    const fenced = LATEX_FENCE_RE.exec(src);
+    if (fenced && LATEX_DOC_RE.test(fenced[1])) {
+      return { kind: "latex", source: fenced[1].trim() };
+    }
+    if (LATEX_DOC_RE.test(src)) {
+      return { kind: "latex", source: src };
+    }
+  }
+  return { kind: k, source: src };
+}
+
+function fileNameForSample(kind: string, deliverableTitle?: string): string {
+  const base = (deliverableTitle || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9._ -]+/g, "")
+    .replace(/\s+/g, "_")
+    .slice(0, 64);
+  if (kind === "latex" && base) return base.endsWith(".tex") ? base : `${base}.tex`;
+  return EXT_FOR_KIND[kind] || "sample_output.md";
+}
 
 /**
  * Unified sample output canvas on `/way/[id]`.
@@ -77,16 +114,19 @@ export default function SampleOutputCanvas({
   }, [initialIdx, sample.run_id]);
 
   const active = outputs[activeIdx] ?? outputs[0];
-  const kind = (active?.output_kind || (active?.html ? "html" : "markdown")).toLowerCase();
-  const source = active?.content || active?.html || "";
+  const rawKind = (active?.output_kind || (active?.html ? "html" : "markdown")).toLowerCase();
+  const rawSource = active?.content || active?.html || "";
+  const resolved = useMemo(() => resolveSampleContent(rawKind, rawSource), [rawKind, rawSource]);
+  const kind = resolved.kind;
+  const source = resolved.source;
 
   const artifactFile = useMemo<ArtifactFile>(
     () => ({
-      name: EXT_FOR_KIND[kind] || "sample_output.md",
+      name: fileNameForSample(kind, active?.title || title),
       url: "",
       inlineText: kind === "html" ? (active?.html || source) : source,
     }),
-    [kind, active?.html, source],
+    [kind, active?.html, active?.title, title, source],
   );
 
   useEffect(() => {
