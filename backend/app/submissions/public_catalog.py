@@ -111,6 +111,7 @@ async def list_public(pool: Any, *, q: str = "", goal_id: str = "", limit: int =
                  FROM goal_submissions g
                  LEFT JOIN procedures p ON p.id = g.parent_procedure_id
                 WHERE g.status IN ('approved', 'ai_approved') AND g.hidden_at IS NULL
+                  AND p.price_paise IS NOT NULL
                   {sub_search}
                   {sub_goal}
                 ORDER BY g.created_at DESC, g.id DESC
@@ -143,6 +144,7 @@ async def list_public(pool: Any, *, q: str = "", goal_id: str = "", limit: int =
                 WHERE p.approval_status IN ('approved', 'ai_approved')
                   AND p.visibility = 'public'
                   AND p.body_md IS NOT NULL
+                  AND p.price_paise IS NOT NULL
                   {proc_search}
                   AND NOT EXISTS (SELECT 1 FROM goal_submissions g
                                    WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL)

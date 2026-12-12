@@ -228,6 +228,8 @@ async def check_entitlement(pool: Any, *, procedure_row_id: Any,
     one already bound to a running output raises ProcedureInUse. The returned row is what
     `way_runs.start` binds to the run so one purchase produces exactly one output.
     """
+    if buyer_user_id and str(buyer_user_id).strip() in _comp_subjects():
+        return None
     row = await pool.fetchrow(
         "SELECT price_paise, price_currency FROM procedures WHERE id::text = $1 AND t_invalid IS NULL",
         str(procedure_row_id))
