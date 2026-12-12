@@ -72,6 +72,7 @@ SEED: tuple[ModelEntry, ...] = (
     ModelEntry("qwen3-coder", "qwen", "Apache-2.0 (reported)", "CN", tier="standard"),
     ModelEntry("gpt-oss-120b", "gpt-oss", "Apache-2.0 (reported)", "US", tier="standard"),
     ModelEntry("hinoki-offensive", "hinoki", "open-access (reported)", "US", tier="standard",
+               context_tokens=1_048_576,
                notes="Hinoki Offensive One security/pentesting model served at https://inference.hinoki.security/v1."),
 )
 

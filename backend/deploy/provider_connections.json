@@ -82,6 +82,32 @@
       "request_extras": {
         "reasoning_effort": "low"
       }
+    },
+    {
+      "connection_id": "hinoki",
+      "kind": "openai_compatible",
+      "base_url": "https://inference.hinoki.security/v1",
+      "provider": "hinoki",
+      "credential_ref": "env:HINOKI_API_KEY",
+      "credential_owner": "platform",
+      "allowed_data_classes": [
+        "PUBLIC_SOURCE",
+        "PUBLIC_DERIVED",
+        "GLOBAL_PROCEDURE",
+        "USER_PRIVATE",
+        "ORG_PRIVATE"
+      ],
+      "zdr": true,
+      "no_training": true,
+      "units": [
+        {
+          "model": "hinoki-offensive",
+          "provider_model": "hinoki-offensive",
+          "input_per_mtok": 0.8,
+          "output_per_mtok": 1.2,
+          "cached_input_per_mtok": 0.08
+        }
+      ]
     }
   ]
 }

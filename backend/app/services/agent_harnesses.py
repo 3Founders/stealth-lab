@@ -285,7 +285,11 @@ async def run_agent(
     auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
     token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
     resolved_model = model or "auto"
-    if not token and os.environ.get("DEEPINFRA_KEY"):
+    if not token and resolved_model.lower() == "hinoki-offensive" and os.environ.get("HINOKI_API_KEY"):
+        gateway_base = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
+        auth_header = "Authorization"
+        token = os.environ["HINOKI_API_KEY"].strip()
+    elif not token and os.environ.get("DEEPINFRA_KEY"):
         gateway_base = "https://api.deepinfra.com/v1/openai"
         auth_header = "Authorization"
         token = os.environ["DEEPINFRA_KEY"].strip()
