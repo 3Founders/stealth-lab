@@ -32,7 +32,16 @@ log = logging.getLogger(__name__)
 
 SAMPLE_OWNER = "kell-sample-runs"
 DEFAULT_BUDGET_RUPEES = 300.0          # §10.6: cap sample spend per Way
-SAMPLE_TIMEOUT_S = 15 * 60             # one sample that has not finished by then is stopped (a dead connection, a stall)
+SAMPLE_TIMEOUT_S = 15 * 60             # minimum timeout per sample (short Ways); longer Ways scale up to 35m
+MAX_SAMPLE_TIMEOUT_S = 35 * 60         # hard cap so a stalled multi-step sample still stops
+SECONDS_PER_STEP = 150
+
+
+def _sample_timeout_s(way: dict) -> int:
+    """Scale sample timeout with step count so 12-16 step Ways aren't killed mid-run while still bounding stalls."""
+    steps = way.get("steps") or []
+    n = len(steps) if isinstance(steps, list) else 0
+    return min(MAX_SAMPLE_TIMEOUT_S, max(SAMPLE_TIMEOUT_S, n * SECONDS_PER_STEP))
 WORDS_PER_PAGE = 400
 
 SIZES = {
@@ -574,7 +583,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                                         cost_cap=max(1.0, budget_rupees - spent))   # cannot overshoot the budget
                     return await _drive(pool, way, first, task, complete=complete, report=report_fn, get=get_fn)
 
-                result = await asyncio.wait_for(one(), SAMPLE_TIMEOUT_S)
+                result = await asyncio.wait_for(one(), _sample_timeout_s(way))
             except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
                 log.warning("sample run %s (%s) at %s %s did not finish", way["id"], run_mode, size, measure, exc_info=True)
                 if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):

@@ -167,6 +167,12 @@ def test_author_example_does_not_poison_optional_inputs_or_attach_fake_csv():
     assert supplied["_source"] == "author_example"
 
 
+def test_sample_timeout_scales_with_step_count():
+    assert sr._sample_timeout_s({"steps": [{}] * 3}) == sr.SAMPLE_TIMEOUT_S
+    assert sr._sample_timeout_s({"steps": [{}] * 16}) == sr.MAX_SAMPLE_TIMEOUT_S
+    assert sr._sample_timeout_s({"steps": [{}] * 10}) == 1500
+
+
 def test_every_paid_price_is_at_least_29_rupees():
     from app.services import way_pricing as wp
 
