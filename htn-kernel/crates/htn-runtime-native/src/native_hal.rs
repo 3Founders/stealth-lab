@@ -1120,15 +1120,25 @@ impl NativeHal {
         // Slice 17 (§5.1): Gateway-Only Model Dispatch. When the deployment configured a governed
         // `model_endpoint`, refuse raw third-party model URLs so `htn-kernel` never dials an
         // unvetted host directly and never bypasses ZDR, quarantine, telemetry, or Slice 14 attribution.
+        // Public Kell gateway aliases (`https://mcp.kell.org.in/v1/chat/completions`) are transparently
+        // rewritten to `self.model_endpoint` (e.g. `http://kell-mcp.railway.internal:8080/v1/chat/completions`)
+        // so long synthesis calls stay on Railway's private network without public edge idle resets.
+        let is_kell_public_gateway = |u: &str| {
+            let low = u.trim().trim_end_matches('/').to_ascii_lowercase();
+            low == "https://mcp.kell.org.in/v1/chat/completions"
+                || low == "https://api.kell.org.in/v1/chat/completions"
+        };
         if let Some(configured) = self.model_endpoint.as_deref() {
             let target = invocation.url.trim();
-            if target != configured && !target.starts_with("model://") {
+            if target != configured && !target.starts_with("model://") && !is_kell_public_gateway(target) {
                 return Err(HalError::Protocol(format!(
                     "MODEL_UNREGISTERED: `{target}` is not the configured governed model gateway; register custom models in Studio so calls route via `custom:<listing_id>`"
                 )));
             }
         }
-        let target_url = if invocation.url.trim().starts_with("model://") {
+        let target_url = if invocation.url.trim().starts_with("model://")
+            || (self.model_endpoint.is_some() && is_kell_public_gateway(&invocation.url))
+        {
             self.model_endpoint.as_deref().unwrap_or(&invocation.url)
         } else {
             invocation.url.as_str()
@@ -1161,7 +1171,7 @@ impl NativeHal {
         }
         let resolve_ssrf = self.ssrf_guard
             && self.model_endpoint.as_deref() != Some(target_url);
-        let mut response = http::guarded_post_json(
+        let mut response = http::guarded_post_json_with_timeout(
             &self.guarded,
             target_url,
             &body,
@@ -1169,18 +1179,20 @@ impl NativeHal {
             // The one endpoint the deployment configured is trusted even if it is private; every
             // other model URL a document names is checked like any other document-named endpoint.
             resolve_ssrf,
+            http::MODEL_REQUEST_TIMEOUT,
         )
         .await?;
         if is_context_overflow_response(response.status, &response.body) {
             let current_bytes = serde_json::to_vec(&body).map(|v| v.len()).unwrap_or(0);
             let retry_budget = retry_budget_bytes(current_bytes, &response.body);
             if budget_chat_wire_body(&mut body, retry_budget) {
-                response = http::guarded_post_json(
+                response = http::guarded_post_json_with_timeout(
                     &self.guarded,
                     target_url,
                     &body,
                     &headers,
                     resolve_ssrf,
+                    http::MODEL_REQUEST_TIMEOUT,
                 )
                 .await?;
             }

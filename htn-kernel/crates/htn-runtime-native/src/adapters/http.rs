@@ -21,14 +21,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::HalError;
 
-/// How long one request may take.
-///
-/// It is deliberately *below* the callers' budgets (`room_canvas` allows 30 s for the whole kernel
-/// call, `WayPage` 25 s, the FastAPI session 300 s). A kernel request that outlived its caller would
-/// keep burning a connection after the person had already been told the step failed, and the retry
-/// would then race the original. 60 s is above a slow model call and below the gateway's own
-/// timeout, so the kernel is the one that reports the timeout.
+/// How long a standard short HTTP / tool request may take.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a governed LLM synthesis step (`/v1/chat/completions`) may take.
+/// Long LaTeX/HTML synthesis turns routinely take 70–150 s on reasoning models; killing them at
+/// 60 s aborts the whole Way right before the provider returns `200 OK`.
+pub const MODEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// How many requests may be in flight to one host at once.
 ///
@@ -47,8 +46,8 @@ pub struct HttpOutcome {
 /// A client for the host's own configured endpoints: it follows redirects and has a long backstop.
 pub fn client() -> Result<reqwest::Client, HalError> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
         .user_agent("kell/0.1")
         .build()
         .map_err(|e| HalError::Transport(format!("building the HTTP client: {e}")))
@@ -62,8 +61,8 @@ pub fn client() -> Result<reqwest::Client, HalError> {
 /// answer and [`read`] refuses it.
 pub fn guarded_client() -> Result<reqwest::Client, HalError> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("kell/0.1")
         .build()
@@ -96,15 +95,46 @@ pub async fn post_json(
     body: &Value,
     headers: &[(String, String)],
 ) -> Result<HttpOutcome, HalError> {
-    let mut request = client.post(url).json(body).timeout(REQUEST_TIMEOUT);
-    for (name, value) in headers {
-        request = request.header(name.as_str(), value.as_str());
+    post_json_with_timeout(client, url, body, headers, REQUEST_TIMEOUT).await
+}
+
+pub async fn post_json_with_timeout(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    headers: &[(String, String)],
+    timeout: Duration,
+) -> Result<HttpOutcome, HalError> {
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let mut request = client.post(url).json(body).timeout(timeout);
+        for (name, value) in headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        match request.send().await {
+            Ok(response) => return read(response, url).await,
+            Err(e) => {
+                let kind = if e.is_timeout() {
+                    "timeout"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "network"
+                };
+                let src = std::error::Error::source(&e)
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default();
+                last_err = format!("POST {url} [{kind}]: {e}{src}");
+                // Retry once on transient connect/socket drops (e.g. rolling deploy drain), never on full timeout.
+                if attempt == 0 && !e.is_timeout() {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    continue;
+                }
+                return Err(HalError::Transport(last_err));
+            }
+        }
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| HalError::Transport(format!("POST {url}: {e}")))?;
-    read(response, url).await
+    Err(HalError::Transport(last_err))
 }
 
 /// A POST to a URL a document named: redirects refused, one host's permits honoured, and — when
@@ -119,8 +149,19 @@ pub async fn guarded_post_json(
     headers: &[(String, String)],
     resolve: bool,
 ) -> Result<HttpOutcome, HalError> {
+    guarded_post_json_with_timeout(client, url, body, headers, resolve, REQUEST_TIMEOUT).await
+}
+
+pub async fn guarded_post_json_with_timeout(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    headers: &[(String, String)],
+    resolve: bool,
+    timeout: Duration,
+) -> Result<HttpOutcome, HalError> {
     let _permit = enter(&outbound_host(url, resolve).await?).await?;
-    post_json(client, url, body, headers).await
+    post_json_with_timeout(client, url, body, headers, timeout).await
 }
 
 /// The host to hold a bulkhead permit for. With `resolve`, the URL is checked as well, so a private

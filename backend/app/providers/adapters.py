@@ -22,7 +22,7 @@ from typing import Any, Optional, Protocol
 
 from app.providers.types import CallRequest, CallResult, Connection, ProviderCallFailed, UnitSpec, tokens_cost
 
-TIMEOUT_S = 120.0
+TIMEOUT_S = 210.0
 _SNIPPET = 300
 
 
