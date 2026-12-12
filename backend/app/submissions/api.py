@@ -207,6 +207,13 @@ async def _pricing_for_parent(pool: Any, parent_id: Optional[str]) -> dict:
     )
     if row is None:
         return {"state": "not_approved", "price_paise": None, "measured_runs": 0}
+    if row["price_paise"] is None:
+        try:
+            from app.services import auto_price
+
+            auto_price.ensure_soon(pool, str(parent_id))
+        except Exception:  # noqa: BLE001
+            pass
     return _pricing_view(row["price_paise"], row["measured_runs"])
 
 

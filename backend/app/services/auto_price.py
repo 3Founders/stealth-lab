@@ -84,14 +84,14 @@ async def budget_for(pool: Any, procedure_row_id: str) -> float:
 
 
 async def price_from_measurement(
-    pool: Any, procedure_row_id: str, *, priced_by: str = "auto:sample"
+    pool: Any, procedure_row_id: str, *, priced_by: str = "auto:sample", overwrite_estimate: bool = False
 ) -> Optional[int]:
     """Recompute the Way's tiers and set its price from the smallest tier. `None` means "not priced".
 
     The guards are the whole point, and they are checked before anything is written:
 
     * no row, or a row that has never run -> no price (D6: an unmeasured price loses money silently)
-    * a price already set, by anyone -> left alone
+    * a price already set, by anyone -> left alone (unless `overwrite_estimate=True` right after seeding a provisional estimate)
     * no tier, or a tier that prices at zero -> no price
 
     Returns the price in paise when it set one.
@@ -109,7 +109,7 @@ async def price_from_measurement(
         # D6: a Way that has never run stays free. `set_price` would refuse anyway; refusing here
         # means no tier computation is spent on a Way that cannot use it.
         return None
-    if row["price_paise"] is not None:
+    if row["price_paise"] is not None and not overwrite_estimate:
         return None
 
     priced = await way_tiers.recompute(pool, str(procedure_row_id))
@@ -198,20 +198,29 @@ async def record_kernel_run_cost(
 async def sample_and_price(
     pool: Any, procedure_row_id: str, *, budget: Optional[float] = None
 ) -> dict[str, Any]:
-    """Sample the Way within a budget, then price it. Returns what happened, for the log and tests."""
+    """Seed an immediate provisional estimate price so the Way never sits stuck at 'Measuring…',
+    then run the 2-pass example/pricing pipeline and upgrade the price from real measurements."""
     from app.services import sample_runs
 
     if not enabled():
         return {"priced": None, "skipped": "AUTO_PRICE=off"}
     spend = budget if budget is not None else await budget_for(pool, str(procedure_row_id))
+    seeded: Optional[int] = None
+    try:
+        seeded = await price_from_estimate(pool, str(procedure_row_id))
+    except Exception:  # noqa: BLE001 -- estimate is best-effort
+        seeded = None
     report: Any = None
     sample_error: Optional[str] = None
     try:
         report = await sample_runs.run(pool, str(procedure_row_id), budget_rupees=spend)
-    except Exception as exc:  # noqa: BLE001 -- fall back to estimate if sampling cannot supply real file/OAuth
+    except Exception as exc:  # noqa: BLE001 -- keep the estimate if sampling cannot supply real file/OAuth
         sample_error = f"{type(exc).__name__}: {str(exc)[:200]}"
         log.warning("auto-price %s: sampling failed: %s", str(procedure_row_id)[:8], sample_error, exc_info=True)
-    price = await price_from_measurement(pool, str(procedure_row_id))
+    measured = await price_from_measurement(
+        pool, str(procedure_row_id), overwrite_estimate=(seeded is not None)
+    )
+    price = measured if measured is not None else seeded
     if price is None:
         price = await price_from_estimate(pool, str(procedure_row_id))
     return {
@@ -220,6 +229,55 @@ async def sample_and_price(
         "runs": len(report.get("runs") or []) if isinstance(report, dict) else None,
         **({"error": sample_error} if sample_error else {}),
     }
+
+
+async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any]:
+    """Self-heal Ways left stuck in 'Measuring…' after a deploy/restart:
+    1. Cancel orphaned `kell-sample-runs` rows stuck in `running` past `stale_minutes`.
+    2. Seed immediate provisional estimate prices for any active approved Way with `price_paise IS NULL`
+       and schedule background example/pricing runs for those without a completed sample run.
+    """
+    cancelled = 0
+    seeded_ids: list[str] = []
+    try:
+        res = await pool.execute(
+            """UPDATE way_runs
+                  SET status = 'cancelled',
+                      finished_at = now(),
+                      error = 'sample run: abandoned after restart'
+                WHERE owner_id = 'kell-sample-runs'
+                  AND status = 'running'
+                  AND COALESCE(updated_at, started_at) < now() - ($1::int * interval '1 minute')""",
+            int(stale_minutes),
+        )
+        if isinstance(res, str) and res.startswith("UPDATE "):
+            cancelled = int(res.split()[-1])
+    except Exception:  # noqa: BLE001
+        log.debug("auto-price sweep: could not cancel stale sample runs", exc_info=True)
+    try:
+        rows = await pool.fetch(
+            """SELECT p.id::text AS id
+                 FROM procedures p
+                 JOIN goal_submissions g ON g.parent_procedure_id = p.id
+                WHERE p.t_invalid IS NULL
+                  AND p.availability = 'active'
+                  AND p.approval_status IN ('approved', 'ai_approved')
+                  AND p.price_paise IS NULL
+                ORDER BY p.created_at DESC
+                LIMIT 50"""
+        )
+    except Exception:  # noqa: BLE001
+        rows = []
+    for r in rows or []:
+        pid = str(r["id"])
+        try:
+            p = await price_from_estimate(pool, pid)
+            if p is not None:
+                seeded_ids.append(pid)
+            ensure_soon(pool, pid)
+        except Exception:  # noqa: BLE001
+            log.debug("auto-price sweep: skipped %s", pid[:8], exc_info=True)
+    return {"cancelled_stale": cancelled, "seeded": seeded_ids}
 
 
 def ensure_soon(pool: Any, procedure_row_id: str) -> None:

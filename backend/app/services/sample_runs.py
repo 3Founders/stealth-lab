@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 
 SAMPLE_OWNER = "kell-sample-runs"
 DEFAULT_BUDGET_RUPEES = 300.0          # §10.6: cap sample spend per Way
-SAMPLE_TIMEOUT_S = 45 * 60             # one sample that has not finished by then is stopped (a dead connection, a stall)
+SAMPLE_TIMEOUT_S = 15 * 60             # one sample that has not finished by then is stopped (a dead connection, a stall)
 WORDS_PER_PAGE = 400
 
 SIZES = {
