@@ -1152,10 +1152,13 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             total_step_budget += 10
             declared_model = str(step.get("model_name") or step.get("model") or "").strip() if ("model_name" in step or "model" in step) else ""
             if declared_model and declared_model.lower() != "auto":
-                # If author wrote `https://api.hinoki.ai/v1::my-model`, extract the model handle (`my-model`)
+                # If author wrote `https://inference.hinoki.security/v1::my-model`, extract the model handle (`my-model`)
                 # so it routes safely through Kell's governed gateway (`model_url`) instead of direct-dialling.
                 if "::" in declared_model and declared_model.lower().startswith(("http://", "https://")):
                     declared_model = declared_model.split("::", 1)[1].strip() or "glm-5.3-flash"
+                from app.providers.model_catalog import canonical_model_handle
+
+                declared_model = canonical_model_handle(declared_model)
                 step_lines.append(f"   - model_name: {declared_model}")
             else:
                 step_lines.append("   - model_name: glm-5.3-flash")

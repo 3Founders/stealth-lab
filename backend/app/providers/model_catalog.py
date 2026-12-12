@@ -76,6 +76,23 @@ SEED: tuple[ModelEntry, ...] = (
                notes="Hinoki Offensive One security/pentesting model served at https://inference.hinoki.security/v1."),
 )
 
+# Provider-prefixed / vendor aliases that resolve to a canonical platform model name.
+MODEL_ALIASES: dict[str, str] = {
+    "hinoki/hinoki-offensive": "hinoki-offensive",
+    "hinoki/hinoki-offensive-one": "hinoki-offensive",
+    "hinoki-offensive-one": "hinoki-offensive",
+}
+
+
+def canonical_model_handle(raw: str) -> str:
+    """Normalize known provider-prefixed aliases (e.g. `hinoki/hinoki-offensive` -> `hinoki-offensive`)."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    base, sep, rest = s.partition("|")
+    mapped = MODEL_ALIASES.get(base.strip().lower())
+    return f"{mapped}{sep}{rest}" if mapped else s
+
 
 def _number(model: str, name: str, value: Any, *, integer: bool = False) -> Optional[float]:
     if value is None:

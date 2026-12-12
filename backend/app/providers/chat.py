@@ -118,7 +118,9 @@ def parse_chat_body(raw: Any) -> ChatParams:
     model = raw.get("model")
     if not isinstance(model, str) or not model.strip():
         raise ChatRequestInvalid("model is required")
-    model = model.strip()
+    from app.providers.model_catalog import canonical_model_handle
+
+    model = canonical_model_handle(model.strip())
     if "|" in model and not model.endswith(f"|{DIRECT}"):
         raise ChatRequestInvalid("only direct models are served here (no model|scaffold units)")
     messages = raw.get("messages")

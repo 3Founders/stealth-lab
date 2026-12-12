@@ -493,9 +493,12 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
     canonical_model: Optional[str] = None
     step_model = str(step.get("model") or step.get("model_name") or "").strip()
     if step_model and step_model.lower() != "auto":
+        from app.providers.model_catalog import canonical_model_handle
+
         if step_model.lower().startswith(("http://", "https://")):
             if "::" in step_model:
                 base_url, model_slug = (part.strip() for part in step_model.split("::", 1))
+                model_slug = canonical_model_handle(model_slug)
             else:
                 base_url, model_slug = step_model.strip(), ""
             norm_base = base_url.rstrip("/").lower()
@@ -510,88 +513,120 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                     if not cached.get("already_in_catalog"):
                         notes.append(f"unverified_endpoint:model:{base_url}")
             else:
-                # 1) Check existing catalog first (custom_model_listings + user_provider_keys)
-                existing_row = None
-                if hasattr(pool, "fetchrow"):
-                    try:
-                        existing_row = await pool.fetchrow(
-                            """SELECT m.model, COALESCE(m.trust_tier, 'creator_attested') AS trust_tier, m.quarantine_reason
-                                 FROM custom_model_listings m
-                                 LEFT JOIN user_provider_keys k ON k.id = m.provider_key
-                                WHERE m.revoked_at IS NULL
-                                  AND (m.visibility = 'public' OR m.owner_id = $3)
-                                  AND lower(rtrim(COALESCE(m.base_url, k.base_url, ''), '/')) = $1
-                                  AND ($2 = '' OR lower(m.model) = lower($2))
-                                ORDER BY (m.visibility = 'public') DESC, m.created_at DESC
-                                LIMIT 1""",
-                            norm_base, model_slug, str(owner_id or ""),
-                        )
-                    except Exception:  # noqa: BLE001
-                        existing_row = None
+                # 0) Check built-in platform provider connections (deploy/provider_connections.json) first.
+                platform_match: Optional[str] = None
+                try:
+                    from app.providers import registry as _prov_reg
 
-                if existing_row is not None:
-                    if str(existing_row.get("trust_tier") or "") == "quarantined":
-                        err = (
-                            f"model {existing_row['model']!r} is quarantined "
-                            f"({existing_row.get('quarantine_reason') or 'failed verification'}); re-verify it in Studio"
-                        )
-                        problems.append(err)
-                        if endpoint_cache is not None:
-                            endpoint_cache[ck] = {"error": err}
-                    else:
-                        canonical_model = str(existing_row["model"])
-                        if endpoint_cache is not None:
-                            endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": True}
+                    for conn in await _prov_reg.visible_connections(
+                        __import__("app.services.access", fromlist=["AccessScope"]).AccessScope.unrestricted()
+                    ):
+                        if (conn.base_url or "").rstrip("/").lower() == norm_base:
+                            unit_models = [u.model for u in conn.units]
+                            if model_slug:
+                                for um in unit_models:
+                                    if um.lower() == model_slug.lower():
+                                        platform_match = um
+                                        break
+                            elif unit_models:
+                                platform_match = unit_models[0]
+                            if platform_match:
+                                break
+                except Exception:  # noqa: BLE001
+                    platform_match = None
+
+                if platform_match:
+                    canonical_model = platform_match
+                    if endpoint_cache is not None:
+                        endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": True}
                 else:
-                    from app.services import endpoint_vetting
+                    # 1) Check existing custom catalog (custom_model_listings + user_provider_keys)
+                    existing_row = None
+                    if hasattr(pool, "fetchrow"):
+                        try:
+                            existing_row = await pool.fetchrow(
+                                """SELECT m.model, COALESCE(m.trust_tier, 'creator_attested') AS trust_tier, m.quarantine_reason
+                                     FROM custom_model_listings m
+                                     LEFT JOIN user_provider_keys k ON k.id = m.provider_key
+                                    WHERE m.revoked_at IS NULL
+                                      AND (m.visibility = 'public' OR m.owner_id = $3)
+                                      AND lower(rtrim(COALESCE(m.base_url, k.base_url, ''), '/')) = $1
+                                      AND ($2 = '' OR lower(m.model) = lower($2))
+                                    ORDER BY (m.visibility = 'public') DESC, m.created_at DESC
+                                    LIMIT 1""",
+                                norm_base, model_slug, str(owner_id or ""),
+                            )
+                        except Exception:  # noqa: BLE001
+                            existing_row = None
 
-                    probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
-                    if not probe.get("ok"):
-                        err = f"custom model endpoint {base_url!r} rejected: {probe.get('error') or probe.get('code')}"
-                        problems.append(err)
-                        if endpoint_cache is not None:
-                            endpoint_cache[ck] = {"error": err}
+                    if existing_row is not None:
+                        if str(existing_row.get("trust_tier") or "") == "quarantined":
+                            err = (
+                                f"model {existing_row['model']!r} is quarantined "
+                                f"({existing_row.get('quarantine_reason') or 'failed verification'}); re-verify it in Studio"
+                            )
+                            problems.append(err)
+                            if endpoint_cache is not None:
+                                endpoint_cache[ck] = {"error": err}
+                        else:
+                            canonical_model = str(existing_row["model"])
+                            if endpoint_cache is not None:
+                                endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": True}
                     else:
-                        from urllib.parse import urlparse
+                        from app.services import endpoint_vetting
 
-                        host = (urlparse(base_url).hostname or "custom-model").replace("www.", "")
-                        resolved_slug = model_slug or ((probe.get("models") or [host])[0])
-                        canonical_model = resolved_slug[:200]
-                        notes.append(f"unverified_endpoint:model:{base_url}")
-                        if owner_id and hasattr(pool, "execute"):
-                            try:
-                                from app.utils.ids import uuid7_str
+                        probe = await endpoint_vetting.auto_probe_endpoint(base_url, kind_hint="model", client=client)
+                        if not probe.get("ok"):
+                            err = f"custom model endpoint {base_url!r} rejected: {probe.get('error') or probe.get('code')}"
+                            problems.append(err)
+                            if endpoint_cache is not None:
+                                endpoint_cache[ck] = {"error": err}
+                        else:
+                            from urllib.parse import urlparse
 
-                                await pool.execute(
-                                    """INSERT INTO custom_model_listings
-                                         (id, owner_id, model, display_name, visibility, base_url, trust_tier)
-                                       VALUES ($1::uuid, $2, $3, $4, 'private', $5, 'unreviewed')
-                                       ON CONFLICT (owner_id, model) DO UPDATE
-                                         SET base_url = COALESCE(custom_model_listings.base_url, EXCLUDED.base_url),
-                                             revoked_at = NULL""",
-                                    uuid7_str(), str(owner_id), canonical_model, host[:120], base_url.rstrip("/"),
-                                )
-                            except Exception:  # noqa: BLE001 -- best-effort draft upsert
-                                pass
-                        if endpoint_cache is not None:
-                            endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": False}
-        elif hasattr(pool, "fetchrow"):
-            try:
-                q_row = await pool.fetchrow(
-                    """SELECT COALESCE(trust_tier, 'creator_attested') AS trust_tier, quarantine_reason
-                         FROM custom_model_listings
-                        WHERE (model = $1 OR ('custom:' || id::text) = $1)
-                          AND revoked_at IS NULL
-                        LIMIT 1""",
-                    step_model,
-                )
-                if q_row is not None and str(q_row.get("trust_tier") or "") == "quarantined":
-                    problems.append(
-                        f"model {step_model!r} is quarantined ({q_row.get('quarantine_reason') or 'failed verification'}); "
-                        "re-verify it in Studio or pick another model"
+                            host = (urlparse(base_url).hostname or "custom-model").replace("www.", "")
+                            resolved_slug = model_slug or ((probe.get("models") or [host])[0])
+                            canonical_model = resolved_slug[:200]
+                            notes.append(f"unverified_endpoint:model:{base_url}")
+                            if owner_id and hasattr(pool, "execute"):
+                                try:
+                                    from app.utils.ids import uuid7_str
+
+                                    await pool.execute(
+                                        """INSERT INTO custom_model_listings
+                                             (id, owner_id, model, display_name, visibility, base_url, trust_tier)
+                                           VALUES ($1::uuid, $2, $3, $4, 'private', $5, 'unreviewed')
+                                           ON CONFLICT (owner_id, model) DO UPDATE
+                                             SET base_url = COALESCE(custom_model_listings.base_url, EXCLUDED.base_url),
+                                                 revoked_at = NULL""",
+                                        uuid7_str(), str(owner_id), canonical_model, host[:120], base_url.rstrip("/"),
+                                    )
+                                except Exception:  # noqa: BLE001 -- best-effort draft upsert
+                                    pass
+                            if endpoint_cache is not None:
+                                endpoint_cache[ck] = {"error": None, "canonical_model": canonical_model, "already_in_catalog": False}
+        else:
+            mapped_model = canonical_model_handle(step_model)
+            if mapped_model != step_model:
+                canonical_model = mapped_model
+                step_model = mapped_model
+            if hasattr(pool, "fetchrow"):
+                try:
+                    q_row = await pool.fetchrow(
+                        """SELECT COALESCE(trust_tier, 'creator_attested') AS trust_tier, quarantine_reason
+                             FROM custom_model_listings
+                            WHERE (model = $1 OR ('custom:' || id::text) = $1)
+                              AND revoked_at IS NULL
+                            LIMIT 1""",
+                        step_model,
                     )
-            except Exception:  # noqa: BLE001 -- pre-274 DB or test stub
-                pass
+                    if q_row is not None and str(q_row.get("trust_tier") or "") == "quarantined":
+                        problems.append(
+                            f"model {step_model!r} is quarantined ({q_row.get('quarantine_reason') or 'failed verification'}); "
+                            "re-verify it in Studio or pick another model"
+                        )
+                except Exception:  # noqa: BLE001 -- pre-274 DB or test stub
+                    pass
     suggestions: list[dict] = []
     hitl_sug = detect_mutating_step_hitl_suggestion(step, prev_kind=prev_kind)
     if hitl_sug is not None:

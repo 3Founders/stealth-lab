@@ -284,7 +284,9 @@ async def run_agent(
     gateway_base = (api_base or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
     auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
     token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
-    resolved_model = model or "auto"
+    from app.providers.model_catalog import canonical_model_handle
+
+    resolved_model = canonical_model_handle(model or "auto")
     if not token and resolved_model.lower() == "hinoki-offensive" and os.environ.get("HINOKI_API_KEY"):
         gateway_base = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
         auth_header = "Authorization"

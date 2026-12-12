@@ -164,6 +164,9 @@ async def call_unit(pool: Any, scope: AccessScope, unit: str, request: CallReque
     itself was bad stops at once. A connection whose policy refuses the call is skipped too, so another connection
     approved for the data class can serve it. The result's `extra["failover"]` lists the endpoints that failed."""
     _validate(request)
+    from app.providers.model_catalog import canonical_model_handle
+
+    unit = canonical_model_handle(unit)
     offers = await offering_connections(scope, unit)
     if not offers:
         # one message for "does not exist" and "not yours": no enumeration of other orgs' connections

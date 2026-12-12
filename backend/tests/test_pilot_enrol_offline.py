@@ -96,6 +96,15 @@ def test_the_shipped_connections_file_loads_and_is_platform_owned_with_prices():
         assert all(u.input_per_mtok and u.output_per_mtok for u in c.units)   # priced, so the budget can be held
     assert "glm-5.3-flash|direct" in [u.unit for u in conns["zai-glm"].units]
     assert "hinoki-offensive|direct" in [u.unit for u in conns["hinoki"].units]
+    from app.providers.chat import parse_chat_body
+    from app.providers.model_catalog import canonical_model_handle
+
+    assert canonical_model_handle("hinoki-offensive") == "hinoki-offensive"
+    assert canonical_model_handle("hinoki/hinoki-offensive") == "hinoki-offensive"
+    assert canonical_model_handle("hinoki/hinoki-offensive-one|direct") == "hinoki-offensive|direct"
+    parsed = parse_chat_body({"model": "hinoki/hinoki-offensive", "messages": [{"role": "user", "content": "hi"}]})
+    assert parsed.model == "hinoki-offensive"
+    assert parsed.unit == "hinoki-offensive|direct"
     assert {u.unit.split("|")[0] for u in conns["deepinfra"].units} == {
         "glm-5.3-flash", "deepseek-v4.1-flash", "mimo-v2.6-flash", "deepseek-v4-pro", "kimi-k3"}
     assert "sk-" not in path.read_text(encoding="utf-8")
