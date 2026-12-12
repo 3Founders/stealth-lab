@@ -714,6 +714,8 @@ def _public_inputs(raw: Any) -> dict[str, Any]:
         return {}
     out: dict[str, Any] = {}
     for key, value in raw.items():
+        if str(key).startswith("_"):
+            continue
         out[str(key)] = ({"name": value.get("name"), "sha256": value.get("sha256")}
                          if isinstance(value, Mapping) else value)
     return out

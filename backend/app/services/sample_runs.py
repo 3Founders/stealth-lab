@@ -136,14 +136,26 @@ def declared_inputs(way: dict) -> list[dict]:
     if isinstance(steps, str):
         steps = json.loads(steps)
     out = []
-    for s in steps if isinstance(steps, list) else []:
+    for idx, s in enumerate(steps if isinstance(steps, list) else [], start=1):
         if not isinstance(s, dict):
             continue
-        order = int(s.get("order") or s.get("step_order") or 0)
-        for i in s.get("inputs") or []:
-            if isinstance(i, dict) and i.get("name"):
-                out.append({"key": f"{order}.{i['name']}", "label": str(i.get("label") or i.get("description") or ""),
-                            "type": str(i.get("type") or "text")})
+        order = int(s.get("order") or s.get("step_order") or idx)
+        raw_inputs = s.get("inputs") or []
+        if isinstance(raw_inputs, str):
+            try:
+                raw_inputs = json.loads(raw_inputs)
+            except ValueError:
+                raw_inputs = []
+        for i in raw_inputs if isinstance(raw_inputs, list) else []:
+            if not isinstance(i, dict):
+                continue
+            name = str(i.get("key") or i.get("name") or "").strip()
+            if name:
+                out.append({
+                    "key": f"{order}.{name}",
+                    "label": str(i.get("label") or i.get("description") or name),
+                    "type": str(i.get("kind") or i.get("type") or "text").lower(),
+                })
     return out
 
 
@@ -254,6 +266,8 @@ def example_inputs_for_way(way: dict) -> dict[str, str]:
                 out.setdefault(title, step_ex)
                 out.setdefault(_slug(title), step_ex)
         for inp in s.get("inputs") or []:
+            if isinstance(inp, str):
+                continue
             if not isinstance(inp, dict):
                 continue
             ex = _sanitize_example_value(str(inp.get("example") or ""))
@@ -315,6 +329,7 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_e
         merged_inputs = dict(got.get("inputs") or {})
         merged_inputs.update(matched_example)
         got["inputs"] = merged_inputs
+        got["_author_example"] = True
         if not got.get("task"):
             got["task"] = next(iter(matched_example.values()))
     return got
@@ -340,44 +355,60 @@ def materialise(measure: str, size: float, got: dict, way: dict, *, seed: int = 
     rng = random.Random(seed)
     task = str(got.get("task") or "Please run this on the attached input.").strip()
     inputs = got.get("inputs") if isinstance(got.get("inputs"), dict) else {}
+    is_author_example = bool(got.get("_author_example"))
     doc = str(got.get("document") or "")
     supplied: dict[str, Any] = {}
-    file_keys = [d["key"] for d in declared_inputs(way) if d["type"] in ("file", "files", "upload", "document")]
-    for d in declared_inputs(way):
+    decl = declared_inputs(way)
+    file_keys = [d["key"] for d in decl if d["type"] in ("file", "files", "upload", "document")]
+    for d in decl:
         if d["key"] not in file_keys:
             supplied[d["key"]] = str(inputs.get(d["key"]) or task)[:4000]
 
+    # When the author provided an explicit example for a declared file input, materialize that exact
+    # sanitized text as the attached file instead of replacing it with LLM-padded filler.
+    remaining_file_keys: list[str] = []
+    for k in file_keys:
+        ex_val = str(inputs.get(k) or "").strip()
+        if is_author_example and ex_val:
+            bare = k.split(".", 1)[-1]
+            supplied[k] = _b64(ex_val.encode("utf-8"), f"{bare}.md")
+        else:
+            remaining_file_keys.append(k)
+
     files: list[dict] = []
-    if measure == "words":
-        target = max(0, int(size) - len(task.split()))
-        if target > 40:
-            files.append(_b64(_pad_words(doc or task, target, rng).encode(), "brief.md"))
-    elif measure == "pages":
-        files.append(_b64(_pad_words(doc or task, int(size * WORDS_PER_PAGE), rng).encode(), "document.md"))
-    elif measure == "files":
-        for i in range(int(size)):
-            files.append(_b64(_pad_words(doc or task, 300, random.Random(seed * 100 + i)).encode(), f"file{i + 1}.md"))
-    elif measure == "rows":
-        header = [str(x) for x in (got.get("csv_header") or ["name", "value"])]
-        base = [r for r in (got.get("csv_rows") or []) if isinstance(r, list)] or [["a", "1"]]
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        w.writerow(header)
-        for i in range(int(size)):
-            row = list(base[i % len(base)])
-            row = [f"{c} {i + 1}" if j == 0 else c for j, c in enumerate(row)]
-            w.writerow(row)
-        files.append(_b64(buf.getvalue().encode(), "data.csv"))
-    elif measure == "items":
-        items = [str(x) for x in (got.get("items") or []) if str(x).strip()] or [task]
-        task = task + "\n" + "\n".join(items[i % len(items)] for i in range(int(size)))
+    if not (is_author_example and not remaining_file_keys):
+        if measure == "words":
+            target = max(0, int(size) - len(task.split()))
+            if target > 40:
+                files.append(_b64(_pad_words(doc or task, target, rng).encode(), "brief.md"))
+        elif measure == "pages":
+            files.append(_b64(_pad_words(doc or task, int(size * WORDS_PER_PAGE), rng).encode(), "document.md"))
+        elif measure == "files":
+            for i in range(int(size)):
+                files.append(_b64(_pad_words(doc or task, 300, random.Random(seed * 100 + i)).encode(), f"file{i + 1}.md"))
+        elif measure == "rows":
+            header = [str(x) for x in (got.get("csv_header") or ["name", "value"])]
+            base = [r for r in (got.get("csv_rows") or []) if isinstance(r, list)] or [["a", "1"]]
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(header)
+            for i in range(int(size)):
+                row = list(base[i % len(base)])
+                row = [f"{c} {i + 1}" if j == 0 else c for j, c in enumerate(row)]
+                w.writerow(row)
+            files.append(_b64(buf.getvalue().encode(), "data.csv"))
+        elif measure == "items":
+            items = [str(x) for x in (got.get("items") or []) if str(x).strip()] or [task]
+            task = task + "\n" + "\n".join(items[i % len(items)] for i in range(int(size)))
 
     # A declared file input takes the first file; the rest are run-wide attachments.
-    for k in file_keys:
+    for k in remaining_file_keys:
         if files:
             supplied[k] = files.pop(0)
     for i, f in enumerate(files):
         supplied[f"0.file{i + 1}"] = f
+    if is_author_example:
+        supplied["_source"] = "author_example"
     return task, supplied
 
 
@@ -405,6 +436,50 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     way = dict(row)
     if isinstance(way["steps"], str):
         way["steps"] = json.loads(way["steps"])
+    # Hydrate declared step inputs (including author-supplied `example` values) from `goal_submission_steps`,
+    # because `procedures.steps` only stores lightweight subprocedure references for submitted Ways.
+    try:
+        sub_steps = await pool.fetch(
+            """SELECT s.step_order AS "order", s.step_coord AS coord, s.kind, s.title,
+                      s.description, s.prompt, s.inputs
+                 FROM goal_submission_steps s
+                 JOIN goal_submissions g ON g.id = s.submission_id
+                WHERE g.parent_procedure_id = $1::uuid
+                ORDER BY s.step_order""",
+            head["id"],
+        )
+        if sub_steps:
+            by_order: dict[int, dict] = {}
+            for ss in sub_steps:
+                d = dict(ss)
+                if isinstance(d.get("inputs"), str):
+                    try:
+                        d["inputs"] = json.loads(d["inputs"])
+                    except ValueError:
+                        d["inputs"] = []
+                by_order[int(d["order"])] = d
+            merged_steps: list[dict] = []
+            for idx, st in enumerate(way["steps"] if isinstance(way["steps"], list) else [], start=1):
+                if not isinstance(st, dict):
+                    continue
+                ord_num = int(st.get("order") or st.get("step_order") or idx)
+                extra = by_order.get(ord_num)
+                if extra:
+                    merged_steps.append({
+                        **st,
+                        "inputs": extra.get("inputs") or st.get("inputs") or [],
+                        "description": extra.get("description") or st.get("description") or "",
+                        "prompt": extra.get("prompt") or st.get("prompt") or "",
+                        "coord": extra.get("coord") or st.get("coord"),
+                    })
+                else:
+                    merged_steps.append(st)
+            if merged_steps:
+                way["steps"] = merged_steps
+            elif by_order:
+                way["steps"] = [by_order[k] for k in sorted(by_order)]
+    except Exception:  # noqa: BLE001 -- older test fakes without goal_submission_steps
+        pass
     measure = await way_tiers.measure_for(pool, way)
     # Samples left "running" by a process that died (one at a time per Way, so none of them is still live).
     await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: abandoned' "

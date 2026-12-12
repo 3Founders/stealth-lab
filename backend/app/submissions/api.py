@@ -517,6 +517,7 @@ async def _sample_run_outcome(
                       OR ($2::text IS NOT NULL AND owner_id = $2)
                   )
                 ORDER BY (owner_id = 'kell-sample-runs' OR purpose = 'sample') DESC,
+                         (step_inputs ? '_source' AND step_inputs->>'_source' = 'author_example') DESC,
                          finished_at DESC NULLS LAST,
                          started_at DESC
                 LIMIT 1""",
@@ -547,6 +548,8 @@ async def _sample_run_outcome(
     clean_inputs: dict[str, str] = {}
     if isinstance(raw_inputs, dict):
         for k, v in raw_inputs.items():
+            if str(k).startswith("_"):
+                continue
             label = re.sub(r"^\d+\.", "", str(k)).replace("_", " ").strip()
             if not label:
                 continue
