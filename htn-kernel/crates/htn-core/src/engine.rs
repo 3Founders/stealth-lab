@@ -1670,7 +1670,7 @@ pub fn extract_sweep_items(val: &Value) -> Vec<Value> {
                     .lines()
                     .map(str::trim)
                     .map(|l| {
-                        l.trim_start_matches(|c: char| c == '-' || c == '*' || c == '•')
+                        l.trim_start_matches(['-', '*', '•'])
                             .trim()
                     })
                     .map(|l| {

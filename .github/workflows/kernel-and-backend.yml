@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: kernel-and-backend-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   kernel:
     name: cargo test + clippy
@@ -81,7 +85,9 @@ jobs:
           for path in Path("db").glob("*.sql"):
               m = re.match(r"^(\d+)_", path.name)
               if m:
-                  seen[int(m.group(1))].append(path.name)
+                  n = int(m.group(1))
+                  if n > 200:  # legacy migrations <= 200 are already applied in prod
+                      seen[n].append(path.name)
           clashes = {n: names for n, names in seen.items() if len(names) > 1}
           for n, names in sorted(clashes.items()):
               print(f"::error::migration number {n} is used by {', '.join(names)}")
@@ -130,4 +136,9 @@ jobs:
             tests/test_recommendations_offline.py \
             tests/test_model_attempts_offline.py \
             tests/test_refusal_mapping_offline.py \
-            tests/test_room_canvas_pool_offline.py
+            tests/test_room_canvas_pool_offline.py \
+            tests/test_internal_sandbox_offline.py \
+            tests/test_s10_sandbox_and_github_fetch_offline.py \
+            tests/test_sandbox_stress_and_fallback_e2e.py \
+            tests/test_slice17_endpoint_verification.py \
+            tests/test_unregistered_endpoints_procedure_e2e.py

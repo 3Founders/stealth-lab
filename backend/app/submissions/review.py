@@ -366,9 +366,62 @@ def _locator(raw: Any) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+_MUTATING_TOOL_ACTION = re.compile(
+    r"(?:^|[/:_.-])(send|post|create|update|patch|delete|remove|drop|merge|deploy|charge|refund|transfer|publish|invite|revoke|mutate|write|trigger)(?:$|[/:_.-])",
+    re.I,
+)
+_MUTATING_TEXT_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
+    ("git_push_or_merge", re.compile(r"\b(git\s+push|gh\s+pr\s+merge|merge\s+pull\s+request)\b", re.I)),
+    ("external_send_or_post", re.compile(r"\b(send\s+(an?\s+)?(email|slack|message|notification|invoice)|post\s+to\s+(slack|twitter|x|linkedin|github))\b", re.I)),
+    ("destructive_sql_or_delete", re.compile(r"\b(drop\s+table|delete\s+from|rm\s+-rf|destroy\s+(prod|production|database|cluster))\b", re.I)),
+    ("money_or_billing_mutation", re.compile(r"\b(charge\s+(card|customer|user)|issue\s+refund|wire\s+transfer|stripe\s+(charge|refund|payout))\b", re.I)),
+    ("http_write_method", re.compile(r"\bcurl\b[^\n]*-X\s*(POST|PUT|PATCH|DELETE)\b", re.I)),
+    ("prod_deploy", re.compile(r"\b(deploy\s+to\s+prod(uction)?|railway\s+up|vercel\s+--prod|kubectl\s+apply)\b", re.I)),
+)
+
+
+def detect_mutating_step_hitl_suggestion(step: dict, *, prev_kind: str = "") -> Optional[dict]:
+    """Non-blocking advisory suggestion (between approve and reject) for mutating steps lacking a prior HITL gate.
+
+    Covers mutating tools, scripts, harnesses, and HTTP/model steps that mutate external systems or money.
+    Never blocks submission; returns a structured suggestion so Studio can offer a 1-click HITL insert.
+    """
+    step_kind = str(step.get("kind") or "").strip().lower()
+    if step_kind == "human" or str(prev_kind or "").strip().lower() == "human":
+        return None
+    signals: list[str] = []
+    loc = step.get("locator")
+    loc_val = str(loc.get("value") if isinstance(loc, dict) else (loc or "")).strip()
+    if loc_val:
+        action_part = loc_val.split("::", 1)[-1] if "::" in loc_val else (loc_val.split("/", 1)[-1] if "/" in loc_val else loc_val)
+        m = _MUTATING_TOOL_ACTION.search(action_part)
+        if m:
+            signals.append(f"mutating_action:{m.group(1).lower()}")
+    text = "\n".join(str(x) for x in (step.get("title"), step.get("description"), step.get("prompt")) if x)
+    for label, pat in _MUTATING_TEXT_PATTERNS:
+        if pat.search(text):
+            signals.append(label)
+    if not signals:
+        return None
+    return {
+        "kind": "hitl_gate",
+        "severity": "advisory",
+        "reason": (
+            "This step appears to mutate external state ("
+            + ", ".join(signals[:4])
+            + ") without a human approval step immediately before it."
+        ),
+        "recommended_action": (
+            "Consider inserting a [human][human:self] approval step before this step to preview and confirm the payload."
+        ),
+        "matched_signals": signals[:6],
+    }
+
+
 async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClient] = None,
                      submission_id: str = "", owner_id: str = "",
-                     endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None) -> dict:
+                     endpoint_cache: Optional[dict[tuple[str, ...], dict[str, Any]]] = None,
+                     prev_kind: str = "") -> dict:
     """-> {"ok": bool, "problems": [...], "notes": [...], "canonical_model"?: str} for one step."""
     from app.services.screening import redact_document_text
     from app.services.untrusted import scan_for_injection
@@ -539,7 +592,14 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                     )
             except Exception:  # noqa: BLE001 -- pre-274 DB or test stub
                 pass
-    out = {"ok": not problems, "problems": problems, "notes": notes}
+    suggestions: list[dict] = []
+    hitl_sug = detect_mutating_step_hitl_suggestion(step, prev_kind=prev_kind)
+    if hitl_sug is not None:
+        suggestions.append(hitl_sug)
+        notes.append("hitl_suggested:" + ",".join(hitl_sug["matched_signals"]))
+    out: dict[str, Any] = {"ok": not problems, "problems": problems, "notes": notes}
+    if suggestions:
+        out["suggestions"] = suggestions
     if canonical_model:
         out["canonical_model"] = canonical_model
     if canonical_tool:
@@ -871,14 +931,21 @@ async def review_submission(pool: Any, submission_id: str, *, client: Optional[h
     sub = await store.get(pool, submission_id)
     if sub is None:
         raise LookupError(f"no submission {submission_id}")
-    pending = [s for s in await _steps(pool, submission_id) if s["status"] == "reviewing"]
+    all_steps = await _steps(pool, submission_id)
+    prev_kind_by_order: dict[int, str] = {}
+    prev_k = ""
+    for st in all_steps:
+        prev_kind_by_order[st["order"]] = prev_k
+        prev_k = str(st.get("kind") or "")
+    pending = [s for s in all_steps if s["status"] == "reviewing"]
     checked: dict[int, dict] = {}
     # Deduplicate identical custom model/tool endpoints repeated across steps in one procedure.
     endpoint_cache: dict[tuple[str, ...], dict[str, Any]] = {}
     for s in pending:
         res = await check_step(pool, s, client=client, submission_id=str(sub["id"]),
                                owner_id=str(sub.get("owner_id") or ""),
-                               endpoint_cache=endpoint_cache)
+                               endpoint_cache=endpoint_cache,
+                               prev_kind=prev_kind_by_order.get(s["order"], ""))
         checked[s["order"]] = res
         if res.get("ok") and res.get("canonical_model"):
             # Replace raw `https://host/v1::model` with the single canonical catalog model name on the step row.

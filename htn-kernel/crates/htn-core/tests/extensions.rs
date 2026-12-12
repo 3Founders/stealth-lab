@@ -299,6 +299,9 @@ fn only_hypertext_paths_are_sub_workflows() {
         after: Vec::new(),
         depends_on: Vec::new(),
         description: String::new(),
+        harness: None,
+        context_mode: Default::default(),
+        max_input_kb: None,
     };
 
     for path in PROCEDURE_PATHS.iter().chain(GOAL_PATHS.iter()) {

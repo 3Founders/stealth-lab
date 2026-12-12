@@ -281,3 +281,68 @@ async fn post_json_retries_transient_503_and_429_before_succeeding() {
     assert_eq!(outcome.body.get("ok").and_then(Value::as_bool), Some(true));
     assert_eq!(attempts.load(Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn model_auto_continues_once_when_finish_reason_is_length() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server_calls = Arc::clone(&calls);
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let c = Arc::clone(&server_calls);
+            tokio::spawn(async move {
+                let _ = read_http_request(&mut stream).await;
+                let n = c.fetch_add(1, Ordering::SeqCst);
+                let resp = if n == 0 {
+                    json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "\\begin{document}\nPart 1 " },
+                            "finish_reason": "length"
+                        }]
+                    })
+                } else {
+                    json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "Part 2\n\\end{document}" },
+                            "finish_reason": "stop"
+                        }]
+                    })
+                };
+                let bytes = serde_json::to_vec(&resp).unwrap();
+                write_http_response(&mut stream, 200, "application/json", "", &bytes).await;
+            });
+        }
+    });
+
+    let endpoint = format!("http://{addr}/v1/chat/completions");
+    let hal = NativeHal::new()
+        .expect("hal")
+        .with_model_endpoint(&endpoint, None);
+    let inv = StepInvocation {
+        coord: htn_core::StepCoord::parse("1").unwrap(),
+        url: endpoint,
+        executor: Executor::Model,
+        trust: TrustLevel::SessionSandbox,
+        inputs: json!({
+            "model": "auto",
+            "messages": [{"role": "user", "content": "Write a LaTeX doc"}]
+        }),
+        max_cost_inr: 10.0,
+    };
+
+    let outcome = hal.dispatch(&inv, "run-trunc", 0).await.expect("model dispatch");
+    match outcome {
+        AdapterOutcome::Completed { output, .. } => {
+            assert_eq!(
+                output.get("text").and_then(Value::as_str),
+                Some("\\begin{document}\nPart 1 Part 2\n\\end{document}")
+            );
+            assert_eq!(output.get("continuations").and_then(Value::as_u64), Some(1));
+            assert!(output.get("truncated").is_none());
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

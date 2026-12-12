@@ -276,3 +276,41 @@ async def test_malicious_unregistered_endpoints_are_rejected_and_not_cataloged()
     assert not res2["ok"]
     assert res2["problems"]
     assert pool.tool_registrations == {}
+
+
+@pytest.mark.asyncio
+async def test_mutating_step_emits_nonblocking_hitl_suggestion_unless_preceded_by_human():
+    pool = _InMemoryCatalogPool()
+    mutating_harness = {
+        "order": 3,
+        "title": "Push hotfix and deploy to production",
+        "kind": "model",
+        "model_name": "auto",
+        "harness": "pi",
+        "prompt": "Run tests, then run git push origin main and deploy to production.",
+    }
+    res_no_hitl = await review.check_step(pool, mutating_harness, owner_id="creator-1", prev_kind="model")
+    assert res_no_hitl["ok"] is True
+    assert res_no_hitl["problems"] == []
+    assert len(res_no_hitl.get("suggestions") or []) == 1
+    sug = res_no_hitl["suggestions"][0]
+    assert sug["kind"] == "hitl_gate"
+    assert sug["severity"] == "advisory"
+    assert "git_push_or_merge" in sug["matched_signals"]
+
+    # When preceded by a [human] gate, no suggestion is emitted.
+    res_with_hitl = await review.check_step(pool, mutating_harness, owner_id="creator-1", prev_kind="human")
+    assert res_with_hitl["ok"] is True
+    assert "suggestions" not in res_with_hitl
+
+    # Read-only step emits no HITL suggestion.
+    readonly = {
+        "order": 2,
+        "title": "Summarize telemetry",
+        "kind": "model",
+        "model_name": "auto",
+        "prompt": "Summarize the read-only telemetry report.",
+    }
+    res_ro = await review.check_step(pool, readonly, owner_id="creator-1", prev_kind="model")
+    assert res_ro["ok"] is True
+    assert "suggestions" not in res_ro

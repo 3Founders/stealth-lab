@@ -104,7 +104,7 @@ def test_each_attempt_is_one_row_and_the_run_is_carried():
                                  final={"connection_id": "c-b", "provider": "deepinfra", "model": "m-b"})
     written = asyncio.run(attempts.record(pool, rows))
     assert written == 2 and len(pool.inserted) == 2
-    owner, run_id, coord, requested, mode, tier, conn, _prov, model, outcome, reason, latency, cost, input_tokens, cached_tokens = pool.inserted[1]
+    owner, run_id, coord, requested, mode, tier, conn, _prov, model, outcome, *_rest = pool.inserted[1]
     assert (requested, mode, tier, conn, model, outcome) == ("auto", "auto", "platform", "c-b", "m-b", "ok")
     assert run_id is None and owner is None
 

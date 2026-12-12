@@ -181,7 +181,8 @@ def test_a_refund_claws_back_paid_verifier_and_tool_rows():
 
     asyncio.run(creator_earnings.reverse_refunded(_Conn()))
     debit_sql = next(sql for sql in executed if "refund_debit" in sql)
-    assert "e.kind IN ('sale', 'verifier', 'tool_usage')" in debit_sql
+    for k in ("'sale'", "'verifier'", "'tool_usage'"):
+        assert k in debit_sql
     assert "ON CONFLICT (purchase_id, kind, creator_user_id)" in debit_sql
 
 

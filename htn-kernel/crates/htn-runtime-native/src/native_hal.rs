@@ -1206,18 +1206,105 @@ impl NativeHal {
                 meter_so_far: MeterReading::default(),
             }),
             200..=299 => {
-                let cost = http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
-                let mut body = response.body;
-                let text = body
+                let mut total_cost =
+                    http::metered_or_bid(response.metered_cost_inr, invocation.max_cost_inr);
+                let mut out_body = response.body;
+                let mut finish_reason = out_body
+                    .pointer("/choices/0/finish_reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let mut text = out_body
                     .pointer("/choices/0/message/content")
                     .and_then(Value::as_str)
                     .map(str::to_string);
-                if let (Some(text), Some(object)) = (text, body.as_object_mut()) {
-                    object.insert("text".to_string(), Value::String(text));
+                let mut continuations: u32 = 0;
+
+                // If the model hit its output token cap mid-document (e.g. long LaTeX/HTML/JSON),
+                // perform one bounded continuation turn so downstream steps don't receive a broken fragment.
+                if finish_reason.as_deref() == Some("length") {
+                    if let Some(partial) = text.as_ref().filter(|t| !t.trim().is_empty()) {
+                        let mut cont_body = body.clone();
+                        if let Some(msgs) = cont_body.get_mut("messages").and_then(Value::as_array_mut) {
+                            let mut tail_start = partial.len().saturating_sub(6_000);
+                            while tail_start > 0 && !partial.is_char_boundary(tail_start) {
+                                tail_start -= 1;
+                            }
+                            let tail_anchor = &partial[tail_start..];
+                            msgs.push(serde_json::json!({
+                                "role": "assistant",
+                                "content": tail_anchor,
+                            }));
+                            msgs.push(serde_json::json!({
+                                "role": "user",
+                                "content": "Your previous output was cut off at the token limit. Continue immediately from the exact character where it stopped without repeating earlier text, and complete all remaining sections and closing delimiters.",
+                            }));
+                            if let Ok(cont_resp) = http::guarded_post_json_with_timeout(
+                                &self.guarded,
+                                target_url,
+                                &cont_body,
+                                &headers,
+                                resolve_ssrf,
+                                http::MODEL_REQUEST_TIMEOUT,
+                            )
+                            .await
+                            {
+                                if (200..=299).contains(&cont_resp.status) {
+                                    let extra_cost = http::metered_or_bid(
+                                        cont_resp.metered_cost_inr,
+                                        (invocation.max_cost_inr - total_cost).max(0.0),
+                                    );
+                                    total_cost = (total_cost + extra_cost).min(invocation.max_cost_inr);
+                                    if let Some(more) = cont_resp
+                                        .body
+                                        .pointer("/choices/0/message/content")
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        let combined = format!("{partial}{more}");
+                                        if let Some(msg) = out_body
+                                            .pointer_mut("/choices/0/message")
+                                            .and_then(Value::as_object_mut)
+                                        {
+                                            msg.insert("content".to_string(), Value::String(combined.clone()));
+                                        }
+                                        text = Some(combined);
+                                        continuations = 1;
+                                    }
+                                    finish_reason = cont_resp
+                                        .body
+                                        .pointer("/choices/0/finish_reason")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                    if let Some(fr) = finish_reason.as_ref() {
+                                        if let Some(ch) = out_body
+                                            .pointer_mut("/choices/0")
+                                            .and_then(Value::as_object_mut)
+                                        {
+                                            ch.insert("finish_reason".to_string(), Value::String(fr.clone()));
+                                        }
+                                    }
+                                    self.note("model:continued_length".to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(object) = out_body.as_object_mut() {
+                    if let Some(text) = text {
+                        object.insert("text".to_string(), Value::String(text));
+                    }
+                    if continuations > 0 {
+                        object.insert("continuations".to_string(), Value::from(continuations));
+                    }
+                    if finish_reason.as_deref() == Some("length") {
+                        object.insert("truncated".to_string(), Value::Bool(true));
+                        self.note("model:truncated_length".to_string());
+                    }
                 }
                 Ok(AdapterOutcome::Completed {
-                    output: body,
-                    meter: self.record(0, 0, cost),
+                    output: out_body,
+                    meter: self.record(0, 0, total_cost),
                 })
             }
             status => Err(HalError::Protocol(format!(
