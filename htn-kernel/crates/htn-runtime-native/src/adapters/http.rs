@@ -106,13 +106,27 @@ pub async fn post_json_with_timeout(
     timeout: Duration,
 ) -> Result<HttpOutcome, HalError> {
     let mut last_err = String::new();
-    for attempt in 0..2 {
+    for attempt in 0..3u64 {
         let mut request = client.post(url).json(body).timeout(timeout);
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
         match request.send().await {
-            Ok(response) => return read(response, url).await,
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if attempt < 2 && matches!(status, 429 | 502 | 503 | 504) {
+                    let retry_after_ms = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .map(|secs| secs.clamp(1, 8) * 1000)
+                        .unwrap_or(1500 * (attempt + 1));
+                    tokio::time::sleep(Duration::from_millis(retry_after_ms)).await;
+                    continue;
+                }
+                return read(response, url).await;
+            }
             Err(e) => {
                 let kind = if e.is_timeout() {
                     "timeout"
@@ -125,9 +139,9 @@ pub async fn post_json_with_timeout(
                     .map(|s| format!(" ({s})"))
                     .unwrap_or_default();
                 last_err = format!("POST {url} [{kind}]: {e}{src}");
-                // Retry once on transient connect/socket drops (e.g. rolling deploy drain), never on full timeout.
-                if attempt == 0 && !e.is_timeout() {
-                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                // Retry on transient connect/socket drops (e.g. rolling deploy drain), never on full timeout.
+                if attempt < 2 && !e.is_timeout() {
+                    tokio::time::sleep(Duration::from_millis(1200 * (attempt + 1))).await;
                     continue;
                 }
                 return Err(HalError::Transport(last_err));

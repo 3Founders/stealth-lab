@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import os
 import shlex
 import struct
@@ -29,6 +30,8 @@ import uuid
 from typing import Any, Optional
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 PROVIDERS = ("agent37", "modal", "e2b", "daytona")      # also the fallback order
 NETWORKS = ("deny-all", "github", "public_only")
@@ -83,13 +86,80 @@ def shell_command(script: str, interpreter: str, path: str, payload: str) -> str
             f"printf '%s' {shlex.quote(payload)} | {interpreter} {shlex.quote(path)}")
 
 
+def _needs_harness(script: str) -> bool:
+    low = str(script or "")
+    return "KellHarness" in low or "harness_run_token" in low or "/harness/tools/" in low
+
+
+def _agent37_network_spec(network: str) -> Any:
+    if network == "deny-all":
+        return "deny-all"
+    if network == "public_only":
+        raw_cidrs = _env("AGENT37_EGRESS_ALLOW_CIDRS")
+        if raw_cidrs:
+            cidrs = [c.strip() for c in raw_cidrs.split(",") if c.strip()]
+            if cidrs:
+                return {"allow": cidrs[:100]}
+        return "allow-all"
+    raise SandboxError(422, {"code": "NETWORK_POLICY_UNSUPPORTED",
+                             "message": f"agent37 cannot enforce network `{network}`"})
+
+
+def _agent37_template(script: str) -> str:
+    if _needs_latex(script):
+        t = _env("AGENT37_LATEX_TEMPLATE")
+        if t:
+            return t
+    if _needs_harness(script):
+        t = _env("AGENT37_HARNESS_TEMPLATE")
+        if t:
+            return t
+    return _env("AGENT37_TEMPLATE") or "agent37-base"
+
+
+_ARTIFACT_LS_CMD = (
+    "python3 -c \""
+    "import os, base64, json; out=[]\n"
+    "if os.path.isdir('/out'):\n"
+    " for fn in sorted(os.listdir('/out'))[:4]:\n"
+    "  p=os.path.join('/out', fn)\n"
+    "  if os.path.isfile(p) and os.path.getsize(p)<=4*1024*1024:\n"
+    "   out.append({'filename':fn,'b64':base64.b64encode(open(p,'rb').read()).decode()})\n"
+    "print(json.dumps(out))\""
+)
+
+
+def _parse_artifacts(raw_art: str) -> list[dict[str, Any]]:
+    artifacts: list[dict[str, Any]] = []
+    txt = (raw_art or "").strip()
+    if txt.startswith("["):
+        for item in json.loads(txt):
+            fn = str(item.get("filename") or "").strip()
+            b64 = str(item.get("b64") or "").strip()
+            if fn and b64:
+                artifacts.append({"filename": fn, "content_type": _artifact_mime(fn), "b64": b64})
+    return artifacts
+
+
 # --------------------------------------------------------------------------------------------- adapters
 class Agent37:
     name = "agent37"
-    networks = frozenset({"deny-all"})      # the one string Agent37 is known to accept for `network`
+    networks = frozenset({"deny-all", "public_only"})  # deny-all, allow-all, or IPv4/CIDR allowlist (not hostname allowlist)
 
     def configured(self) -> bool:
         return bool(_env("AGENT37_API_KEY", "AGENT37_KEY"))
+
+    async def _write_chunked(self, client: httpx.AsyncClient, exec_url: str, headers: dict, remote_path: str, data: bytes) -> None:
+        # Write in 24 KiB raw chunks (~32 KiB base64) so every `sh -c` call stays far below Linux ARG_MAX.
+        first = True
+        for i in range(0, max(len(data), 1), 24576):
+            chunk_b64 = base64.b64encode(data[i:i + 24576]).decode("ascii")
+            redir = ">" if first else ">>"
+            first = False
+            cmd = f"printf '%s' {shlex.quote(chunk_b64)} | base64 -d {redir} {shlex.quote(remote_path)}"
+            r = await client.post(exec_url, headers=headers, json={"command": cmd})
+            if r.status_code >= 400:
+                raise SandboxError(502, f"the sandbox could not stage input ({r.status_code}): {r.text[:200]}")
 
     async def exec_script(self, language, script, stdin, timeout_s, network) -> dict:
         key = _env("AGENT37_API_KEY", "AGENT37_KEY")
@@ -98,13 +168,14 @@ class Agent37:
         interpreter, ext = LANGUAGE[language]
         started = time.monotonic()
         create = {
-            "template": _env("AGENT37_TEMPLATE") or "agent37-base",
+            "template": _agent37_template(script),
             "type": _env("AGENT37_INSTANCE_TYPE") or "default",
             "resources": {"cpu": 2, "memory": 4, "disk": 4},
             "auto_sleep": True, "idle_timeout_seconds": MIN_IDLE_SECONDS,
-            "network": "deny-all",
+            "network": _agent37_network_spec(network),
         }
         timeout = httpx.Timeout(connect=15.0, read=float(timeout_s), write=30.0, pool=15.0)
+        artifacts: list[dict[str, Any]] = []
         async with httpx.AsyncClient(timeout=timeout) as client:
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
             if made.status_code >= 400:
@@ -112,16 +183,37 @@ class Agent37:
             iid = (made.json() or {}).get("id")
             if not iid:
                 raise SandboxError(502, "the sandbox answered without an id")
+            exec_url = f"{sandbox}/v1/instances/{iid}/exec"
+            exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
             try:
-                ran = await client.post(
-                    f"{sandbox}/v1/instances/{iid}/exec",
-                    headers={"X-Agent37-Key": key, "Content-Type": "application/json"},
-                    json={"command": shell_command(script, interpreter, f"/tmp/htn_step.{ext}",
-                                                   json.dumps(stdin if stdin is not None else {}))})
+                payload = json.dumps(stdin if stdin is not None else {})
+                script_path = f"/tmp/htn_step.{ext}"
+                if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
+                    cmd = f"mkdir -p /out && {shell_command(script, interpreter, script_path, payload)}"
+                    ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
+                else:
+                    await client.post(exec_url, headers=exec_headers, json={"command": "mkdir -p /out"})
+                    await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
+                    payload_path = "/tmp/htn_payload.json"
+                    await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
+                    ran = await client.post(
+                        exec_url, headers=exec_headers,
+                        json={"command": f"{interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+                    )
                 if ran.status_code >= 400:
                     raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
                 out = ran.json()
-                return _result(self.name, exit_code(out), out.get("stdout"), out.get("stderr"), started)
+                # Best-effort collection of up to 4 generated files from /out (e.g. compiled PDFs) for Canvas.
+                try:
+                    ls = await client.post(exec_url, headers=exec_headers, json={"command": _ARTIFACT_LS_CMD})
+                    if ls.status_code < 400:
+                        artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
+                except Exception:  # noqa: BLE001 -- artifact collection is best-effort
+                    pass
+                res = _result(self.name, exit_code(out), out.get("stdout"), out.get("stderr"), started)
+                if artifacts:
+                    res["artifacts"] = artifacts
+                return res
             finally:
                 try:
                     await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
@@ -411,18 +503,78 @@ def check_egress(network: str, data_class: str) -> None:
                                             "use network `deny-all` (or `github` for a repo fetch)"})
 
 
+def select_candidates(requested: Optional[str], network: str, *, prefer_modal: bool = False) -> list[Any]:
+    """Ordered list of configured adapters that can enforce `network`.
+
+    When `requested` is explicitly specified, returns only that single adapter (no silent fallback).
+    Otherwise returns all policy-compatible configured adapters in priority order so `run()` can
+    fail over cleanly on infrastructure/timeout errors without ever weakening network isolation.
+    """
+    if requested:
+        return [select(requested, network)]
+    ordered: list[Any] = []
+    seen: set[str] = set()
+
+    def _add(name: str) -> None:
+        if name in seen or name not in ADAPTERS:
+            return
+        ad = ADAPTERS[name]
+        if ad.configured() and network in ad.networks:
+            ordered.append(ad)
+            seen.add(name)
+
+    if prefer_modal:
+        _add("modal")
+    env_pref = _env("SANDBOX_PROVIDER").lower()
+    if env_pref:
+        _add(env_pref)
+    for n in PROVIDERS:
+        _add(n)
+
+    if ordered:
+        return ordered
+    # Delegate to select() to produce the exact canonical 503 / 422 SandboxError.
+    return [select(None, network)]
+
+
+def _is_retryable_infra_error(exc: Exception) -> bool:
+    if isinstance(exc, SandboxError):
+        return exc.status >= 500 or exc.status == 429
+    return True
+
+
 async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network: str = "deny-all",
               provider: Optional[str] = None, data_class: str = "standard",
               repo_spec: Optional[str] = None) -> dict:
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
-    chosen_provider = provider
-    if chosen_provider is None and (_needs_latex(script) or repo_spec) and ADAPTERS["modal"].configured() and network in ADAPTERS["modal"].networks:
-        chosen_provider = "modal"
-    adapter = select(chosen_provider, network)
-    out = await adapter.exec_script(language, script, stdin, timeout_s, network)
-    out["language"] = language
-    if repo_spec:
-        out["repo_spec"] = repo_spec
-    return out
+    # Prefer Modal for LaTeX ONLY when Agent37 doesn't have a dedicated LaTeX template configured,
+    # or when a multi-file repo_spec needs Modal's image builder.
+    prefer_modal = (
+        provider is None
+        and ((_needs_latex(script) and not _env("AGENT37_LATEX_TEMPLATE")) or bool(repo_spec))
+    )
+    candidates = select_candidates(provider, network, prefer_modal=prefer_modal)
+    attempted: list[dict[str, str]] = []
+    last_exc: Optional[Exception] = None
+    for adapter in candidates:
+        try:
+            out = await adapter.exec_script(language, script, stdin, timeout_s, network)
+            out["language"] = language
+            if repo_spec:
+                out["repo_spec"] = repo_spec
+            if attempted:
+                out["fallback_from"] = [a["provider"] for a in attempted]
+            return out
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if not _is_retryable_infra_error(exc) or len(candidates) == 1:
+                if isinstance(exc, SandboxError):
+                    raise
+                raise SandboxError(502, f"sandbox `{adapter.name}` failed ({type(exc).__name__}): {str(exc)[:300]}") from exc
+            attempted.append({"provider": adapter.name, "error": f"{type(exc).__name__}: {str(exc)[:180]}"})
+            logger.warning("sandbox `%s` failed (%s); falling back to next provider", adapter.name, attempted[-1]["error"])
+    if isinstance(last_exc, SandboxError):
+        raise last_exc
+    raise SandboxError(502, f"all configured sandboxes failed: {attempted}") from last_exc
