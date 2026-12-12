@@ -58,10 +58,11 @@ When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public 
 - **\`- check:\` Evaluator:** Bounded expression language supporting JSON paths (\`$.key\`, \`$.nested.field\`, optional \`$.key?\`), literals, arithmetic, comparisons (\`==\`, \`!=\`, \`<\`, \`<=\`, \`>\`, \`>=\`), and \`and\`/\`or\`/\`not\`. Built-in checks automatically reject empty outputs, refusals, and placeholders; for JSON outputs, assert concrete parsed fields (e.g. \`$.verified == true\`, \`$.count > 0\`) instead of only \`!= ''\`.
 - **Nested Way:** \`[Title][procedure][https://www.kell.org.in/way/<id>]\`.
 
-## Required \`## Example\` Section (Every \`[human]\` Step)
-Always include a \`## Example\` section at the bottom with realistic, non-secret sample inputs for **every \`[human]\` step** — both Step 1 \`- needs:\` fields AND any mid-run \`[human]\` checkpoints. keळ runs this exact example during sample runs to generate the live sample output buyers see on the Way's page:
-- For Step 1 \`- needs:\` fields: \`- <Exact field label>: <realistic value>\` (for file inputs, provide a representative excerpt or public sample URL).
-- For mid-run \`[human]\` checkpoints: \`- Step <coord> (<Step title>): <realistic human reply>\` (plus \`- <Label>: <value>\` for any \`- needs:\` on that checkpoint).
+## Mandatory \`## Example\` Section (Required for Every Compulsory Input)
+A \`## Example\` section at the bottom of \`procedure.md\` is **MANDATORY** whenever your Way declares any required \`- needs:\` inputs (submission is blocked if any required input is missing an example):
+- **Every required input** declared in \`- needs:\` across any \`[human]\` step MUST have a matching \`- <Exact field label>: <realistic non-secret value>\` line under \`## Example\` (for required file inputs, provide a representative text excerpt or public sample URL).
+- Optional inputs may also be included when helpful; mid-run \`[human]\` checkpoints without \`- needs:\` get \`- Step <coord> (<Step title>): <realistic reply>\`.
+- **How keळ uses \`## Example\`:** During pricing & judging, keळ runs your Way **twice** — **once with your submitted \`## Example\` inputs** (producing the live **Example output** shown to buyers on \`/way/[id]\`), and **once without your example** (independent synthetic inputs to verify generalizability and measure cost fairly).
 
 ## Minimal Example
 \`\`\`markdown

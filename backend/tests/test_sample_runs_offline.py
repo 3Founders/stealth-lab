@@ -76,7 +76,12 @@ def test_run_stops_at_the_budget_and_recomputes(monkeypatch):
     out = asyncio.run(sr.run(Pool(), "w1", budget_rupees=300, complete=fake_complete, start=fake_start))
     assert len(starts) == 2 and out["spent_rupees"] == 400
     assert [round(k["cost_cap"]) for k in starts] == [300, 100], "each run is capped at the budget left"
-    assert [r.get("skipped") for r in out["runs"]][2:] == ["budget reached", "budget reached"]
+    assert [r.get("mode") for r in out["runs"]] == ["author_example", "synthetic"]
+
+    starts.clear()
+    out2 = asyncio.run(sr.run(Pool(), "w1", budget_rupees=150, complete=fake_complete, start=fake_start))
+    assert len(starts) == 1 and out2["spent_rupees"] == 200
+    assert out2["runs"][1].get("skipped") == "budget reached"
 
 
 def test_a_person_step_is_answered_and_the_run_goes_on():

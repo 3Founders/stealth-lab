@@ -312,6 +312,18 @@ function NewWay({
     setError("");
     if (!goal.trim()) { setError("Say what the goal is."); return; }
     if (!usable.length) { setError("Add at least one step."); return; }
+    const missingExamples: string[] = [];
+    for (const s of usable) {
+      for (const inp of s.inputs || []) {
+        if (inp.required !== false && !(inp.example || "").trim()) {
+          missingExamples.push((inp.label || inp.key || "input").trim());
+        }
+      }
+    }
+    if (missingExamples.length > 0) {
+      setError(`Add an example value for every required input before submitting: ${missingExamples.join(", ")}.`);
+      return;
+    }
     setSending(true);
     try {
       const out = await api.submit({
@@ -623,7 +635,11 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
                     );
                     onChange({ ...step, inputs: nextInputs });
                   }}
-                  placeholder={`Example for "${inp.label || inp.key}" (used in example run)`}
+                  placeholder={
+                    inp.required === false
+                      ? `Optional example for "${inp.label || inp.key}"`
+                      : `Required example for "${inp.label || inp.key}" (used for example output & judging)`
+                  }
                 />
               ))}
             </div>

@@ -521,6 +521,65 @@ def validate_document(body_md: str) -> list[str]:
         seen += 1
     if seen == 0:
         problems.append((steps_at + 1, "`## Steps` has no steps in it"))
+
+    # Every required `- needs:` input declared on a step must have a matching value in `## Example`.
+    required_needs: list[tuple[int, str]] = []
+    for offset, line in enumerate(lines[steps_at + 1:], start=steps_at + 2):
+        if line.startswith("## "):
+            break
+        nm = re.match(r"^\s+-\s*needs\s*:\s*(.+)$", line, re.I)
+        if not nm:
+            continue
+        raw_needs = nm.group(1).strip()
+        if raw_needs.startswith("{") and "$." in raw_needs:
+            continue
+        # Split top-level commas outside parentheses.
+        parts: list[str] = []
+        depth = 0
+        buf: list[str] = []
+        for ch in raw_needs:
+            if ch == "(":
+                depth += 1
+            elif ch == ")" and depth > 0:
+                depth -= 1
+            if ch == "," and depth == 0:
+                parts.append("".join(buf).strip())
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
+            parts.append("".join(buf).strip())
+        for tok in parts:
+            if not tok:
+                continue
+            pm = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", tok)
+            label = (pm.group(1) if pm else tok).strip()
+            meta = (pm.group(2) if pm else "").lower()
+            if label and not re.search(r"\boptional\b", meta):
+                required_needs.append((offset, label))
+
+    if required_needs:
+        ex_match = re.search(r"(?im)^##\s+Examples?\s*$\n([\s\S]*?)(?=^##\s+|\Z)", body_md)
+        provided_keys: set[str] = set()
+        if ex_match:
+            for ex_line in ex_match.group(1).splitlines():
+                kv = re.match(r"^\s*[-*]\s+([^:]{1,100}):\s*(.+?)\s*$", ex_line)
+                if kv and kv.group(2).strip():
+                    lbl = kv.group(1).strip()
+                    provided_keys.add(lbl.lower())
+                    provided_keys.add(re.sub(r"[^a-z0-9]+", "_", lbl.lower()).strip("_"))
+        missing: list[tuple[int, str]] = []
+        for line_no, lbl in required_needs:
+            slug = re.sub(r"[^a-z0-9]+", "_", lbl.lower()).strip("_")
+            if lbl.lower() not in provided_keys and slug not in provided_keys:
+                missing.append((line_no, lbl))
+        if missing:
+            names = ", ".join(dict.fromkeys(lbl for _, lbl in missing))
+            problems.append((
+                missing[0][0],
+                f"every required `- needs:` input must have an example under `## Example` (missing: {names})",
+            ))
+
     return problems
 
 

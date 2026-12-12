@@ -287,15 +287,19 @@ def example_inputs_for_way(way: dict) -> dict[str, str]:
 
 
 async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_example: bool = False,
-                   complete: Any = None) -> dict:
-    """One sample input: prefers sanitized `## Example` / step example inputs on the primary sample run,
-    falling back to LLM synthesis for any missing fields or size variations, with injection scanning on both."""
+                   include_example_hint: bool = True, complete: Any = None) -> dict:
+    """One example/pricing input:
+    - When `use_example=True`, uses the creator's sanitized example inputs directly (falling back to LLM synthesis
+      only for any missing fields).
+    - When `include_example_hint=False`, generates completely independent realistic inputs WITHOUT the creator's
+      examples so pricing & judging test generalizability without overfitting.
+    """
     if complete is None:
         from app.submissions.review import complete
     from app.services.untrusted import wrap_untrusted
 
     decl = declared_inputs(way)
-    example = example_inputs_for_way(way)
+    example = example_inputs_for_way(way) if (use_example or include_example_hint) else {}
     matched_example: dict[str, str] = {}
     if example:
         for d in decl:
@@ -311,7 +315,7 @@ async def generate(way: dict, measure: str, size: float, *, seed: int = 0, use_e
 
     example_hint = (
         f"\nAuthor-supplied sanitized example inputs (use as realistic domain anchor): {json.dumps(matched_example)}\n"
-        if matched_example else ""
+        if (include_example_hint and matched_example) else ""
     )
     ask = (f"The size is counted in {measure}; this sample should be about {size:g} {measure}.\n"
            f"Declared input keys: {json.dumps(decl)}\n"
@@ -485,22 +489,37 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
     await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), error = 'sample run: abandoned' "
                        "WHERE procedure_row_id = $1::uuid AND owner_id = $2 AND status = 'running'", way["id"], SAMPLE_OWNER)
     spent, report = 0.0, []
-    run_idx = 0
-    for size in plan_sizes(measure):
+    # Two-pass pricing & example pipeline:
+    #   Pass 1 (`author_example`): runs using the creator's submitted example inputs -> produces the live Example output on /way/[id].
+    #   Pass 2 (`synthetic`):      runs WITHOUT the creator's examples (independent realistic inputs) -> verifies generalizability & measures cost.
+    sizes = plan_sizes(measure)
+    base_size = sizes[0] if sizes else 1.0
+    second_size = sizes[1] if len(sizes) > 1 else base_size
+    plan = [
+        ("author_example", base_size, True, True),
+        ("synthetic", second_size, False, False),
+    ]
+    for run_idx, (run_mode, size, use_example, include_example_hint) in enumerate(plan):
         for k in range(per_size):
             if spent >= budget_rupees:
-                report.append({"size": size, "skipped": "budget reached"})
+                report.append({"mode": run_mode, "size": size, "skipped": "budget reached"})
                 continue
-            seed = int(size) * 10 + k
-            is_primary = run_idx == 0
-            run_idx += 1
+            seed = (run_idx + 1) * 100 + k
 
             def progress(event: dict, _size: float = size) -> None:
                 log.warning("sample %s %g %s: %s", way["id"][:8], _size, measure,
                             {k: event.get(k) for k in ("type", "order", "title", "status") if event.get(k) is not None})
 
             try:
-                got = await generate(way, measure, size, seed=seed, use_example=is_primary, complete=complete)
+                got = await generate(
+                    way,
+                    measure,
+                    size,
+                    seed=seed,
+                    use_example=use_example,
+                    include_example_hint=include_example_hint,
+                    complete=complete,
+                )
                 task, supplied = materialise(measure, size, got, way, seed=seed)
                 # on_progress keeps the run in the foreground: without it a Way that wants a sandbox is handed to a
                 # background task and start() returns "running", which a sample would mistake for a finished attempt.
@@ -512,7 +531,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
 
                 result = await asyncio.wait_for(one(), SAMPLE_TIMEOUT_S)
             except Exception as exc:  # noqa: BLE001 -- one bad sample must not stop the rest
-                log.warning("sample run %s at %s %s did not finish", way["id"], size, measure, exc_info=True)
+                log.warning("sample run %s (%s) at %s %s did not finish", way["id"], run_mode, size, measure, exc_info=True)
                 if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
                     try:
                         await pool.execute(
@@ -521,7 +540,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                             way["id"], SAMPLE_OWNER)
                     except Exception:  # noqa: BLE001
                         log.warning("could not stop the timed-out sample", exc_info=True)
-                report.append({"size": size, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+                report.append({"mode": run_mode, "size": size, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
                 continue
             rid = str(result.get("run_id") or result.get("id"))
             cost = await _spent(pool, rid)
@@ -532,7 +551,7 @@ async def run(pool: Any, ref: str, *, per_size: int = 1, budget_rupees: float = 
                 await pool.execute("UPDATE way_runs SET status = 'cancelled', finished_at = now(), "
                                    "error = 'sample run: stopped where it needed a person' WHERE id = $1::uuid", rid)
                 status = "stopped (needed a person)"
-            report.append({"size": size, "run_id": rid, "status": status, "cost_rupees": round(cost, 4),
+            report.append({"mode": run_mode, "size": size, "run_id": rid, "status": status, "cost_rupees": round(cost, 4),
                            "error": (result.get("error") or "")[:200]})
     tiers = await way_tiers.recompute(pool, way["id"], way=way)
     return {"way": way["name"], "row_id": way["id"], "measure": measure, "spent_rupees": round(spent, 2),
