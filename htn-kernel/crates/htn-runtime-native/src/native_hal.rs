@@ -1312,7 +1312,14 @@ impl NativeHal {
             .unwrap_or_default();
 
         self.note(format!("harness:{harness}:{model}"));
-        let response = http::post_json(&self.client, &endpoint, &body, &headers).await?;
+        let response = http::post_json_with_timeout(
+            &self.client,
+            &endpoint,
+            &body,
+            &headers,
+            http::MODEL_REQUEST_TIMEOUT,
+        )
+        .await?;
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
                 "the sandbox agent runner ({harness}) answered {}: {}",
@@ -1365,6 +1372,7 @@ impl NativeHal {
             "language": "python",
             "script": script,
             "stdin": invocation.inputs,
+            "timeout_s": 180,
         });
         // The runner is a service, not a local binary: it is told who is calling, and it refuses a
         // call without the token. A private network is a boundary, not an authentication.
@@ -1373,7 +1381,14 @@ impl NativeHal {
             .as_ref()
             .map(|token| vec![("X-HTN-Internal-Token".to_string(), token.clone())])
             .unwrap_or_default();
-        let response = http::post_json(&self.client, runner, &body, &headers).await?;
+        let response = http::post_json_with_timeout(
+            &self.client,
+            runner,
+            &body,
+            &headers,
+            http::MODEL_REQUEST_TIMEOUT,
+        )
+        .await?;
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
                 "the script runner answered {}: {}",

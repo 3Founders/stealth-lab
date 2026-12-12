@@ -61,7 +61,7 @@ class ExecRequest(BaseModel):
     script: str = Field(min_length=1, max_length=MAX_SCRIPT_BYTES)
     #: Whatever the step's inputs were. Handed to the script on stdin as JSON.
     stdin: Any = None
-    timeout_s: int = Field(default=60, ge=1, le=600)
+    timeout_s: int = Field(default=180, ge=1, le=600)
     #: Egress for this one step. `deny-all` unless the step asks; `github` is the four GitHub hosts only;
     #: `public_only` is the public internet without private / loopback / metadata ranges.
     network: Literal["deny-all", "github", "public_only"] = "deny-all"
