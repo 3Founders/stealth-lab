@@ -605,10 +605,10 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
           <textarea rows={2} aria-label={`What the person does in step ${n}`} value={step.description || ""} onChange={(e) => set("description", e.target.value)}
             placeholder="Exactly what the person does, e.g. Search 'diffusion transformers' on arxiv.org and copy the top 5 links" />
           <input
-            aria-label={`Example input or reply for step ${n} (used in sample run)`}
+            aria-label={`Example input or reply for step ${n} (used in example run)`}
             value={step.example_response || ""}
             onChange={(e) => onChange({ ...step, example_response: e.target.value })}
-            placeholder="Example reply for sample run (optional — helps kell produce an accurate sample output)"
+            placeholder="Example reply for example run (optional — helps kell produce an accurate example output)"
           />
           {Array.isArray(step.inputs) && step.inputs.length > 0 && (
             <div className="sw-step-opts-grid" aria-label={`Example inputs for step ${n}`}>
@@ -623,7 +623,7 @@ function StepEditor({ step, n, onChange }: { step: StepIn; n: number; onChange: 
                     );
                     onChange({ ...step, inputs: nextInputs });
                   }}
-                  placeholder={`Example for "${inp.label || inp.key}" (used in sample run)`}
+                  placeholder={`Example for "${inp.label || inp.key}" (used in example run)`}
                 />
               ))}
             </div>

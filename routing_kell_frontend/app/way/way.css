@@ -163,36 +163,81 @@
 .kwm-paid-card p { max-width: 34em; line-height: 1.6; color: var(--text-2); }
 
 /* ---------------------------------------------------------------------------------------------------------------
-   The Way page (/way/[id]): action / buy bar first (with remaining runs & arbitrary run-count stepper), followed
-   directly below by the left-aligned title, creator byline, rating, facts, and description. No hero thumbnail.
+   The Way page (/way/[id]): Example output takes the majority of the viewport on the top left, while the
+   Run / Buy box, left-aligned Title + Creator details, and About sit in the right-hand sticky sidebar.
    Strictly follows docs/design.md (zero hairline borders, Liquid Glass pills, tonal inset inputs) and
    docs/ios_animation.md (GPU-only transform/opacity, --dg-micro / --dg-apple curves, reduced-motion/transparency). */
 .wp { gap: 28px; padding-top: clamp(88px, 9vw, 120px); }
 .wp-top {
   grid-column: 1 / -1;
   display: grid;
-  gap: 20px;
+  gap: 24px 32px;
   align-items: start;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "buy" "head" "about";
-  max-width: 820px;
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+  grid-template-areas: "output sidebar";
 }
-.wp-head { grid-area: head; display: grid; gap: 10px; text-align: left; }
-.wp-title { margin: 0; font-size: clamp(26px, 2.6vw, 36px); line-height: 1.15; font-weight: 600; letter-spacing: -0.015em; text-align: left; }
+.wp-output-stage {
+  grid-area: output;
+  min-width: 0;
+  display: grid;
+  gap: 20px;
+}
+.wp-output-card {
+  border-radius: 16px;
+  padding: 20px 22px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  border: 0;
+}
+.wp-output-empty {
+  min-height: 220px;
+  align-content: center;
+}
+.wp-example-inputs {
+  margin-bottom: 10px;
+}
+.wp-example-inputs-label {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.wp-example-inputs-list {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.wp-example-input-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 170px) 1fr;
+  gap: 10px;
+  font-size: 13.5px;
+}
+.wp-example-input-row dt { text-transform: capitalize; }
+.wp-example-input-row dd { margin: 0; }
+.wp-sidebar {
+  grid-area: sidebar;
+  position: sticky;
+  top: 96px;
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  min-width: 0;
+}
+.wp-head { display: grid; gap: 10px; text-align: left; }
+.wp-title { margin: 0; font-size: clamp(22px, 2vw, 28px); line-height: 1.18; font-weight: 600; letter-spacing: -0.015em; text-align: left; }
 .wp-sub { margin: 0; font-size: 14px; }
 .wp-rating { color: inherit; text-decoration: none; display: inline-flex; align-items: baseline; gap: 6px; }
 .wp-rating:hover b { text-decoration: underline; text-underline-offset: 3px; }
 .wp-facts { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--grey); }
 .wp-facts li { background: var(--soft); border: 0; border-radius: 999px; padding: 3px 11px; }
-.wp-about { grid-area: about; display: grid; gap: 10px; padding-top: 8px; }
+.wp-about { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .wp-about h2 { margin: 0; font-size: 15px; font-weight: 500; }
 .wp-about p { margin: 0; line-height: 1.6; max-width: 62ch; }
-.wp-buy { grid-area: buy; }
+.wp-buy { display: grid; gap: 12px; }
 .wp-pricebox, .wp-free {
   display: grid;
   gap: 14px;
   border-radius: 16px;
-  padding: 20px 22px;
+  padding: 18px 20px;
   background: var(--surface);
 }
 .wp-bar-row {
@@ -253,7 +298,7 @@
 .wp-price { margin: 0; display: flex; align-items: baseline; gap: 6px; }
 .wp-price b { font-size: clamp(26px, 2.6vw, 34px); font-weight: 600; letter-spacing: -0.02em; }
 .wp-box-h { margin: 0; font-size: 18px; font-weight: 500; }
-.wp-cta { width: auto; min-width: 200px; justify-content: center; text-align: center; box-sizing: border-box; }
+.wp-cta { width: 100%; justify-content: center; text-align: center; box-sizing: border-box; }
 
 /* Arbitrary run-count stepper & quick-pick presets (Liquid Glass pills + tonal inset input) */
 .wp-runs-picker {
@@ -426,10 +471,18 @@
 /* The rating: every star up to the chosen (or hovered) one is lit. */
 .kwm-star[data-on] { background: var(--yellow); border-color: var(--yellow); color: #171717; }
 
+@media (max-width: 960px) {
+  .wp-top {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "output" "sidebar";
+    gap: 20px;
+  }
+  .wp-sidebar { position: static; }
+}
 @media (max-width: 760px) {
   .wp { padding-top: 112px; }
   .wp-top { gap: 16px; }
-  .wp-pricebox, .wp-free { padding: 16px; }
+  .wp-pricebox, .wp-free, .wp-output-card { padding: 16px; }
   .wp-buy-controls { flex-direction: column; align-items: stretch; }
   .wp-cta, .wp-bar-primary .wp-cta { width: 100%; }
 }

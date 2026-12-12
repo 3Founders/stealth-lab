@@ -745,93 +745,156 @@ export function WayCard({ way }: { way: Submission }) {
         </div>
       )}
 
-      {/* Action / Buy bar first, followed directly by the left-aligned title, creator byline, and description.
-          No hero thumbnail on the procedure page — buyers see runs, buy any number of runs, or launch immediately. */}
+      {/* Primary 2-column hero: Example output takes the majority of the viewport on the top left,
+          while the Run / Buy box, left-aligned Title + Creator details, and About sit in the right sidebar. */}
       <div className="wp-top">
-        <aside className="wp-buy" aria-label="Run or buy">
-          {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
-          {price ? (
-            <PriceBlock
-              way={way}
-              unitPrice={price}
-              totalPrice={totalPrice}
-              runs={runs}
-              onRunsChange={changeRuns}
-              runsRemaining={runsRemaining}
-              onBuy={buy}
-              onWarm={prewarm}
-              busy={buying}
-              error={buyError}
-              tiers={tiers}
-              tier={tier}
-              onTier={pickTier}
-              currency={currency}
-              run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} label="Run this" /> : null}
-            />
-          ) : (
-            <section className="kwm-price wp-free">
-              <div className="wp-bar-row">
-                <div className="wp-bar-primary">
-                  {runnable ? (
-                    <OpenInRoom wayId={way.id} label="Run this" />
+        <div className="wp-output-stage" aria-label="Example output">
+          {output && (
+            <section className="kwm-card kwm-output wp-output-card" aria-labelledby="kwm-output-h">
+              <h2 id="kwm-output-h">Example output</h2>
+              <div className="kwm-output-body">
+                <a className="kwm-output-preview" href={output.url} target="_blank" rel="noopener noreferrer">
+                  {output.thumb_url ? (
+                    <img src={output.thumb_url} alt={`${output.title || "Output"} — first page`} loading="lazy" width={320} height={226} />
                   ) : (
-                    <p className="kwm-small kwm-muted">Not open for runs yet.</p>
+                    <span className="kwm-output-fallback" aria-hidden="true">
+                      {output.kind === "pdf" ? "PDF" : (output.kind || "FILE").toUpperCase()}
+                    </span>
                   )}
-                  <span className="wp-runs-badge" data-tone="good">Free · Unlimited runs</span>
+                </a>
+                <div className="kwm-output-meta">
+                  <b>{output.title || way.goal_name}</b>
+                  <span className="kwm-small kwm-muted">
+                    {(output.kind || "file").toUpperCase()}
+                    {output.page_count ? ` · ${output.page_count} page${output.page_count === 1 ? "" : "s"}` : ""}
+                    {typeof output.size_bytes === "number" ? ` · ${formatBytes(output.size_bytes)}` : ""}
+                  </span>
+                  <p>
+                    <a className="kwm-cta" href={output.url} target="_blank" rel="noopener noreferrer">
+                      {output.kind === "pdf" ? "Open the PDF" : "Open the example"}
+                    </a>
+                  </p>
                 </div>
               </div>
             </section>
           )}
-        </aside>
 
-        <header className="wp-head">
-          <div className="wp-titlelock">
-            <PersonAvatar
-              sub={way.creator?.sub ?? undefined}
-              selfSub=""
-              initials={initialsOf(way.creator?.display_name || way.creator?.username || "kell")}
-              photoUrl={way.creator?.sub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(way.creator.sub)}/photo` : null}
-              className="wp-avatar"
-            />
-            <div className="wp-titlecopy">
-              <h1 className="wp-title">{way.goal_name}</h1>
-              <p className="wp-byline">
-                {way.creator?.display_name || (way.creator?.username ? `@${way.creator.username}` : "kell creator")}
-                {way.creator?.display_name && way.creator?.username && (
-                  <span className="wp-handle">@{way.creator.username}</span>
-                )}
+          {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview || way.sample_run.content || way.sample_run.html) ? (
+            <section className="kwm-card kwm-output wp-output-card" aria-labelledby="kwm-example-run-h">
+              <h2 id="kwm-example-run-h">Example output</h2>
+              {Object.keys(way.sample_run.inputs || {}).length > 0 && (
+                <div className="wp-example-inputs">
+                  <p className="kwm-small kwm-muted wp-example-inputs-label">Example inputs used</p>
+                  <dl className="wp-example-inputs-list">
+                    {Object.entries(way.sample_run.inputs).map(([k, v]) => (
+                      <div key={k} className="wp-example-input-row">
+                        <dt className="kwm-muted">{k}</dt>
+                        <dd>{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+              {(way.sample_run.content || way.sample_run.html || way.sample_run.preview) && (
+                <ExampleOutputCanvas title={way.goal_name} example={way.sample_run} />
+              )}
+            </section>
+          ) : !output ? (
+            <section className="kwm-card kwm-output wp-output-card wp-output-empty" aria-labelledby="kwm-example-empty-h">
+              <h2 id="kwm-example-empty-h">Example output</h2>
+              <p className="kwm-small kwm-muted">
+                No example run output yet. Once an example run completes for this version, its deliverable will appear here.
               </p>
-              <span className="caption">{way.mode_label || way.mode}</span>
-            </div>
-          </div>
-          <p className="wp-sub">
-            {rating && rating.count > 0 ? (
-              <a href="#kwm-reviews-h" className="wp-rating">
-                <Stars value={rating.average ?? 0} /> <b>{(rating.average ?? 0).toFixed(1)}</b>
-                <span className="kwm-muted"> · {rating.count} review{rating.count === 1 ? "" : "s"}</span>
-              </a>
-            ) : (
-              <span className="kwm-muted">No reviews yet</span>
-            )}
-          </p>
-          <ul className="wp-facts" aria-label="About this Way">
-            <li>{way.mode_label || way.mode}</li>
-            {(way.step_count ?? steps.length) > 0 && <li>{way.step_count ?? steps.length} steps</li>}
-            <li>{status.label}</li>
-          </ul>
-        </header>
+            </section>
+          ) : null}
+        </div>
 
-        <section className="wp-about" aria-labelledby="wp-about-h">
-          <h2 id="wp-about-h">About this Way</h2>
-          <p>{way.description || way.goal_name}</p>
-          <div className="wp-actions">
-            <Link className="wp-link" href={`/studio?fork=${encodeURIComponent(way.id)}`}>
-              Fork &amp; Remix in Studio
-            </Link>
-            <ReportMenu hasThumbnail={false} onPick={(t) => setObjecting(t)} />
-            <Suggest wayId={way.id} />
+        <aside className="wp-sidebar" aria-label="Run, title, and creator details">
+          <div className="wp-buy" aria-label="Run or buy">
+            {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
+            {price ? (
+              <PriceBlock
+                way={way}
+                unitPrice={price}
+                totalPrice={totalPrice}
+                runs={runs}
+                onRunsChange={changeRuns}
+                runsRemaining={runsRemaining}
+                onBuy={buy}
+                onWarm={prewarm}
+                busy={buying}
+                error={buyError}
+                tiers={tiers}
+                tier={tier}
+                onTier={pickTier}
+                currency={currency}
+                run={runnable && !needsPurchase ? <OpenInRoom wayId={way.id} label="Run this" /> : null}
+              />
+            ) : (
+              <section className="kwm-price wp-free">
+                <div className="wp-bar-row">
+                  <div className="wp-bar-primary">
+                    {runnable ? (
+                      <OpenInRoom wayId={way.id} label="Run this" />
+                    ) : (
+                      <p className="kwm-small kwm-muted">Not open for runs yet.</p>
+                    )}
+                    <span className="wp-runs-badge" data-tone="good">Free · Unlimited runs</span>
+                  </div>
+                </div>
+              </section>
+            )}
           </div>
-        </section>
+
+          <header className="wp-head">
+            <div className="wp-titlelock">
+              <PersonAvatar
+                sub={way.creator?.sub ?? undefined}
+                selfSub=""
+                initials={initialsOf(way.creator?.display_name || way.creator?.username || "kell")}
+                photoUrl={way.creator?.sub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(way.creator.sub)}/photo` : null}
+                className="wp-avatar"
+              />
+              <div className="wp-titlecopy">
+                <h1 className="wp-title">{way.goal_name}</h1>
+                <p className="wp-byline">
+                  {way.creator?.display_name || (way.creator?.username ? `@${way.creator.username}` : "kell creator")}
+                  {way.creator?.display_name && way.creator?.username && (
+                    <span className="wp-handle">@{way.creator.username}</span>
+                  )}
+                </p>
+                <span className="caption">{way.mode_label || way.mode}</span>
+              </div>
+            </div>
+            <p className="wp-sub">
+              {rating && rating.count > 0 ? (
+                <a href="#kwm-reviews-h" className="wp-rating">
+                  <Stars value={rating.average ?? 0} /> <b>{(rating.average ?? 0).toFixed(1)}</b>
+                  <span className="kwm-muted"> · {rating.count} review{rating.count === 1 ? "" : "s"}</span>
+                </a>
+              ) : (
+                <span className="kwm-muted">No reviews yet</span>
+              )}
+            </p>
+            <ul className="wp-facts" aria-label="About this Way">
+              <li>{way.mode_label || way.mode}</li>
+              {(way.step_count ?? steps.length) > 0 && <li>{way.step_count ?? steps.length} steps</li>}
+              <li>{status.label}</li>
+            </ul>
+          </header>
+
+          <section className="wp-about" aria-labelledby="wp-about-h">
+            <h2 id="wp-about-h">About this Way</h2>
+            <p>{way.description || way.goal_name}</p>
+            <div className="wp-actions">
+              <Link className="wp-link" href={`/studio?fork=${encodeURIComponent(way.id)}`}>
+                Fork &amp; Remix in Studio
+              </Link>
+              <ReportMenu hasThumbnail={false} onPick={(t) => setObjecting(t)} />
+              <Suggest wayId={way.id} />
+            </div>
+          </section>
+        </aside>
       </div>
 
       <ObjectionDialog
@@ -842,60 +905,6 @@ export function WayCard({ way }: { way: Submission }) {
         hasThumbnail={false}
         onClose={() => setObjecting(null)}
       />
-
-      {/* A sample produced by this version, when there is one. */}
-      {output && (
-        <section className="kwm-card kwm-output" aria-labelledby="kwm-output-h">
-          <h2 id="kwm-output-h">Example output</h2>
-          <div className="kwm-output-body">
-            <a className="kwm-output-preview" href={output.url} target="_blank" rel="noopener noreferrer">
-              {output.thumb_url ? (
-                <img src={output.thumb_url} alt={`${output.title || "Output"} — first page`} loading="lazy" width={320} height={226} />
-              ) : (
-                <span className="kwm-output-fallback" aria-hidden="true">
-                  {output.kind === "pdf" ? "PDF" : (output.kind || "FILE").toUpperCase()}
-                </span>
-              )}
-            </a>
-            <div className="kwm-output-meta">
-              <b>{output.title || way.goal_name}</b>
-              <span className="kwm-small kwm-muted">
-                {(output.kind || "file").toUpperCase()}
-                {output.page_count ? ` · ${output.page_count} page${output.page_count === 1 ? "" : "s"}` : ""}
-                {typeof output.size_bytes === "number" ? ` · ${formatBytes(output.size_bytes)}` : ""}
-              </span>
-              <p>
-                <a className="kwm-cta" href={output.url} target="_blank" rel="noopener noreferrer">
-                  {output.kind === "pdf" ? "Open the PDF" : "Open the example"}
-                </a>
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* Measured sample run inputs + outcome excerpt (when a completed sample run exists for this version). */}
-      {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview) && (
-        <section className="kwm-card kwm-output" aria-labelledby="kwm-sample-run-h">
-          <h2 id="kwm-sample-run-h">Example run outcome</h2>
-          {Object.keys(way.sample_run.inputs || {}).length > 0 && (
-            <div style={{ marginBottom: 14 }}>
-              <p className="kwm-small kwm-muted" style={{ margin: "0 0 6px", fontWeight: 600 }}>Example inputs used</p>
-              <dl style={{ margin: 0, display: "grid", gap: 6 }}>
-                {Object.entries(way.sample_run.inputs).map(([k, v]) => (
-                  <div key={k} style={{ display: "grid", gridTemplateColumns: "minmax(110px, 180px) 1fr", gap: 10, fontSize: 13.5 }}>
-                    <dt className="kwm-muted" style={{ textTransform: "capitalize" }}>{k}</dt>
-                    <dd style={{ margin: 0 }}>{v}</dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-          )}
-          {(way.sample_run.content || way.sample_run.html || way.sample_run.preview) && (
-            <ExampleOutputCanvas title={way.goal_name} example={way.sample_run} />
-          )}
-        </section>
-      )}
 
       {/* The creator's own view: what buyers suggested (never shown to anyone else). */}
       {way.can_edit_thumbnail && (
