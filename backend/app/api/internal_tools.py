@@ -271,6 +271,9 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         if k_key:
             headers["X-API-Key"] = k_key
     headers["accept"] = "application/json, text/event-stream"
+    idem_key = request.headers.get("x-idempotency-key")
+    if idem_key:
+        headers["X-Idempotency-Key"] = idem_key[:128]
     if registration["kind"] == "remote_mcp":
         step_title, step_prompt = await _step_context(pool, body.run_id, body.step_coord)
         mcp_args = _shape_mcp_arguments(

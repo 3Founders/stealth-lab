@@ -206,6 +206,19 @@ pub enum Sensitivity {
     Private,
 }
 
+/// FIDES / CaMeL integrity taint level for blackboard fields:
+/// `Trusted` (user inputs, human approvals, declared sanitizers, internal computation)
+/// vs. `Untrusted` (third-party MCP/web tool outputs and anything derived from them).
+///
+/// Ordered `Trusted < Untrusted` so `.max()` propagates untrusted taint conservatively.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Integrity {
+    #[default]
+    Trusted,
+    Untrusted,
+}
+
 /// The default is the middle variant (`Internal`), which is why this is written rather than derived: a derived
 /// default would pick `Public`, and a field would be published by accident.
 #[allow(clippy::derivable_impls)]

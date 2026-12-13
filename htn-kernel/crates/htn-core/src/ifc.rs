@@ -28,7 +28,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 
 use crate::blackboard::BlackboardDoc;
-use crate::parser::{Sanitizer, Sensitivity, Step, TrustLevel, Workflow};
+use crate::parser::{Executor, Integrity, Sanitizer, Sensitivity, Step, TrustLevel, Workflow};
 use crate::KernelError;
 
 pub type Result<T> = std::result::Result<T, KernelError>;
@@ -73,13 +73,16 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
     let owned_steps: Vec<crate::parser::Step> = steps.iter().map(|s| (*s).clone()).collect();
     let order = crate::parser::topo_order(&owned_steps);
     let mut declared: IndexMap<String, Sensitivity> = IndexMap::new();
+    let mut integrity_map: IndexMap<String, Integrity> = IndexMap::new();
     for (key, input) in &procedure.inputs {
         declared.insert(key.clone(), input.sensitivity);
+        integrity_map.insert(key.clone(), Integrity::Trusted);
     }
     if let Some(goal) = goal {
         for (key, input) in &goal.inputs {
             let entry = declared.entry(key.clone()).or_insert(input.sensitivity);
             *entry = (*entry).max(input.sensitivity);
+            integrity_map.entry(key.clone()).or_insert(Integrity::Trusted);
         }
     }
 
@@ -90,12 +93,34 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
             .iter()
             .filter_map(|key| declared.get(key).copied())
             .max();
+        let read_integrity = reads
+            .iter()
+            .filter_map(|key| integrity_map.get(key).copied())
+            .max()
+            .unwrap_or(Integrity::Trusted);
         // A goal may declare the sanitizer that declassifies a procedure step — that is what makes
         // the goal the contract rather than a comment. Both documents are consulted, the same way
         // the engine merges them at run time.
         let sanitizer = procedure
             .sanitizer_for(&step.url)
             .or_else(|| goal.and_then(|goal| goal.sanitizer_for(&step.url)));
+
+        // FIDES / CaMeL Integrity Check: untrusted third-party tool data cannot directly drive
+        // an external mutating side-effect (`commit: true`) without a declared sanitizer or human gate.
+        if read_integrity == Integrity::Untrusted
+            && step.commit
+            && step.trust.is_external()
+            && sanitizer.is_none()
+            && !step.is_human()
+        {
+            return Err(KernelError::IntegrityViolation {
+                coord: step.coord.raw_id.clone(),
+                detail: format!(
+                    "reads Untrusted external-tool field(s) [{}] and commits an external write without a declared sanitizer or human endorsement",
+                    reads.join(", ")
+                ),
+            });
+        }
 
         if read_sensitivity == Some(Sensitivity::Private) {
             match sanitizer {
@@ -127,12 +152,44 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
             Some(sanitizer) => sanitizer.downgrades.1,
             None => read_sensitivity.unwrap_or(Sensitivity::Public),
         };
+        let output_integrity = step_output_integrity(step, read_integrity, sanitizer.is_some());
         for key in step.outputs.keys() {
             declared.insert(key.clone(), output_sensitivity);
+            integrity_map.insert(key.clone(), output_integrity);
         }
     }
 
     Ok(())
+}
+
+/// FIDES / CaMeL integrity propagation for a single step.
+///
+/// * Human steps and declared sanitizers endorse their output back to `Trusted`.
+/// * External third-party tool executors (`Mcp` / `WebMcp`) introduce `Untrusted` taint.
+/// * All other steps conservatively inherit the highest taint (`Trusted < Untrusted`) they read.
+pub fn step_output_integrity(step: &Step, read_integrity: Integrity, has_sanitizer: bool) -> Integrity {
+    if step.is_human() || has_sanitizer {
+        return Integrity::Trusted;
+    }
+    if matches!(step.executor, Executor::Mcp | Executor::Webmcp) {
+        return Integrity::Untrusted;
+    }
+    read_integrity
+}
+
+/// Dynamic integrity computation for a step's outputs against live blackboard fields.
+pub fn compute_output_integrity(
+    doc: &BlackboardDoc,
+    read_keys: &[String],
+    step: &Step,
+    has_sanitizer: bool,
+) -> Integrity {
+    let read_integrity = read_keys
+        .iter()
+        .filter_map(|key| doc.fields.get(key).map(|field| field.integrity))
+        .max()
+        .unwrap_or(Integrity::Trusted);
+    step_output_integrity(step, read_integrity, has_sanitizer)
 }
 
 /// The sensitivity of what a step produced, given the keys it actually read.
@@ -309,6 +366,7 @@ mod tests {
                 label: "Public Topic".into(),
                 section: "Inputs".into(),
                 sensitivity: Sensitivity::Public,
+                integrity: Integrity::Trusted,
                 author: "user".into(),
                 pinned: false,
             },
@@ -320,6 +378,7 @@ mod tests {
                 label: "Bank CSV".into(),
                 section: "Inputs".into(),
                 sensitivity: Sensitivity::Private,
+                integrity: Integrity::Trusted,
                 author: "user".into(),
                 pinned: false,
             },
@@ -368,5 +427,28 @@ mod tests {
         doc.revision = 2;
         doc.rollback_to(1).expect("rollback");
         assert!(doc.workspace_tree.contains_key("public/readme.md"));
+    }
+
+    #[test]
+    fn fides_integrity_blocks_untrusted_tool_to_external_commit_and_allows_human_endorsement() {
+        let unsafe_proc = crate::parser::parse_procedure(
+            "---\ntrust_ceiling: PinnedDomain\nmax_cost_inr: 10\n---\n\n\
+             # Untrusted commit\n\n## Steps\n\n\
+             1. [Search](tool:keenable/search_web_pages)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: { snippet: $.result }\n\n\
+             2. [Send webhook](https://api.example.com/pay)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - commit: true\n   - inputs: { body: $.snippet }\n   - outputs: { sent: $.ok }\n",
+        )
+        .expect("parses");
+        let err = validate_workflow(&unsafe_proc, None).expect_err("must block untrusted -> commit: true");
+        assert!(matches!(err, KernelError::IntegrityViolation { .. }), "got {err:?}");
+
+        let endorsed_proc = crate::parser::parse_procedure(
+            "---\ntrust_ceiling: PinnedDomain\nmax_cost_inr: 10\n---\n\n\
+             # Endorsed commit\n\n## Steps\n\n\
+             1. [Search](tool:keenable/search_web_pages)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: { snippet: $.result }\n\n\
+             2. [Approve](human:self)\n   - trust: SessionSandbox\n   - max_cost_inr: 0\n   - inputs: { snippet: $.snippet }\n   - outputs: { approved: $.approved }\n\n\
+             3. [Send webhook](https://api.example.com/pay)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - commit: true\n   - inputs: { body: $.approved }\n   - outputs: { sent: $.ok }\n",
+        )
+        .expect("parses");
+        validate_workflow(&endorsed_proc, None).expect("human endorsement clears untrusted taint");
     }
 }

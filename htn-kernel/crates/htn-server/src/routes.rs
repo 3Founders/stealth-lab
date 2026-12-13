@@ -1342,6 +1342,7 @@ fn seed_initial_fields(doc: &mut htn_core::BlackboardDoc, initial: &IndexMap<Str
                         label: htn_core::blackboard::humanise_key(key),
                         section: "inputs".to_string(),
                         sensitivity: htn_core::Sensitivity::Internal,
+                        integrity: htn_core::Integrity::Trusted,
                         author: "input".to_string(),
                         pinned: false,
                     },

@@ -64,6 +64,7 @@ fn field(value: Value, sensitivity: Sensitivity, author: &str, pinned: bool) -> 
         label: String::new(),
         section: "test".to_string(),
         sensitivity,
+        integrity: htn_core::Integrity::Trusted,
         author: author.to_string(),
         pinned,
     }

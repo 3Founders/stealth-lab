@@ -42,7 +42,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::escrow::EscrowEvent;
-use crate::parser::{Sensitivity, StepCoord};
+use crate::parser::{Integrity, Sensitivity, StepCoord};
 use crate::KernelError;
 
 pub type Result<T> = std::result::Result<T, KernelError>;
@@ -125,6 +125,9 @@ pub struct FieldEntry {
     pub label: String,
     pub section: String,
     pub sensitivity: Sensitivity,
+    /// FIDES / CaMeL integrity taint (`TRUSTED` vs `UNTRUSTED` external tool output).
+    #[serde(default)]
+    pub integrity: Integrity,
     /// `input`, `step:2a.1`, `human:founder`.
     pub author: String,
     /// A pinned field is never overwritten by an automated step write.
@@ -1421,11 +1424,16 @@ fn field_from_attrs(attrs: &[(String, String)]) -> Result<(String, FieldEntry)> 
         .as_deref()
         .and_then(Sensitivity::parse)
         .unwrap_or_default();
+    let integrity = match attr(attrs, "data-integrity").as_deref() {
+        Some(v) if v.eq_ignore_ascii_case("UNTRUSTED") => Integrity::Untrusted,
+        _ => Integrity::Trusted,
+    };
     let field = FieldEntry {
         value: decode_value(&raw, &type_name),
         label: attr(attrs, "data-label").unwrap_or_default(),
         section: attr(attrs, "data-section").unwrap_or_default(),
         sensitivity,
+        integrity,
         author: attr(attrs, "data-author").unwrap_or_default(),
         pinned: attr(attrs, "data-pinned").as_deref() == Some("true"),
     };

@@ -293,6 +293,7 @@ impl Engine {
                     label: humanise_key(key),
                     section: "inputs".to_string(),
                     sensitivity: decl.sensitivity,
+                    integrity: crate::parser::Integrity::Trusted,
                     author: "input".to_string(),
                     pinned: false,
                 },
@@ -307,6 +308,7 @@ impl Engine {
                         label: humanise_key(key),
                         section: "inputs".to_string(),
                         sensitivity: Sensitivity::Internal,
+                        integrity: crate::parser::Integrity::Trusted,
                         author: "input".to_string(),
                         pinned: false,
                     },
@@ -1156,6 +1158,7 @@ impl Engine {
             Some(sanitizer) => sanitizer.downgrades.1,
             None => ifc::compute_output_sensitivity(doc, &record.reads),
         };
+        let integrity = ifc::compute_output_integrity(doc, &record.reads, &step, sanitizer.is_some());
 
         for (key, value) in &outputs {
             let pinned = doc
@@ -1173,6 +1176,7 @@ impl Engine {
                     label: humanise_key(key),
                     section: "outputs".to_string(),
                     sensitivity,
+                    integrity,
                     author: format!("step:{}", coord.raw_id),
                     pinned: false,
                 },

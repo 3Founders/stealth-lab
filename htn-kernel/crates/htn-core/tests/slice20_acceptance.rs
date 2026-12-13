@@ -76,6 +76,7 @@ fn bounded_revisions_prevent_quadratic_bloat_while_keeping_current_fields_lossle
             FieldEntry {
                 value: Value::String(big_payload.clone()),
                 sensitivity: Sensitivity::Public,
+                integrity: htn_core::Integrity::Trusted,
                 label: format!("step_{i}"),
                 section: String::new(),
                 author: String::new(),

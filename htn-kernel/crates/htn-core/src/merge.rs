@@ -39,12 +39,97 @@ pub fn three_way_merge_json(
         (None, Some(Value::Object(o)), Some(Value::Object(t))) => {
             merge_json_objects(None, o, t).map(|m| Some(Value::Object(m)))
         }
-        (Some(Value::Array(_)), Some(Value::Array(_)), Some(Value::Array(_)))
-        | (None, Some(Value::Array(_)), Some(Value::Array(_))) => {
-            Err("concurrent conflicting mutations to the same JSON array".to_string())
+        (Some(Value::Array(b)), Some(Value::Array(o)), Some(Value::Array(t))) => {
+            merge_keyed_json_arrays(Some(b), o, t).map(|a| Some(Value::Array(a)))
+        }
+        (None, Some(Value::Array(o)), Some(Value::Array(t))) => {
+            merge_keyed_json_arrays(None, o, t).map(|a| Some(Value::Array(a)))
         }
         _ => Err("conflicting scalar or type mutation in JSON".to_string()),
     }
+}
+
+/// Candidate identity keys for structured object arrays (e.g. findings, citations, tasks, files).
+const ARRAY_IDENTITY_KEYS: &[&str] = &["id", "url", "key", "name", "file"];
+
+/// Attempt a deterministic identity-keyed 3-way merge of JSON object arrays.
+///
+/// Succeeds only when every element across `base`, `ours`, and `theirs` is a JSON object
+/// carrying a unique non-empty string value for the same identity key (first matching key in
+/// `ARRAY_IDENTITY_KEYS`). Concurrent edits to the same object are recursively 3-way merged;
+/// disjoint additions from both branches are preserved in deterministic order; positional or
+/// primitive arrays still fail closed (`Err`).
+fn merge_keyed_json_arrays(
+    base: Option<&[Value]>,
+    ours: &[Value],
+    theirs: &[Value],
+) -> std::result::Result<Vec<Value>, String> {
+    let id_key = ARRAY_IDENTITY_KEYS.iter().copied().find(|&k| {
+        let all_valid = |arr: &[Value]| -> bool {
+            let mut seen = BTreeSet::new();
+            arr.iter().all(|item| {
+                item.as_object()
+                    .and_then(|obj| obj.get(k))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| seen.insert(s))
+                    .unwrap_or(false)
+            })
+        };
+        base.map(all_valid).unwrap_or(true) && all_valid(ours) && all_valid(theirs)
+    });
+
+    let Some(id_key) = id_key else {
+        return Err("concurrent conflicting mutations to the same JSON array".to_string());
+    };
+
+    fn index_by_id<'a>(arr: &'a [Value], id_key: &str) -> HashMap<&'a str, &'a Value> {
+        arr.iter()
+            .filter_map(|v| {
+                v.as_object()
+                    .and_then(|o| o.get(id_key))
+                    .and_then(Value::as_str)
+                    .map(|id| (id, v))
+            })
+            .collect()
+    }
+
+    let base_map = base.map(|b| index_by_id(b, id_key)).unwrap_or_default();
+    let ours_map = index_by_id(ours, id_key);
+    let theirs_map = index_by_id(theirs, id_key);
+
+    // Deterministic order: base order, then new additions from `ours`, then new additions from `theirs`.
+    let mut ordered_ids: Vec<&str> = Vec::new();
+    let mut seen_ids: BTreeSet<&str> = BTreeSet::new();
+    if let Some(b) = base {
+        for v in b {
+            if let Some(id) = v.as_object().and_then(|o| o.get(id_key)).and_then(Value::as_str) {
+                if seen_ids.insert(id) {
+                    ordered_ids.push(id);
+                }
+            }
+        }
+    }
+    for v in ours.iter().chain(theirs.iter()) {
+        if let Some(id) = v.as_object().and_then(|o| o.get(id_key)).and_then(Value::as_str) {
+            if seen_ids.insert(id) {
+                ordered_ids.push(id);
+            }
+        }
+    }
+
+    let mut merged = Vec::with_capacity(ordered_ids.len());
+    for id in ordered_ids {
+        let bv = base_map.get(id).copied();
+        let ov = ours_map.get(id).copied();
+        let tv = theirs_map.get(id).copied();
+        match three_way_merge_json(bv, ov, tv) {
+            Ok(Some(v)) => merged.push(v),
+            Ok(None) => {}
+            Err(why) => return Err(format!("array[{id_key}={id:?}]: {why}")),
+        }
+    }
+    Ok(merged)
 }
 
 fn merge_json_objects(
@@ -527,5 +612,39 @@ mod tests {
 
         let conflict_b = "line1-other\nline2\nline3\nline4\nline5\n";
         assert!(three_way_merge_text(base, ours, conflict_b).is_err());
+    }
+
+    #[test]
+    fn keyed_json_array_3way_merge_combines_parallel_findings_and_disjoint_field_edits() {
+        let base = json!({
+            "findings": [
+                {"id": "F-1", "severity": "high", "status": "open"}
+            ]
+        });
+        let ours = json!({
+            "findings": [
+                {"id": "F-1", "severity": "high", "status": "open", "owner": "sec"},
+                {"id": "F-2", "severity": "medium", "status": "open"}
+            ]
+        });
+        let theirs = json!({
+            "findings": [
+                {"id": "F-1", "severity": "critical", "status": "open"},
+                {"id": "F-3", "severity": "low", "status": "open"}
+            ]
+        });
+        let merged = three_way_merge_json(Some(&base), Some(&ours), Some(&theirs))
+            .expect("keyed object arrays merge cleanly")
+            .unwrap();
+        assert_eq!(
+            merged,
+            json!({
+                "findings": [
+                    {"id": "F-1", "severity": "critical", "status": "open", "owner": "sec"},
+                    {"id": "F-2", "severity": "medium", "status": "open"},
+                    {"id": "F-3", "severity": "low", "status": "open"}
+                ]
+            })
+        );
     }
 }

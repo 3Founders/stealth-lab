@@ -59,8 +59,8 @@ pub use ifc::validate_workflow;
 pub use refutation::{Refutation, RefutationOutcome};
 pub use parser::{
     classify_path, parse_document, parse_for_path, parse_goal, parse_procedure, CoordSegment,
-    ExecutionMode, Executor, HtnType, HypertextKind, InputDecl, OnError, Sanitizer, Sensitivity,
-    Settlement, Step, StepCoord, TrustLevel, Workflow,
+    ExecutionMode, Executor, HtnType, HypertextKind, InputDecl, Integrity, OnError, Sanitizer,
+    Sensitivity, Settlement, Step, StepCoord, TrustLevel, Workflow,
 };
 
 /// Everything the kernel can refuse to do, and why.
@@ -111,6 +111,9 @@ pub enum KernelError {
 
     #[error("step {coord}: {detail}")]
     PrivacyViolation { coord: String, detail: String },
+
+    #[error("step {coord}: integrity violation — {detail}")]
+    IntegrityViolation { coord: String, detail: String },
 
     #[error("step {coord}: rule of two — {detail}")]
     RuleOfTwoViolation { coord: String, detail: String },

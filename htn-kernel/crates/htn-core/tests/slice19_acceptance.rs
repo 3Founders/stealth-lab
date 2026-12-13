@@ -143,6 +143,7 @@ fn strict_projection_lexing_optionality_and_transitivity() {
             FieldEntry {
                 value: v,
                 sensitivity: Sensitivity::Public,
+                integrity: htn_core::Integrity::Trusted,
                 label: k.to_string(),
                 section: String::new(),
                 author: String::new(),

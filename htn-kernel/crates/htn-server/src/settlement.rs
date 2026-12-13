@@ -215,6 +215,7 @@ mod tests {
             label: "x".to_string(),
             section: "outputs".to_string(),
             sensitivity: Sensitivity::Public,
+            integrity: htn_core::Integrity::Trusted,
             author: author.to_string(),
             pinned: false,
         }

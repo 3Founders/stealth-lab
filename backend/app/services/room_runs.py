@@ -720,8 +720,17 @@ async def start(
 
 
 def _use_kernel() -> bool:
-    """S10 cutover flag: create rooms on `kell-kernel` instead of the Python run executor."""
-    return (os.environ.get("ROOM_RUNS_USE_KERNEL") or "").strip().lower() in ("1", "on", "true", "yes")
+    """S10 cutover flag: create rooms on `kell-kernel` instead of the Python run executor.
+
+    Defaults to True whenever `HTN_KERNEL_URL` is configured, unless explicitly disabled via
+    `ROOM_RUNS_USE_KERNEL=0|off|false` — eliminating silent fallbacks to the legacy Python runner.
+    """
+    explicit = (os.environ.get("ROOM_RUNS_USE_KERNEL") or "").strip().lower()
+    if explicit in ("0", "off", "false", "no"):
+        return False
+    if explicit in ("1", "on", "true", "yes"):
+        return True
+    return bool((os.environ.get("HTN_KERNEL_URL") or "").strip())
 
 
 def _render_pdf_pages_as_png(data: bytes, *, max_pages: int = 8, dpi: int = 150) -> list[bytes]:

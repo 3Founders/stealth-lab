@@ -1878,7 +1878,10 @@ impl NativeHal {
             "run_id": run_id,
             "step_coord": invocation.coord.raw_id,
         });
-        let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+        let mut headers = vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            ("x-idempotency-key".to_string(), format!("{run_id}:{}", invocation.coord.raw_id)),
+        ];
         if let Some(token) = &self.internal_token {
             headers.push(("x-htn-internal-token".to_string(), token.clone()));
         }
