@@ -530,22 +530,22 @@ async def run_agent(
     auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
     token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
     from app.providers.model_catalog import canonical_model_handle
+    from app.api import harness_proxy
 
     resolved_model = canonical_model_handle(model or "auto")
-    if not token and resolved_model.lower() == "hinoki-offensive" and os.environ.get("HINOKI_API_KEY"):
-        gateway_base = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
+    # Slice 24E: Gateway-only sandbox auth — NEVER embed raw DEEPINFRA_KEY or HINOKI_API_KEY
+    # inside sandbox scripts. Mint a short-lived HMAC `krt1.*` token bound to this run and route
+    # through Kell's `/v1/harness/v1/chat/completions` proxy (which holds keys & failover server-side).
+    effective_run_token = harness_run_token or harness_proxy.mint_run_token(
+        run_id=run_id or "ephemeral",
+        strict_zdr=(data_class == "strict_zdr"),
+        ttl_sec=max(300, int(timeout_s or 180) + 180),
+    )
+    if not token:
+        public_v1 = (os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
+        gateway_base = f"{public_v1}/harness/v1"
         auth_header = "Authorization"
-        token = os.environ["HINOKI_API_KEY"].strip()
-    elif not token and os.environ.get("DEEPINFRA_KEY"):
-        gateway_base = "https://api.deepinfra.com/v1/openai"
-        auth_header = "Authorization"
-        token = os.environ["DEEPINFRA_KEY"].strip()
-        model_map = {
-            "auto": "zai-org/GLM-5.3-Flash",
-            "glm-5.3-flash": "zai-org/GLM-5.3-Flash",
-            "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-        }
-        resolved_model = model_map.get(resolved_model.lower(), resolved_model)
+        token = effective_run_token
     effective_prompt = prompt
     locator_mount_preamble = ""
     if locator_filename and locator_b64:
@@ -557,13 +557,10 @@ async def run_agent(
             f"open({mount_path!r}, 'wb').write(_b64.b64decode({locator_b64!r}))\n"
         )
         effective_prompt = f"{prompt}\n\n[Mounted locator file available at `{mount_path}`]"
+    # Failover is handled server-side inside `/v1/harness/v1/chat/completions`; never pass raw fallback keys.
     fb_base = ""
     fb_token = ""
     fb_model = ""
-    if os.environ.get("DEEPINFRA_KEY") and "deepinfra.com" not in gateway_base.lower():
-        fb_base = "https://api.deepinfra.com/v1/openai"
-        fb_token = os.environ["DEEPINFRA_KEY"].strip()
-        fb_model = "zai-org/GLM-5.3-Flash"
     pi_preamble = ""
     if resolved == "pi":
         pi_preamble = build_pi_cli_preamble(
@@ -572,7 +569,7 @@ async def run_agent(
             api_base=gateway_base,
             api_token=token,
             timeout_s=timeout_s,
-            harness_run_token=harness_run_token,
+            harness_run_token=effective_run_token,
         )
     script = locator_mount_preamble + pi_preamble + build_kell_loop_script(
         prompt=effective_prompt,
@@ -583,7 +580,7 @@ async def run_agent(
         max_turns=max_turns,
         timeout_s=timeout_s,
         proxied_tools=proxied_tools,
-        harness_run_token=harness_run_token,
+        harness_run_token=effective_run_token,
         fallback_api_base=fb_base,
         fallback_api_token=fb_token,
         fallback_model=fb_model,

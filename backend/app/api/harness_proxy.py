@@ -286,3 +286,79 @@ async def harness_mcp_endpoint(
         }
 
     return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"unsupported method {method!r}"}}
+
+
+@router.post("/v1/chat/completions")
+async def harness_chat_completions(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_kell_run_token: Optional[str] = Header(default=None, alias="X-Kell-Run-Token"),
+) -> Any:
+    """Gateway-only OpenAI-compatible chat proxy for sandboxed harnesses (Slice 24E).
+
+    Authenticates strictly via a short-lived HMAC `krt1.*` run token so raw upstream API keys
+    (`DEEPINFRA_KEY`, `HINOKI_API_KEY`) NEVER enter any sandbox container or script.
+    """
+    from fastapi.responses import JSONResponse
+    from app.providers.model_catalog import canonical_model_handle
+
+    verify_run_token(x_kell_run_token or authorization)
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="request body must be a JSON object")
+
+    raw_model = str(payload.get("model") or "auto").strip()
+    resolved_model = canonical_model_handle(raw_model)
+
+    candidates: list[tuple[str, str, str]] = []
+    hinoki_key = (os.environ.get("HINOKI_API_KEY") or "").strip()
+    deepinfra_key = (os.environ.get("DEEPINFRA_KEY") or "").strip()
+    deepinfra_map = {
+        "auto": "zai-org/GLM-5.3-Flash",
+        "glm-5.3-flash": "zai-org/GLM-5.3-Flash",
+        "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    }
+
+    if resolved_model.lower() == "hinoki-offensive" and hinoki_key:
+        hbase = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
+        candidates.append((f"{hbase}/chat/completions", hinoki_key, "hinoki-offensive"))
+    if deepinfra_key:
+        di_model = deepinfra_map.get(resolved_model.lower(), resolved_model)
+        if resolved_model.lower() == "hinoki-offensive":
+            di_model = "zai-org/GLM-5.3-Flash"
+        candidates.append(("https://api.deepinfra.com/v1/openai/chat/completions", deepinfra_key, di_model))
+
+    if not candidates:
+        raise HTTPException(status_code=503, detail="no upstream model credentials configured on gateway")
+
+    last_status = 502
+    last_body: Any = {"error": {"message": "upstream model gateway unavailable"}}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
+        for idx, (url, api_key, target_model) in enumerate(candidates):
+            fwd = dict(payload)
+            fwd["model"] = target_model
+            try:
+                resp = await client.post(
+                    url,
+                    json=fwd,
+                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                )
+                if 200 <= resp.status_code < 300:
+                    return JSONResponse(content=resp.json(), status_code=resp.status_code)
+                last_status = resp.status_code
+                try:
+                    last_body = resp.json()
+                except Exception:
+                    last_body = {"error": {"message": resp.text[:400]}}
+                if resp.status_code in (429, 500, 502, 503, 504) and idx + 1 < len(candidates):
+                    continue
+                return JSONResponse(content=last_body, status_code=last_status)
+            except httpx.HTTPError as exc:
+                last_status = 502
+                last_body = {"error": {"message": f"upstream transport error: {exc}"}}
+                if idx + 1 < len(candidates):
+                    continue
+    return JSONResponse(content=last_body, status_code=last_status)
