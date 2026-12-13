@@ -200,12 +200,16 @@ class WarmSandboxPool:
                     pass
                 self._leases.pop(k, None)
 
+            short_run = run_id.removeprefix("run-")[:8]
             create = {
+                "name": f"kell-run-{short_run}",
+                "metadata": {"run_id": run_id, "zone": zone, "template": template},
                 "template": template,
                 "type": _env("AGENT37_INSTANCE_TYPE") or "default",
                 "resources": {"cpu": 2, "memory": 4, "disk": 4},
                 "auto_sleep": True,
                 "idle_timeout_seconds": WARM_IDLE_SECONDS,
+                "auto_delete_seconds": WARM_LEASE_TTL_S,
                 "network": _agent37_network_spec(network),
             }
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -278,8 +282,6 @@ class WarmSandboxPool:
 
     async def teardown_run(self, run_id: str) -> dict[str, Any]:
         keys = [k for k in list(self._leases.keys()) if k[0] == run_id]
-        if not keys:
-            return {"run_id": run_id, "deleted": 0, "instances": []}
         key = _env("AGENT37_API_KEY", "AGENT37_KEY")
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
         deleted_ids: list[str] = []
@@ -296,6 +298,28 @@ class WarmSandboxPool:
                         await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
                     except Exception:  # noqa: BLE001
                         pass
+            # If kell-mcp restarted mid-run, local `_leases` won't know about the instance;
+            # fall back to scanning Agent37 by metadata/name so orphaned instances never leak.
+            if not deleted_ids and key:
+                short_run = run_id.removeprefix("run-")[:8]
+                try:
+                    listed = await client.get(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"})
+                    if listed.status_code == 200:
+                        raw = listed.json()
+                        items = raw if isinstance(raw, list) else (raw.get("instances") or raw.get("data") or [])
+                        for it in items:
+                            if not isinstance(it, dict) or not it.get("id"):
+                                continue
+                            meta = it.get("metadata") if isinstance(it.get("metadata"), dict) else {}
+                            if meta.get("run_id") == run_id or it.get("name") == f"kell-run-{short_run}":
+                                iid = str(it["id"])
+                                try:
+                                    await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                                    deleted_ids.append(iid)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                except Exception:  # noqa: BLE001
+                    pass
         return {"run_id": run_id, "deleted": len(deleted_ids), "instances": deleted_ids}
 
     def active_count(self, run_id: Optional[str] = None) -> int:
@@ -412,6 +436,7 @@ class Agent37:
                         "resources": {"cpu": 2, "memory": 4, "disk": 4},
                         "auto_sleep": True,
                         "idle_timeout_seconds": MIN_IDLE_SECONDS,
+                        "auto_delete_seconds": 600,
                         "network": _agent37_network_spec(network),
                     }
                     made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
