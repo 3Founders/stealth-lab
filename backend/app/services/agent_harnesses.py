@@ -231,19 +231,47 @@ def build_kell_loop_script(
             {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
         ]
 
+        def _chat_post(payload_dict):
+            import time as _t, random as _r
+            body = json.dumps(payload_dict).encode("utf-8")
+            auth_hdr = CFG.get("api_auth_header") or "Authorization"
+            auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
+            last_exc = None
+            for attempt in range(6):
+                req = urllib.request.Request(
+                    CFG["api_base"] + "/chat/completions",
+                    data=body,
+                    headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=90) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as exc:
+                    last_exc = exc
+                    if exc.code in (429, 500, 502, 503, 504) and attempt < 5:
+                        ra = exc.headers.get("Retry-After") if exc.headers else None
+                        try:
+                            wait = min(float(ra), 35.0) if ra else min(2.0 * (2 ** attempt) + _r.uniform(0.2, 1.5), 35.0)
+                        except Exception:
+                            wait = min(2.0 * (2 ** attempt), 35.0)
+                        sys.stderr.write(f"chat HTTP {{exc.code}}, retrying in {{wait:.1f}}s (attempt {{attempt+1}}/6)\\n")
+                        _t.sleep(wait)
+                        continue
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    if attempt < 4:
+                        wait = min(2.0 * (2 ** attempt), 20.0)
+                        sys.stderr.write(f"chat transport error ({{exc}}), retrying in {{wait:.1f}}s\\n")
+                        _t.sleep(wait)
+                        continue
+                    raise
+            raise last_exc
+
         final_text = ""
         last_nonempty = ""
         for _turn in range(CFG["max_turns"]):
-            body = json.dumps({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}}).encode("utf-8")
-            auth_hdr = CFG.get("api_auth_header") or "Authorization"
-            auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
-            req = urllib.request.Request(
-                CFG["api_base"] + "/chat/completions",
-                data=body,
-                headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
-            )
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+            data = _chat_post({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}})
             msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
             messages.append(msg)
             c_txt = str(msg.get("content") or "").strip()
@@ -271,16 +299,7 @@ def build_kell_loop_script(
             # Force one final tool-free synthesis turn so a turn-capped agent never exits with empty stdout
             messages.append({{"role": "user", "content": "No more tool calls are available. Write your complete final answer now based on everything you observed and wrote."}})
             try:
-                body = json.dumps({{"model": CFG["model"], "messages": messages, "max_tokens": 8192}}).encode("utf-8")
-                auth_hdr = CFG.get("api_auth_header") or "Authorization"
-                auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
-                req = urllib.request.Request(
-                    CFG["api_base"] + "/chat/completions",
-                    data=body,
-                    headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
-                )
-                with urllib.request.urlopen(req, timeout=90) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                data = _chat_post({{"model": CFG["model"], "messages": messages, "max_tokens": 8192}})
                 msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
                 final_text = str(msg.get("content") or msg.get("reasoning_content") or "").strip()
             except Exception as exc:
