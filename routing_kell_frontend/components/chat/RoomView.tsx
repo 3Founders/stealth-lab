@@ -2114,6 +2114,103 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             </button>
           ))}
         </div>
+        {selectMode && (() => {
+          const anyRunningSelected = selectedRooms.some((r) => roomRunState[r] === "running" || roomRunState[r] === "waiting_human");
+          const isArchivedView = roomFilter === "archived";
+          const allSelectedPinned = selectedRooms.length > 0 && selectedRooms.every((r) => pinnedRooms.includes(r));
+          return (
+          <div className="dg-bulk-bar" role="region" aria-label="Selected rooms actions">
+            <div className="dg-bulk-top">
+              <span className="dg-bulk-count">
+                {selectedRooms.length === 0 ? "Select rooms" : `${selectedRooms.length} selected`}
+              </span>
+              <button
+                type="button"
+                className="dg-bulk-btn"
+                disabled={bulkDeleting}
+                onClick={() => {
+                  const selectable = sortedRooms.slice(0, Math.max(0, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)));
+                  if (selectedRooms.length >= selectable.length && selectable.length > 0) {
+                    setSelectedRooms([]);
+                  } else {
+                    setSelectedRooms(selectable);
+                  }
+                }}
+              >
+                {selectedRooms.length >= Math.max(1, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)) ? "Clear" : "Select all"}
+              </button>
+            </div>
+            <div className="dg-bulk-acts">
+              <button
+                type="button"
+                className="dg-bulk-btn"
+                disabled={selectedRooms.length === 0 || bulkDeleting}
+                onClick={() => {
+                  updatePinnedRooms((prev) => {
+                    const set = new Set(prev);
+                    for (const r of selectedRooms) {
+                      if (allSelectedPinned) set.delete(r);
+                      else set.add(r);
+                    }
+                    return Array.from(set);
+                  });
+                  setSelectedRooms([]);
+                  setLastSelectedRoom(null);
+                  setSelectMode(false);
+                }}
+              >
+                {allSelectedPinned ? "Unpin" : "Pin"}
+              </button>
+              <button
+                type="button"
+                className="dg-bulk-btn"
+                disabled={selectedRooms.length === 0 || bulkDeleting}
+                onClick={() => {
+                  updateArchivedRooms((prev) => {
+                    const set = new Set(prev);
+                    for (const r of selectedRooms) {
+                      if (isArchivedView) set.delete(r);
+                      else set.add(r);
+                    }
+                    return Array.from(set);
+                  });
+                  setSelectedRooms([]);
+                  setLastSelectedRoom(null);
+                  setSelectMode(false);
+                }}
+              >
+                {isArchivedView ? "Unarchive" : "Archive"}
+              </button>
+              {anyRunningSelected && (
+                <button
+                  type="button"
+                  className="dg-bulk-btn"
+                  disabled={bulkDeleting}
+                  onClick={() => {
+                    for (const r of selectedRooms) {
+                      if (roomRunState[r] === "running" || roomRunState[r] === "waiting_human") {
+                        void stopRoomRun(r);
+                      }
+                    }
+                    setSelectedRooms([]);
+                    setSelectMode(false);
+                  }}
+                >
+                  Stop
+                </button>
+              )}
+              <button
+                type="button"
+                className="dg-bulk-btn dg-bulk-danger"
+                disabled={selectedRooms.length === 0 || bulkDeleting}
+                onClick={() => void deleteSelectedRooms()}
+              >
+                {bulkDeleting ? "Removing…" : `Delete${selectedRooms.length ? ` (${selectedRooms.length})` : ""}`}
+              </button>
+            </div>
+          </div>
+          );
+        })()}
         {sortedRooms.length === 0 && (
           <p className="dg-rooms-empty">
             {roomFilter === "archived"
@@ -2347,80 +2444,6 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             </div>
           );
         })(), document.body)}
-        {selectMode && (() => {
-          const anyRunningSelected = selectedRooms.some((r) => roomRunState[r] === "running" || roomRunState[r] === "waiting_human");
-          const isArchivedView = roomFilter === "archived";
-          return (
-          <div className="dg-bulk-bar" role="region" aria-label="Selected rooms actions">
-            <span className="dg-bulk-count">
-              {selectedRooms.length === 0 ? "Select rooms" : `${selectedRooms.length} selected`}
-            </span>
-            <div className="dg-bulk-acts">
-              <button
-                type="button"
-                className="dg-bulk-btn"
-                disabled={bulkDeleting}
-                onClick={() => {
-                  const selectable = sortedRooms.slice(0, Math.max(0, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)));
-                  if (selectedRooms.length >= selectable.length && selectable.length > 0) {
-                    setSelectedRooms([]);
-                  } else {
-                    setSelectedRooms(selectable);
-                  }
-                }}
-              >
-                {selectedRooms.length >= Math.max(1, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)) ? "Clear" : "All"}
-              </button>
-              <button
-                type="button"
-                className="dg-bulk-btn"
-                disabled={selectedRooms.length === 0 || bulkDeleting}
-                onClick={() => {
-                  updateArchivedRooms((prev) => {
-                    const set = new Set(prev);
-                    for (const r of selectedRooms) {
-                      if (isArchivedView) set.delete(r);
-                      else set.add(r);
-                    }
-                    return Array.from(set);
-                  });
-                  setSelectedRooms([]);
-                  setLastSelectedRoom(null);
-                  setSelectMode(false);
-                }}
-              >
-                {isArchivedView ? "Unarchive" : "Archive"}
-              </button>
-              {anyRunningSelected && (
-                <button
-                  type="button"
-                  className="dg-bulk-btn"
-                  disabled={bulkDeleting}
-                  onClick={() => {
-                    for (const r of selectedRooms) {
-                      if (roomRunState[r] === "running" || roomRunState[r] === "waiting_human") {
-                        void stopRoomRun(r);
-                      }
-                    }
-                    setSelectedRooms([]);
-                    setSelectMode(false);
-                  }}
-                >
-                  Stop
-                </button>
-              )}
-              <button
-                type="button"
-                className="dg-bulk-btn dg-bulk-danger"
-                disabled={selectedRooms.length === 0 || bulkDeleting}
-                onClick={() => void deleteSelectedRooms()}
-              >
-                {bulkDeleting ? "Removing…" : `Delete${selectedRooms.length ? ` (${selectedRooms.length})` : ""}`}
-              </button>
-            </div>
-          </div>
-          );
-        })()}
         {newRoom !== null && (
           <form className="dg-newroom-inline" onSubmit={(e) => {
             e.preventDefault();
