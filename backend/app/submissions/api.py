@@ -536,6 +536,7 @@ async def _sample_run_outcome(
     if not row:
         return None
     live = dict(row)
+    saved_outputs_json = live.get("outputs_json")
     if live.get("room_key"):
         try:
             from app.execution import way_runs as _wr
@@ -545,6 +546,18 @@ async def _sample_run_outcome(
                 _wr.project_kernel(live, snap)
         except Exception:  # noqa: BLE001
             pass
+    # Never let an empty kernel snapshot projection (e.g. `{}` or `"{}"`) wipe persisted `outputs_json`.
+    def _non_empty_json_dict(raw: Any) -> bool:
+        val = raw
+        while isinstance(val, str):
+            try:
+                val = json.loads(val)
+            except ValueError:
+                return False
+        return isinstance(val, dict) and len(val) > 0
+
+    if not _non_empty_json_dict(live.get("outputs_json")) and _non_empty_json_dict(saved_outputs_json):
+        live["outputs_json"] = saved_outputs_json
     raw_inputs = live.get("step_inputs")
     while isinstance(raw_inputs, str):
         try:
@@ -635,14 +648,18 @@ async def _sample_run_outcome(
             input_keys_lower = {k.lower() for k in clean_inputs} | {k.lower().replace(" ", "_") for k in clean_inputs}
             step_entries: list[tuple[int, str, str]] = []
             for k, v in oj.items():
-                if str(k).lower() in input_keys_lower:
+                if str(k).lower() in input_keys_lower or str(k).startswith("_"):
                     continue
-                if isinstance(v, str):
+                if isinstance(v, (dict, list)) and v:
+                    s = json.dumps(v, ensure_ascii=False, indent=2).strip()
+                elif isinstance(v, str):
                     s = v.strip()
-                    if s and not s.startswith("bb:sha256/"):
-                        m_num = re.match(r"^step_(\d+)", str(k))
-                        ord_num = int(m_num.group(1)) if m_num else 999
-                        step_entries.append((ord_num, str(k), s))
+                else:
+                    s = ""
+                if s and not s.startswith(("bb:sha256/", "bb://sha256/")):
+                    m_num = re.match(r"^step_(\d+)", str(k))
+                    ord_num = int(m_num.group(1)) if m_num else 999
+                    step_entries.append((ord_num, str(k), s))
             step_entries.sort(key=lambda t: (t[0], t[1]))
             for ord_num, key_name, txt in step_entries:
                 k, rc, hdoc = _classify_sample_text(txt)

@@ -277,8 +277,8 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
             ensure_soon(pool, pid)
         except Exception:  # noqa: BLE001
             log.debug("auto-price sweep: skipped %s", pid[:8], exc_info=True)
-    # Also self-heal active approved Ways whose example run was interrupted by a deploy (they got a
-    # provisional `auto:estimate` price, have 0 completed sample runs, and haven't tried in the last 30m).
+    # Also self-heal active approved Ways with 0 completed sample/creator runs (e.g. deploy-interrupted
+    # or pre-fix Ways, regardless of whether `priced_by` is NULL or `auto:estimate`), capped at 5 per boot.
     backfilled_ids: list[str] = []
     try:
         missing = await pool.fetch(
@@ -288,12 +288,12 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
                 WHERE p.t_invalid IS NULL
                   AND p.availability = 'active'
                   AND p.approval_status IN ('approved', 'ai_approved')
-                  AND p.priced_by IN ('auto:estimate', 'auto:kernel_estimate')
+                  AND g.status IN ('approved', 'ai_approved')
                   AND NOT EXISTS (
                       SELECT 1 FROM way_runs wr
                        WHERE wr.procedure_row_id = p.id
                          AND wr.status IN ('done', 'verified')
-                         AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample')
+                         AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample' OR wr.owner_id = g.owner_id)
                   )
                   AND NOT EXISTS (
                       SELECT 1 FROM way_runs wr

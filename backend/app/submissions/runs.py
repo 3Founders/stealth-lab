@@ -173,12 +173,21 @@ def tool_candidates(value: str) -> list[tuple[str, str]]:
         module, tool = own
         return [(str(module.SERVERS[0]), tool), *[(s, tool) for s in module.SERVERS[1:]]]
     if re.match(r"^https?://", value, re.I):
+        if "::" in value:
+            url_part, _, action_part = value.rpartition("::")
+            if url_part and action_part:
+                return [(url_part.strip(), action_part.strip()), (url_part.strip(), ""), (value, "")]
         return [(value, "")]                    # an MCP URL: never split it on its slashes
     out = [(value, "")]
     if "/" in value:
         server, _, tool = value.rpartition("/")
         out.append((server, tool))
         if tool:
+            for b_server, b_spec in gateway.BUILTIN.items():
+                if any(t["name"] == tool for t in b_spec["tools"]):
+                    pair = (b_server, tool)
+                    if pair not in out:
+                        out.append(pair)
             own_tool = tool_providers.adapter_for_tool(tool)
             if own_tool is not None:
                 module, mapped = own_tool
