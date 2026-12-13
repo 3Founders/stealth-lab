@@ -33,7 +33,7 @@
 //! separated, which assumes a field key has no comma in it. Keys are identifiers; the parser
 //! never produces one with a comma.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use indexmap::IndexMap;
 use quick_xml::events::Event;
@@ -208,6 +208,20 @@ fn bounded_snapshot_field(entry: &FieldEntry) -> FieldEntry {
     cloned
 }
 
+/// One content-addressed file in the run's kernel-native workspace tree (Slice 21 §3 C.1).
+///
+/// Only lightweight metadata (normalized relative path -> `bb:sha256/<hex>` + IFC sensitivity)
+/// rides in `BlackboardDoc` and `RevisionSnapshot`; encrypted bytes live in the blob store.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub struct WorkspaceBlobRef {
+    pub uri: String,
+    pub size_bytes: u64,
+    pub mime: String,
+    pub sensitivity: Sensitivity,
+    pub author_step: String,
+    pub updated_at_ms: u64,
+}
+
 /// A copy-on-write snapshot, kept so a rollback and a diff are both possible.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct RevisionSnapshot {
@@ -217,6 +231,8 @@ pub struct RevisionSnapshot {
     /// A vector, not a map: JSON object keys must be strings and a coordinate is not one.
     pub steps: Vec<StepRecord>,
     pub fields: Vec<(String, FieldEntry)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
 }
 
 // --------------------------------------------------------------- the document
@@ -248,6 +264,9 @@ pub struct BlackboardDoc {
     pub pending_commits: Vec<PendingCommit>,
     pub escrow_events: Vec<EscrowEvent>,
     pub revisions: Vec<RevisionSnapshot>,
+    /// Authoritative content-addressed workspace file manifest (`rel_path -> bb:sha256/<hex>`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
 }
 
 impl Default for BlackboardDoc {
@@ -268,6 +287,7 @@ impl Default for BlackboardDoc {
             pending_commits: Vec::new(),
             escrow_events: Vec::new(),
             revisions: Vec::new(),
+            workspace_tree: BTreeMap::new(),
         }
     }
 }
@@ -307,12 +327,23 @@ impl BlackboardDoc {
                 .iter()
                 .map(|(k, v)| (k.clone(), bounded_snapshot_field(v)))
                 .collect(),
+            workspace_tree: self.workspace_tree.clone(),
         };
         self.revisions.push(snapshot);
         if self.revisions.len() > MAX_INLINE_REVISIONS {
             let excess = self.revisions.len() - MAX_INLINE_REVISIONS;
             self.revisions.drain(0..excess);
         }
+    }
+
+    /// Return the IFC-scoped `{rel_path -> bb:sha256/<hex>}` manifest visible to a sandbox
+    /// whose ceiling is `max_sensitivity` (Slice 21 §3 C.2).
+    pub fn scoped_workspace_manifest(&self, max_sensitivity: Sensitivity) -> BTreeMap<String, String> {
+        self.workspace_tree
+            .iter()
+            .filter(|(_, entry)| entry.sensitivity <= max_sensitivity)
+            .map(|(path, entry)| (path.clone(), entry.uri.clone()))
+            .collect()
     }
 
     /// Restore the state captured at `revision`. The snapshot itself is kept.
@@ -330,6 +361,7 @@ impl BlackboardDoc {
             .map(|record| (record.coord.clone(), record))
             .collect();
         self.fields = snapshot.fields.into_iter().collect();
+        self.workspace_tree = snapshot.workspace_tree;
         self.revision = revision;
         self.status = "RUNNING".to_string();
         Ok(())
@@ -594,6 +626,7 @@ impl BlackboardDoc {
             "status": self.status,
             "steps": steps,
             "fields": Value::Object(fields),
+            "workspace_tree": self.workspace_tree,
             "pending_commits": self.pending_commits.len(),
             "escrow": {
                 "locked_inr": crate::escrow::locked_inr(self),
@@ -691,12 +724,15 @@ impl BlackboardDoc {
             escrow_events: &'a [EscrowEvent],
             revisions: &'a [RevisionSnapshot],
             notes_html: &'a IndexMap<String, String>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            workspace_tree: &'a BTreeMap<String, WorkspaceBlobRef>,
         }
         let ledger = Ledger {
             pending_commits: &self.pending_commits,
             escrow_events: &self.escrow_events,
             revisions: &self.revisions,
             notes_html: &self.notes_html,
+            workspace_tree: &self.workspace_tree,
         };
         let json = serde_json::to_string(&ledger).unwrap_or_else(|_| {
             serde_json::json!({
@@ -826,6 +862,8 @@ impl BlackboardDoc {
                 escrow_events: Vec<EscrowEvent>,
                 revisions: Vec<RevisionSnapshot>,
                 notes_html: IndexMap<String, String>,
+                #[serde(default)]
+                workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
             }
             impl Default for Ledger {
                 fn default() -> Self {
@@ -834,6 +872,7 @@ impl BlackboardDoc {
                         escrow_events: Vec::new(),
                         revisions: Vec::new(),
                         notes_html: IndexMap::new(),
+                        workspace_tree: BTreeMap::new(),
                     }
                 }
             }
@@ -843,6 +882,7 @@ impl BlackboardDoc {
             doc.escrow_events = ledger.escrow_events;
             doc.revisions = ledger.revisions;
             doc.notes_html = ledger.notes_html;
+            doc.workspace_tree = ledger.workspace_tree;
         }
 
         Ok(doc)

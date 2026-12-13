@@ -208,3 +208,165 @@ pub fn validate(procedure: &Workflow) -> Result<()> {
 pub fn permitted(step_trust: TrustLevel, ceiling: TrustLevel) -> bool {
     step_trust <= ceiling
 }
+
+/// IFC sandbox zone for a step (Slice 21 §3 D):
+/// - `DenyAll` (`deny-all`): zero egress — mandatory whenever a step reads any `Private` field.
+/// - `PublicOnly` (`public_only`): public internet allowed — only for `Public` / `Internal` steps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub enum SandboxZone {
+    PublicOnly,
+    DenyAll,
+}
+
+impl SandboxZone {
+    pub fn as_network_str(self) -> &'static str {
+        match self {
+            SandboxZone::PublicOnly => "public_only",
+            SandboxZone::DenyAll => "deny-all",
+        }
+    }
+
+    pub fn as_zone_str(self) -> &'static str {
+        match self {
+            SandboxZone::PublicOnly => "public_only",
+            SandboxZone::DenyAll => "deny_all",
+        }
+    }
+}
+
+/// Dynamic IFC sandbox zone for a single step given the live blackboard's field sensitivities.
+/// Hard invariant: any step reading a `Private` field is ALWAYS routed to `DenyAll`.
+pub fn step_sandbox_zone(doc: &BlackboardDoc, read_keys: &[String]) -> SandboxZone {
+    if compute_output_sensitivity(doc, read_keys) == Sensitivity::Private {
+        SandboxZone::DenyAll
+    } else {
+        SandboxZone::PublicOnly
+    }
+}
+
+/// Static 1-vs-2 zone partition for every step in a workflow (Slice 21 §3 D).
+pub fn workflow_sandbox_zones(
+    procedure: &Workflow,
+    goal: Option<&Workflow>,
+) -> Result<IndexMap<String, SandboxZone>> {
+    let mut steps: Vec<&Step> = procedure.steps.iter().collect();
+    if let Some(goal) = goal {
+        steps.extend(goal.steps.iter());
+    }
+    let owned_steps: Vec<Step> = steps.iter().map(|s| (*s).clone()).collect();
+    let order = crate::parser::topo_order(&owned_steps);
+    let mut declared: IndexMap<String, Sensitivity> = IndexMap::new();
+    for (key, input) in &procedure.inputs {
+        declared.insert(key.clone(), input.sensitivity);
+    }
+    if let Some(goal) = goal {
+        for (key, input) in &goal.inputs {
+            let entry = declared.entry(key.clone()).or_insert(input.sensitivity);
+            *entry = (*entry).max(input.sensitivity);
+        }
+    }
+    let mut zones: IndexMap<String, SandboxZone> = IndexMap::new();
+    for &idx in &order {
+        let step = &steps[idx];
+        let reads = step.read_keys()?;
+        let read_sensitivity = reads
+            .iter()
+            .filter_map(|key| declared.get(key).copied())
+            .max()
+            .unwrap_or(Sensitivity::Public);
+        let zone = if read_sensitivity == Sensitivity::Private {
+            SandboxZone::DenyAll
+        } else {
+            SandboxZone::PublicOnly
+        };
+        zones.insert(step.coord.raw_id.clone(), zone);
+        let sanitizer = procedure
+            .sanitizer_for(&step.url)
+            .or_else(|| goal.and_then(|g| g.sanitizer_for(&step.url)));
+        let out_sens = match sanitizer {
+            Some(s) => s.downgrades.1,
+            None => read_sensitivity,
+        };
+        for key in step.outputs.keys() {
+            declared.insert(key.clone(), out_sens);
+        }
+    }
+    Ok(zones)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blackboard::{BlackboardDoc, FieldEntry, WorkspaceBlobRef};
+
+    #[test]
+    fn sandbox_zone_routes_private_reads_to_deny_all_and_public_to_public_only() {
+        let mut doc = BlackboardDoc::new("run-z", "Test", "p", None);
+        doc.fields.insert(
+            "public_topic".into(),
+            FieldEntry {
+                value: serde_json::json!("ai"),
+                label: "Public Topic".into(),
+                section: "Inputs".into(),
+                sensitivity: Sensitivity::Public,
+                author: "user".into(),
+                pinned: false,
+            },
+        );
+        doc.fields.insert(
+            "bank_csv".into(),
+            FieldEntry {
+                value: serde_json::json!("secret"),
+                label: "Bank CSV".into(),
+                section: "Inputs".into(),
+                sensitivity: Sensitivity::Private,
+                author: "user".into(),
+                pinned: false,
+            },
+        );
+        assert_eq!(step_sandbox_zone(&doc, &["public_topic".into()]), SandboxZone::PublicOnly);
+        assert_eq!(step_sandbox_zone(&doc, &["bank_csv".into()]), SandboxZone::DenyAll);
+        assert_eq!(
+            step_sandbox_zone(&doc, &["public_topic".into(), "bank_csv".into()]),
+            SandboxZone::DenyAll
+        );
+
+        // Workspace tree rollback + IFC-scoped manifest filtering + HTML5 lossless round-trip
+        doc.workspace_tree.insert(
+            "public/readme.md".into(),
+            WorkspaceBlobRef {
+                uri: "bb:sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                size_bytes: 42,
+                mime: "text/markdown".into(),
+                sensitivity: Sensitivity::Public,
+                author_step: "step:1".into(),
+                updated_at_ms: 100,
+            },
+        );
+        doc.workspace_tree.insert(
+            "private/statement.csv".into(),
+            WorkspaceBlobRef {
+                uri: "bb:sha256/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                size_bytes: 128,
+                mime: "text/csv".into(),
+                sensitivity: Sensitivity::Private,
+                author_step: "step:1".into(),
+                updated_at_ms: 100,
+            },
+        );
+        doc.push_snapshot("rev1", 100);
+        let pub_manifest = doc.scoped_workspace_manifest(Sensitivity::Internal);
+        assert!(pub_manifest.contains_key("public/readme.md"));
+        assert!(!pub_manifest.contains_key("private/statement.csv"));
+
+        let html = doc.to_html();
+        let parsed = BlackboardDoc::from_html(&html).expect("round-trip");
+        assert_eq!(parsed.workspace_tree, doc.workspace_tree);
+
+        // Mutate workspace_tree and roll back to rev 1
+        doc.workspace_tree.remove("public/readme.md");
+        doc.revision = 2;
+        doc.rollback_to(1).expect("rollback");
+        assert!(doc.workspace_tree.contains_key("public/readme.md"));
+    }
+}

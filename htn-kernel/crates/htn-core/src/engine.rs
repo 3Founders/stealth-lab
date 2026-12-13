@@ -578,9 +578,14 @@ impl Engine {
                     return Err(err);
                 }
             };
+            let effective_url = if step.url.trim().is_empty() {
+                step.locator.clone().unwrap_or_default()
+            } else {
+                step.url.clone()
+            };
             batch.push(StepInvocation {
                 coord: step.coord.clone(),
-                url: step.url.clone(),
+                url: effective_url,
                 executor: step.executor,
                 trust: step.trust,
                 inputs,
@@ -769,11 +774,52 @@ impl Engine {
                 obj.insert("__htn_sweep_items".to_string(), Value::Array(items));
             }
         }
-        if let Some(harness) = step.harness.as_deref() {
-            if !harness.is_empty() && harness != "none" {
-                if let Some(obj) = final_inputs.as_object_mut() {
-                    obj.insert("__htn_harness".to_string(), Value::String(harness.to_string()));
+        // Slice 21 §3 D: compute per-step IFC sandbox zone (`deny_all` for Private reads, `public_only` otherwise).
+        let read_keys = step.read_keys().unwrap_or_default();
+        let sandbox_zone = crate::ifc::step_sandbox_zone(doc, &read_keys);
+        if let Some(obj) = final_inputs.as_object_mut() {
+            obj.insert(
+                "__htn_sandbox_zone".to_string(),
+                Value::String(sandbox_zone.as_zone_str().to_string()),
+            );
+            obj.insert(
+                "__htn_sandbox_network".to_string(),
+                Value::String(sandbox_zone.as_network_str().to_string()),
+            );
+            // Slice 21 §3 A: first-class `- locator:` forwarding across all executors.
+            if let Some(loc) = step.locator.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("__htn_locator".to_string(), Value::String(loc.to_string()));
+                if step.executor == Executor::Python {
+                    obj.entry("locator".to_string())
+                        .or_insert_with(|| Value::String(loc.to_string()));
                 }
+            }
+        }
+        // Slice 21 §3 B.2: harness selection. Explicit `none` stays on direct gateway; otherwise
+        // explicit harness, `- locator:` on a model step, or `HTN_MODEL_DEFAULT_SANDBOX=on` routes
+        // through the run's warm `pi` sandbox.
+        let explicit_harness = step
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        let default_sandbox_on = std::env::var("HTN_MODEL_DEFAULT_SANDBOX")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true" | "yes"))
+            .unwrap_or(false);
+        let resolved_harness: Option<String> = match explicit_harness {
+            Some(h) if h.eq_ignore_ascii_case("none") => None,
+            Some(h) => Some(h.to_string()),
+            None if step.executor == Executor::Model
+                && (step.locator.is_some() || default_sandbox_on) =>
+            {
+                Some("auto".to_string())
+            }
+            None => None,
+        };
+        if let Some(harness) = resolved_harness {
+            if let Some(obj) = final_inputs.as_object_mut() {
+                obj.insert("__htn_harness".to_string(), Value::String(harness));
             }
         }
         Ok(final_inputs)

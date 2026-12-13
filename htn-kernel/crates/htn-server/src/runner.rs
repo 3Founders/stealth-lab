@@ -443,6 +443,7 @@ async fn drive(
                         }
                     };
                 persist(&state, &run_id, &doc).await;
+                state.hal.teardown_run_sandboxes(&run_id).await;
                 if let Some(procedure_id) = &procedure_id {
                     let outcome = if overridden {
                         crate::clearinghouse::Outcome::HumanOverride
@@ -479,6 +480,7 @@ async fn drive(
 
             KernelAction::RollbackAndFail { message, .. } => {
                 persist(&state, &run_id, &doc).await;
+                state.hal.teardown_run_sandboxes(&run_id).await;
                 if let Some(procedure_id) = &procedure_id {
                     state.clearinghouse.record_outcome(
                         procedure_id,

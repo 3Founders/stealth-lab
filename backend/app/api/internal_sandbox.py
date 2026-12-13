@@ -73,6 +73,9 @@ class ExecRequest(BaseModel):
     data_class: Literal["standard", "strict_zdr"] = "standard"
     #: Optional GitHub repo spec (`owner/repo@ref#entrypoint`) for multi-file zero-host repo runs (Slice 12.4).
     repo_spec: Optional[str] = Field(default=None, max_length=300)
+    #: Optional run_id + step_coord to reuse a warm per-run `(run_id, zone)` sandbox (Slice 21).
+    run_id: Optional[str] = Field(default=None, max_length=128)
+    step_coord: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.post("/exec")
@@ -85,7 +88,7 @@ async def exec_script(
         return await providers.run(
             language=body.language, script=body.script, stdin=body.stdin, timeout_s=body.timeout_s,
             network=body.network, provider=body.provider, data_class=body.data_class,
-            repo_spec=body.repo_spec)
+            repo_spec=body.repo_spec, run_id=body.run_id, step_coord=body.step_coord)
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     except Exception as exc:  # noqa: BLE001
@@ -106,6 +109,10 @@ class AgentExecRequest(BaseModel):
     network: Literal["deny-all", "github", "public_only"] = "public_only"
     provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None
     data_class: Literal["standard", "strict_zdr"] = "standard"
+    run_id: Optional[str] = Field(default=None, max_length=128)
+    step_coord: Optional[str] = Field(default=None, max_length=64)
+    locator_filename: Optional[str] = Field(default=None, max_length=120)
+    locator_b64: Optional[str] = Field(default=None, max_length=8 * 1024 * 1024)
 
 
 @router.post("/agent")
@@ -113,7 +120,7 @@ async def exec_agent(
     body: AgentExecRequest,
     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
 ):
-    """Run a model-agnostic + harness-agnostic headless agent inside a Kell sandbox (Slice 13)."""
+    """Run a model-agnostic + harness-agnostic headless agent inside a Kell sandbox (Slice 13 / 21)."""
     _require_token(x_htn_internal_token)
     from app.services import agent_harnesses
 
@@ -128,6 +135,10 @@ async def exec_agent(
             data_class=body.data_class,
             max_turns=body.max_turns,
             timeout_s=body.timeout_s,
+            run_id=body.run_id,
+            step_coord=body.step_coord,
+            locator_filename=body.locator_filename,
+            locator_b64=body.locator_b64,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -139,3 +150,122 @@ async def exec_agent(
             status_code=502,
             detail=f"sandbox runner failed ({type(exc).__name__}): {str(exc)[:300]}",
         ) from exc
+
+
+class AgentSweepRequest(BaseModel):
+    harness: str = Field(default="auto", max_length=40)
+    model: str = Field(default="auto", max_length=120)
+    prompt_template: str = Field(min_length=1, max_length=60_000)
+    items: list[Any] = Field(default_factory=list, max_length=25)
+    stdin: Any = None
+    max_concurrency: int = Field(default=4, ge=1, le=8)
+    max_turns: int = Field(default=10, ge=1, le=25)
+    timeout_s: int = Field(default=300, ge=10, le=600)
+    network: Literal["deny-all", "github", "public_only"] = "public_only"
+    provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None
+    data_class: Literal["standard", "strict_zdr"] = "standard"
+    run_id: Optional[str] = Field(default=None, max_length=128)
+    step_coord: Optional[str] = Field(default=None, max_length=64)
+
+
+@router.post("/agent/sweep")
+async def exec_agent_sweep(
+    body: AgentSweepRequest,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Run a bounded concurrent `- sweep:` inside ONE warm sandbox (Slice 21 §3 B.3)."""
+    _require_token(x_htn_internal_token)
+    from app.services import agent_harnesses
+
+    try:
+        return await agent_harnesses.run_agent_sweep(
+            harness=body.harness,
+            model=body.model,
+            prompt_template=body.prompt_template,
+            items=body.items,
+            shared_inputs=body.stdin,
+            max_concurrency=body.max_concurrency,
+            network=body.network,
+            provider=body.provider,
+            data_class=body.data_class,
+            max_turns=body.max_turns,
+            timeout_s=body.timeout_s,
+            run_id=body.run_id,
+            step_coord=body.step_coord,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except providers.SandboxError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("internal sandbox agent sweep failed")
+        raise HTTPException(
+            status_code=502,
+            detail=f"sandbox agent sweep failed ({type(exc).__name__}): {str(exc)[:300]}",
+        ) from exc
+
+
+class WorkspaceCheckoutRequest(BaseModel):
+    run_id: str = Field(min_length=1, max_length=128)
+    network: Literal["deny-all", "github", "public_only"] = "deny-all"
+    data_class: Literal["standard", "strict_zdr"] = "standard"
+    manifest: dict[str, str] = Field(default_factory=dict)
+    blobs_b64: dict[str, str] = Field(default_factory=dict)
+    timeout_s: int = Field(default=60, ge=5, le=180)
+
+
+@router.post("/workspace/checkout")
+async def workspace_checkout(
+    body: WorkspaceCheckoutRequest,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Incrementally sync `workspace_tree` (`bb:sha256/<hex>`) into the run's warm sandbox."""
+    _require_token(x_htn_internal_token)
+    try:
+        return await providers.workspace_checkout(
+            run_id=body.run_id,
+            network=body.network,
+            data_class=body.data_class,
+            manifest=body.manifest,
+            blobs_b64=body.blobs_b64,
+            timeout_s=body.timeout_s,
+        )
+    except providers.SandboxError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+class WorkspaceCommitRequest(BaseModel):
+    run_id: str = Field(min_length=1, max_length=128)
+    network: Literal["deny-all", "github", "public_only"] = "deny-all"
+    data_class: Literal["standard", "strict_zdr"] = "standard"
+    known_hashes: dict[str, str] = Field(default_factory=dict)
+    timeout_s: int = Field(default=60, ge=5, le=180)
+
+
+@router.post("/workspace/commit")
+async def workspace_commit(
+    body: WorkspaceCommitRequest,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Return new/changed workspace files (SHA-256 + base64) and deleted paths from `/home/node/work`."""
+    _require_token(x_htn_internal_token)
+    try:
+        return await providers.workspace_commit(
+            run_id=body.run_id,
+            network=body.network,
+            data_class=body.data_class,
+            known_hashes=body.known_hashes,
+            timeout_s=body.timeout_s,
+        )
+    except providers.SandboxError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+@router.delete("/run/{run_id}")
+async def teardown_run_sandboxes(
+    run_id: str,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Tear down all warm sandbox leases owned by `run_id` when a run reaches a terminal state (Slice 21 §3 B.2)."""
+    _require_token(x_htn_internal_token)
+    return await providers.teardown_run(run_id)

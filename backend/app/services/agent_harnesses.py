@@ -10,9 +10,11 @@ scoped run token — raw upstream API keys never enter the container.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import textwrap
+import time
 from typing import Any, Literal, Mapping, Optional
 
 import httpx
@@ -272,6 +274,10 @@ async def run_agent(
     api_token: Optional[str] = None,
     proxied_tools: Optional[list[dict[str, Any]]] = None,
     harness_run_token: str = "",
+    run_id: Optional[str] = None,
+    step_coord: Optional[str] = None,
+    locator_filename: Optional[str] = None,
+    locator_b64: Optional[str] = None,
 ) -> dict[str, Any]:
     """Execute a headless agent harness inside a Kell sandbox and return stdout + `/out` artifacts."""
     resolved = normalize_harness(harness)
@@ -301,8 +307,19 @@ async def run_agent(
             "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         }
         resolved_model = model_map.get(resolved_model.lower(), resolved_model)
-    script = build_kell_loop_script(
-        prompt=prompt,
+    effective_prompt = prompt
+    locator_mount_preamble = ""
+    if locator_filename and locator_b64:
+        safe_fn = "".join(c if c.isalnum() or c in (".", "_", "-") else "_" for c in locator_filename)[:120] or "locator.dat"
+        mount_path = f"/home/node/work/.kell/locator/{safe_fn}"
+        locator_mount_preamble = (
+            "import base64 as _b64, os as _os\n"
+            "_os.makedirs('/home/node/work/.kell/locator', exist_ok=True)\n"
+            f"open({mount_path!r}, 'wb').write(_b64.b64decode({locator_b64!r}))\n"
+        )
+        effective_prompt = f"{prompt}\n\n[Mounted locator file available at `{mount_path}`]"
+    script = locator_mount_preamble + build_kell_loop_script(
+        prompt=effective_prompt,
         model=resolved_model,
         api_base=gateway_base,
         api_token=token,
@@ -319,11 +336,80 @@ async def run_agent(
         network=effective_network,
         provider=provider,
         data_class=data_class,
+        run_id=run_id,
+        step_coord=step_coord,
     )
     out["harness"] = resolved
     out["model"] = model or "auto"
     out["network"] = effective_network
     return out
+
+
+async def run_agent_sweep(
+    *,
+    harness: str,
+    model: str,
+    prompt_template: str,
+    items: list[Any],
+    shared_inputs: Any = None,
+    max_concurrency: int = 4,
+    network: Literal["deny-all", "github", "public_only"] = "public_only",
+    provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None,
+    data_class: Literal["standard", "strict_zdr"] = "standard",
+    max_turns: int = 10,
+    timeout_s: int = 300,
+    run_id: Optional[str] = None,
+    step_coord: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run a bounded concurrent `- sweep:` inside ONE warm sandbox (Slice 21 §3 B.3).
+
+    All items share the same `(run_id, zone)` warm container via `WARM_POOL` (0 extra VM boots),
+    each isolated in its own `step_coord` output & temp subdir.
+    """
+    if not items:
+        return {"items": [], "count": 0, "harness": normalize_harness(harness), "model": model or "auto"}
+    bounded = max(1, min(int(max_concurrency or 4), 8))
+    sem = asyncio.Semaphore(bounded)
+    sweep_run_id = (run_id or f"sweep-{int(time.time() * 1000)}").strip()
+    own_ephemeral = not bool(run_id and str(run_id).strip())
+
+    async def _one(idx: int, item: Any) -> dict[str, Any]:
+        async with sem:
+            item_str = item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)
+            rendered = prompt_template.replace("{{item}}", item_str).replace("{{ item }}", item_str)
+            merged_in = dict(shared_inputs) if isinstance(shared_inputs, Mapping) else {}
+            merged_in["item"] = item
+            coord = f"{step_coord or 'sweep'}_item_{idx}"
+            try:
+                res = await run_agent(
+                    harness=harness,
+                    model=model,
+                    prompt=rendered,
+                    inputs=merged_in,
+                    network=network,
+                    provider=provider,
+                    data_class=data_class,
+                    max_turns=max_turns,
+                    timeout_s=timeout_s,
+                    run_id=sweep_run_id,
+                    step_coord=coord,
+                )
+                return {"index": idx, "ok": res.get("exit_code") == 0, "result": res}
+            except Exception as exc:  # noqa: BLE001
+                return {"index": idx, "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+
+    try:
+        results = await asyncio.gather(*(_one(i, it) for i, it in enumerate(items)))
+        return {
+            "items": list(results),
+            "count": len(results),
+            "harness": normalize_harness(harness),
+            "model": model or "auto",
+            "run_id": sweep_run_id,
+        }
+    finally:
+        if own_ephemeral:
+            await sandbox_providers.teardown_run(sweep_run_id)
 
 
 async def call_external_agent(

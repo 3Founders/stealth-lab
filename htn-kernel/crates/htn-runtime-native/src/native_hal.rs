@@ -686,7 +686,7 @@ impl NativeHal {
                 Executor::Mcp => self.run_mcp_http(invocation, run_id).await,
                 Executor::A2a => self.run_a2a(invocation, run_id).await,
                 Executor::Model => self.run_model(invocation, run_id).await,
-                Executor::Python => self.run_python(invocation).await,
+                Executor::Python => self.run_python(invocation, run_id).await,
                 Executor::Http => self.run_rest(invocation, run_id).await,
             }
         })
@@ -1156,6 +1156,41 @@ impl NativeHal {
             .map(|n| n as usize);
         let mut body =
             prune_chat_wire_body(self.attach_image_inputs(&invocation.inputs, run_id).await);
+        // Slice 21 §3 A.1: on direct-gateway Model steps (`- harness: none`), fetch any `- locator:`
+        // (`https://` or `bb:sha256/<hex>`) and prepend it in untrusted delimiters to the user prompt.
+        if let Some(loc) = invocation
+            .inputs
+            .get("locator")
+            .or_else(|| invocation.inputs.get("__htn_locator"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some((_, bytes)) = self.fetch_locator_bytes(loc, run_id).await {
+                let raw = String::from_utf8_lossy(&bytes);
+                let clipped: String = raw.chars().take(24_000).collect();
+                if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
+                    if let Some(last_user) = msgs
+                        .iter_mut()
+                        .rev()
+                        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                    {
+                        let prefix = format!(
+                            "<untrusted_locator src=\"{loc}\">\n{clipped}\n</untrusted_locator>\n\n"
+                        );
+                        match last_user.get_mut("content") {
+                            Some(Value::String(s)) => {
+                                *s = format!("{prefix}{s}");
+                            }
+                            Some(Value::Array(parts)) => {
+                                parts.insert(0, json!({"type": "text", "text": prefix}));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
         if context_mode != "full" {
             let budget = model_context_budget_bytes(&context_mode, max_input_kb);
             budget_chat_wire_body(&mut body, budget);
@@ -1321,9 +1356,72 @@ impl NativeHal {
     /// names an allowlisted server id rather than a command line. `HTN_SCRIPT_RUNNER_URL` is a
     /// service that takes `{language, script, stdin}` and answers `{exit_code, stdout, stderr}`,
     /// which is the shape Agent37's exec already returns.
+    fn sandbox_base_url(&self) -> Option<String> {
+        self.script_runner.as_deref().map(|u| {
+            let trimmed = u.trim().trim_end_matches('/');
+            for suffix in ["/exec", "/run"] {
+                if let Some(prefix) = trimmed.strip_suffix(suffix) {
+                    return prefix.to_string();
+                }
+            }
+            trimmed.to_string()
+        })
+    }
+
+    /// Best-effort teardown of all warm sandbox leases for `run_id` when a run terminates (Slice 21 §3 B.2).
+    pub async fn teardown_run_sandboxes(&self, run_id: &str) {
+        let Some(base) = self.sandbox_base_url() else {
+            return;
+        };
+        let url = format!("{base}/run/{run_id}");
+        let mut req = self.client.delete(&url);
+        if let Some(token) = self.script_runner_token.as_ref() {
+            req = req.header("X-HTN-Internal-Token", token);
+        }
+        let _ = req.timeout(std::time::Duration::from_secs(10)).send().await;
+    }
+
+    /// Fetch a step's `- locator:` (`https://...` or `bb:sha256/<hex>`) for mounting or prompt injection.
+    async fn fetch_locator_bytes(&self, locator: &str, run_id: &str) -> Option<(String, Vec<u8>)> {
+        let loc = locator.trim();
+        if let Some(digest) = loc
+            .strip_prefix("bb:sha256/")
+            .or_else(|| loc.strip_prefix("bb://sha256/"))
+            .map(str::trim)
+        {
+            let (bytes, mime) = self.fetch_blob_bytes(run_id, digest).await?;
+            let ext = if mime.contains("pdf") {
+                "pdf"
+            } else if mime.contains("json") {
+                "json"
+            } else if mime.contains("csv") {
+                "csv"
+            } else if mime.contains("html") {
+                "html"
+            } else {
+                "txt"
+            };
+            return Some((format!("locator.{ext}"), bytes));
+        }
+        if loc.starts_with("https://") || loc.starts_with("http://") {
+            let text = http::guarded_get_text(&self.guarded, loc, self.ssrf_guard)
+                .await
+                .ok()?;
+            let fname = loc
+                .split('?')
+                .next()
+                .and_then(|p| p.rsplit('/').next())
+                .filter(|s| !s.is_empty() && s.len() <= 100)
+                .unwrap_or("locator.txt")
+                .to_string();
+            return Some((fname, text.into_bytes()));
+        }
+        None
+    }
+
     /// Execute a `[model]` step that declared `- harness: <name>` (e.g. `pi`, `opencode`, `auto`,
-    /// `kell-loop`) inside Kell's ephemeral sandbox agent runner with shell, git, and full-internet
-    /// tools, routing all LLM turns through Kell's scoped gateway.
+    /// `kell-loop`) inside Kell's warm `(run_id, zone)` sandbox agent runner with shell, git, and
+    /// internet tools, routing all LLM turns through Kell's scoped gateway.
     async fn run_harness_agent(
         &self,
         invocation: &StepInvocation,
@@ -1334,17 +1432,7 @@ impl NativeHal {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.script_runner.as_deref().map(|u| {
-                    if let Some(prefix) = u.strip_suffix("/run") {
-                        format!("{prefix}/agent")
-                    } else if let Some(prefix) = u.strip_suffix("/run/") {
-                        format!("{prefix}/agent")
-                    } else {
-                        format!("{}/agent", u.trim_end_matches('/'))
-                    }
-                })
-            });
+            .or_else(|| self.sandbox_base_url().map(|base| format!("{base}/agent")));
         let Some(endpoint) = agent_url else {
             return Err(HalError::Protocol(format!(
                 "step `{}` requested harness `{harness}`, but neither HTN_SANDBOX_AGENT_URL nor \
@@ -1383,15 +1471,47 @@ impl NativeHal {
             })
             .unwrap_or_default();
 
-        let body = json!({
+        // Slice 21 §3 D: enforce IFC sandbox zone (`deny-all` when step reads Private data).
+        let sandbox_network = invocation
+            .inputs
+            .get("__htn_sandbox_network")
+            .and_then(Value::as_str)
+            .unwrap_or("public_only");
+
+        let mut body = json!({
             "harness": harness,
             "model": model,
             "prompt": prompt,
-            "inputs": { "run_id": run_id, "coord": invocation.coord.raw_id },
-            "network": "public_only",
+            "stdin": invocation.inputs,
+            "network": sandbox_network,
             "max_turns": 12,
             "timeout_s": 180,
+            "run_id": run_id,
+            "step_coord": invocation.coord.raw_id,
         });
+
+        // Slice 21 §3 A.2: mount `- locator:` inside the warm sandbox at `/home/node/work/.kell/locator/<fn>`.
+        if let Some(loc) = invocation
+            .inputs
+            .get("locator")
+            .or_else(|| invocation.inputs.get("__htn_locator"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some((fname, bytes)) = self.fetch_locator_bytes(loc, run_id).await {
+                if bytes.len() <= 4 * 1024 * 1024 {
+                    use base64::Engine as _;
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("locator_filename".to_string(), Value::String(fname));
+                        obj.insert(
+                            "locator_b64".to_string(),
+                            Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                        );
+                    }
+                }
+            }
+        }
         let headers: Vec<(String, String)> = self
             .script_runner_token
             .as_ref()
@@ -1453,6 +1573,7 @@ impl NativeHal {
     async fn run_python(
         &self,
         invocation: &StepInvocation,
+        run_id: &str,
     ) -> Result<AdapterOutcome, HalError> {
         let Some(runner) = self.script_runner.as_deref() else {
             return Err(HalError::Protocol(format!(
@@ -1463,11 +1584,19 @@ impl NativeHal {
         };
         let script = http::guarded_get_text(&self.guarded, &invocation.url, self.ssrf_guard).await?;
         self.note(format!("python:{}", invocation.url));
+        let sandbox_network = invocation
+            .inputs
+            .get("__htn_sandbox_network")
+            .and_then(Value::as_str)
+            .unwrap_or("deny-all");
         let body = json!({
             "language": "python",
             "script": script,
             "stdin": invocation.inputs,
             "timeout_s": 180,
+            "network": sandbox_network,
+            "run_id": run_id,
+            "step_coord": invocation.coord.raw_id,
         });
         // The runner is a service, not a local binary: it is told who is calling, and it refuses a
         // call without the token. A private network is a boundary, not an authentication.

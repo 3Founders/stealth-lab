@@ -117,19 +117,169 @@ def _agent37_template(script: str) -> str:
     return _env("AGENT37_TEMPLATE") or "agent37-base"
 
 
-_ARTIFACT_LS_PY = (
-    "import os, base64, json; out=[]\n"
-    "root=os.path.realpath('/out')\n"
-    "if os.path.isdir(root):\n"
-    " for fn in sorted(os.listdir(root))[:8]:\n"
-    "  p=os.path.join(root, fn)\n"
-    "  rp=os.path.realpath(p)\n"
-    "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=8*1024*1024:\n"
-    "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
-    "print(json.dumps(out))"
-)
+def _artifact_ls_cmd(out_dir: str = "/out") -> str:
+    py = (
+        "import os, base64, json; out=[]\n"
+        f"root=os.path.realpath({out_dir!r})\n"
+        "if os.path.isdir(root):\n"
+        " for fn in sorted(os.listdir(root))[:8]:\n"
+        "  p=os.path.join(root, fn)\n"
+        "  rp=os.path.realpath(p)\n"
+        "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=8*1024*1024:\n"
+        "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
+        "print(json.dumps(out))"
+    )
+    return f"python3 -c {shlex.quote(py)}"
 
-_ARTIFACT_LS_CMD = f'python3 -c "{_ARTIFACT_LS_PY}"'
+
+_ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
+
+
+# --------------------------------------------------------------------------------------------- warm pool (Slice 21)
+WARM_IDLE_SECONDS = 600
+WARM_LEASE_TTL_S = 1800
+WORKSPACE_ROOT = "/home/node/work"
+
+
+def _zone_for_network(network: str) -> str:
+    return "deny_all" if network == "deny-all" else "public_only"
+
+
+def _step_slug(step_coord: Optional[str]) -> str:
+    raw = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in str(step_coord or ""))
+    raw = raw.strip("_")[:32]
+    return f"{raw}_{uuid.uuid4().hex[:8]}" if raw else uuid.uuid4().hex[:12]
+
+
+class WarmSandboxPool:
+    """Run-scoped warm Agent37 lease pool keyed by `(run_id, zone, template)` (Slice 21 §3 B.2).
+
+    * Lazy creation: first step in a `(run_id, zone, template)` provisions ONE Agent37 instance.
+    * Concurrent branches share the same lock so two parallel steps never double-provision.
+    * IFC invariant: `deny_all` and `public_only` are strictly separate keys and never share a VM.
+    * Teardown: `teardown_run(run_id)` deletes every instance leased for that run; idle leases
+      past `WARM_LEASE_TTL_S` are reaped opportunistically.
+    """
+
+    def __init__(self) -> None:
+        self._leases: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+    def _lock_for(self, key: tuple[str, str, str]) -> asyncio.Lock:
+        lk = self._locks.get(key)
+        if lk is None:
+            lk = asyncio.Lock()
+            self._locks[key] = lk
+        return lk
+
+    async def acquire(
+        self,
+        *,
+        run_id: str,
+        network: str,
+        template: str,
+        client: httpx.AsyncClient,
+        api: str,
+        key: str,
+    ) -> tuple[str, bool]:
+        """Return `(instance_id, reused)` for `(run_id, zone, template)`."""
+        await self.reap_expired(client=client, api=api, key=key)
+        zone = _zone_for_network(network)
+        k = (run_id, zone, template)
+        async with self._lock_for(k):
+            now = time.monotonic()
+            existing = self._leases.get(k)
+            if existing and (now - existing["last_used"]) < WARM_LEASE_TTL_S:
+                existing["last_used"] = now
+                return str(existing["instance_id"]), True
+            if existing:
+                # Expired locally: best-effort delete before recreating.
+                try:
+                    await client.delete(f"{api}/v1/instances/{existing['instance_id']}", headers={"Authorization": f"Bearer {key}"})
+                except Exception:  # noqa: BLE001
+                    pass
+                self._leases.pop(k, None)
+
+            create = {
+                "template": template,
+                "type": _env("AGENT37_INSTANCE_TYPE") or "default",
+                "resources": {"cpu": 2, "memory": 4, "disk": 4},
+                "auto_sleep": True,
+                "idle_timeout_seconds": WARM_IDLE_SECONDS,
+                "network": _agent37_network_spec(network),
+            }
+            made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
+            if made.status_code >= 400:
+                raise SandboxError(502, f"the sandbox could not be created ({made.status_code}): {made.text[:200]}")
+            iid = (made.json() or {}).get("id")
+            if not iid:
+                raise SandboxError(502, "the sandbox answered without an id")
+            self._leases[k] = {
+                "instance_id": str(iid),
+                "run_id": run_id,
+                "zone": zone,
+                "template": template,
+                "created_at": now,
+                "last_used": now,
+            }
+            return str(iid), False
+
+    def evict(self, *, run_id: str, network: str, template: str, instance_id: str) -> None:
+        zone = _zone_for_network(network)
+        k = (run_id, zone, template)
+        cur = self._leases.get(k)
+        if cur and cur.get("instance_id") == instance_id:
+            self._leases.pop(k, None)
+
+    async def reap_expired(self, *, client: httpx.AsyncClient, api: str, key: str) -> int:
+        now = time.monotonic()
+        stale = [k for k, v in list(self._leases.items()) if (now - v["last_used"]) >= WARM_LEASE_TTL_S]
+        reaped = 0
+        for k in stale:
+            entry = self._leases.pop(k, None)
+            self._locks.pop(k, None)
+            if entry:
+                reaped += 1
+                try:
+                    await client.delete(f"{api}/v1/instances/{entry['instance_id']}", headers={"Authorization": f"Bearer {key}"})
+                except Exception:  # noqa: BLE001
+                    pass
+        return reaped
+
+    async def teardown_run(self, run_id: str) -> dict[str, Any]:
+        keys = [k for k in list(self._leases.keys()) if k[0] == run_id]
+        if not keys:
+            return {"run_id": run_id, "deleted": 0, "instances": []}
+        key = _env("AGENT37_API_KEY", "AGENT37_KEY")
+        api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
+        deleted_ids: list[str] = []
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            for k in keys:
+                entry = self._leases.pop(k, None)
+                self._locks.pop(k, None)
+                if not entry:
+                    continue
+                iid = str(entry["instance_id"])
+                deleted_ids.append(iid)
+                if key:
+                    try:
+                        await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                    except Exception:  # noqa: BLE001
+                        pass
+        return {"run_id": run_id, "deleted": len(deleted_ids), "instances": deleted_ids}
+
+    def active_count(self, run_id: Optional[str] = None) -> int:
+        if run_id is None:
+            return len(self._leases)
+        return sum(1 for k in self._leases if k[0] == run_id)
+
+
+WARM_POOL = WarmSandboxPool()
+
+
+async def teardown_run(run_id: str) -> dict[str, Any]:
+    """Delete all warm sandbox leases owned by `run_id`."""
+    return await WARM_POOL.teardown_run(run_id)
 
 
 def _parse_artifacts(raw_art: str) -> list[dict[str, Any]]:
@@ -164,64 +314,131 @@ class Agent37:
             if r.status_code >= 400:
                 raise SandboxError(502, f"the sandbox could not stage input ({r.status_code}): {r.text[:200]}")
 
-    async def exec_script(self, language, script, stdin, timeout_s, network) -> dict:
+    async def exec_script(
+        self,
+        language,
+        script,
+        stdin,
+        timeout_s,
+        network,
+        *,
+        run_id: Optional[str] = None,
+        step_coord: Optional[str] = None,
+    ) -> dict:
         key = _env("AGENT37_API_KEY", "AGENT37_KEY")
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
         sandbox = (_env("AGENT37_SANDBOX_URL") or "https://sandbox.agent37.app").rstrip("/")
         interpreter, ext = LANGUAGE[language]
+        template = _agent37_template(script)
         started = time.monotonic()
-        create = {
-            "template": _agent37_template(script),
-            "type": _env("AGENT37_INSTANCE_TYPE") or "default",
-            "resources": {"cpu": 2, "memory": 4, "disk": 4},
-            "auto_sleep": True, "idle_timeout_seconds": MIN_IDLE_SECONDS,
-            "network": _agent37_network_spec(network),
-        }
         timeout = httpx.Timeout(connect=15.0, read=float(timeout_s), write=30.0, pool=15.0)
-        artifacts: list[dict[str, Any]] = []
+        warm = bool(run_id and str(run_id).strip())
+        clean_run_id = str(run_id).strip() if warm else ""
+
         async with httpx.AsyncClient(timeout=timeout) as client:
-            made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
-            if made.status_code >= 400:
-                raise SandboxError(502, f"the sandbox could not be created ({made.status_code}): {made.text[:200]}")
-            iid = (made.json() or {}).get("id")
-            if not iid:
-                raise SandboxError(502, "the sandbox answered without an id")
-            exec_url = f"{sandbox}/v1/instances/{iid}/exec"
-            exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
-            try:
-                payload = json.dumps(stdin if stdin is not None else {})
-                script_path = f"/tmp/htn_step.{ext}"
-                if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
-                    cmd = f"mkdir -p /out && export KELL_OUTPUT_DIR=/out && {shell_command(script, interpreter, script_path, payload)}"
-                    ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
-                else:
-                    await client.post(exec_url, headers=exec_headers, json={"command": "mkdir -p /out"})
-                    await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
-                    payload_path = "/tmp/htn_payload.json"
-                    await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
-                    ran = await client.post(
-                        exec_url, headers=exec_headers,
-                        json={"command": f"export KELL_OUTPUT_DIR=/out && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+            for attempt in range(2 if warm else 1):
+                artifacts: list[dict[str, Any]] = []
+                if warm:
+                    iid, reused = await WARM_POOL.acquire(
+                        run_id=clean_run_id,
+                        network=network,
+                        template=template,
+                        client=client,
+                        api=api,
+                        key=key,
                     )
-                if ran.status_code >= 400:
-                    raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
-                out = ran.json()
-                # Best-effort collection of up to 4 generated files from /out (e.g. compiled PDFs) for Canvas.
+                    slug = _step_slug(step_coord)
+                    out_dir = f"/out/{slug}"
+                    tmp_dir = f"/tmp/kell_step_{slug}"
+                    script_path = f"{tmp_dir}/htn_step.{ext}"
+                    payload_path = f"{tmp_dir}/htn_payload.json"
+                    setup_prefix = (
+                        f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
+                        f"&& cd {shlex.quote(WORKSPACE_ROOT)} "
+                        f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)}"
+                    )
+                else:
+                    reused = False
+                    create = {
+                        "template": template,
+                        "type": _env("AGENT37_INSTANCE_TYPE") or "default",
+                        "resources": {"cpu": 2, "memory": 4, "disk": 4},
+                        "auto_sleep": True,
+                        "idle_timeout_seconds": MIN_IDLE_SECONDS,
+                        "network": _agent37_network_spec(network),
+                    }
+                    made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
+                    if made.status_code >= 400:
+                        raise SandboxError(502, f"the sandbox could not be created ({made.status_code}): {made.text[:200]}")
+                    iid = (made.json() or {}).get("id")
+                    if not iid:
+                        raise SandboxError(502, "the sandbox answered without an id")
+                    out_dir = "/out"
+                    tmp_dir = ""
+                    script_path = f"/tmp/htn_step.{ext}"
+                    payload_path = "/tmp/htn_payload.json"
+                    setup_prefix = "mkdir -p /out && export KELL_OUTPUT_DIR=/out"
+
+                exec_url = f"{sandbox}/v1/instances/{iid}/exec"
+                exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
                 try:
-                    ls = await client.post(exec_url, headers=exec_headers, json={"command": _ARTIFACT_LS_CMD})
-                    if ls.status_code < 400:
-                        artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
-                except Exception:  # noqa: BLE001 -- artifact collection is best-effort
-                    pass
-                res = _result(self.name, exit_code(out), out.get("stdout"), out.get("stderr"), started)
-                if artifacts:
-                    res["artifacts"] = artifacts
-                return res
-            finally:
-                try:
-                    await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
-                except Exception:  # noqa: BLE001 -- a leaked instance auto-sleeps; failing the call is worse
-                    pass
+                    payload = json.dumps(stdin if stdin is not None else {})
+                    if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
+                        cmd = f"{setup_prefix} && {shell_command(script, interpreter, script_path, payload)}"
+                        ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
+                    else:
+                        mk = await client.post(
+                            exec_url,
+                            headers=exec_headers,
+                            json={"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir or '/tmp')}"},
+                        )
+                        if warm and attempt == 0 and mk.status_code in (404, 410):
+                            WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                            continue
+                        await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
+                        await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
+                        ran = await client.post(
+                            exec_url,
+                            headers=exec_headers,
+                            json={"command": f"{setup_prefix} && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+                        )
+                    if warm and attempt == 0 and ran.status_code in (404, 410):
+                        WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                        continue
+                    if ran.status_code >= 400:
+                        raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
+                    out = ran.json()
+                    # Best-effort collection of generated files from this step's isolated KELL_OUTPUT_DIR.
+                    try:
+                        ls = await client.post(exec_url, headers=exec_headers, json={"command": _artifact_ls_cmd(out_dir)})
+                        if ls.status_code < 400:
+                            artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
+                    except Exception:  # noqa: BLE001 -- artifact collection is best-effort
+                        pass
+                    res = _result(self.name, exit_code(out), out.get("stdout"), out.get("stderr"), started)
+                    if artifacts:
+                        res["artifacts"] = artifacts
+                    if warm:
+                        res["sandbox_reused"] = reused
+                        res["sandbox_zone"] = _zone_for_network(network)
+                    return res
+                finally:
+                    if warm:
+                        # Per-step integrity hygiene: scrub this step's isolated tmp/out dirs immediately.
+                        try:
+                            await client.post(
+                                exec_url,
+                                headers=exec_headers,
+                                json={"command": f"rm -rf {shlex.quote(tmp_dir)} {shlex.quote(out_dir)}"},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    else:
+                        try:
+                            await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                        except Exception:  # noqa: BLE001 -- a leaked instance auto-sleeps; failing the call is worse
+                            pass
+            raise SandboxError(502, "warm sandbox instance could not be reached after recreate")
 
 
 def _needs_latex(script: str) -> bool:
@@ -555,7 +772,8 @@ def _is_retryable_infra_error(exc: Exception) -> bool:
 
 async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network: str = "deny-all",
               provider: Optional[str] = None, data_class: str = "standard",
-              repo_spec: Optional[str] = None) -> dict:
+              repo_spec: Optional[str] = None, run_id: Optional[str] = None,
+              step_coord: Optional[str] = None) -> dict:
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
@@ -570,7 +788,13 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
     last_exc: Optional[Exception] = None
     for adapter in candidates:
         try:
-            out = await adapter.exec_script(language, script, stdin, timeout_s, network)
+            if isinstance(adapter, Agent37):
+                out = await adapter.exec_script(
+                    language, script, stdin, timeout_s, network,
+                    run_id=run_id, step_coord=step_coord,
+                )
+            else:
+                out = await adapter.exec_script(language, script, stdin, timeout_s, network)
             out["language"] = language
             if repo_spec:
                 out["repo_spec"] = repo_spec
@@ -588,3 +812,132 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
     if isinstance(last_exc, SandboxError):
         raise last_exc
     raise SandboxError(502, f"all configured sandboxes failed: {attempted}") from last_exc
+
+
+_WORKSPACE_CHECKOUT_PY = """
+import base64, hashlib, json, os, sys
+root = os.path.realpath(os.environ.get("KELL_WORKSPACE_ROOT", "/home/node/work"))
+os.makedirs(root, exist_ok=True)
+req = json.loads(sys.stdin.read() or "{}")
+manifest = req.get("manifest") or {}   # {rel_path: sha256_hex}
+blobs = req.get("blobs") or {}         # {rel_path: b64_bytes}
+written, skipped, deleted = [], [], []
+# Delete files not in manifest (excluding .kell/)
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = [d for d in dirnames if d not in (".kell", "node_modules", "__pycache__", ".git")]
+    for fn in filenames:
+        full = os.path.join(dirpath, fn)
+        rel = os.path.relpath(full, root).replace("\\\\", "/")
+        if rel not in manifest and not os.path.islink(full):
+            try:
+                os.remove(full)
+                deleted.append(rel)
+            except OSError:
+                pass
+for rel, expected_sha in manifest.items():
+    norm = os.path.normpath(rel).replace("\\\\", "/").lstrip("/")
+    if not norm or norm.startswith("..") or "/../" in norm:
+        continue
+    full = os.path.realpath(os.path.join(root, norm))
+    if not full.startswith(root + os.sep):
+        continue
+    if os.path.isfile(full):
+        cur_sha = hashlib.sha256(open(full, "rb").read()).hexdigest()
+        if cur_sha == expected_sha:
+            skipped.append(norm)
+            continue
+    b64 = blobs.get(rel) or blobs.get(norm)
+    if b64 is None:
+        continue
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "wb") as fh:
+        fh.write(base64.b64decode(b64))
+    written.append(norm)
+print(json.dumps({"written": written, "skipped": skipped, "deleted": deleted}))
+"""
+
+_WORKSPACE_COMMIT_PY = """
+import base64, hashlib, json, os, sys
+root = os.path.realpath(os.environ.get("KELL_WORKSPACE_ROOT", "/home/node/work"))
+req = json.loads(sys.stdin.read() or "{}")
+known = req.get("known_hashes") or {}  # {rel_path: sha256_hex}
+max_bytes = int(req.get("max_file_bytes") or (4 * 1024 * 1024))
+max_files = int(req.get("max_files") or 64)
+changed, unchanged, present = {}, [], set()
+if os.path.isdir(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in sorted(dirnames) if d not in (".kell", "node_modules", "__pycache__", ".git")]
+        for fn in sorted(filenames):
+            if len(present) >= max_files:
+                break
+            full = os.path.join(dirpath, fn)
+            if os.path.islink(full):
+                continue
+            rp = os.path.realpath(full)
+            if not rp.startswith(root + os.sep) or not os.path.isfile(rp):
+                continue
+            sz = os.path.getsize(rp)
+            if sz > max_bytes:
+                continue
+            rel = os.path.relpath(rp, root).replace("\\\\", "/")
+            present.add(rel)
+            raw = open(rp, "rb").read()
+            sha = hashlib.sha256(raw).hexdigest()
+            if known.get(rel) == sha:
+                unchanged.append(rel)
+            else:
+                changed[rel] = {"sha256": sha, "size_bytes": sz, "b64": base64.b64encode(raw).decode("ascii")}
+deleted = sorted(set(known.keys()) - present)
+print(json.dumps({"changed": changed, "unchanged": unchanged, "deleted": deleted}))
+"""
+
+
+async def workspace_checkout(
+    *,
+    run_id: str,
+    network: str = "deny-all",
+    data_class: str = "standard",
+    manifest: dict[str, str],
+    blobs_b64: dict[str, str],
+    timeout_s: int = 60,
+) -> dict[str, Any]:
+    """Incrementally sync `manifest` (`{path: sha256}`) + changed `blobs_b64` into `/home/node/work`."""
+    out = await run(
+        language="python",
+        script=_WORKSPACE_CHECKOUT_PY,
+        stdin={"manifest": manifest, "blobs": blobs_b64},
+        timeout_s=timeout_s,
+        network=network,
+        data_class=data_class,
+        run_id=run_id,
+        step_coord="checkout",
+    )
+    try:
+        return json.loads((out.get("stdout") or "{}").strip() or "{}")
+    except Exception:
+        return {"written": [], "skipped": [], "deleted": [], "raw": out.get("stdout", "")}
+
+
+async def workspace_commit(
+    *,
+    run_id: str,
+    network: str = "deny-all",
+    data_class: str = "standard",
+    known_hashes: dict[str, str],
+    timeout_s: int = 60,
+) -> dict[str, Any]:
+    """Scan `/home/node/work` and return only new/changed files (with SHA-256 + base64) and deleted paths."""
+    out = await run(
+        language="python",
+        script=_WORKSPACE_COMMIT_PY,
+        stdin={"known_hashes": known_hashes},
+        timeout_s=timeout_s,
+        network=network,
+        data_class=data_class,
+        run_id=run_id,
+        step_coord="commit",
+    )
+    try:
+        return json.loads((out.get("stdout") or "{}").strip() or "{}")
+    except Exception:
+        return {"changed": {}, "unchanged": [], "deleted": [], "raw": out.get("stdout", "")}
