@@ -199,14 +199,15 @@ async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
         await pool.execute(
             """INSERT INTO goal_submission_steps (submission_id, step_order, kind, title, description, prompt, locator,
                                                   goal_id, created_goal, procedure_row_id, goal_match, produces,
-                                                  step_coord, sweep, model_name, harness)
+                                                  step_coord, sweep, model_name, harness, inputs)
                VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::uuid, $9, $10::uuid, $11::jsonb, $12::jsonb,
-                       $13, $14, $15, $16)""",
+                       $13, $14, $15, $16, $17::jsonb)""",
             submission_id, step.order, step.kind, step.title, step.description, step.prompt,
             step.locator, way["goal_id"], way["created_goal"],     # the pool's jsonb codec encodes it; None -> NULL
             way["procedure_row_id"], json.dumps(way["goal_match"]),
             json.dumps(step.produces) if step.produces else None,
-            step.coord, step.sweep, step.model, step.harness)
+            step.coord, step.sweep, step.model, step.harness,
+            json.dumps(step.inputs) if step.inputs else None)
         steps.append({**step.as_dict(), **way, "status": "reviewing"})
     return {"submission_id": submission_id, "goal_id": goal["id"], "goal_match": match, "mode": sub.mode,
             "status": "reviewing",
@@ -233,6 +234,7 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
             """UPDATE goal_submission_steps SET kind = $2, title = $3, description = $4, prompt = $5, locator = $6::jsonb,
                       goal_id = $7::uuid, created_goal = $8, procedure_row_id = $9::uuid, goal_match = $10::jsonb,
                       produces = $11::jsonb, step_coord = $12, sweep = $13, model_name = $14, harness = $15,
+                      inputs = $16::jsonb,
                       status = 'reviewing',
                       reason = '', checks = '{}', reviewer = '', reviewed_at = NULL, revision = revision + 1,
                       updated_at = now()
@@ -241,7 +243,8 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
             step.locator, way["goal_id"], way["created_goal"],
             way["procedure_row_id"], way["goal_match"],
             json.dumps(step.produces) if step.produces else None,
-            step.coord, step.sweep, step.model, step.harness)
+            step.coord, step.sweep, step.model, step.harness,
+            json.dumps(step.inputs) if step.inputs else None)
         if row["goal_id"] and row["goal_id"] != way["goal_id"]:
             await _retire_unused_goal(conn, row["goal_id"], owner_id)
         kinds = [r["kind"] for r in await conn.fetch(

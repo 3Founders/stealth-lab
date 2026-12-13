@@ -52,6 +52,7 @@ class Step:
     sweep: Optional[str] = None                 # optional fan-out expression e.g. "$.queries" or "$.step_2"
     harness: Optional[str] = None               # optional headless agent harness e.g. "auto", "pi", "opencode", "dsh"
     model: Optional[str] = None                 # optional model handle e.g. "auto", "hinoki/hinoki-1", "custom:<id>", or "https://api.hinoki.ai/v1::model"
+    inputs: Optional[list[dict[str, Any]]] = None  # structured step intake fields (Slice 24B)
 
     def as_dict(self) -> dict:
         out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
@@ -64,6 +65,8 @@ class Step:
             out["harness"] = self.harness
         if self.model:
             out["model"] = self.model
+        if self.inputs:
+            out["inputs"] = self.inputs
         return out
 
 
@@ -245,6 +248,66 @@ def classify_harness(raw: Any, where: str) -> Optional[str]:
     return val
 
 
+def classify_inputs(raw: Any, where: str) -> Optional[list[dict[str, Any]]]:
+    """Parse structured step intake fields (list of dicts or comma-separated shorthand) (Slice 24B)."""
+    if raw is None or raw == "" or raw == []:
+        return None
+    out: list[dict[str, Any]] = []
+    if isinstance(raw, str):
+        for part in re.split(r",\s*(?![^()]*\))", raw):
+            seg = part.strip()
+            if not seg:
+                continue
+            optional = False
+            kind = "text"
+            accept = ""
+            m_par = re.search(r"\(([^)]+)\)\s*$", seg)
+            if m_par:
+                meta = m_par.group(1)
+                seg = seg[:m_par.start()].strip()
+                if "optional" in meta.lower():
+                    optional = True
+                m_file = re.search(r"file:([^\s)]+)", meta, flags=re.I)
+                if m_file:
+                    kind = "file"
+                    accept = m_file.group(1).strip().rstrip(",")
+            key = re.sub(r"[^a-z0-9]+", "_", seg.lower()).strip("_")[:64]
+            if not key:
+                continue
+            item: dict[str, Any] = {"key": key, "label": seg[:120], "kind": kind, "required": not optional}
+            if accept:
+                item["accept"] = accept
+            out.append(item)
+        return out or None
+    if not isinstance(raw, list):
+        raise SubmissionError(f"{where}: inputs must be a list or comma-separated string")
+    for idx, entry in enumerate(raw[:24], 1):
+        if isinstance(entry, str):
+            parsed = classify_inputs(entry, f"{where} input {idx}")
+            if parsed:
+                out.extend(parsed)
+        elif isinstance(entry, dict):
+            label = str(entry.get("label") or entry.get("key") or "").strip()[:120]
+            key = re.sub(r"[^a-z0-9_]+", "_", str(entry.get("key") or label).lower()).strip("_")[:64]
+            if not key:
+                continue
+            kind = str(entry.get("kind") or "text").strip().lower()
+            if kind not in ("text", "textarea", "url", "file", "number", "boolean"):
+                kind = "text"
+            item = {
+                "key": key,
+                "label": label or key,
+                "kind": kind,
+                "required": bool(entry.get("required", True)),
+            }
+            if entry.get("accept"):
+                item["accept"] = str(entry["accept"]).strip()[:120]
+            if entry.get("help"):
+                item["help"] = str(entry["help"]).strip()[:240]
+            out.append(item)
+    return out or None
+
+
 def _title(text: str) -> str:
     first = re.split(r"(?<=[.!?])\s|\n", text.strip(), maxsplit=1)[0].strip().rstrip(".")
     return first[:120] if len(first) <= 120 else first[:117].rstrip() + "..."
@@ -297,9 +360,10 @@ def parse(payload: Any) -> Submission:
         raw_model = str(raw.get("model") or raw.get("model_name") or "").strip()[:240] or None
         if raw_model and raw_model.lower() == "auto":
             raw_model = None
+        step_inputs = classify_inputs(raw.get("inputs"), f"{where} inputs")
         steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
                                                                                            f"{where} produces"),
-                          coord=coord, sweep=sweep, harness=harness, model=raw_model))
+                          coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

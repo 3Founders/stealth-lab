@@ -1094,7 +1094,50 @@ impl Engine {
             if projection::is_optional(expr) && absent(&outcome.value) {
                 continue;
             }
-            outputs.insert(key.clone(), outcome.value);
+            // Slice 24B ("Parse, Don't Validate"): materialize typed outputs once at step completion.
+            let mut bound_value = outcome.value;
+            if key.ends_with("_json") || key.ends_with(".json") {
+                if let Value::String(ref raw_s) = bound_value {
+                    let unwrapped = projection::unwrap_code_fence(raw_s).trim();
+                    if let Ok(parsed) = serde_json::from_str::<Value>(unwrapped) {
+                        if parsed.is_object() || parsed.is_array() {
+                            bound_value = parsed;
+                        }
+                    }
+                }
+            } else if key.ends_with("_pdf") || key.ends_with(".pdf") {
+                if let Some(pdf_desc) = raw_output
+                    .get("artifacts")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| {
+                        arr.iter().find(|a| {
+                            let mime = a
+                                .get("content_type")
+                                .or_else(|| a.get("media_type"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let fname = a
+                                .get("filename")
+                                .or_else(|| a.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            mime.eq_ignore_ascii_case("application/pdf")
+                                || fname.to_ascii_lowercase().ends_with(".pdf")
+                        })
+                    })
+                {
+                    if let Some(blob_uri) = pdf_desc.get("blob").and_then(Value::as_str) {
+                        bound_value = serde_json::json!({
+                            "blob": blob_uri,
+                            "filename": pdf_desc.get("filename").or_else(|| pdf_desc.get("name")).and_then(Value::as_str).unwrap_or("output.pdf"),
+                            "content_type": "application/pdf",
+                            "size_bytes": pdf_desc.get("size_bytes").and_then(Value::as_u64).unwrap_or(0),
+                            "url": pdf_desc.get("url").and_then(Value::as_str).unwrap_or(""),
+                        });
+                    }
+                }
+            }
+            outputs.insert(key.clone(), bound_value);
         }
         let mut out_json = serde_json::Map::new();
         for (key, value) in &outputs {

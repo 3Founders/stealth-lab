@@ -118,14 +118,18 @@ def _agent37_template(script: str) -> str:
 
 
 def _artifact_ls_cmd(out_dir: str = "/out") -> str:
+    dirs = [out_dir] if out_dir == "/out" else [out_dir, "/out"]
     py = (
-        "import os, base64, json; out=[]\n"
-        f"root=os.path.realpath({out_dir!r})\n"
-        "if os.path.isdir(root):\n"
-        " for fn in sorted(os.listdir(root))[:8]:\n"
+        "import os, base64, json; out=[]; seen=set()\n"
+        f"for d in {dirs!r}:\n"
+        " root=os.path.realpath(d)\n"
+        " if not os.path.isdir(root): continue\n"
+        " for fn in sorted(os.listdir(root))[:12]:\n"
+        "  if fn in seen: continue\n"
         "  p=os.path.join(root, fn)\n"
         "  rp=os.path.realpath(p)\n"
         "  if not os.path.islink(p) and rp.startswith(root + os.sep) and os.path.isfile(rp) and os.path.getsize(rp)<=8*1024*1024:\n"
+        "   seen.add(fn)\n"
         "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
         "print(json.dumps(out))"
     )
@@ -164,6 +168,82 @@ class WarmSandboxPool:
     def __init__(self) -> None:
         self._leases: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._pool: Any = None
+
+    def attach_pool(self, pool: Any) -> None:
+        """Attach Postgres pool for durable `sandbox_leases` persistence across restarts (Slice 24A)."""
+        self._pool = pool
+
+    async def _db_get_lease(self, run_id: str, zone: str, template: str) -> Optional[str]:
+        if self._pool is None:
+            return None
+        try:
+            row = await self._pool.fetchrow(
+                """SELECT instance_id FROM sandbox_leases
+                   WHERE run_id = $1 AND zone = $2 AND template = $3 AND expires_at > now()""",
+                run_id, zone, template,
+            )
+            if row:
+                await self._pool.execute(
+                    """UPDATE sandbox_leases
+                       SET last_used_at = now(), expires_at = now() + ($4::int * interval '1 second')
+                       WHERE run_id = $1 AND zone = $2 AND template = $3""",
+                    run_id, zone, template, int(WARM_LEASE_TTL_S),
+                )
+                return str(row["instance_id"])
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+    async def _db_upsert_lease(self, run_id: str, zone: str, template: str, instance_id: str) -> None:
+        if self._pool is None:
+            return
+        try:
+            await self._pool.execute(
+                """INSERT INTO sandbox_leases (run_id, zone, template, instance_id, provider, created_at, last_used_at, expires_at)
+                   VALUES ($1, $2, $3, $4, 'agent37', now(), now(), now() + ($5::int * interval '1 second'))
+                   ON CONFLICT (run_id, zone, template) DO UPDATE
+                   SET instance_id = EXCLUDED.instance_id,
+                       last_used_at = now(),
+                       expires_at = EXCLUDED.expires_at""",
+                run_id, zone, template, instance_id, int(WARM_LEASE_TTL_S),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _db_delete_lease(self, run_id: str, zone: str, template: str) -> None:
+        if self._pool is None:
+            return
+        try:
+            await self._pool.execute(
+                "DELETE FROM sandbox_leases WHERE run_id = $1 AND zone = $2 AND template = $3",
+                run_id, zone, template,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def _db_pop_run_leases(self, run_id: str) -> list[str]:
+        if self._pool is None:
+            return []
+        try:
+            rows = await self._pool.fetch(
+                "DELETE FROM sandbox_leases WHERE run_id = $1 RETURNING instance_id",
+                run_id,
+            )
+            return [str(r["instance_id"]) for r in rows if r.get("instance_id")]
+        except Exception:  # noqa: BLE001
+            return []
+
+    async def _db_pop_expired(self) -> list[str]:
+        if self._pool is None:
+            return []
+        try:
+            rows = await self._pool.fetch(
+                "DELETE FROM sandbox_leases WHERE expires_at <= now() RETURNING instance_id",
+            )
+            return [str(r["instance_id"]) for r in rows if r.get("instance_id")]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _lock_for(self, key: tuple[str, str, str]) -> asyncio.Lock:
         lk = self._locks.get(key)
@@ -191,7 +271,21 @@ class WarmSandboxPool:
             existing = self._leases.get(k)
             if existing and (now - existing["last_used"]) < WARM_LEASE_TTL_S:
                 existing["last_used"] = now
+                await self._db_upsert_lease(run_id, zone, template, str(existing["instance_id"]))
                 return str(existing["instance_id"]), True
+            if not existing:
+                db_iid = await self._db_get_lease(run_id, zone, template)
+                if db_iid:
+                    self._leases[k] = {
+                        "instance_id": db_iid,
+                        "run_id": run_id,
+                        "zone": zone,
+                        "template": template,
+                        "created_at": now,
+                        "last_used": now,
+                        "checked_out_tree_hash": None,
+                    }
+                    return db_iid, True
             if existing:
                 # Expired locally: best-effort delete before recreating.
                 try:
@@ -199,6 +293,7 @@ class WarmSandboxPool:
                 except Exception:  # noqa: BLE001
                     pass
                 self._leases.pop(k, None)
+                await self._db_delete_lease(run_id, zone, template)
 
             short_run = run_id.removeprefix("run-")[:8]
             create = {
@@ -227,6 +322,7 @@ class WarmSandboxPool:
                 "last_used": now,
                 "checked_out_tree_hash": None,
             }
+            await self._db_upsert_lease(run_id, zone, template, str(iid))
             return str(iid), False
 
     def get_tree_hash(self, *, run_id: str, network: str, template: Optional[str] = None) -> Optional[str]:
@@ -278,6 +374,12 @@ class WarmSandboxPool:
                     await client.delete(f"{api}/v1/instances/{entry['instance_id']}", headers={"Authorization": f"Bearer {key}"})
                 except Exception:  # noqa: BLE001
                     pass
+        for iid in await self._db_pop_expired():
+            reaped += 1
+            try:
+                await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+            except Exception:  # noqa: BLE001
+                pass
         return reaped
 
     async def teardown_run(self, run_id: str) -> dict[str, Any]:
@@ -285,6 +387,7 @@ class WarmSandboxPool:
         key = _env("AGENT37_API_KEY", "AGENT37_KEY")
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
         deleted_ids: list[str] = []
+        db_iids = await self._db_pop_run_leases(run_id)
         async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
             for k in keys:
                 entry = self._leases.pop(k, None)
@@ -292,12 +395,21 @@ class WarmSandboxPool:
                 if not entry:
                     continue
                 iid = str(entry["instance_id"])
-                deleted_ids.append(iid)
+                if iid not in deleted_ids:
+                    deleted_ids.append(iid)
                 if key:
                     try:
                         await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
                     except Exception:  # noqa: BLE001
                         pass
+            for iid in db_iids:
+                if iid not in deleted_ids:
+                    deleted_ids.append(iid)
+                    if key:
+                        try:
+                            await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                        except Exception:  # noqa: BLE001
+                            pass
             # If kell-mcp restarted mid-run, local `_leases` won't know about the instance;
             # fall back to scanning Agent37 by metadata/name so orphaned instances never leak.
             if not deleted_ids and key:

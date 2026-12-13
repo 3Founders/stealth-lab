@@ -160,6 +160,11 @@ def set_pool(pool: Any) -> None:
     """Called from the MCP lifespan. The routers read `request.app.state.pool`."""
     user_app.state.pool = pool
     internal_app.state.pool = pool
+    try:
+        from app.services import sandbox_providers
+        sandbox_providers.WARM_POOL.attach_pool(pool)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def mount(app: Any) -> Any:
