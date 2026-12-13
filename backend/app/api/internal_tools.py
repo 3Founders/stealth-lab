@@ -276,7 +276,7 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         str(registration.get("pricing_model") or "free") == "free"
         and (
             str(registration.get("visibility") or "private") == "public"
-            or str(registration.get("trust_tier") or "") in ("verified", "creator_attested")
+            or str(registration.get("trust_tier") or "") in ("verified", "creator_attested", "drift_pending")
         )
     )
     if credential is None and not keyless_allowed:
