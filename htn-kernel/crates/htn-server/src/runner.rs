@@ -169,7 +169,7 @@ async fn drive(
             Ok(action) => action,
             Err(error) => {
                 doc.status = "FAILED".to_string();
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 return Err(error.to_string());
             }
         };
@@ -180,7 +180,7 @@ async fn drive(
                 match settle_outcome(&state, &mut engine, &mut doc, &run_id, &invocation, outcome, now)? {
                     Applied::Continue => {}
                     Applied::Parked { kind, callback_id } => {
-                        persist(&state, &run_id, &doc).await;
+                        persist(&state, &run_id, &mut doc).await;
                         state.broadcast(event(
                             &run_id,
                             &doc,
@@ -196,7 +196,7 @@ async fn drive(
                         }
                     }
                 }
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.broadcast(event(
                     &run_id,
                     &doc,
@@ -231,7 +231,7 @@ async fn drive(
                         return Err("a child workflow needs a person; run it on the server".to_string())
                     }
                 }
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.broadcast(event(
                     &run_id,
                     &doc,
@@ -301,7 +301,7 @@ async fn drive(
                         coord.raw_id
                     ));
                 }
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.broadcast(event(&run_id, &doc, "revision_updated", json!({})));
             }
 
@@ -323,7 +323,7 @@ async fn drive(
                         engine
                             .complete_step(&mut doc, &coord, output, meter.cost_inr, now)
                             .map_err(|e| e.to_string())?;
-                        persist(&state, &run_id, &doc).await;
+                        persist(&state, &run_id, &mut doc).await;
                         state.broadcast(event(
                             &run_id,
                             &doc,
@@ -336,7 +336,7 @@ async fn drive(
                         engine
                             .fail_step(&mut doc, &coord, "POLL_ERROR", &error.to_string(), now)
                             .map_err(|e| e.to_string())?;
-                        persist(&state, &run_id, &doc).await;
+                        persist(&state, &run_id, &mut doc).await;
                     }
                 }
             }
@@ -347,7 +347,7 @@ async fn drive(
                 ..
             } => {
                 state.remember_callback(&run_id, &coord.raw_id, &callback_id);
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.broadcast(event(
                     &run_id,
                     &doc,
@@ -391,7 +391,7 @@ async fn drive(
                             .map_err(|e| e.to_string())?;
                         state.forget_callback(&run_id, &coord.raw_id);
                         if ended.is_some() {
-                            persist(&state, &run_id, &doc).await;
+                            persist(&state, &run_id, &mut doc).await;
                             state.broadcast(event(
                                 &run_id,
                                 &doc,
@@ -402,7 +402,7 @@ async fn drive(
                         }
                     }
                 }
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
             }
 
             KernelAction::FlushCommitsAndFinish { commits } => {
@@ -419,7 +419,7 @@ async fn drive(
                         &error,
                         state.now(),
                     );
-                    persist(&state, &run_id, &doc).await;
+                    persist(&state, &run_id, &mut doc).await;
                     state.broadcast(event(
                         &run_id,
                         &doc,
@@ -432,7 +432,7 @@ async fn drive(
                     match engine.release_after_commit(&mut doc, state.now()) {
                         Ok(values) => values,
                         Err(error) => {
-                            persist(&state, &run_id, &doc).await;
+                            persist(&state, &run_id, &mut doc).await;
                             state.broadcast(event(
                                 &run_id,
                                 &doc,
@@ -442,7 +442,7 @@ async fn drive(
                             continue;
                         }
                     };
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.hal.teardown_run_sandboxes(&run_id).await;
                 if let Some(procedure_id) = &procedure_id {
                     let outcome = if overridden {
@@ -475,11 +475,11 @@ async fn drive(
                     }
                     None => return Ok(()),
                 }
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
             }
 
             KernelAction::RollbackAndFail { message, .. } => {
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 state.hal.teardown_run_sandboxes(&run_id).await;
                 if let Some(procedure_id) = &procedure_id {
                     state.clearinghouse.record_outcome(
@@ -498,7 +498,7 @@ async fn drive(
             }
 
             KernelAction::Idle => {
-                persist(&state, &run_id, &doc).await;
+                persist(&state, &run_id, &mut doc).await;
                 match rx.recv().await {
                     Some(command) => {
                         overridden |= apply_and_persist(command, &mut engine, &mut doc, &state)
@@ -557,7 +557,7 @@ fn artifact_slug(name: &str) -> String {
 /// Seal any binary `/out/` artifacts returned by a sandboxed step into `room_blobs`, replacing
 /// raw base64 bytes with lightweight blob descriptors + download URLs and binding each file
 /// under its slugified name (e.g. `Exam_Guide.pdf` -> `exam_guide_pdf`) for multi-output steps.
-async fn seal_step_artifacts(state: &AppState, run_id: &str, output: &mut serde_json::Value) {
+pub(crate) async fn seal_step_artifacts(state: &AppState, run_id: &str, output: &mut serde_json::Value) {
     use base64::Engine as _;
 
     let Some(obj) = output.as_object_mut() else {
@@ -895,7 +895,8 @@ pub async fn spill_large_fields(state: &AppState, run_id: &str, doc: &mut Blackb
     spilled
 }
 
-async fn persist(state: &AppState, run_id: &str, doc: &BlackboardDoc) {
+async fn persist(state: &AppState, run_id: &str, doc: &mut BlackboardDoc) {
+    let _ = spill_large_fields(state, run_id, doc).await;
     let now_ms = state.now() as i64;
     let _ = state
         .db
@@ -920,6 +921,10 @@ async fn apply_and_persist(
 ) -> Result<bool, String> {
     let (edited, reply) = apply(command, engine, doc, state)?;
     let run_id = doc.run_id.clone();
+    if edited {
+        // Slice 22 §3 D.3: force warm sandboxes to re-sync workspace delta after human edit.
+        state.hal.invalidate_sandbox_lease(&run_id, None).await;
+    }
     persist(state, &run_id, doc).await;
     if let Some(reply) = reply {
         reply();

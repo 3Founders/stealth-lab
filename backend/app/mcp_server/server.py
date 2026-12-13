@@ -2219,6 +2219,27 @@ async def _builtin_call(server_name: str, tool: str, arguments: dict, data_class
 
     if not _gateway.builtin_available(server_name):
         return await done("refused:builtin", f"REFUSED: {server_name} is not available on this deployment")
+    if server_name == "kell/github":
+        if tool != "fetch_github_repo":
+            return await done("refused:no_tool", f"REFUSED: {server_name} has one tool, fetch_github_repo")
+        args = dict(arguments or {})
+        if not args.get("repo_url") and args.get("url"):
+            args["repo_url"] = args["url"]
+        if not str(args.get("repo_url") or "").strip():
+            return await done("refused:args", 'REFUSED: send arguments={"repo_url": "https://github.com/<owner>/<repo>"}')
+        found = _gateway.scan_arguments(args)
+        if found:
+            return await done("refused:secret", f"REFUSED: the arguments look like they hold a secret ({found}); remove it")
+        from app.services import github_fetch as _gh
+        try:
+            snap = await _gh.fetch_repo(args, token=os.environ.get("GITHUB_TOKEN") or "")
+        except _gh.FetchError as exc:
+            return await done(f"failed:github_{exc.status}", f"FAILED: {server_name}: {exc.message}")
+        except Exception as exc:  # noqa: BLE001
+            return await done(f"failed:{type(exc).__name__}", f"FAILED: {server_name}: {type(exc).__name__}")
+        body = json.dumps(snap, ensure_ascii=False)
+        await done("ok", "", bytes_in=len(body.encode("utf-8")), bytes_out=len(str(args.get("repo_url") or "")))
+        return body
     if tool != "generate_image":
         return await done("refused:no_tool", f'REFUSED: {server_name} has one tool, generate_image')
     if str(data_class).upper() != "PUBLIC_SOURCE":

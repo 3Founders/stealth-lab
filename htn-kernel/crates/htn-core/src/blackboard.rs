@@ -503,6 +503,16 @@ impl BlackboardDoc {
 
     /// Compact Level-0 commit log of the last `limit` revisions for Progressive Disclosure handoffs.
     pub fn recent_commit_log(&self, limit: usize) -> Vec<Value> {
+        self.recent_commit_log_scoped(limit, Sensitivity::Private)
+    }
+
+    /// IFC-scoped Level-0 commit log: filters `workspace_diff` paths so `Private` paths/stats
+    /// never leak into `PublicOnly` steps.
+    pub fn recent_commit_log_scoped(
+        &self,
+        limit: usize,
+        max_sensitivity: Sensitivity,
+    ) -> Vec<Value> {
         let take = limit.max(1);
         self.revisions
             .iter()
@@ -512,10 +522,34 @@ impl BlackboardDoc {
             .into_iter()
             .rev()
             .map(|snap| {
+                let filtered_diff = snap.workspace_diff.as_ref().map(|d| {
+                    let is_visible = |p: &String| -> bool {
+                        snap.workspace_tree
+                            .get(p)
+                            .or_else(|| self.workspace_tree.get(p))
+                            .map(|e| e.sensitivity <= max_sensitivity)
+                            .unwrap_or(max_sensitivity == Sensitivity::Private)
+                    };
+                    let added: Vec<String> = d.added.iter().filter(|p| is_visible(p)).cloned().collect();
+                    let modified: Vec<String> = d.modified.iter().filter(|p| is_visible(p)).cloned().collect();
+                    let deleted: Vec<String> = d.deleted.iter().filter(|p| is_visible(p)).cloned().collect();
+                    let hid_any = added.len() < d.added.len()
+                        || modified.len() < d.modified.len()
+                        || deleted.len() < d.deleted.len();
+                    WorkspaceCommitDiff {
+                        step_coord: d.step_coord.clone(),
+                        base_tree_hash: d.base_tree_hash.clone(),
+                        new_tree_hash: d.new_tree_hash.clone(),
+                        added,
+                        modified,
+                        deleted,
+                        stats: if hid_any { Vec::new() } else { d.stats.clone() },
+                    }
+                });
                 serde_json::json!({
                     "revision": snap.revision,
                     "reason": snap.reason,
-                    "diff": snap.workspace_diff,
+                    "diff": filtered_diff,
                 })
             })
             .collect()
@@ -533,6 +567,7 @@ impl BlackboardDoc {
 
     /// Restore the state captured at `revision`. The snapshot itself is kept.
     pub fn rollback_to(&mut self, revision: u32) -> Result<()> {
+        let from_rev = self.revision;
         let snapshot = self
             .revisions
             .iter()
@@ -549,6 +584,13 @@ impl BlackboardDoc {
         self.workspace_tree = snapshot.workspace_tree;
         self.revision = revision;
         self.status = "RUNNING".to_string();
+        let tree_hash = self.scoped_tree_hash(Sensitivity::Private);
+        self.push_oplog(WorkspaceOp::Rollback {
+            from_rev,
+            to_rev: revision,
+            tree_hash,
+            at_ms: 0,
+        });
         Ok(())
     }
 
@@ -571,6 +613,7 @@ impl BlackboardDoc {
                 .ok_or_else(|| KernelError::UnknownPath(key.to_string()))?;
             entry.value = new_value;
             entry.pinned = true;
+            entry.integrity = Integrity::Trusted;
             entry.author = editor.to_string();
         }
         self.revision += 1;
@@ -817,6 +860,7 @@ impl BlackboardDoc {
                                 "label": f.label,
                                 "section": f.section,
                                 "sensitivity": f.sensitivity.label(),
+                                "integrity": f.integrity,
                                 "author": f.author,
                                 "pinned": f.pinned,
                             }),
@@ -879,6 +923,35 @@ impl BlackboardDoc {
                     field.value = Value::String("[REDACTED]".to_string());
                 }
             }
+            view.workspace_tree
+                .retain(|_, entry| entry.sensitivity != Sensitivity::Private);
+            for snap in view.revisions.iter_mut() {
+                snap.fields
+                    .retain(|(key, _)| allowlist_keys.iter().any(|k| k == key));
+                for (_, field) in snap.fields.iter_mut() {
+                    if field.sensitivity == Sensitivity::Private {
+                        field.value = Value::String("[REDACTED]".to_string());
+                    }
+                }
+                let private_paths: std::collections::BTreeSet<String> = snap
+                    .workspace_tree
+                    .iter()
+                    .filter(|(_, e)| e.sensitivity == Sensitivity::Private)
+                    .map(|(p, _)| p.clone())
+                    .collect();
+                snap.workspace_tree
+                    .retain(|_, entry| entry.sensitivity != Sensitivity::Private);
+                if let Some(diff) = snap.workspace_diff.as_mut() {
+                    let before = diff.added.len() + diff.modified.len() + diff.deleted.len();
+                    diff.added.retain(|p| !private_paths.contains(p));
+                    diff.modified.retain(|p| !private_paths.contains(p));
+                    diff.deleted.retain(|p| !private_paths.contains(p));
+                    if diff.added.len() + diff.modified.len() + diff.deleted.len() < before {
+                        diff.stats.clear();
+                    }
+                }
+            }
+            view.workspace_oplog.clear();
         }
         view
     }
@@ -902,11 +975,32 @@ impl BlackboardDoc {
         for field in out.fields.values_mut() {
             redact_field(field);
         }
+        out.workspace_tree
+            .retain(|_, entry| entry.sensitivity != Sensitivity::Private);
         for snapshot in out.revisions.iter_mut() {
             for (_, field) in snapshot.fields.iter_mut() {
                 redact_field(field);
             }
+            let private_paths: std::collections::BTreeSet<String> = snapshot
+                .workspace_tree
+                .iter()
+                .filter(|(_, e)| e.sensitivity == Sensitivity::Private)
+                .map(|(p, _)| p.clone())
+                .collect();
+            snapshot
+                .workspace_tree
+                .retain(|_, entry| entry.sensitivity != Sensitivity::Private);
+            if let Some(diff) = snapshot.workspace_diff.as_mut() {
+                let before = diff.added.len() + diff.modified.len() + diff.deleted.len();
+                diff.added.retain(|p| !private_paths.contains(p));
+                diff.modified.retain(|p| !private_paths.contains(p));
+                diff.deleted.retain(|p| !private_paths.contains(p));
+                if diff.added.len() + diff.modified.len() + diff.deleted.len() < before {
+                    diff.stats.clear();
+                }
+            }
         }
+        out.workspace_oplog.clear();
         out.pending_commits.clear();
         out.notes_html.clear();
         out

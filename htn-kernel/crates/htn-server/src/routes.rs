@@ -2193,6 +2193,8 @@ async fn room_field(
     if doc.status == "VERIFIED" {
         doc.status = "RUNNING".to_string();
     }
+    // Slice 22 §3 D.3: invalidate warm sandbox lease so the next step forces a clean delta checkout.
+    state.hal.invalidate_sandbox_lease(&row.run_id, None).await;
 
     // A person's edit is not a worker's write: the fence is `lease_owner IS NULL`, so it lands
     // only while no worker owns the room - which is the same rule the check above applies, now
@@ -2543,7 +2545,7 @@ async fn room_put_blob(
     }
 
     let digest = crate::blobs::digest_of(&body);
-    let sealed = crate::blobs::encrypt(&state.blob_key, &body)
+    let sealed = crate::blobs::encrypt_for_mime(&state.blob_key, &body, &content_type)
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     state
         .rooms
@@ -2570,7 +2572,7 @@ async fn room_put_blob(
 }
 
 /// Read a blob. With a gateway configured the bytes come from the product, which has already
-/// checked `room_blobs`; without one they are unsealed from `way_run_blobs`.
+/// checked `room_blobs`; without one they are unsealed from `room_blobs`.
 ///
 /// The digest is an address, not a capability: the product's endpoint is what enforces that this
 /// room may read these bytes, and the kernel does not second-guess it.

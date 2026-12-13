@@ -462,11 +462,29 @@ BUILTIN: dict[str, dict[str, Any]] = {
                        "prompt": {"type": "string", "description": "what to draw, in detail"},
                        "size": {"type": "string", "enum": list(IMAGE_SIZES), "default": "1024x1024"}}}}],
     },
+    "kell/github": {
+        "title": "GitHub repository snapshot by kell",
+        "summary": "Fetch a pinned snapshot of a public GitHub repository's file tree and key text files, run by kell: "
+                   "no install, no sign-in.",
+        "tools": [{"name": "fetch_github_repo",
+                   "description": "Fetch a snapshot of a public GitHub repository: its file tree and the text of its "
+                                  "key files, pinned to a commit.",
+                   "inputSchema": {"type": "object", "required": ["repo_url"], "properties": {
+                       "repo_url": {"type": "string", "description": "https://github.com/<owner>/<repo>"},
+                       "ref": {"type": "string", "description": "branch, tag or commit; default branch if omitted"},
+                       "paths": {"type": "array", "items": {"type": "string"}, "description": "only files under these paths"},
+                       "max_files": {"type": "integer", "minimum": 1, "maximum": 50},
+                       "max_bytes": {"type": "integer", "minimum": 1, "maximum": 256000}}}}],
+    },
 }
 
 
 def builtin_available(name: str) -> bool:
-    if name != "kell/images" or os.environ.get("TOOL_GATEWAY", "on").lower() == "off":
+    if os.environ.get("TOOL_GATEWAY", "on").lower() == "off":
+        return False
+    if name == "kell/github":
+        return True
+    if name != "kell/images":
         return False
     from app.tool_routing.providers import deepinfra_key
     return bool(deepinfra_key())

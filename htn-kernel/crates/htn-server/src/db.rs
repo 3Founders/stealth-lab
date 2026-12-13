@@ -2656,7 +2656,7 @@ pub struct StepJournalEntry {
 
 impl Db {
     /// Atomically persist canonical CQRS state (`room_state`), append an immutable `room_revisions`
-    /// row, and append an outbox event to `room_events` in one transaction (Slice 22 §3 A).
+    /// row, and append an outbox event to `room_kernel_events` in one transaction (Slice 22 §3 A).
     ///
     /// Enforces `lease_epoch` fencing when `expected_lease_epoch` is `Some(epoch)`.
     pub async fn save_cqrs_state(
@@ -2973,6 +2973,22 @@ impl Db {
         }
         for s in sqlx::query_scalar::<_, String>(
             "SELECT payload_uri FROM room_step_journal WHERE status = 'committed'",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            live_text.push_str(&s);
+        }
+        for s in sqlx::query_scalar::<_, String>(
+            "SELECT workspace_html FROM runs WHERE workspace_html IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            live_text.push_str(&s);
+        }
+        for s in sqlx::query_scalar::<_, String>(
+            "SELECT outputs_json FROM runs WHERE outputs_json IS NOT NULL",
         )
         .fetch_all(&self.pool)
         .await?

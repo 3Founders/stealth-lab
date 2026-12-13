@@ -1,7 +1,7 @@
-//! `bb://sha256/<hex>` — a room's binary blob, encrypted at rest.
+//! `bb:sha256/<hex>` — a room's binary blob, encrypted at rest.
 //!
 //! A `workspace.html` holds values, not bytes. A step that produces a PDF, an image or a
-//! spreadsheet writes the bytes here and puts `bb://sha256/<hex>` in the field; the canvas resolves
+//! spreadsheet writes the bytes here and puts `bb:sha256/<hex>` in the field; the canvas resolves
 //! it, and so does any later step that reads the field. The URI is the plaintext's SHA-256, so it
 //! is stable across re-uploads and two rooms that produce the same file share one digest.
 //!
