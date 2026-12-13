@@ -117,9 +117,9 @@ def _agent37_template(script: str) -> str:
     return _env("AGENT37_TEMPLATE") or "agent37-base"
 
 
-def _artifact_ls_cmd(out_dir: str = "/out") -> str:
+def _artifact_ls_py(out_dir: str = "/out") -> str:
     dirs = [out_dir] if out_dir == "/out" else [out_dir, "/out"]
-    py = (
+    return (
         "import os, base64, json; out=[]; seen=set()\n"
         f"for d in {dirs!r}:\n"
         " root=os.path.realpath(d)\n"
@@ -133,9 +133,13 @@ def _artifact_ls_cmd(out_dir: str = "/out") -> str:
         "   out.append({'filename':fn,'b64':base64.b64encode(open(rp,'rb').read()).decode()})\n"
         "print(json.dumps(out))"
     )
-    return f"python3 -c {shlex.quote(py)}"
 
 
+def _artifact_ls_cmd(out_dir: str = "/out") -> str:
+    return f"python3 -c {shlex.quote(_artifact_ls_py(out_dir))}"
+
+
+_ARTIFACT_LS_PY = _artifact_ls_py("/out")
 _ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
 
 
