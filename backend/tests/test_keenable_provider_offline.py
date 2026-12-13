@@ -169,3 +169,47 @@ async def test_endpoint_vetting_allows_keenable_and_context7_and_blocks_real_exf
     )
     assert bad.allowed is False
     assert any(f["code"] == "MCPTOX_SECRET_EXFILTRATION" for f in bad.findings)
+
+
+def test_shape_mcp_arguments_projects_deepwiki_context7_and_keenable():
+    from app.api.internal_tools import _shape_mcp_arguments
+
+    bb = {
+        "company_name": "Acme Cloud",
+        "github_repo_url": "https://github.com/vercel/next.js\n\n# huge hydrated tree...",
+        "staging_url": "https://nextjs.org",
+        "extra_bloat": "x" * 9000,
+    }
+    deepwiki_def = {
+        "inputSchema": {
+            "type": "object",
+            "required": ["repoName", "question"],
+            "properties": {"repoName": {"type": "string"}, "question": {"type": "string"}},
+        }
+    }
+    shaped_dw = _shape_mcp_arguments(
+        bb, deepwiki_def, tool_name="ask_question", step_title="Arch", step_prompt="Summarize core services."
+    )
+    assert shaped_dw == {"repoName": "vercel/next.js", "question": "Summarize core services."}
+
+    ctx7_def = {
+        "inputSchema": {
+            "type": "object",
+            "required": ["libraryName", "query"],
+            "properties": {"libraryName": {"type": "string"}, "query": {"type": "string"}},
+        }
+    }
+    shaped_c7 = _shape_mcp_arguments(bb, ctx7_def, tool_name="resolve-library-id", step_title="Docs")
+    assert shaped_c7["libraryName"] == "next.js"
+    assert "extra_bloat" not in shaped_c7
+
+    keenable_fetch_def = {
+        "inputSchema": {
+            "type": "object",
+            "properties": {"urls": {"type": "array"}, "prompt": {"type": "string"}},
+        }
+    }
+    shaped_kf = _shape_mcp_arguments(bb, keenable_fetch_def, tool_name="fetch_page_content")
+    assert "https://github.com/vercel/next.js" in shaped_kf["urls"]
+    assert "extra_bloat" not in shaped_kf
+

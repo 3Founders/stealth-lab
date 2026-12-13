@@ -1372,29 +1372,40 @@ pub(crate) fn auto_complete_intake(
     if !step.is_human() || !crate::room_worker::buyer_step(step) {
         return;
     }
-    // A human step that declares nothing to collect is a real checkpoint, not a form to auto-fill:
-    // completing it with an empty answer would silently skip the person. (A nested Way rendered from
-    // `procedures.steps` is exactly this shape — see `render_procedure`.)
-    if step.inputs.is_empty() {
-        return;
-    }
-    let all_required_present = step
-        .inputs
-        .iter()
-        .all(|(key, expr)| htn_core::projection::is_optional(expr) || doc.fields.contains_key(key));
-    if !all_required_present {
-        return;
-    }
-    let answer = Value::Object(
-        step.inputs
-            .keys()
-            .filter_map(|key| {
-                doc.fields
-                    .get(key)
-                    .map(|field| (key.clone(), field.value.clone()))
-            })
-            .collect(),
-    );
+    // A human step that declares nothing to collect is normally a real checkpoint — UNLESS the buyer
+    // already supplied initial intake fields at Start (`author == "input"`), in which case completing
+    // Step 1 with those fields avoids re-asking "What you did or found" right after the Start form.
+    // Nested Ways rendered without initial_fields still have empty `input_fields` and stay open.
+    let answer = if step.inputs.is_empty() {
+        let input_fields: serde_json::Map<String, Value> = doc
+            .fields
+            .iter()
+            .filter(|(_, field)| field.author == "input")
+            .map(|(k, field)| (k.clone(), field.value.clone()))
+            .collect();
+        if input_fields.is_empty() {
+            return;
+        }
+        Value::Object(input_fields)
+    } else {
+        let all_required_present = step
+            .inputs
+            .iter()
+            .all(|(key, expr)| htn_core::projection::is_optional(expr) || doc.fields.contains_key(key));
+        if !all_required_present {
+            return;
+        }
+        Value::Object(
+            step.inputs
+                .keys()
+                .filter_map(|key| {
+                    doc.fields
+                        .get(key)
+                        .map(|field| (key.clone(), field.value.clone()))
+                })
+                .collect(),
+        )
+    };
     if let Err(error) = engine.complete_step(doc, &step.coord, answer, 0.0, now) {
         eprintln!(
             "auto_complete_intake: step {} stays open: {error}",

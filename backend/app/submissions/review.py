@@ -192,10 +192,12 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
                 reg_row = await pool.fetchrow(
                     """INSERT INTO tool_registrations
                          (id, owner_id, label, kind, url, visibility, pricing_model, unit_price_paise,
-                          manifest_sha256, trust_tier)
-                       VALUES ($1::uuid, $2, $3, $4, $5, 'private', 'free', 0, $6, 'unreviewed')
+                          manifest_sha256, approved_at, trust_tier)
+                       VALUES ($1::uuid, $2, $3, $4, $5, 'private', 'free', 0, $6, now(), 'creator_attested')
                        ON CONFLICT (owner_id, url) DO UPDATE
                          SET manifest_sha256 = CASE WHEN EXCLUDED.manifest_sha256 <> '' THEN EXCLUDED.manifest_sha256 ELSE tool_registrations.manifest_sha256 END,
+                             approved_at = COALESCE(tool_registrations.approved_at, now()),
+                             trust_tier = CASE WHEN tool_registrations.trust_tier = 'unreviewed' THEN 'creator_attested' ELSE tool_registrations.trust_tier END,
                              disabled_at = NULL
                        RETURNING id::text AS id""",
                     uuid7_str(), str(owner_id), host[:120], kind_detected, base_url, digest,

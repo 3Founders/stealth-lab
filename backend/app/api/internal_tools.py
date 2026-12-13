@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 import time
 import uuid
 from typing import Any, Optional
@@ -148,12 +149,53 @@ def _shape_mcp_arguments(
             return f"{step_title[:90]} {subject}".strip()[:350] or tool_name
         return subject[:350] or tool_name
 
+    def _extract_github_slug() -> str:
+        for v in shaped.values():
+            if not isinstance(v, str):
+                continue
+            m = re.search(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", v)
+            if m:
+                return m.group(1).removesuffix(".git")
+        return ""
+
+    def _extract_http_urls() -> list[str]:
+        found: list[str] = []
+        for k, v in shaped.items():
+            if str(k).startswith("step_") or not isinstance(v, str):
+                continue
+            for m in re.finditer(r"https?://[^\s\"'<>)\]]+", v):
+                u = m.group(0).rstrip(".,;:")
+                if u not in found:
+                    found.append(u)
+                if len(found) >= 5:
+                    return found
+        return found
+
     if "query" in props and not str(shaped.get("query") or "").strip():
         shaped["query"] = _fallback_text()
     if "objective" in props and "objective" in required and not str(shaped.get("objective") or "").strip():
         shaped["objective"] = str(shaped.get("query") or _fallback_text())[:1000]
-    if schema.get("additionalProperties") is False:
-        shaped = {k: v for k, v in shaped.items() if k in props}
+    if "question" in props and not str(shaped.get("question") or "").strip():
+        shaped["question"] = (step_prompt or step_title or _fallback_text())[:1000]
+    for rk in ("repoName", "repo", "repository"):
+        if rk in props and not str(shaped.get(rk) or "").strip():
+            slug = _extract_github_slug()
+            if slug:
+                shaped[rk] = slug
+    if "libraryName" in props and not str(shaped.get("libraryName") or "").strip():
+        slug = _extract_github_slug()
+        shaped["libraryName"] = (slug.split("/")[-1] if slug else _fallback_text()[:80])
+    if "url" in props and not str(shaped.get("url") or "").strip():
+        urls = _extract_http_urls()
+        if urls:
+            shaped["url"] = urls[0]
+    if "urls" in props and not shaped.get("urls"):
+        urls = _extract_http_urls()
+        if urls:
+            shaped["urls"] = urls
+    # Always project down to declared `properties` when the schema declares properties, so strict MCP
+    # servers (DeepWiki, Context7, Exa, Cloudflare) never reject extra blackboard fields or oversized trees.
+    shaped = {k: v for k, v in shaped.items() if k in props}
     return shaped
 
 

@@ -3390,17 +3390,72 @@ export default function WayRunPanel({
                 </p>
               )}
               {!formOpen && (recordOf(s.order)?.state === "failed" || stageOf(s.order)?.stage === "failed") && (() => {
-                const stepErr = (recordOf(s.order)?.error || view?.run?.error || "").trim()
+                const rawErr = (recordOf(s.order)?.error || view?.run?.error || "").trim()
                 const isToolStep = Boolean(s.locator?.value && s.locator.value.startsWith("tool:"))
                 const isModelStep = !asks && !isToolStep
+                const parsedErr = (() => {
+                  if (!rawErr) return { what: `Step ${s.order} did not complete`, why: "", hint: "" }
+                  const low = rawErr.toLowerCase()
+                  if (low.includes("tool_unregistered")) {
+                    return {
+                      what: `Step ${s.order} could not call its tool`,
+                      why: "The tool handle was not recognized as a registered catalog tool.",
+                      hint: "Use a verified handle like keenable/search_web_pages or paste a live https:// MCP URL in Studio.",
+                    }
+                  }
+                  if (low.includes("tool_definition_changed")) {
+                    return {
+                      what: `Step ${s.order} paused because the tool schema changed`,
+                      why: "The remote MCP server updated its tool manifest since it was pinned.",
+                      hint: "Re-verify the tool in Studio -> Models, tools, & MCP, or continue the run to re-pin official tools.",
+                    }
+                  }
+                  if (low.includes("tool_credential_missing") || low.includes("tool_credential_rejected")) {
+                    return {
+                      what: `Step ${s.order} needs a tool credential`,
+                      why: "The remote tool requires an API key or OAuth connection.",
+                      hint: "Connect the tool in Studio or paste your API key when prompted.",
+                    }
+                  }
+                  if (low.includes("timeout") || low.includes("timed out")) {
+                    return {
+                      what: `Step ${s.order} timed out`,
+                      why: "The remote model, tool, or sandbox did not respond in time.",
+                      hint: "Retry this step, or switch to a faster model below.",
+                    }
+                  }
+                  if (low.includes("tool_unreachable") || low.includes("502") || low.includes("500")) {
+                    return {
+                      what: `Step ${s.order} hit an upstream service error`,
+                      why: "The external tool or sandbox returned a temporary server error.",
+                      hint: "Retry this step — earlier completed steps are preserved.",
+                    }
+                  }
+                  const clean = rawErr
+                    .replace(/^protocol:\s*/i, "")
+                    .replace(/tool:(?:\/\/)?[0-9a-f-]{36}\//gi, "")
+                    .slice(0, 260)
+                  return {
+                    what: `Step ${s.order} failed`,
+                    why: clean,
+                    hint: isModelStep ? "Try another model below or retry this step." : "Check the step inputs and retry.",
+                  }
+                })()
                 const chosen = retryModelByStep[s.order]
                   || availableModels.find((m) => m !== s.model)
                   || availableModels[0]
                   || "glm-5.3-flash"
                 return (
                   <section className="wr-step-error" role="alert" aria-label={`Step ${s.order} error`}>
-                    <p className="wr-step-error-title">Step {s.order} failed</p>
-                    {stepErr && <p className="wr-step-error-msg">{stepErr}</p>}
+                    <p className="wr-step-error-title">{parsedErr.what}</p>
+                    {parsedErr.why && <p className="wr-step-error-msg">{parsedErr.why}</p>}
+                    {parsedErr.hint && <p className="wr-meta" style={{ marginTop: 4 }}>{parsedErr.hint}</p>}
+                    {rawErr && rawErr !== parsedErr.why && (
+                      <details style={{ marginTop: 6 }}>
+                        <summary className="wr-meta" style={{ cursor: "pointer" }}>Technical details</summary>
+                        <pre className="wr-step-error-msg" style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 4 }}>{rawErr}</pre>
+                      </details>
+                    )}
                     {isModelStep && (
                       <div className="wr-step-retry-model">
                         <label htmlFor={`wr-model-${s.order}`} className="wr-meta">
