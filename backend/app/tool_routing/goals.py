@@ -13,7 +13,7 @@ from __future__ import annotations
 # id -> (description, marker words for tagging a tool card; matched as whole words, lowercase)
 TOOL_GOALS: dict[str, tuple[str, tuple[str, ...]]] = {
     "web": ("search the web or read a web page: current information, articles, a URL's content",
-            ("web", "search", "browse", "crawl", "fetch", "url", "news", "google", "bing", "serp", "exa", "tavily", "brave")),
+            ("web", "search", "browse", "crawl", "fetch", "url", "news", "google", "bing", "serp", "exa", "keenable", "tavily", "brave")),
     "docs": ("look up a library's, framework's or API's documentation and examples, up to date for its version",
              ("docs", "documentation", "reference", "api", "sdk", "context7", "library", "framework", "manual")),
     "code_search": ("search code beyond this repository: other repositories, GitHub code, examples of an API in use",

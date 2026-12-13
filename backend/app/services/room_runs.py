@@ -1672,6 +1672,8 @@ async def _tier_of(pool: Any, *, submission_id: str, owner_id: Optional[str]) ->
 _KNOWN_TOOL_PROVIDERS: tuple[tuple[str, str, str, str], ...] = (
     ("exa.ai", "Exa AI", "https://dashboard.exa.ai",
      "Exa includes free monthly search credits — open your Exa dashboard, copy an API key, and paste it below to resume."),
+    ("keenable.ai", "Keenable AI", "https://app.keenable.ai/console",
+     "Keenable includes 100,000 free monthly search/fetch requests — create a free API key in your Keenable console and paste it below to resume."),
     ("parallel.ai", "Parallel", "https://platform.parallel.ai/signup",
      "Parallel includes a free tier for web search & research — sign up on Parallel, copy your key (or sign in with OAuth), and resume."),
     ("monid.ai", "Monid", "https://app.monid.ai/access/api-keys",

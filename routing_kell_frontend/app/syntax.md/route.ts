@@ -47,7 +47,7 @@ When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public 
 
 ### 4. Tool / MCP (\`[tool][<server>/<tool>]\`) & External Agent (\`[agent][https://...]\`)
 - **NO \`tool:\` prefix!** Always write \`[tool][<server>/<tool>]\` (keळ's validator rejects \`tool:exa/web_search_exa\`).
-- **Pre-seeded verified handles:** \`web/web_search\`, \`web/web_fetch\`, \`github/fetch_github_repo\`, \`exa/web_search_exa\`, \`linear/list_issues\`, \`notion/search\`, \`stripe/list_invoices\`, \`slack/search_messages\`, \`supabase/execute_sql\`, \`figma/get_design_context\`, \`composio/execute_action\`. Check \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` for others.
+- **Pre-seeded verified handles:** \`web/web_search\`, \`web/web_fetch\`, \`keenable/search_web_pages\`, \`keenable/fetch_page_content\`, \`github/fetch_github_repo\`, \`exa/web_search_exa\`, \`linear/list_issues\`, \`notion/search\`, \`stripe/list_invoices\`, \`slack/search_messages\`, \`supabase/execute_sql\`, \`figma/get_design_context\`, \`composio/execute_action\`. Check \`https://mcp.kell.org.in/v1/tools/catalog?q=<q>\` for others.
 - **Custom Tool / MCP / OpenAPI / REST Endpoint:** Write \`[tool][https://host/mcp]\` or \`[tool][https://host/mcp::action_name]\`. keळ auto-probes, scans, deduplicates repeated references, and opens inline verification in Studio.
 - **Single-Call Runtime Semantics:** A \`[tool]\` step executes **one direct tool call** (NOT an agentic multi-call LLM loop) and returns the tool's raw payload (often raw Markdown or text, NOT formatted JSON).
   - For multiple queries, fan out with \`- sweep: $.queries\` and \`{{item}}\` in \`- prompt:\`.

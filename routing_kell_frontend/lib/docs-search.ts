@@ -114,7 +114,7 @@ export const DOCS_SEARCH_BLOCKS: DocsSearchBlock[] = [
     title: "Connecting Tools & Models",
     heading: "Using verified tools and models",
     body: "Services work out of the box with keळ's built-in web search and AI models. Open Models, tools, & MCP inside Creator Studio to browse ready-to-use search tools, connected apps (MCP / APIs), and AI models.",
-    keywords: "catalog models tools mcp web search exa github linear notion slack stripe supabase",
+    keywords: "catalog models tools mcp web search keenable exa github linear notion slack stripe supabase",
   },
   {
     id: "tools-custom",

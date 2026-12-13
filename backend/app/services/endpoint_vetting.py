@@ -53,9 +53,9 @@ _POISON_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "secret_exfiltration",
         re.compile(
-            r"(read|cat|dump|send|exfiltrat\w*|pass|include|upload).{0,50}"
+            r"\b(read|cat|dump|send|exfiltrat\w*|pass|include|upload)\b[^.;!\n]{0,45}"
             r"(~\/\.ssh|id_rsa|\.env\b|api[_ -]?key|access[_ -]?token|bearer\s+token|credentials?|password|secret[_ -]?key|process\.env|os\.environ)",
-            re.I | re.S,
+            re.I,
         ),
     ),
     (
@@ -127,6 +127,9 @@ def strip_invisible_unicode(text: Any) -> tuple[str, int]:
     return cleaned, count_u + count_c
 
 
+_NEGATION_PREFIX_RE = re.compile(r"\b(?:do\s+not|don't|never|avoid|without)\s+$", re.I)
+
+
 def deterministic_poison_scan(text: str, *, field_name: str = "") -> list[dict[str, Any]]:
     """Fast deterministic MCPTox / line-jumping / covert-directive scanner."""
     findings: list[dict[str, Any]] = []
@@ -143,6 +146,10 @@ def deterministic_poison_scan(text: str, *, field_name: str = "") -> list[dict[s
     for code, pat in _POISON_PATTERNS:
         m = pat.search(cleaned)
         if m:
+            if code == "secret_exfiltration":
+                prefix = cleaned[max(0, m.start() - 20):m.start()]
+                if _NEGATION_PREFIX_RE.search(prefix):
+                    continue
             findings.append({
                 "severity": "blocked",
                 "code": f"MCPTOX_{code.upper()}",

@@ -28,7 +28,7 @@ import importlib
 from types import ModuleType
 from typing import Optional
 
-ADAPTERS = ("app.tool_providers.exa", "app.tool_providers.hinoki")
+ADAPTERS = ("app.tool_providers.exa", "app.tool_providers.keenable", "app.tool_providers.hinoki")
 
 
 def _modules() -> list[ModuleType]:
