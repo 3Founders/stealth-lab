@@ -2046,9 +2046,34 @@ export default function WayRunPanel({
   const done = outputs.length
   const total = steps.length || 0
   const pct = total ? Math.round((done / total) * 100) : 0
-  const finished = view?.state === "done" || view?.state === "failed"
+  const runStatusLower = String(view?.run?.status || "").toLowerCase()
+  const boardStatusLower = String(board?.status || "").toLowerCase()
+  const finished = Boolean(view) && (
+    view?.state === "done" ||
+    view?.state === "failed" ||
+    runStatusLower === "done" ||
+    runStatusLower === "failed" ||
+    runStatusLower === "verified" ||
+    runStatusLower === "rolled_back" ||
+    runStatusLower === "cancelled" ||
+    boardStatusLower === "verified" ||
+    boardStatusLower === "rolled_back" ||
+    boardStatusLower === "done" ||
+    boardStatusLower === "failed" ||
+    boardStatusLower === "cancelled"
+  )
+  const finishedState: "done" | "failed" =
+    view?.state === "failed" ||
+    runStatusLower === "failed" ||
+    runStatusLower === "rolled_back" ||
+    runStatusLower === "cancelled" ||
+    boardStatusLower === "rolled_back" ||
+    boardStatusLower === "failed" ||
+    boardStatusLower === "cancelled"
+      ? "failed"
+      : "done"
   const kernelSuspended = (() => {
-    // A terminal run (`done` / `failed`) must never render a stale suspended human prompt from an earlier snapshot.
+    // A terminal run (`done` / `failed` / `verified` / `rolled_back`) must never render a stale suspended human prompt.
     if (finished) return null
     const susp = board?.suspended?.[0]
     if (susp) {
@@ -2078,14 +2103,15 @@ export default function WayRunPanel({
     }
     return null
   })()
-  const running = view?.state === "running" && !kernelSuspended
+  const running = !finished && view?.state === "running" && !kernelSuspended
   const paused = !finished && (view?.state === "waiting_human" || view?.state === "waiting_session" || Boolean(kernelSuspended))
   useEffect(() => {
     if (!onRunStateChange) return
-    if (running) onRunStateChange("running")
+    if (finished) onRunStateChange(finishedState)
+    else if (running) onRunStateChange("running")
     else if (paused) onRunStateChange("waiting_human")
     else if (view?.state) onRunStateChange(view.state)
-  }, [running, paused, view?.state, onRunStateChange])
+  }, [finished, finishedState, running, paused, view?.state, onRunStateChange])
   const activeWaiting = finished
     ? undefined
     : ((view?.state === "waiting_human" || view?.state === "waiting_session" ? view?.waiting : null) ?? kernelSuspended ?? undefined)
@@ -3777,7 +3803,7 @@ export default function WayRunPanel({
               again (owner, 2026-12-08). Capped on the server; the reason it is not offered is said here. */}
           {(view?.resume?.keeps?.length ?? 0) > 0 && (
             <div className="dg-way-act-row">
-              {view.resume!.keeps!.map((order) => (
+              {(view?.resume?.keeps || []).map((order) => (
                 <button key={`k${order}`} type="button" className="dg-way-start" disabled={busy}
                   onClick={() => void retryStep(order)}>
                   {busy ? "Running…" : `Run step ${order} again with these answers`}
@@ -3788,7 +3814,7 @@ export default function WayRunPanel({
           {view?.state !== "done" && (view?.resume?.retryable?.length ?? 0) > 0 && (
             <div className="dg-way-act-row">
               <span className="wr-meta">Re-run a step that produced:</span>
-              {view.resume!.retryable.map((order) => (
+              {(view?.resume?.retryable || []).map((order) => (
                 <button key={order} type="button" className="dg-way-swap" disabled={busy}
                   onClick={() => void retryStep(order)}>
                   Step {order}
@@ -3796,7 +3822,7 @@ export default function WayRunPanel({
               ))}
             </div>
           )}
-          {view?.state !== "done" && !canContinue && view.resume?.why && (
+          {view?.state !== "done" && !canContinue && view?.resume?.why && (
             <p className="dg-way-note">{view.resume.why}</p>
           )}
           {canRun && canContinue && (
