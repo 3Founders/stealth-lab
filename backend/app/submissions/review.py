@@ -178,7 +178,17 @@ async def _tool_runnable(pool: Any, value: str, *, owner_id: str = "",
             return err, None
 
         discovered_tools = [t for t in (probe.get("tools") or []) if isinstance(t, dict) and t.get("name")]
-        chosen_tool = req_action or (str(discovered_tools[0]["name"]) if discovered_tools else "run")
+        discovered_names = [str(t["name"]) for t in discovered_tools]
+        if req_action and discovered_names and req_action not in discovered_names:
+            # Reject nonexistent tool names at review time with the exact list of live tools so runs never fail mid-flight
+            err = (
+                f"tool endpoint {base_url!r} has no action {req_action!r}; "
+                f"available tools: {', '.join(discovered_names[:8])}"
+            )
+            if endpoint_cache is not None:
+                endpoint_cache[ck] = {"error": err}
+            return err, None
+        chosen_tool = req_action or (discovered_names[0] if discovered_names else "run")
         canon: Optional[str] = None
         if owner_id and hasattr(pool, "fetchrow"):
             try:

@@ -105,7 +105,7 @@ async def exec_script(
 class AgentExecRequest(BaseModel):
     harness: str = Field(default="auto", max_length=40)
     model: str = Field(default="auto", max_length=120)
-    prompt: str = Field(min_length=1, max_length=60_000)
+    prompt: str = Field(min_length=1, max_length=260_000)
     stdin: Any = None
     max_turns: int = Field(default=12, ge=1, le=25)
     timeout_s: int = Field(default=180, ge=10, le=600)
@@ -158,7 +158,7 @@ async def exec_agent(
 class AgentSweepRequest(BaseModel):
     harness: str = Field(default="auto", max_length=40)
     model: str = Field(default="auto", max_length=120)
-    prompt_template: str = Field(min_length=1, max_length=60_000)
+    prompt_template: str = Field(min_length=1, max_length=260_000)
     items: list[Any] = Field(default_factory=list, max_length=25)
     stdin: Any = None
     max_concurrency: int = Field(default=4, ge=1, le=8)
