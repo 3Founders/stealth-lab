@@ -1871,28 +1871,39 @@ fn resolve_sweep_from_step_outputs(doc: &BlackboardDoc, sweep_expr: &str) -> Opt
     }
 
     // Check most recently written fields first (reverse insertion order in IndexMap).
-    for (_key, entry) in doc.fields.iter().rev() {
-        match &entry.value {
-            Value::Object(_) => {
-                if let Some(found) = navigate(&entry.value, &segments) {
-                    return Some(found.clone());
+    // Try full path first (`segments`), then suffix without leading alias (`segments[1..]`) so
+    // procedures like `- sweep: $.competitors_json.competitors` match an upstream `step_8` field
+    // containing `{"competitors": [...]}`.
+    let candidate_paths: Vec<&[&str]> = if segments.len() >= 2 {
+        vec![&segments[..], &segments[1..]]
+    } else {
+        vec![&segments[..]]
+    };
+
+    for path in candidate_paths {
+        for (_key, entry) in doc.fields.iter().rev() {
+            match &entry.value {
+                Value::Object(_) => {
+                    if let Some(found) = navigate(&entry.value, path) {
+                        return Some(found.clone());
+                    }
+                    if let Some(text) = entry.value.get("text").and_then(Value::as_str) {
+                        if let Some(parsed) = parse_json_object(text) {
+                            if let Some(found) = navigate(&parsed, path) {
+                                return Some(found.clone());
+                            }
+                        }
+                    }
                 }
-                if let Some(text) = entry.value.get("text").and_then(Value::as_str) {
-                    if let Some(parsed) = parse_json_object(text) {
-                        if let Some(found) = navigate(&parsed, &segments) {
+                Value::String(s) => {
+                    if let Some(parsed) = parse_json_object(s) {
+                        if let Some(found) = navigate(&parsed, path) {
                             return Some(found.clone());
                         }
                     }
                 }
+                _ => {}
             }
-            Value::String(s) => {
-                if let Some(parsed) = parse_json_object(s) {
-                    if let Some(found) = navigate(&parsed, &segments) {
-                        return Some(found.clone());
-                    }
-                }
-            }
-            _ => {}
         }
     }
     None
