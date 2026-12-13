@@ -294,6 +294,12 @@ def build_kell_loop_script(
 
         final_text = ""
         last_nonempty = ""
+        _nudges = 0
+        _NARRATION_HINTS = (
+            "let me ", "i will ", "i'll ", "merging ", "now let", "next, ",
+            "writing ", "checking ", "compiling ", "running ", "fetching ",
+            "inspecting ", "reading ", "cloning ", "executing ",
+        )
         for _turn in range(CFG["max_turns"]):
             if (_t.monotonic() - _START_TS) >= _SOFT_DEADLINE:
                 sys.stderr.write("approaching sandbox deadline; moving to final synthesis\\n")
@@ -308,6 +314,24 @@ def build_kell_loop_script(
                 last_nonempty = c_txt
             tcalls = msg.get("tool_calls") or []
             if not tcalls:
+                low_c = c_txt.lower()
+                is_phantom_call = low_c.startswith("[tool call]") or low_c.startswith("<tool_call>")
+                is_narration = (
+                    (len(c_txt) < 260)
+                    and (c_txt.endswith(":") or any(h in low_c for h in _NARRATION_HINTS))
+                )
+                if (is_phantom_call or is_narration) and _nudges < 3 and _turn < CFG["max_turns"] - 1:
+                    _nudges += 1
+                    messages.append({{
+                        "role": "user",
+                        "content": (
+                            "You narrated your next step or wrote a plain-text tool call without invoking a real tool. "
+                            "Actually execute the required bash/write_file/read_file tool call now via the tool_calls API "
+                            "(for example, compile the LaTeX into /out/ic_memo.pdf or write the deliverable to /out/), "
+                            "and once finished, return the complete final deliverable."
+                        ),
+                    }})
+                    continue
                 final_text = c_txt
                 break
             for tc in tcalls:
