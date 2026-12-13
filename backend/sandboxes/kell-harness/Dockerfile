@@ -13,7 +13,9 @@ RUN apt-get update \
         nodejs \
         npm \
         ripgrep \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g @mariozechner/pi-coding-agent \
+    && npm cache clean --force
 
 RUN mkdir -p /workspace /out
 WORKDIR /workspace

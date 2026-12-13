@@ -415,7 +415,7 @@ def build_pi_cli_preamble(
         import json as _pi_json, os as _pi_os, shutil as _pi_shutil, subprocess as _pi_sub, sys as _pi_sys
 
         _PRELOADED_STDIN = _pi_sys.stdin.read().strip()
-        _PI_CFG = {pi_cfg}
+        _PI_CFG = _pi_json.loads({pi_cfg!r})
         _pi_os.makedirs("/workspace", exist_ok=True)
         _pi_os.makedirs("/out", exist_ok=True)
         _pi_bin = (
