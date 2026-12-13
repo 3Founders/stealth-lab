@@ -1223,14 +1223,19 @@ fn render_step_row(record: &StepRecord) -> String {
 
 fn render_field(key: &str, field: &FieldEntry) -> String {
     let (raw, type_name) = encode_value(&field.value);
+    let integrity = match field.integrity {
+        Integrity::Trusted => "TRUSTED",
+        Integrity::Untrusted => "UNTRUSTED",
+    };
     format!(
-        "<data value=\"{}\" data-key=\"{}\" data-label=\"{}\" data-section=\"{}\" data-type=\"{}\" data-sensitivity=\"{}\" data-author=\"{}\" data-pinned=\"{}\">{}</data>\n",
+        "<data value=\"{}\" data-key=\"{}\" data-label=\"{}\" data-section=\"{}\" data-type=\"{}\" data-sensitivity=\"{}\" data-integrity=\"{}\" data-author=\"{}\" data-pinned=\"{}\">{}</data>\n",
         escape(&raw),
         escape(key),
         escape(&field.label),
         escape(&field.section),
         type_name,
         field.sensitivity.label(),
+        integrity,
         escape(&field.author),
         if field.pinned { "true" } else { "false" },
         escape(&display_value(&field.value))
