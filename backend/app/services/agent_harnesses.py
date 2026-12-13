@@ -232,6 +232,7 @@ def build_kell_loop_script(
         ]
 
         final_text = ""
+        last_nonempty = ""
         for _turn in range(CFG["max_turns"]):
             body = json.dumps({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}}).encode("utf-8")
             auth_hdr = CFG.get("api_auth_header") or "Authorization"
@@ -245,9 +246,14 @@ def build_kell_loop_script(
                 data = json.loads(resp.read().decode("utf-8"))
             msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
             messages.append(msg)
+            c_txt = str(msg.get("content") or "").strip()
+            if not c_txt:
+                c_txt = str(msg.get("reasoning_content") or "").strip()
+            if c_txt:
+                last_nonempty = c_txt
             tcalls = msg.get("tool_calls") or []
             if not tcalls:
-                final_text = str(msg.get("content") or "")
+                final_text = c_txt
                 break
             for tc in tcalls:
                 fn = (tc.get("function") or {{}}).get("name", "")
@@ -261,6 +267,46 @@ def build_kell_loop_script(
                 except Exception as exc:
                     res = f"tool error: {{exc}}"
                 messages.append({{"role": "tool", "tool_call_id": tc.get("id", ""), "content": str(res)}})
+        if not final_text.strip():
+            # Force one final tool-free synthesis turn so a turn-capped agent never exits with empty stdout
+            messages.append({{"role": "user", "content": "No more tool calls are available. Write your complete final answer now based on everything you observed and wrote."}})
+            try:
+                body = json.dumps({{"model": CFG["model"], "messages": messages, "max_tokens": 8192}}).encode("utf-8")
+                auth_hdr = CFG.get("api_auth_header") or "Authorization"
+                auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
+                req = urllib.request.Request(
+                    CFG["api_base"] + "/chat/completions",
+                    data=body,
+                    headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
+                )
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
+                final_text = str(msg.get("content") or msg.get("reasoning_content") or "").strip()
+            except Exception as exc:
+                sys.stderr.write(f"final synthesis turn failed: {{exc}}\\n")
+        if not final_text.strip():
+            # Harvest any text deliverable written to /out or /home/node/work before giving up
+            for dpath in ("/out", "/home/node/work"):
+                if os.path.isdir(dpath):
+                    for fn in sorted(os.listdir(dpath)):
+                        if fn.endswith((".md", ".txt", ".json", ".tex", ".html")):
+                            fp = os.path.join(dpath, fn)
+                            if os.path.isfile(fp):
+                                try:
+                                    txt = open(fp, "r", encoding="utf-8", errors="replace").read().strip()
+                                    if txt:
+                                        final_text = txt[:40000]
+                                        break
+                                except Exception:
+                                    pass
+                if final_text.strip():
+                    break
+        if not final_text.strip() and last_nonempty:
+            final_text = last_nonempty
+        if not final_text.strip():
+            sys.stderr.write("sandbox agent produced empty output after all turns\\n")
+            sys.exit(1)
         print(final_text)
     """)
 
