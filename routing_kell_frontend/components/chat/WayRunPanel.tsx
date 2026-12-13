@@ -1748,7 +1748,10 @@ export default function WayRunPanel({
   const done = outputs.length
   const total = steps.length || 0
   const pct = total ? Math.round((done / total) * 100) : 0
+  const finished = view?.state === "done" || view?.state === "failed"
   const kernelSuspended = (() => {
+    // A terminal run (`done` / `failed`) must never render a stale suspended human prompt from an earlier snapshot.
+    if (finished) return null
     const susp = board?.suspended?.[0]
     if (susp) {
       const order = Number(String(susp.coord).split(".")[0]) || 1
@@ -1778,18 +1781,20 @@ export default function WayRunPanel({
     return null
   })()
   const running = view?.state === "running" && !kernelSuspended
-  const paused = view?.state === "waiting_human" || view?.state === "waiting_session" || Boolean(kernelSuspended)
+  const paused = !finished && (view?.state === "waiting_human" || view?.state === "waiting_session" || Boolean(kernelSuspended))
   useEffect(() => {
     if (!onRunStateChange) return
     if (running) onRunStateChange("running")
     else if (paused) onRunStateChange("waiting_human")
     else if (view?.state) onRunStateChange(view.state)
   }, [running, paused, view?.state, onRunStateChange])
-  const activeWaiting = (view?.state === "waiting_human" || view?.state === "waiting_session" ? view?.waiting : null) ?? kernelSuspended ?? undefined
-  const finished = view?.state === "done" || view?.state === "failed"
+  const activeWaiting = finished
+    ? undefined
+    : ((view?.state === "waiting_human" || view?.state === "waiting_session" ? view?.waiting : null) ?? kernelSuspended ?? undefined)
 
   const stateOf = (order: number) => {
     if (outputs.some((o) => o.order === order)) return "done"
+    if (view?.resume?.steps?.find((r) => r.order === order)?.stage === "failed") return "failed"
     if (paused && activeWaiting?.order === order) return "review"
     if (running && steps[done]?.order === order) return "running"
     return "waiting"
