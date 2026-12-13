@@ -576,3 +576,116 @@ textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
 @media (max-width: 640px) {
   .thumb-suggest-input { font-size: 16px; }
 }
+
+
+/* ============================================================================
+   Slice 23 ("Mathlib for Ways"): Inline Library Reuse Card (docs/design.md §5)
+   ============================================================================ */
+.sw-reuse-status {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.sw-reuse-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--liquid-glass-bg, var(--surface));
+  -webkit-backdrop-filter: var(--liquid-glass-blur, blur(16px) saturate(150%));
+  backdrop-filter: var(--liquid-glass-blur, blur(16px) saturate(150%));
+  box-shadow: var(--liquid-glass-shadow, var(--shadow-card));
+  animation: dg-pop 200ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.sw-reuse-banner {
+  margin: 0 0 12px;
+}
+.sw-reuse-applied {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.sw-reuse-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sw-reuse-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--soft);
+  color: var(--ink);
+}
+.sw-reuse-badge[data-conf="exact"] {
+  background: rgba(24, 128, 56, 0.14);
+  color: #137333;
+}
+.sw-reuse-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sw-reuse-reason {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.sw-reuse-diff {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow-x: auto;
+}
+.sw-reuse-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sw-reuse-primary {
+  background: var(--ink) !important;
+  color: var(--paper) !important;
+}
+.sw-reuse-dismiss {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--grey);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background var(--dg-micro-d, 160ms) var(--dg-micro, ease), color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.sw-reuse-dismiss:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sw-reuse-card {
+    background: var(--surface) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sw-reuse-card,
+  .sw-reuse-dismiss {
+    animation: none !important;
+    transition: none !important;
+  }
+}

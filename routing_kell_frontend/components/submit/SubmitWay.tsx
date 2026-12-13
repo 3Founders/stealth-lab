@@ -1,8 +1,9 @@
 "use client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  cleanInputs, pricingLabel, runnable, STATUS_LABEL, type RefineMode, type RefineResult, type Run, type StepIn,
-  type StepInput, type Submission, type SubmissionRow, type SubmissionsApi, type Suggestion,
+  cleanInputs, pricingLabel, runnable, STATUS_LABEL, type MatchStepsResponse, type RefineMode, type RefineResult,
+  type Run, type StepIn, type StepInput, type StepMatch, type Submission, type SubmissionRow, type SubmissionsApi,
+  type Suggestion,
 } from "@/lib/submissions-api";
 import type { WayDataClass, WayDraft, WayPricingMode, WayVisibility } from "@/lib/studio-markdown";
 import LocatorField from "./LocatorField";
@@ -237,6 +238,11 @@ function NewWay({
   const [mode, setMode] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [libraryMatches, setLibraryMatches] = useState<MatchStepsResponse | null>(null);
+  const [matchingLibrary, setMatchingLibrary] = useState(false);
+  const [dismissedMatches, setDismissedMatches] = useState<Record<string, boolean>>({});
+  const [reusedUndo, setReusedUndo] = useState<Record<string, StepIn>>({});
+  const [wholeDismissed, setWholeDismissed] = useState(false);
   // Improve / specialize / abstract open their own page (RefinePage): the person adds what should change there, runs the
   // rewrite, and brings the result back here (or submits it straight from that page).
   const [refineMode, setRefineMode] = useState<RefineMode | null>(null);
@@ -272,6 +278,80 @@ function NewWay({
   }, [api, goal, description, JSON.stringify(usable)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const put = (i: number, s: StepIn) => setSteps((all) => all.map((x, j) => (j === i ? { ...s, id: x.id } : x)));
+
+  // Slice 23 ("Mathlib for Ways"): debounced, non-blocking upload-time library check.
+  const matchSignature = useMemo(
+    () =>
+      JSON.stringify({
+        goal: goal.trim(),
+        steps: steps.map((s, idx) => ({
+          c: s.coord || String(idx + 1),
+          k: s.kind,
+          t: (s.title || "").trim(),
+          l: typeof s.locator === "string" ? s.locator : s.locator?.value || "",
+        })),
+      }),
+    [goal, steps],
+  );
+
+  useEffect(() => {
+    const hasAutomatedTitle = steps.some((s) => s.kind !== "human" && (s.title || "").trim().length >= 4);
+    if (!hasAutomatedTitle) {
+      setLibraryMatches(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setMatchingLibrary(true);
+      void api
+        .matchSteps({ title: goal.trim(), description: description.trim(), steps })
+        .then((res) => {
+          if (!cancelled) setLibraryMatches(res);
+        })
+        .catch(() => {
+          // Non-blocking: never interfere with publishing if library search is unavailable.
+        })
+        .finally(() => {
+          if (!cancelled) setMatchingLibrary(false);
+        });
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [matchSignature]);
+
+  const applyLibraryReuse = (stepIndex: number, stepId: string, match: StepMatch) => {
+    const prev = steps[stepIndex];
+    if (!prev) return;
+    setReusedUndo((u) => ({ ...u, [stepId]: { ...prev } }));
+    const targetUrl = match.pinned_way_url || match.way_url;
+    const bindingLines = Object.entries(match.input_bindings || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    const nextPrompt = bindingLines
+      ? `Reuse verified Way "${match.title}" (${bindingLines}).`
+      : `Reuse verified Way "${match.title}".`;
+    put(stepIndex, {
+      ...prev,
+      kind: "automated",
+      locator: targetUrl,
+      sub_goal: targetUrl,
+      prompt: prev.prompt?.trim() ? prev.prompt : nextPrompt,
+    });
+  };
+
+  const undoLibraryReuse = (stepIndex: number, stepId: string) => {
+    const saved = reusedUndo[stepId];
+    if (!saved) return;
+    put(stepIndex, saved);
+    setReusedUndo((u) => {
+      const next = { ...u };
+      delete next[stepId];
+      return next;
+    });
+  };
   const move = (i: number, by: number) => {
     const j = i + by;
     if (j < 0 || j >= steps.length) return;
@@ -490,17 +570,116 @@ function NewWay({
         </details>
       )}
 
+      {matchingLibrary && (
+        <p className="sw-dim sw-reuse-status" aria-live="polite">Checking Kell library for reusable steps…</p>
+      )}
+      {libraryMatches?.whole_way_match && !wholeDismissed && (
+        <div className="sw-reuse-card sw-reuse-banner" role="region" aria-label="Similar verified Way found">
+          <div className="sw-reuse-head">
+            <span className="sw-reuse-badge" data-conf={libraryMatches.whole_way_match.confidence}>
+              Similar Way exists
+            </span>
+            <strong className="sw-reuse-title">{libraryMatches.whole_way_match.title}</strong>
+            <span className="sw-dim">
+              {libraryMatches.whole_way_match.verified_runs > 0
+                ? `${Math.round(libraryMatches.whole_way_match.pass_rate * 100)}% pass · ${libraryMatches.whole_way_match.verified_runs} runs`
+                : "Verified"}
+              {libraryMatches.whole_way_match.price_paise
+                ? ` · ₹${Math.round(libraryMatches.whole_way_match.price_paise / 100)}`
+                : " · Free"}
+            </span>
+          </div>
+          <div className="sw-reuse-acts">
+            <a
+              href={`/way/${encodeURIComponent(libraryMatches.whole_way_match.submission_id)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-line sw-btn"
+            >
+              Inspect Way ↗
+            </a>
+            <button type="button" className="sw-reuse-dismiss" onClick={() => setWholeDismissed(true)}>
+              Continue publishing mine
+            </button>
+          </div>
+        </div>
+      )}
+
       <ol className="sw-steps" ref={listRef}>
-        {steps.map((s, i) => (
+        {steps.map((s, i) => {
+          const coordKey = s.coord || String(i + 1);
+          const stepMatches = libraryMatches?.step_matches?.[coordKey] || [];
+          const topMatch = stepMatches[0];
+          const isReused = Boolean(reusedUndo[s.id]);
+          const showMatch = Boolean(topMatch && !dismissedMatches[s.id] && !isReused);
+          const bindingsPreview = topMatch
+            ? Object.entries(topMatch.input_bindings || {}).map(([k, v]) => `${k} ← ${v}`).join(" · ")
+            : "";
+          return (
           <li key={s.id} className="sw-step" data-status={s.review_status || undefined}>
             <StepEditor step={s} n={i + 1} onChange={(x) => put(i, x)} />
+            {isReused && (
+              <div className="sw-reuse-card sw-reuse-applied" role="status">
+                <span>Composed with verified library Way (pinned).</span>
+                <button type="button" className="btn-line sw-btn" onClick={() => undoLibraryReuse(i, s.id)}>
+                  Undo
+                </button>
+              </div>
+            )}
+            {showMatch && topMatch && (
+              <div className="sw-reuse-card" role="region" aria-label={`Library match for step ${i + 1}`}>
+                <div className="sw-reuse-head">
+                  <span className="sw-reuse-badge" data-conf={topMatch.confidence}>
+                    {topMatch.confidence === "exact" ? "Exact match" : "Available in Kell library"}
+                  </span>
+                  <strong className="sw-reuse-title">{topMatch.title}</strong>
+                  <span className="sw-dim">
+                    {topMatch.verified_runs > 0
+                      ? `${Math.round(topMatch.pass_rate * 100)}% pass · ${topMatch.verified_runs} runs`
+                      : "Verified"}
+                    {topMatch.price_paise ? ` · ₹${Math.round(topMatch.price_paise / 100)}/run` : " · Free"}
+                  </span>
+                </div>
+                <p className="sw-reuse-reason">{topMatch.match_reason}</p>
+                {bindingsPreview && (
+                  <p className="sw-reuse-diff">
+                    <code>{bindingsPreview}</code>
+                  </p>
+                )}
+                <div className="sw-reuse-acts">
+                  <button
+                    type="button"
+                    className="btn-line sw-btn sw-reuse-primary"
+                    onClick={() => applyLibraryReuse(i, s.id, topMatch)}
+                  >
+                    Reuse this Way
+                  </button>
+                  <a
+                    href={`/way/${encodeURIComponent(topMatch.submission_id)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-line sw-btn"
+                  >
+                    Inspect ↗
+                  </a>
+                  <button
+                    type="button"
+                    className="sw-reuse-dismiss"
+                    onClick={() => setDismissedMatches((d) => ({ ...d, [s.id]: true }))}
+                  >
+                    Keep mine
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="sw-step-tools">
               <button type="button" aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
               <button type="button" aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
               <button type="button" aria-label={`Remove step ${i + 1}`} disabled={steps.length === 1} onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}>Remove</button>
             </div>
           </li>
-        ))}
+          );
+        })}
       </ol>
       <div className="sw-row">
         <button type="button" className="btn-line sw-btn" onClick={() => setSteps((all) => [...all, blank("human")])}>+ A step a person does</button>

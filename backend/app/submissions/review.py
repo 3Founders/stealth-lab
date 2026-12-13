@@ -955,6 +955,11 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         if parent:
             from app.services import auto_price
             auto_price.ensure_soon(pool, parent)
+            try:
+                from app.submissions import step_library
+                await step_library.sync_signature(pool, str(parent))
+            except Exception:  # noqa: BLE001 -- signature indexing is best-effort
+                log.debug("step_library sync skipped on approval for %s", str(parent)[:8], exc_info=True)
     emailed = False
     if status == "needs_changes" and notify:
         full = await store.get(pool, submission_id)

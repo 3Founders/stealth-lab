@@ -97,6 +97,30 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         instruction = str(body.pop("instruction", "") or "")
         return await _answer(request, api.refine(pool, subject, body, mode=mode, instruction=instruction))
 
+    @server.custom_route("/v1/goals/submissions/match-steps", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def submission_match_steps(request: Request) -> Response:
+        """Slice 23 ("Mathlib for Ways"): match uploaded procedure steps against verified public Ways."""
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        from app.submissions import step_library
+
+        body = await _body(request)
+        title = str(body.get("title") or body.get("goal_name") or "")
+        description = str(body.get("description") or "")
+        steps = body.get("steps") if isinstance(body.get("steps"), list) else []
+        exclude_id = body.get("exclude_submission_id")
+        return await _answer(
+            request,
+            step_library.match_steps(
+                pool,
+                title=title,
+                description=description,
+                steps=steps,
+                exclude_submission_id=str(exclude_id) if exclude_id else None,
+            ),
+        )
+
     @server.custom_route("/v1/goals/submissions", methods=["GET", "POST", "OPTIONS"], include_in_schema=False)
     async def submissions(request: Request) -> Response:
         subject, pool, early = await _begin(request)

@@ -48,6 +48,32 @@ export interface StepIn {
 }
 export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string; forked_from_id?: string }
 
+export interface StepMatch {
+  submission_id: string;
+  procedure_row_id: string;
+  title: string;
+  confidence: "exact" | "strong" | "possible";
+  score: number;
+  match_reason: string;
+  pass_rate: number;
+  verified_runs: number;
+  wilson_score: number;
+  price_paise: number | null;
+  input_types: string[];
+  output_types: string[];
+  input_keys: string[];
+  output_keys: string[];
+  input_bindings: Record<string, string>;
+  output_bindings: Record<string, string>;
+  way_url: string;
+  pinned_way_url: string;
+}
+
+export interface MatchStepsResponse {
+  whole_way_match: StepMatch | null;
+  step_matches: Record<string, StepMatch[]>;
+}
+
 export interface Preview { goal: string; mode: string; mode_label: string; message: string; steps: StepIn[] }
 
 /** The three rewrites a Way can be asked for before it is submitted (app/submissions/refine.py). */
@@ -213,6 +239,22 @@ export function submissionsApi(deps: SubmissionsDeps) {
     // Improve / specialize / abstract: one model call that stores nothing; the person submits the result themselves.
     refine: (s: SubmissionIn, mode: RefineMode, instruction?: string) =>
       call<RefineResult>("POST", "/submissions/refine", { ...body(s), mode, instruction: (instruction || "").trim() }),
+    matchSteps: (s: { title: string; description?: string; steps: StepIn[]; exclude_submission_id?: string }) =>
+      call<MatchStepsResponse>("POST", "/submissions/match-steps", {
+        title: s.title,
+        description: s.description || "",
+        steps: s.steps.map((st, idx) => ({
+          coord: st.coord || String(idx + 1),
+          kind: st.kind,
+          title: st.title,
+          prompt: st.prompt || "",
+          description: st.description || "",
+          locator: typeof st.locator === "string" ? st.locator : st.locator?.value || "",
+          inputs: st.inputs || [],
+          outputs: st.outputs || [],
+        })),
+        ...(s.exclude_submission_id ? { exclude_submission_id: s.exclude_submission_id } : {}),
+      }),
     submit: (s: SubmissionIn) => call<Submission>("POST", "/submissions", body(s)),
     list: () => call<{ submissions: SubmissionRow[] }>("GET", "/submissions").then((r) => r.submissions),
     get: (id: string) => call<Submission>("GET", `/submissions/${encodeURIComponent(id)}`),

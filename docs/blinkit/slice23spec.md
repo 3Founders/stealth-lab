@@ -2,7 +2,7 @@
 
 > **Agents:** Read [`rules.md`](../../rules.md) before starting work and record spec status in [`progress.md`](../../progress.md).
 
-**Status:** Specification
+**Status:** Specification (v2 — incorporating SOTA upgrades: Hoogle/Loogle subtyping lattice, Postgres `tsvector` GIN + `pgvector` HNSW with Reciprocal Rank Fusion $k=60$, Wilson lower-bound reliability rerank, immutable version pinning, bipartite field matching, inline diff preview, and yank-not-delete governance)
 **Date:** 2026-12-13
 **Builds on:** `matching.py` (goal deduplication), `review.py::find_ways`, `htn-kernel` nested `[procedure]` execution with `parent_run_id` / `parent_budget_frame` multi-hop royalties, and Slice 22 (`slice22spec.md`)
 **Scope:**
@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS procedure_signatures (
     p50_latency_ms   INTEGER,
     price_paise      INTEGER,
     summary_text     TEXT NOT NULL DEFAULT '',
+    search_tsv       TSVECTOR GENERATED ALWAYS AS (
+        to_tsvector('english', coalesce(title, '') || ' ' || coalesce(summary_text, ''))
+    ) STORED,
     embedding        vector(1536),                   -- optional pgvector column when enabled
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -84,7 +87,12 @@ CREATE TABLE IF NOT EXISTS procedure_signatures (
 CREATE INDEX IF NOT EXISTS idx_proc_sig_norm_title ON procedure_signatures (normalized_title);
 CREATE INDEX IF NOT EXISTS idx_proc_sig_io ON procedure_signatures USING GIN (input_types, output_types);
 CREATE INDEX IF NOT EXISTS idx_proc_sig_tools ON procedure_signatures USING GIN (tool_handles);
+CREATE INDEX IF NOT EXISTS idx_proc_sig_tsv ON procedure_signatures USING GIN (search_tsv);
 ```
+
+- **Structural Subtyping Lattice (`Loogle` / `Hoogle`):**
+  - `pdf <: document <: file`, `latex <: text`, `markdown <: text`, `html <: text`, `csv <: table <: file`, `json_array <: json`, `github_url <: url <: text`.
+  - Contravariant inputs (a library Way accepting `document` satisfies a step supplying `pdf`) and covariant outputs (a library Way producing `pdf` satisfies a step expecting `file`).
 
 - **Type inference rules (`extract_signature`):**
   - `input_types`: derived from Step 1 `inputs[*].kind` + file `accept` extensions (`.pdf` → `pdf`, `.csv` → `csv`, `.tex` → `latex`, `url`/`github` → `url`, else `text`).
@@ -122,9 +130,9 @@ CREATE INDEX IF NOT EXISTS idx_proc_sig_tools ON procedure_signatures USING GIN 
      - `output_types` overlaps the step's inferred output types (or candidate is a general text/JSON transformer), AND
      - `verified_runs >= 1` with `pass_rate >= 0.80` (or `approval_status = 'approved'` for newly verified canonical library Ways), AND
      - excludes the author's own draft/withdrawn versions of the same submission.
-3. **Tier 3 — `LeanSearch` (Hybrid Semantic + Lexical Rerank):**
-   - Scores candidates via weighted blend:
-     $$\text{score} = 0.55 \cdot \text{semantic\_sim} + 0.25 \cdot \text{lexical\_sim} + 0.15 \cdot \text{io\_compat} + 0.05 \cdot \text{reliability\_bonus}$$
+3. **Tier 3 — `LeanSearch` (Two-Stage RRF $k=60$ + Wilson Score Rerank):**
+   - **Stage 1:** Fuse `tsvector` lexical rank + semantic/embedding rank via **Reciprocal Rank Fusion** (`1/(60 + r_lex) + 1/(60 + r_sem)`) — scale-free with zero score calibration.
+   - **Stage 2 (Top 15 rerank):** Re-score candidates by I/O subtyping compatibility + **Wilson lower-bound** reliability (so `48/50` outranks `1/1`) + cost.
    - Returns top **2** matches per step where `score >= 0.72` (tagged `confidence: "exact" | "strong" | "possible"`).
 4. **Whole-Procedure Duplicate Check:**
    - Also scores the full `(title, description, step_titles)` against existing public Ways; if `score >= 0.85`, returns `whole_way_match` so Studio can suggest **Fork & improve** instead of publishing a duplicate.
