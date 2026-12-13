@@ -213,3 +213,22 @@ def test_shape_mcp_arguments_projects_deepwiki_context7_and_keenable():
     assert "https://github.com/vercel/next.js" in shaped_kf["urls"]
     assert "extra_bloat" not in shaped_kf
 
+
+def test_use_kernel_defaults_true_when_url_configured_and_respects_explicit_off(monkeypatch):
+    from app.services import room_runs
+
+    monkeypatch.delenv("ROOM_RUNS_USE_KERNEL", raising=False)
+    monkeypatch.setenv("HTN_KERNEL_URL", "https://kell-kernel-production.up.railway.app")
+    assert room_runs._use_kernel() is True
+
+    monkeypatch.setenv("ROOM_RUNS_USE_KERNEL", "0")
+    assert room_runs._use_kernel() is False
+
+    monkeypatch.setenv("ROOM_RUNS_USE_KERNEL", "off")
+    assert room_runs._use_kernel() is False
+
+    monkeypatch.delenv("ROOM_RUNS_USE_KERNEL", raising=False)
+    monkeypatch.setenv("HTN_KERNEL_URL", "")
+    assert room_runs._use_kernel() is False
+
+

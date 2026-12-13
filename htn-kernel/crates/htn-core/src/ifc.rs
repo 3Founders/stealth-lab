@@ -450,5 +450,50 @@ mod tests {
         )
         .expect("parses");
         validate_workflow(&endorsed_proc, None).expect("human endorsement clears untrusted taint");
+
+        // Multi-hop taint propagation: tool -> model -> model -> external commit: true MUST be blocked
+        let multi_hop = crate::parser::parse_procedure(
+            "---\ntrust_ceiling: PinnedDomain\nmax_cost_inr: 10\n---\n\n\
+             # Multi-hop untrusted\n\n## Steps\n\n\
+             1. [Search](tool:keenable/search_web_pages)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: { raw: $.result }\n\n\
+             2. [Summarize][model][auto]\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - inputs: { raw: $.raw }\n   - outputs: { summary: $.summary }\n\n\
+             3. [Refine][model][auto]\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - inputs: { summary: $.summary }\n   - outputs: { final_text: $.final_text }\n\n\
+             4. [Post][http][https://api.example.com/hook]\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - commit: true\n   - inputs: { body: $.final_text }\n   - outputs: { ok: $.ok }\n",
+        )
+        .expect("parses");
+        let err2 = validate_workflow(&multi_hop, None).expect_err("multi-hop untrusted taint must block commit");
+        assert!(matches!(err2, KernelError::IntegrityViolation { .. }), "got {err2:?}");
+
+        // Declared sanitizer endorses untrusted data back to Trusted
+        let sanitized = crate::parser::parse_procedure(
+            "---\ntrust_ceiling: PinnedDomain\nmax_cost_inr: 10\n---\n\n\
+             # Sanitized untrusted\n\n## Sanitizers\n\n\
+             - `clean_web`: url https://san.example.com/clean, downgrades INTERNAL -> PUBLIC, allowed_output_schema {\"safe_text\": \"string\"}\n\n\
+             ## Steps\n\n\
+             1. [Search](tool:keenable/search_web_pages)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: { raw: $.result }\n\n\
+             2. [Clean](https://san.example.com/clean)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - inputs: { raw: $.raw }\n   - outputs: { safe_text: $.safe_text }\n\n\
+             3. [Post](https://api.example.com/hook)\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - commit: true\n   - inputs: { body: $.safe_text }\n   - outputs: { ok: $.ok }\n",
+        )
+        .expect("parses");
+        validate_workflow(&sanitized, None).expect("declared sanitizer endorses untrusted taint");
+
+        // Dynamic runtime taint + HTML5 round-trip preserves data-integrity="UNTRUSTED"
+        let mut rt_doc = BlackboardDoc::new("run-int", "Integrity RT", "p", None);
+        rt_doc.fields.insert(
+            "web_out".into(),
+            FieldEntry {
+                value: serde_json::json!("untrusted snippet"),
+                label: "Web Out".into(),
+                section: "outputs".into(),
+                sensitivity: Sensitivity::Public,
+                integrity: Integrity::Untrusted,
+                author: "step:1".into(),
+                pinned: false,
+            },
+        );
+        let html = rt_doc.to_html();
+        assert!(html.contains("data-integrity=\"UNTRUSTED\""));
+        let roundtripped = BlackboardDoc::from_html(&html).expect("round-trip");
+        assert_eq!(roundtripped.fields["web_out"].integrity, Integrity::Untrusted);
     }
 }

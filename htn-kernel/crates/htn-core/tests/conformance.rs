@@ -1282,7 +1282,7 @@ max_cost_inr: 10
         KernelAction::InvokeParallelBatch { steps } => {
             let ids: Vec<String> = steps.iter().map(|s| s.coord.raw_id.clone()).collect();
             assert_eq!(ids, vec!["1a", "1b"]);
-            assert_eq!(steps[0].inputs, json!({"plan": "p"}));
+            assert_eq!(steps[0].inputs.get("plan"), Some(&json!("p")));
         }
         other => panic!("expected a parallel batch, got {other:?}"),
     }

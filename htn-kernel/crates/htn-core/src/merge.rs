@@ -646,5 +646,19 @@ mod tests {
                 ]
             })
         );
+
+        // Edge case 1: delete vs modify conflict on same id -> must fail closed (Err)
+        let ours_del = json!({"findings": []});
+        let theirs_mod = json!({"findings": [{"id": "F-1", "severity": "critical", "status": "open"}]});
+        assert!(three_way_merge_json(Some(&base), Some(&ours_del), Some(&theirs_mod)).is_err());
+
+        // Edge case 2: duplicate id inside one branch -> must fail closed (Err)
+        let dup_ours = json!({"findings": [{"id": "F-1", "a": 1}, {"id": "F-1", "a": 2}]});
+        let clean_theirs = json!({"findings": [{"id": "F-1", "b": 3}]});
+        assert!(three_way_merge_json(Some(&base), Some(&dup_ours), Some(&clean_theirs)).is_err());
+
+        // Edge case 3: missing id / mixed primitive element -> must fail closed (Err)
+        let mixed_ours = json!({"findings": [{"id": "F-1"}, "raw-string"]});
+        assert!(three_way_merge_json(Some(&base), Some(&mixed_ours), Some(&theirs_mod)).is_err());
     }
 }
