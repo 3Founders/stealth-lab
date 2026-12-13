@@ -209,7 +209,7 @@ class WarmSandboxPool:
                 "resources": {"cpu": 2, "memory": 4, "disk": 4},
                 "auto_sleep": True,
                 "idle_timeout_seconds": WARM_IDLE_SECONDS,
-                "auto_delete_seconds": WARM_LEASE_TTL_S,
+                "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
                 "network": _agent37_network_spec(network),
             }
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -436,7 +436,7 @@ class Agent37:
                         "resources": {"cpu": 2, "memory": 4, "disk": 4},
                         "auto_sleep": True,
                         "idle_timeout_seconds": MIN_IDLE_SECONDS,
-                        "auto_delete_seconds": 600,
+                        "auto_delete_seconds": 3600,
                         "network": _agent37_network_spec(network),
                     }
                     made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)

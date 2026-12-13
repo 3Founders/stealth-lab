@@ -150,7 +150,7 @@ def build_kell_loop_script(
         import html, json, os, re, subprocess, sys, urllib.parse, urllib.request
 
         CFG = {cfg}
-        STDIN_DATA = sys.stdin.read().strip()
+        STDIN_DATA = globals().get("_PRELOADED_STDIN") if "_PRELOADED_STDIN" in globals() else sys.stdin.read().strip()
         TOOLS = [
             {{"type": "function", "function": {{"name": "bash", "description": "Run any shell command in /workspace (git clone, curl, python3, pip, etc.)", "parameters": {{"type": "object", "properties": {{"command": {{"type": "string"}}}}, "required": ["command"]}}}}}},
             {{"type": "function", "function": {{"name": "web_fetch", "description": "Fetch any public https:// web page, docs URL, or GitHub repository into clean Markdown/text", "parameters": {{"type": "object", "properties": {{"url": {{"type": "string"}}}}, "required": ["url"]}}}}}},
@@ -386,6 +386,117 @@ def build_kell_loop_script(
     """)
 
 
+def build_pi_cli_preamble(
+    *,
+    prompt: str,
+    model: str,
+    api_base: str,
+    api_token: str,
+    timeout_s: int = 180,
+    harness_run_token: str = "",
+) -> str:
+    """Try running the real `@mariozechner/pi-coding-agent` (`pi`) CLI in headless `-p` mode.
+
+    Configures `~/.pi/agent/models.json` with Kell's OpenAI-compatible gateway + `.mcp.json` proxy.
+    If `pi` succeeds and produces non-empty output (or `/out` deliverables), prints the result
+    and exits 0. If `pi` is not installed in the sandbox or fails (e.g. 429 / timeout), falls
+    through cleanly to `build_kell_loop_script` with `_PRELOADED_STDIN` preserved.
+    """
+    mcp_cfg = build_mcp_proxy_config(harness_run_token) if harness_run_token else None
+    pi_cfg = json.dumps({
+        "prompt": prompt,
+        "model": model or "auto",
+        "api_base": api_base.rstrip("/"),
+        "api_token": api_token,
+        "timeout_s": max(45, int(timeout_s or 180) - 30),
+        "mcp_cfg": mcp_cfg,
+    })
+    return textwrap.dedent(f"""\
+        import json as _pi_json, os as _pi_os, shutil as _pi_shutil, subprocess as _pi_sub, sys as _pi_sys
+
+        _PRELOADED_STDIN = _pi_sys.stdin.read().strip()
+        _PI_CFG = {pi_cfg}
+        _pi_os.makedirs("/workspace", exist_ok=True)
+        _pi_os.makedirs("/out", exist_ok=True)
+        _pi_bin = (
+            _pi_shutil.which("pi")
+            or ("/usr/local/bin/pi" if _pi_os.path.isfile("/usr/local/bin/pi") else None)
+            or ("/root/.npm-global/bin/pi" if _pi_os.path.isfile("/root/.npm-global/bin/pi") else None)
+        )
+        if _pi_bin and _PI_CFG.get("api_token"):
+            try:
+                _pi_dir = _pi_os.path.expanduser("~/.pi/agent")
+                _pi_os.makedirs(_pi_dir, exist_ok=True)
+                _models_doc = {{
+                    "providers": {{
+                        "kell": {{
+                            "baseUrl": _PI_CFG["api_base"],
+                            "api": "openai-completions",
+                            "apiKey": _PI_CFG["api_token"],
+                            "models": [
+                                {{
+                                    "id": _PI_CFG["model"],
+                                    "contextWindow": 128000,
+                                    "maxTokens": 8192,
+                                }}
+                            ],
+                        }}
+                    }}
+                }}
+                with open(_pi_os.path.join(_pi_dir, "models.json"), "w", encoding="utf-8") as _mf:
+                    _pi_json.dump(_models_doc, _mf)
+                if _PI_CFG.get("mcp_cfg"):
+                    with open("/workspace/.mcp.json", "w", encoding="utf-8") as _mcf:
+                        _pi_json.dump(_PI_CFG["mcp_cfg"], _mcf)
+                _pi_prompt = (
+                    "You are running inside a Kell sandbox (/workspace) with full shell and file tools. "
+                    "Write final deliverables into /out/ and return your complete final answer.\\n\\n"
+                    + _PI_CFG["prompt"]
+                    + ("\\n\\nStep inputs (JSON):\\n" + _PRELOADED_STDIN[:24000] if _PRELOADED_STDIN else "")
+                )
+                _pi_proc = _pi_sub.run(
+                    [_pi_bin, "--provider", "kell", "--model", _PI_CFG["model"], "--no-session", "-p", _pi_prompt],
+                    cwd="/workspace",
+                    capture_output=True,
+                    text=True,
+                    timeout=_PI_CFG["timeout_s"],
+                )
+                _pi_out = (_pi_proc.stdout or "").strip()
+                if _pi_proc.returncode == 0:
+                    if len(_pi_out) < 600:
+                        _parts = []
+                        for _dp in ("/out", "/home/node/work"):
+                            if _pi_os.path.isdir(_dp):
+                                for _fn in sorted(_pi_os.listdir(_dp)):
+                                    if _fn.endswith((".md", ".txt", ".json", ".tex", ".html")):
+                                        _fp = _pi_os.path.join(_dp, _fn)
+                                        if _pi_os.path.isfile(_fp):
+                                            try:
+                                                _txt = open(_fp, "r", encoding="utf-8", errors="replace").read().strip()
+                                                if _txt and len(_txt) > len(_pi_out):
+                                                    _parts.append(f"## Deliverable: {{_fn}}\\n\\n{{_txt[:35000]}}")
+                                            except Exception:
+                                                pass
+                            if _parts:
+                                break
+                        if _parts:
+                            _comb = "\\n\\n---\\n\\n".join(_parts)
+                            _pi_out = (_pi_out + "\\n\\n" + _comb).strip() if _pi_out else _comb
+                            _pi_out = _pi_out[:45000]
+                    if len(_pi_out) >= 120:
+                        _pi_sys.stderr.write("[kell-harness] executed via real pi CLI\\n")
+                        print(_pi_out)
+                        _pi_sys.exit(0)
+                    _pi_sys.stderr.write(f"[kell-harness] pi CLI output too short ({{len(_pi_out)}} chars); falling back to kell-loop\\n")
+                else:
+                    _pi_sys.stderr.write(f"[kell-harness] pi CLI exited {{_pi_proc.returncode}}: {{(_pi_proc.stderr or '')[:240]}}; falling back to kell-loop\\n")
+            except Exception as _pi_exc:
+                _pi_sys.stderr.write(f"[kell-harness] pi CLI error ({{_pi_exc}}); falling back to kell-loop\\n")
+        else:
+            _pi_sys.stderr.write("[kell-harness] pi binary not found in sandbox; using kell-loop\\n")
+    """)
+
+
 async def run_agent(
     *,
     harness: str,
@@ -452,7 +563,17 @@ async def run_agent(
         fb_base = "https://api.deepinfra.com/v1/openai"
         fb_token = os.environ["DEEPINFRA_KEY"].strip()
         fb_model = "zai-org/GLM-5.3-Flash"
-    script = locator_mount_preamble + build_kell_loop_script(
+    pi_preamble = ""
+    if resolved == "pi":
+        pi_preamble = build_pi_cli_preamble(
+            prompt=effective_prompt,
+            model=resolved_model,
+            api_base=gateway_base,
+            api_token=token,
+            timeout_s=timeout_s,
+            harness_run_token=harness_run_token,
+        )
+    script = locator_mount_preamble + pi_preamble + build_kell_loop_script(
         prompt=effective_prompt,
         model=resolved_model,
         api_base=gateway_base,
