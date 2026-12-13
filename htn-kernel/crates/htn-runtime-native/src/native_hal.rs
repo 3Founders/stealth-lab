@@ -1846,14 +1846,14 @@ impl NativeHal {
         invocation: &StepInvocation,
         run_id: &str,
     ) -> Result<AdapterOutcome, HalError> {
-        // A tool step names a *registered* tool, never a host. `tool://<registration>/<tool>` is the only
-        // shape that runs; a raw `mcp+https://…` URL would make a published `.procedure.md` a way to make
-        // the kernel dial a stranger, so it is refused rather than followed (S04 §3.6, exit test 7).
-        if invocation.url.starts_with("tool://") {
+        // A tool step names a *registered* tool, never a host. `tool:<registration>/<tool>` (or legacy
+        // `tool://<registration>/<tool>`) is the only shape that runs; a raw `mcp+https://…` URL would make a
+        // published `.procedure.md` dial a stranger, so it is refused rather than followed (S04 §3.6, exit test 7).
+        if invocation.url.starts_with("tool:") {
             return self.run_tool_bridge(invocation, run_id).await;
         }
         Err(HalError::Protocol(format!(
-            "TOOL_UNREGISTERED: `{}` is a raw URL, not a registered tool; a tool step must name `tool://<registration>/<tool>`",
+            "TOOL_UNREGISTERED: `{}` is a raw URL, not a registered tool; a tool step must name `tool:<registration>/<tool>`",
             invocation.url
         )))
     }
@@ -2804,7 +2804,7 @@ pub fn tool_handle(url: &str) -> Result<(String, String), HalError> {
         .map_err(|e| HalError::Url(format!("`{url}` is not a tool handle: {e}")))?;
     if parsed.scheme() != "tool" {
         return Err(HalError::Protocol(format!(
-            "TOOL_UNREGISTERED: `{url}` is a raw URL, not a registered tool; use `tool://<registration>/<tool>`"
+            "TOOL_UNREGISTERED: `{url}` is a raw URL, not a registered tool; use `tool:<registration>/<tool>`"
         )));
     }
     let registration = parsed
@@ -2813,7 +2813,7 @@ pub fn tool_handle(url: &str) -> Result<(String, String), HalError> {
     let tool = parsed.path().trim_start_matches('/');
     if tool.is_empty() {
         return Err(HalError::Url(format!(
-            "`{url}` names no tool; use `tool://<registration>/<tool>`"
+            "`{url}` names no tool; use `tool:<registration>/<tool>`"
         )));
     }
     Ok((registration.to_string(), tool.to_string()))

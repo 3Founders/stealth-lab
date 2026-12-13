@@ -427,9 +427,9 @@ impl Executor {
         if url.starts_with("mcp+stdio://") {
             return Executor::Stdio;
         }
-        // A registered tool (S04 §3.6): the kernel hands it to the product's bridge, which holds the credential
-        // and the pins. Without this arm the step fell through to `Http` and the kernel tried to dial `tool://`.
-        if url.starts_with("tool://") {
+        // A registered tool (S04 §3.6): accepts both canonical `tool:<reg>/<tool>` and legacy `tool://<reg>/<tool>`.
+        // Without this arm the step fell through to `Http` and the kernel tried to dial `tool:`.
+        if url.starts_with("tool:") {
             return Executor::Mcp;
         }
         if url.starts_with("mcp+") {

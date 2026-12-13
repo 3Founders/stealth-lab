@@ -4,14 +4,14 @@ Specializes: Venture Due Diligence
 Visibility: private
 Pricing: auto_paid
 Data-Class: standard
-Inputs: Company name, GitHub repo URL, Staging URL, Pitch deck (file:.pdf), Customer ARR CSV (file:.csv), Authorization confirmation
+Inputs: Company name, GitHub repo URL, Staging URL, Pitch deck (file:.pdf,.md,.txt, optional), Customer ARR CSV (file:.csv,.txt, optional), Authorization confirmation
 
 ## Steps
 
 1. [Collect diligence package and authorization][human][human:self]
    - assignee: buyer
    - do: Provide the target company name, public or authorized GitHub repo URL, live staging URL, pitch deck PDF, customer ARR cohort CSV, and explicit written authorization to audit.
-   - inputs: Company name, GitHub repo URL, Staging URL, Pitch deck (file:.pdf), Customer ARR CSV (file:.csv), Authorization confirmation
+   - inputs: Company name, GitHub repo URL, Staging URL, Pitch deck (file:.pdf,.md,.txt, optional), Customer ARR CSV (file:.csv,.txt, optional), Authorization confirmation
    - outputs: intake_package
 
 2a. [Query DeepWiki MCP for repository architecture][tool][https://mcp.deepwiki.com/mcp::ask_question]
