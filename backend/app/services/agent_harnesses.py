@@ -48,6 +48,12 @@ HARNESS_SPECS: dict[str, dict[str, Any]] = {
         "runtime": "python",
         "description": "Zero-install pure-Python ReAct harness (bash, read, write, edit) routed through Kell's gateway.",
     },
+    "claude-agent-sdk": {
+        "name": "Claude Agent SDK",
+        "pkg": "@anthropic-ai/claude-agent-sdk",
+        "runtime": "node",
+        "description": "Anthropic Claude Agent SDK headless agent runtime (BYO Anthropic key or Kell gateway).",
+    },
     "claude-code": {
         "name": "Claude Code (Headless)",
         "pkg": "@anthropic-ai/claude-code",

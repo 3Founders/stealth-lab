@@ -797,6 +797,50 @@ impl BlackboardDoc {
                 )
             })
             .collect();
+        let revisions: Vec<Value> = self
+            .revisions
+            .iter()
+            .map(|snap| {
+                let snap_fields: serde_json::Map<String, Value> = snap
+                    .fields
+                    .iter()
+                    .map(|(k, f)| {
+                        (
+                            k.clone(),
+                            serde_json::json!({
+                                "value": f.value,
+                                "display": display_value(&f.value),
+                                "label": f.label,
+                                "section": f.section,
+                                "sensitivity": f.sensitivity.label(),
+                                "author": f.author,
+                                "pinned": f.pinned,
+                            }),
+                        )
+                    })
+                    .collect();
+                let snap_steps: Vec<Value> = snap
+                    .steps
+                    .iter()
+                    .map(|r| {
+                        serde_json::json!({
+                            "coord": r.coord.raw_id,
+                            "label": r.label,
+                            "status": r.status.tag(),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "revision": snap.revision,
+                    "at_ms": snap.at_ms,
+                    "reason": snap.reason,
+                    "workspace_diff": snap.workspace_diff,
+                    "workspace_tree": snap.workspace_tree,
+                    "fields": Value::Object(snap_fields),
+                    "steps": snap_steps,
+                })
+            })
+            .collect();
         serde_json::json!({
             "run_id": self.run_id,
             "title": self.title,
@@ -809,6 +853,8 @@ impl BlackboardDoc {
             "steps": steps,
             "fields": Value::Object(fields),
             "workspace_tree": self.workspace_tree,
+            "revisions": revisions,
+            "workspace_oplog": self.workspace_oplog,
             "pending_commits": self.pending_commits.len(),
             "escrow": {
                 "locked_inr": crate::escrow::locked_inr(self),

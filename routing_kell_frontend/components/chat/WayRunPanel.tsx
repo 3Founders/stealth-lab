@@ -314,12 +314,12 @@ export function RefutationCard({ refutation, onJump }: { refutation: Refutation;
 }
 
 /**
- * The Workspace view (docs/blinkit/slice02spec.md §3.5): the same kernel snapshot the deck reads, shown as the things
- * an author needs when a run misbehaves — the step graph, every field with who wrote it and whether it is pinned, and
- * the workspace source. It creates no state of its own: `board` is `snapshot_json()` and every action goes through the
- * same `setField` the deck's pin uses, so the two views can never disagree.
+ * The Workspace view (Slice 22): uses the same Guided rail+page layout (`wr-body` / `wr-rail` /
+ * `wr-page` / `wr-pager`), where each rail tab is a Blackboard Commit (`rev 1`, `rev 2`, …).
+ * Selecting a commit shows its workspace file diff, files in `workspace_tree`, fields at that
+ * commit (with live Pin/Edit on HEAD), and step statuses.
  */
-function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, onOpenFile, roomId }: {
+function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, onOpenFile }: {
   board: TrialDocument | null
   boardLoaded: boolean
   hasRun: boolean
@@ -335,24 +335,40 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
   onOpenFile?: (file: FileOut) => void
   roomId?: string
 }) {
-  const [source, setSource] = useState<string | null>(null)
-  const [sourceError, setSourceError] = useState<string | null>(null)
+  const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const [showInternal, setShowInternal] = useState(false)
-  useEffect(() => {
-    if (!roomId || !board) return
-    let gone = false
-    void getCanvasHtml(roomId).then((html) => {
-      if (gone) return
-      setSource(html)
-      setSourceError(html ? null : "the workspace document could not be read")
-    }).catch((e) => { if (!gone) setSourceError(String((e as Error)?.message || e)) })
-    return () => { gone = true }
-  }, [roomId, board])
+
+  // Build commit list from `board.revisions`, always ensuring HEAD is present as the last tab.
+  const headRev = revision ?? board?.revision ?? 1
+  const commits = useMemo(() => {
+    if (!board) return []
+    const list = [...(board.revisions || [])]
+    const hasHead = list.some((c) => c.revision === board.revision)
+    if (!hasHead) {
+      list.push({
+        revision: board.revision,
+        at_ms: Date.now(),
+        reason: list.length === 0 ? "Initial commit" : `HEAD (rev ${board.revision})`,
+        workspace_diff: null,
+        workspace_tree: board.workspace_tree || {},
+        fields: board.fields || {},
+        steps: (board.steps || []).map((s) => ({ coord: s.coord, label: s.label, status: s.status })),
+      })
+    }
+    return list.sort((a, b) => a.revision - b.revision)
+  }, [board])
+
+  const activeIdx = useMemo(() => {
+    if (commits.length === 0) return 0
+    if (selectedRev === null) return commits.length - 1
+    const idx = commits.findIndex((c) => c.revision === selectedRev)
+    return idx >= 0 ? idx : commits.length - 1
+  }, [commits, selectedRev])
 
   if (!board && !boardLoaded) {
     return (
       <section className="dg-way-workspace" aria-label="Workspace">
-        <p className="dg-way-note" aria-busy="true">Reading this run&rsquo;s workspace…</p>
+        <p className="dg-way-note" aria-busy="true">Reading this run&rsquo;s commits…</p>
       </section>
     )
   }
@@ -370,45 +386,16 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
         </header>
         <p className="dg-way-note">
           {hasRun
-            ? "This run does not have a live kernel blackboard (earlier runner). Start a new run to inspect and pin live fields."
-            : "Start this Way to create its live workspace."}
+            ? "This run has no recorded blackboard commits yet. Start a new run to inspect revision commits."
+            : "Start this Way to create its live commit history."}
         </p>
-        {hasRun && inputEntries.length > 0 && (
-          <section className="dg-way-ws-block" aria-label="Recorded inputs">
-            <h3>Recorded inputs</h3>
-            <table className="dg-way-fields">
-              <thead><tr><th>Key</th><th>Value</th></tr></thead>
-              <tbody>
-                {inputEntries.map(([k, v]) => (
-                  <tr key={k}>
-                    <td><code>{k}</code></td>
-                    <td>{typeof v === "string" ? v : v?.name || ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-        )}
-        {hasRun && fallbackSteps.length > 0 && (
-          <section className="dg-way-ws-block" aria-label="Recorded steps">
-            <h3>Steps</h3>
-            <ol className="dg-way-ws-steps">
-              {fallbackSteps.map((s) => (
-                <li key={s.n}>
-                  <span className="dg-way-ws-coord">{s.n}</span>
-                  <span className="dg-way-ws-label">{s.title || `Step ${s.n}`}</span>
-                  <span className="dg-way-ws-state">{s.kind || s.by || "recorded"}</span>
-                </li>
-              ))}
-            </ol>
-          </section>
-        )}
       </section>
     )
   }
-  const rawFields = board.fields || {}
-  // S10 §3.9: only fields that were actually supplied or written are shown. A null/blank row is not
-  // information — it is the residue of a fake seed — so it is hidden rather than offered for editing.
+
+  const activeCommit = commits[activeIdx] || commits[commits.length - 1]
+  const isHead = activeCommit ? activeCommit.revision === board.revision : true
+  const rawFields = (isHead ? board.fields : activeCommit?.fields) || {}
   const isPresentField = ([, entry]: [string, { value?: unknown }]) => {
     const value = entry?.value
     return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "")
@@ -425,6 +412,11 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
   const primaryFields = allFields.filter(([key]) => !isInternalField(key))
   const hiddenCount = allFields.length - primaryFields.length
   const fields = showInternal ? allFields : primaryFields
+  const wsTree = (isHead ? board.workspace_tree : activeCommit?.workspace_tree) || {}
+  const wsEntries = Object.entries(wsTree)
+  const diff = activeCommit?.workspace_diff
+  const commitSteps = activeCommit?.steps || (board.steps || []).map((s) => ({ coord: s.coord, label: s.label, status: s.status }))
+
   const displayFieldValue = (key: string, val: unknown): string => {
     if (isBlobRef(val)) {
       const fname = rawFields[`${key}_name`]?.value
@@ -437,120 +429,213 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     const norm = (s: string) => s.toLowerCase().replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim()
     return norm(key) === norm(label)
   }
-  const steps = board.steps || []
-  return (
-    <section className="dg-way-workspace" aria-label="Workspace">
-      <header className="dg-way-ws-head">
-        <p className="wr-meta">
-          revision {revision ?? board.revision} · {fields.length} field{fields.length === 1 ? "" : "s"} · {steps.length} step{steps.length === 1 ? "" : "s"}
-        </p>
-        <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
-      </header>
 
-      <section className="dg-way-ws-block" aria-label="Fields">
-        <div className="dg-way-ws-head">
-          <h3>Fields</h3>
-          {hiddenCount > 0 && (
-            <button type="button" className="dg-way-swap" onClick={() => setShowInternal((v) => !v)}>
-              {showInternal ? "Hide internal fields" : `Show ${hiddenCount} internal field${hiddenCount === 1 ? "" : "s"}`}
-            </button>
+  return (
+    <section className="dg-way-workspace" aria-label="Workspace commits">
+      <div className="wr-body">
+        <nav className="wr-rail" aria-label="Blackboard commits">
+          {commits.map((c, idx) => {
+            const selected = idx === activeIdx
+            const addN = c.workspace_diff?.added?.length || 0
+            const modN = c.workspace_diff?.modified?.length || 0
+            const delN = c.workspace_diff?.deleted?.length || 0
+            const diffBadge = addN + modN + delN > 0 ? `+${addN} ~${modN}${delN ? ` -${delN}` : ""}` : ""
+            return (
+              <button
+                key={c.revision}
+                type="button"
+                className="wr-rail-item"
+                data-active={selected || undefined}
+                data-state={c.revision === headRev ? "done" : "done"}
+                aria-current={selected ? "step" : undefined}
+                onClick={() => setSelectedRev(c.revision)}
+              >
+                <span className="wr-rail-num">r{c.revision}</span>
+                <span className="wr-rail-text">
+                  <span className="wr-rail-title">{c.reason || `Revision ${c.revision}`}</span>
+                  {diffBadge && <span className="wr-rail-sub">{diffBadge}</span>}
+                </span>
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="wr-page">
+          {activeCommit && (
+            <div className="wr-card" data-state="done">
+              <header className="wr-card-head">
+                <div>
+                  <p className="wr-meta">
+                    Commit rev {activeCommit.revision} {isHead ? "· HEAD" : "· snapshot"}
+                    {diff?.new_tree_hash ? ` · tree ${diff.new_tree_hash.slice(0, 10)}` : ""}
+                  </p>
+                  <h3 className="wr-card-title">{activeCommit.reason || `Revision ${activeCommit.revision}`}</h3>
+                </div>
+                <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+              </header>
+
+              {diff && ((diff.added?.length || 0) + (diff.modified?.length || 0) + (diff.deleted?.length || 0) > 0) && (
+                <section className="dg-way-ws-block" aria-label="Commit diff">
+                  <h4>Commit diff</h4>
+                  <ul className="dg-way-ws-steps">
+                    {(diff.added || []).map((p) => (
+                      <li key={`a:${p}`}><span className="dg-way-ws-coord">+</span><code>{p}</code></li>
+                    ))}
+                    {(diff.modified || []).map((p) => (
+                      <li key={`m:${p}`}><span className="dg-way-ws-coord">~</span><code>{p}</code></li>
+                    ))}
+                    {(diff.deleted || []).map((p) => (
+                      <li key={`d:${p}`}><span className="dg-way-ws-coord">-</span><code>{p}</code></li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {wsEntries.length > 0 && (
+                <section className="dg-way-ws-block" aria-label="Workspace files">
+                  <h4>Workspace files ({wsEntries.length})</h4>
+                  <table className="dg-way-fields">
+                    <thead>
+                      <tr><th scope="col">Path</th><th scope="col">Author</th><th scope="col">Size</th><th scope="col">Blob</th></tr>
+                    </thead>
+                    <tbody>
+                      {wsEntries.map(([path, ref]) => (
+                        <tr key={path} data-sensitivity={ref.sensitivity}>
+                          <td><code>{path}</code></td>
+                          <td><span className="wr-meta">{ref.author_step}</span></td>
+                          <td><span className="wr-meta">{ref.size_bytes} B</span></td>
+                          <td><code>{ref.uri.slice(0, 22)}…</code></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </section>
+              )}
+
+              <section className="dg-way-ws-block" aria-label="Fields">
+                <div className="dg-way-ws-head">
+                  <h4>Blackboard fields ({fields.length})</h4>
+                  {hiddenCount > 0 && (
+                    <button type="button" className="dg-way-swap" onClick={() => setShowInternal((v) => !v)}>
+                      {showInternal ? "Hide internal" : `Show ${hiddenCount} internal`}
+                    </button>
+                  )}
+                </div>
+                <table className="dg-way-fields">
+                  <thead>
+                    <tr>
+                      <th scope="col">Field</th>
+                      <th scope="col">Value</th>
+                      <th scope="col">Written by</th>
+                      {isHead && <th scope="col">Pin</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fields.map(([key, f], fi) => {
+                      const shown = displayFieldValue(key, f.value)
+                      const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
+                      const isBuyerInput =
+                        f.author === "buyer" ||
+                        f.author === "human" ||
+                        key in (fallbackInputs || {}) ||
+                        Object.keys(fallbackInputs || {}).some((ik) => ik.endsWith(`.${key}`))
+                      const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
+                      return (
+                        <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
+                          <th scope="row">
+                            <code>{key}</code>
+                            {!sameFieldName(key, f.label) && (
+                              <span className="dg-way-ws-label">{f.label}</span>
+                            )}
+                            {f.sensitivity && f.sensitivity !== "INTERNAL" && (
+                              <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
+                            )}
+                          </th>
+                          <td>
+                            {isHead && editing?.key === key ? (
+                              <div className="dg-way-ws-edit">
+                                <input aria-label={`New value for ${key}`} value={editing.text} autoFocus
+                                  onChange={(e) => onEditing({ key, text: e.target.value })}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") void onField(key, parseValue(editing.text))
+                                    if (e.key === "Escape") onEditing(null)
+                                  }} />
+                                <button type="button" className="dg-way-swap" disabled={busy}
+                                  onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
+                                <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
+                              </div>
+                            ) : wsCanvasDoc && onOpenFile ? (
+                              <div className="dg-way-filerow">
+                                <span className="dg-way-fname">{wsCanvasDoc.name}</span>
+                                <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
+                                  Open in Canvas
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="dg-way-ws-value" title={renderValue(f.value)}
+                                onDoubleClick={() => { if (isHead) onEditing({ key, text: renderValue(f.value) }) }}>
+                                {shown}
+                              </span>
+                            )}
+                          </td>
+                          <td><span className="wr-meta align-keep">{f.author || "—"}</span></td>
+                          {isHead && (
+                            <td>
+                              <button type="button" className="dg-way-swap" disabled={busy}
+                                aria-pressed={f.pinned}
+                                title={f.pinned ? "Unpin: let the run write this field again" : "Pin: keep this value whatever the run writes"}
+                                onClick={() => void onField(key, null, !f.pinned)}>
+                                {f.pinned ? "Pinned" : "Pin"}
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+                {fields.length === 0 && <p className="dg-way-note">No fields committed at this revision.</p>}
+              </section>
+
+              {commitSteps.length > 0 && (
+                <section className="dg-way-ws-block" aria-label="Step states at commit">
+                  <h4>Steps at rev {activeCommit.revision}</h4>
+                  <ol className="dg-way-dag">
+                    {commitSteps.map((s) => (
+                      <li key={s.coord} data-status={String(s.status).toLowerCase()}>
+                        <span className="dg-way-dag-title">{s.label}</span>
+                        <span className="dg-way-ws-state">{String(s.status).toLowerCase()}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+              )}
+
+              {commits.length > 1 && (
+                <footer className="wr-pager">
+                  <button
+                    type="button"
+                    className="dg-way-swap"
+                    disabled={activeIdx <= 0}
+                    onClick={() => setSelectedRev(commits[Math.max(0, activeIdx - 1)].revision)}
+                  >
+                    Previous commit
+                  </button>
+                  <span className="wr-meta">Commit {activeIdx + 1} of {commits.length}</span>
+                  <button
+                    type="button"
+                    className="dg-way-swap"
+                    disabled={activeIdx >= commits.length - 1}
+                    onClick={() => setSelectedRev(commits[Math.min(commits.length - 1, activeIdx + 1)].revision)}
+                  >
+                    Next commit
+                  </button>
+                </footer>
+              )}
+            </div>
           )}
         </div>
-        <p className="wr-meta">
-          A pinned field is never overwritten by a step. Unpin one to hand it back to the run.
-        </p>
-        <table className="dg-way-fields">
-          <thead>
-            <tr><th scope="col">Field</th><th scope="col">Value</th><th scope="col">Written by</th><th scope="col">Pin</th></tr>
-          </thead>
-          <tbody>
-            {fields.map(([key, f], fi) => {
-              const shown = displayFieldValue(key, f.value)
-              const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
-              const isBuyerInput =
-                f.author === "buyer" ||
-                f.author === "human" ||
-                key in (fallbackInputs || {}) ||
-                Object.keys(fallbackInputs || {}).some((ik) => ik.endsWith(`.${key}`))
-              const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
-              return (
-              <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
-                <th scope="row">
-                  <code>{key}</code>
-                  {!sameFieldName(key, f.label) && (
-                    <span className="dg-way-ws-label">{f.label}</span>
-                  )}
-                  {f.sensitivity && f.sensitivity !== "INTERNAL" && (
-                    <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
-                  )}
-                </th>
-                <td>
-                  {editing?.key === key ? (
-                    <div className="dg-way-ws-edit">
-                      <input aria-label={`New value for ${key}`} value={editing.text} autoFocus
-                        onChange={(e) => onEditing({ key, text: e.target.value })}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void onField(key, parseValue(editing.text))
-                          if (e.key === "Escape") onEditing(null)
-                        }} />
-                      <button type="button" className="dg-way-swap" disabled={busy}
-                        onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
-                      <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
-                    </div>
-                  ) : wsCanvasDoc && onOpenFile ? (
-                    <div className="dg-way-filerow">
-                      <span className="dg-way-fname">{wsCanvasDoc.name}</span>
-                      <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
-                        Open in Canvas
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="dg-way-ws-value" title={renderValue(f.value)}
-                      onDoubleClick={() => onEditing({ key, text: renderValue(f.value) })}>
-                      {shown}
-                    </span>
-                  )}
-                </td>
-                <td><span className="wr-meta align-keep">{f.author || "—"}</span></td>
-                <td>
-                  <button type="button" className="dg-way-swap" disabled={busy}
-                    aria-pressed={f.pinned}
-                    title={f.pinned ? "Unpin: let the run write this field again" : "Pin: keep this value whatever the run writes"}
-                    onClick={() => void onField(key, null, !f.pinned)}>
-                    {f.pinned ? "Pinned" : "Pin"}
-                  </button>
-                </td>
-              </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        {fields.length === 0 && <p className="dg-way-note">This run has no fields yet.</p>}
-      </section>
-
-      <section className="dg-way-ws-block" aria-label="Steps">
-        <h3>Steps</h3>
-        <ol className="dg-way-dag">
-          {steps.map((s) => (
-            <li key={s.coord} data-status={String(s.status).toLowerCase()}>
-              <span className="dg-way-dag-title">{s.label}</span>
-              <span className="dg-way-ws-state">{String(s.status).toLowerCase()}</span>
-              {(s.depends_on?.length ?? 0) > 0 && (
-                <span className="wr-meta">after {s.depends_on.join(", ")}</span>
-              )}
-              {(s.reads?.length ?? 0) > 0 && <span className="wr-meta">reads {s.reads!.join(", ")}</span>}
-              {(s.writes?.length ?? 0) > 0 && <span className="wr-meta">writes {s.writes!.join(", ")}</span>}
-            </li>
-          ))}
-        </ol>
-        {steps.length === 0 && <p className="dg-way-note">This run has no steps in the kernel yet.</p>}
-      </section>
-
-      <section className="dg-way-ws-block" aria-label="Workspace source">
-        <h3>Workspace source</h3>
-        {sourceError && <p className="dg-way-viewerr" role="alert">{sourceError}</p>}
-        {source && <details className="dg-way-ws-source"><summary>workspace.html</summary><pre><code>{source}</code></pre></details>}
-      </section>
+      </div>
     </section>
   )
 }

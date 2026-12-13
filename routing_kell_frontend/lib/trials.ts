@@ -92,6 +92,35 @@ export type TrialStep = {
   writes?: string[];
 };
 
+export type WorkspaceBlobRef = {
+  uri: string;
+  size_bytes: number;
+  mime: string;
+  sensitivity: "PUBLIC" | "INTERNAL" | "PRIVATE";
+  author_step: string;
+  updated_at_ms: number;
+};
+
+export type WorkspaceCommitDiff = {
+  step_coord: string;
+  base_tree_hash?: string;
+  new_tree_hash?: string;
+  added?: string[];
+  modified?: string[];
+  deleted?: string[];
+  stats?: string[];
+};
+
+export type TrialRevision = {
+  revision: number;
+  at_ms: number;
+  reason: string;
+  workspace_diff?: WorkspaceCommitDiff | null;
+  workspace_tree?: Record<string, WorkspaceBlobRef>;
+  fields?: Record<string, TrialField>;
+  steps?: { coord: string; label: string; status: string }[];
+};
+
 export type TrialDocument = {
   run_id: string;
   status: string;
@@ -99,6 +128,9 @@ export type TrialDocument = {
   title: string;
   fields: Record<string, TrialField>;
   steps: TrialStep[];
+  workspace_tree?: Record<string, WorkspaceBlobRef>;
+  revisions?: TrialRevision[];
+  workspace_oplog?: Record<string, unknown>[];
   suspended: { coord: string; callback_id: string; label: string }[];
   escrow: { available_inr: number; locked_inr: number; settled_inr: number; refunded_inr: number };
   outputs_json: Record<string, unknown> | null;

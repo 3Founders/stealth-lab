@@ -374,8 +374,8 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         data_class = dc === "strict_zdr" || dc === "strict" ? "strict_zdr" : "standard";
         continue;
       }
-      if (/^(?:inputs|needs):\s*/i.test(trimmed)) {
-        topNeeds = parseInputList(trimmed.replace(/^(?:inputs|needs):\s*/i, ""));
+      if (/^(?:inputs?|needs):\s*/i.test(trimmed)) {
+        topNeeds = parseInputList(trimmed.replace(/^(?:inputs?|needs):\s*/i, ""));
         continue;
       }
     }
@@ -544,7 +544,7 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           const n = Number(val);
           if (!Number.isNaN(n) && n > 0) current.budget_pct = Math.min(100, Math.max(1, Math.round(n)));
           activeField = null;
-        } else if (key === "needs" || key === "inputs") {
+        } else if (key === "needs" || key === "inputs" || key === "input") {
           // Ignore kernel JSONPath binding maps (`{ query: $.topic }`) so they are not turned into
           // bogus buyer intake form fields like `query_topic`.
           if (!(val.startsWith("{") && val.includes("$."))) {

@@ -457,6 +457,9 @@ def normalize_simple_markdown(text: str) -> str:
         if stripped.lower().startswith("inputs:"):
             needs.extend(p.strip() for p in stripped[7:].split(",") if p.strip())
             continue
+        if stripped.lower().startswith("input:"):
+            needs.extend(p.strip() for p in stripped[6:].split(",") if p.strip())
+            continue
         if stripped.lower().startswith("needs:"):
             needs.extend(p.strip() for p in stripped[6:].split(",") if p.strip())
             continue
