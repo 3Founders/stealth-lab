@@ -1223,6 +1223,22 @@ impl NativeHal {
             http::MODEL_REQUEST_TIMEOUT,
         )
         .await?;
+        for (attempt, delay_ms) in [(1u8, 2_000u64), (2u8, 5_000u64)] {
+            if !matches!(response.status, 429 | 502 | 503 | 504) {
+                break;
+            }
+            self.note(format!("model:retry_{attempt}_status_{}", response.status));
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            response = http::guarded_post_json_with_timeout(
+                &self.guarded,
+                target_url,
+                &body,
+                &headers,
+                resolve_ssrf,
+                http::MODEL_REQUEST_TIMEOUT,
+            )
+            .await?;
+        }
         if is_context_overflow_response(response.status, &response.body) {
             let current_bytes = serde_json::to_vec(&body).map(|v| v.len()).unwrap_or(0);
             let retry_budget = retry_budget_bytes(current_bytes, &response.body);
