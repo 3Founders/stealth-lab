@@ -1,5 +1,7 @@
 # Slice 21 — Warm `pi` Sandboxes, Kernel-Native `bb:` Workspace Tree, First-Class Locators, & IFC 2-Zone Isolation
 
+> **Agents:** Read [`rules.md`](../../rules.md) before starting work and record spec status in [`progress.md`](../../progress.md).
+
 **Status:** Specification (v2 — incorporating CaMeL/Fides integrity hygiene & single-colon `bb:sha256/` URNs)
 **Date:** 2026-12-13
 **Scope:**
