@@ -1419,6 +1419,58 @@ impl NativeHal {
                     }
                 }
 
+                // Slice 24C: Faithfulness gate + 1-turn automatic self-repair when a direct model
+                // step emits a phantom `[tool call]` / `<tool_call>` marker or tool-budget refusal.
+                if let Some(ref cur_txt) = text {
+                    let low = cur_txt.trim().to_ascii_lowercase();
+                    let needs_repair = low.starts_with("[tool call]")
+                        || low.starts_with("<tool_call>")
+                        || low.contains("i was unable to execute")
+                        || low.contains("tool access ended");
+                    if needs_repair {
+                        let mut repair_body = body.clone();
+                        if let Some(msgs) = repair_body.get_mut("messages").and_then(Value::as_array_mut) {
+                            msgs.push(serde_json::json!({
+                                "role": "user",
+                                "content": "Your previous output contained a phantom tool call or refusal stub. Do not emit tool calls; output the complete, clean final deliverable directly now.",
+                            }));
+                            if let Ok(rep_resp) = http::guarded_post_json_with_timeout(
+                                &self.guarded,
+                                target_url,
+                                &repair_body,
+                                &headers,
+                                resolve_ssrf,
+                                http::MODEL_REQUEST_TIMEOUT,
+                            )
+                            .await
+                            {
+                                if (200..=299).contains(&rep_resp.status) {
+                                    let extra_cost = http::metered_or_bid(
+                                        rep_resp.metered_cost_inr,
+                                        (invocation.max_cost_inr - total_cost).max(0.0),
+                                    );
+                                    total_cost = (total_cost + extra_cost).min(invocation.max_cost_inr);
+                                    if let Some(rep_txt) = rep_resp
+                                        .body
+                                        .pointer("/choices/0/message/content")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        out_body = rep_resp.body.clone();
+                                        finish_reason = out_body
+                                            .pointer("/choices/0/finish_reason")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string);
+                                        text = Some(rep_txt.to_string());
+                                        self.note("model:faithfulness_repaired".to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if let Some(object) = out_body.as_object_mut() {
                     if let Some(text) = text {
                         object.insert("text".to_string(), Value::String(text));

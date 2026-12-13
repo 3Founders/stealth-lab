@@ -432,10 +432,11 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
         resolved = None
         connections = None
         params = None
+        from app.services import user_models
+
         try:
             params = _chat.parse_chat_body(raw)
             if service is not None and run_id:
-                from app.services import user_models
 
                 # params.model is the bare model id; params.unit carries the |direct scaffold, and a
                 # listing (and the provider body) are keyed on the name. Passing the unit here made every

@@ -106,10 +106,9 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
             .or_else(|| goal.and_then(|goal| goal.sanitizer_for(&step.url)));
 
         // FIDES / CaMeL Integrity Check: untrusted third-party tool data cannot directly drive
-        // an external mutating side-effect (`commit: true`) without a declared sanitizer or human gate.
+        // a mutating side-effect (`commit: true`) without a declared sanitizer or human gate.
         if read_integrity == Integrity::Untrusted
             && step.commit
-            && step.trust.is_external()
             && sanitizer.is_none()
             && !step.is_human()
         {
