@@ -39,6 +39,7 @@ pub mod engine;
 pub mod escrow;
 pub mod hal;
 pub mod ifc;
+pub mod merge;
 pub mod parser;
 pub mod preflight;
 pub mod pricing;
@@ -46,7 +47,11 @@ pub mod projection;
 pub mod refutation;
 pub mod urn;
 
-pub use blackboard::{BlackboardDoc, FieldEntry, PendingCommit, RevisionSnapshot, StepRecord, StepStatus};
+pub use blackboard::{
+    claim_check_uri, make_claim_check, upcast_blackboard, BlackboardDoc, FieldEntry, PendingCommit,
+    RevisionSnapshot, StepRecord, StepStatus, WorkspaceBlobRef, WorkspaceCommitDiff,
+    WorkspaceConflict, WorkspaceOp, CURRENT_SCHEMA_VERSION, FIELD_CLAIM_CHECK_THRESHOLD_BYTES,
+};
 pub use engine::{Engine, KernelAction, ParentLink, StepInvocation};
 pub use escrow::{EscrowEvent, RoyaltySplit};
 pub use hal::{MockHal, PlatformHal};
@@ -94,6 +99,12 @@ pub enum KernelError {
 
     #[error("division by zero in `{0}`")]
     DivisionByZero(String),
+
+    #[error("workspace merge conflict on `{path}` between branches {branches:?}")]
+    WorkspaceMergeConflict {
+        path: String,
+        branches: Vec<String>,
+    },
 
     #[error("pricing: {0}")]
     Pricing(String),

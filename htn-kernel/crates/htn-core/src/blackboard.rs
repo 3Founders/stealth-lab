@@ -39,6 +39,7 @@ use indexmap::IndexMap;
 use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::escrow::EscrowEvent;
 use crate::parser::{Sensitivity, StepCoord};
@@ -208,6 +209,118 @@ fn bounded_snapshot_field(entry: &FieldEntry) -> FieldEntry {
     cloned
 }
 
+/// Current `BlackboardDoc` schema version for read-time upcasting (Slice 22 §3 A.3).
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+/// Fields whose serialized UTF-8 byte size exceeds this threshold auto-spill to `bb:sha256/<hex>`
+/// using a lightweight `$bb_claim` envelope (Slice 22 §3 B.1).
+pub const FIELD_CLAIM_CHECK_THRESHOLD_BYTES: usize = 16 * 1024;
+
+/// Maximum operation-log entries retained inline on `BlackboardDoc`.
+pub const MAX_WORKSPACE_OPLOG: usize = 64;
+
+fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
+/// If `value` is a Claim-Check pointer (`{"$bb_claim": "bb:sha256/<hex>", ...}`), return its URI.
+pub fn claim_check_uri(value: &Value) -> Option<&str> {
+    value
+        .as_object()?
+        .get("$bb_claim")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.starts_with("bb:sha256/") || s.starts_with("bb://sha256/"))
+}
+
+/// Construct a lightweight inline Claim-Check pointer for a spilled field value.
+pub fn make_claim_check(uri: &str, bytes: usize, mime: &str, preview: &str) -> Value {
+    let clipped: String = preview.chars().take(512).collect();
+    serde_json::json!({
+        "$bb_claim": uri,
+        "bytes": bytes,
+        "mime": mime,
+        "preview": clipped,
+    })
+}
+
+/// Pure read-time upcaster from any persisted schema version (`v1`, `v2`, ...) to the current
+/// `BlackboardDoc` shape (Slice 22 §3 A.3).
+pub fn upcast_blackboard(mut raw: Value) -> Result<BlackboardDoc> {
+    if let Some(obj) = raw.as_object_mut() {
+        let ver = obj
+            .get("schema_version")
+            .and_then(Value::as_u64)
+            .unwrap_or(1) as u32;
+        if ver < 2 {
+            // v1 -> v2: additive defaults for workspace_tree, workspace_oplog, and schema_version.
+            obj.entry("workspace_tree".to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            obj.entry("workspace_oplog".to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            obj.insert(
+                "schema_version".to_string(),
+                Value::Number(CURRENT_SCHEMA_VERSION.into()),
+            );
+        }
+    }
+    serde_json::from_value(raw).map_err(|e| KernelError::InvalidDocument(format!("upcast_blackboard: {e}")))
+}
+
+/// Compact per-revision diff recorded on each promoted commit (Slice 22 §3 D.2).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub struct WorkspaceCommitDiff {
+    pub step_coord: String,
+    pub base_tree_hash: String,
+    pub new_tree_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats: Vec<String>,
+}
+
+/// First-class merge conflict record produced when parallel branches mutate the same path incompatibly.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub struct WorkspaceConflict {
+    pub path: String,
+    pub base_uri: Option<String>,
+    pub branches: Vec<(String, Option<String>)>,
+    pub reason: String,
+}
+
+/// Immutable operation-log entry for workspace tree transitions (Slice 22 §3 D).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum WorkspaceOp {
+    Promote {
+        rev: u32,
+        step_coord: String,
+        tree_hash: String,
+        at_ms: u64,
+    },
+    Discard {
+        step_coord: String,
+        reason: String,
+        at_ms: u64,
+    },
+    Rollback {
+        from_rev: u32,
+        to_rev: u32,
+        tree_hash: String,
+        at_ms: u64,
+    },
+    Merge {
+        rev: u32,
+        branches: Vec<String>,
+        tree_hash: String,
+        at_ms: u64,
+    },
+}
+
 /// One content-addressed file in the run's kernel-native workspace tree (Slice 21 §3 C.1).
 ///
 /// Only lightweight metadata (normalized relative path -> `bb:sha256/<hex>` + IFC sensitivity)
@@ -226,6 +339,8 @@ pub struct WorkspaceBlobRef {
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct RevisionSnapshot {
     pub revision: u32,
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub at_ms: u64,
     pub reason: String,
     /// A vector, not a map: JSON object keys must be strings and a coordinate is not one.
@@ -233,12 +348,16 @@ pub struct RevisionSnapshot {
     pub fields: Vec<(String, FieldEntry)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_diff: Option<WorkspaceCommitDiff>,
 }
 
 // --------------------------------------------------------------- the document
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct BlackboardDoc {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub run_id: String,
     pub title: String,
     pub procedure_ref: String,
@@ -267,11 +386,15 @@ pub struct BlackboardDoc {
     /// Authoritative content-addressed workspace file manifest (`rel_path -> bb:sha256/<hex>`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
+    /// Bounded operation log of workspace promotions, discards, rollbacks, and merges (Slice 22).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_oplog: Vec<WorkspaceOp>,
 }
 
 impl Default for BlackboardDoc {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
             run_id: String::new(),
             title: String::new(),
             procedure_ref: String::new(),
@@ -288,6 +411,7 @@ impl Default for BlackboardDoc {
             escrow_events: Vec::new(),
             revisions: Vec::new(),
             workspace_tree: BTreeMap::new(),
+            workspace_oplog: Vec::new(),
         }
     }
 }
@@ -317,8 +441,18 @@ impl BlackboardDoc {
     }
 
     pub fn push_snapshot(&mut self, reason: impl Into<String>, at_ms: u64) {
+        self.push_snapshot_with_diff(reason, at_ms, None);
+    }
+
+    pub fn push_snapshot_with_diff(
+        &mut self,
+        reason: impl Into<String>,
+        at_ms: u64,
+        workspace_diff: Option<WorkspaceCommitDiff>,
+    ) {
         let snapshot = RevisionSnapshot {
             revision: self.revision,
+            schema_version: self.schema_version,
             at_ms,
             reason: reason.into(),
             steps: self.steps.values().cloned().collect(),
@@ -328,12 +462,60 @@ impl BlackboardDoc {
                 .map(|(k, v)| (k.clone(), bounded_snapshot_field(v)))
                 .collect(),
             workspace_tree: self.workspace_tree.clone(),
+            workspace_diff,
         };
         self.revisions.push(snapshot);
         if self.revisions.len() > MAX_INLINE_REVISIONS {
             let excess = self.revisions.len() - MAX_INLINE_REVISIONS;
             self.revisions.drain(0..excess);
         }
+    }
+
+    /// Append an entry to the bounded workspace operation log.
+    pub fn push_oplog(&mut self, op: WorkspaceOp) {
+        self.workspace_oplog.push(op);
+        if self.workspace_oplog.len() > MAX_WORKSPACE_OPLOG {
+            let excess = self.workspace_oplog.len() - MAX_WORKSPACE_OPLOG;
+            self.workspace_oplog.drain(0..excess);
+        }
+    }
+
+    /// Domain-separated canonical Merkle hash over all `workspace_tree` entries visible at
+    /// `max_sensitivity` (Slice 22 §3 D.1). Drives O(1) no-op checkout & optimistic CAS.
+    pub fn scoped_tree_hash(&self, max_sensitivity: Sensitivity) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(b"kell-tree-v1\0");
+        for (path, entry) in &self.workspace_tree {
+            if entry.sensitivity <= max_sensitivity {
+                hasher.update(path.as_bytes());
+                hasher.update(b"\0");
+                hasher.update(entry.uri.as_bytes());
+                hasher.update(b"\0");
+                hasher.update(entry.sensitivity.label().as_bytes());
+                hasher.update(b"\n");
+            }
+        }
+        hex::encode(hasher.finalize())
+    }
+
+    /// Compact Level-0 commit log of the last `limit` revisions for Progressive Disclosure handoffs.
+    pub fn recent_commit_log(&self, limit: usize) -> Vec<Value> {
+        let take = limit.max(1);
+        self.revisions
+            .iter()
+            .rev()
+            .take(take)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|snap| {
+                serde_json::json!({
+                    "revision": snap.revision,
+                    "reason": snap.reason,
+                    "diff": snap.workspace_diff,
+                })
+            })
+            .collect()
     }
 
     /// Return the IFC-scoped `{rel_path -> bb:sha256/<hex>}` manifest visible to a sandbox
@@ -726,6 +908,11 @@ impl BlackboardDoc {
             notes_html: &'a IndexMap<String, String>,
             #[serde(skip_serializing_if = "BTreeMap::is_empty")]
             workspace_tree: &'a BTreeMap<String, WorkspaceBlobRef>,
+            #[serde(skip_serializing_if = "slice_is_empty")]
+            workspace_oplog: &'a [WorkspaceOp],
+        }
+        fn slice_is_empty<T>(s: &&[T]) -> bool {
+            s.is_empty()
         }
         let ledger = Ledger {
             pending_commits: &self.pending_commits,
@@ -733,6 +920,7 @@ impl BlackboardDoc {
             revisions: &self.revisions,
             notes_html: &self.notes_html,
             workspace_tree: &self.workspace_tree,
+            workspace_oplog: &self.workspace_oplog,
         };
         let json = serde_json::to_string(&ledger).unwrap_or_else(|_| {
             serde_json::json!({
@@ -864,6 +1052,8 @@ impl BlackboardDoc {
                 notes_html: IndexMap<String, String>,
                 #[serde(default)]
                 workspace_tree: BTreeMap<String, WorkspaceBlobRef>,
+                #[serde(default)]
+                workspace_oplog: Vec<WorkspaceOp>,
             }
             impl Default for Ledger {
                 fn default() -> Self {
@@ -873,6 +1063,7 @@ impl BlackboardDoc {
                         revisions: Vec::new(),
                         notes_html: IndexMap::new(),
                         workspace_tree: BTreeMap::new(),
+                        workspace_oplog: Vec::new(),
                     }
                 }
             }
@@ -883,6 +1074,7 @@ impl BlackboardDoc {
             doc.revisions = ledger.revisions;
             doc.notes_html = ledger.notes_html;
             doc.workspace_tree = ledger.workspace_tree;
+            doc.workspace_oplog = ledger.workspace_oplog;
         }
 
         Ok(doc)

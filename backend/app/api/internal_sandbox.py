@@ -76,6 +76,8 @@ class ExecRequest(BaseModel):
     #: Optional run_id + step_coord to reuse a warm per-run `(run_id, zone)` sandbox (Slice 21).
     run_id: Optional[str] = Field(default=None, max_length=128)
     step_coord: Optional[str] = Field(default=None, max_length=64)
+    #: Slice 22 §3 F.1: Run inside an inode-independent CoW branch workdir (parallel sibling steps).
+    branch_mode: bool = False
 
 
 @router.post("/exec")
@@ -88,7 +90,8 @@ async def exec_script(
         return await providers.run(
             language=body.language, script=body.script, stdin=body.stdin, timeout_s=body.timeout_s,
             network=body.network, provider=body.provider, data_class=body.data_class,
-            repo_spec=body.repo_spec, run_id=body.run_id, step_coord=body.step_coord)
+            repo_spec=body.repo_spec, run_id=body.run_id, step_coord=body.step_coord,
+            branch_mode=body.branch_mode)
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
     except Exception as exc:  # noqa: BLE001
@@ -211,6 +214,7 @@ class WorkspaceCheckoutRequest(BaseModel):
     data_class: Literal["standard", "strict_zdr"] = "standard"
     manifest: dict[str, str] = Field(default_factory=dict)
     blobs_b64: dict[str, str] = Field(default_factory=dict)
+    target_tree_hash: Optional[str] = Field(default=None, max_length=128)
     timeout_s: int = Field(default=60, ge=5, le=180)
 
 
@@ -219,7 +223,7 @@ async def workspace_checkout(
     body: WorkspaceCheckoutRequest,
     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
 ):
-    """Incrementally sync `workspace_tree` (`bb:sha256/<hex>`) into the run's warm sandbox."""
+    """Incrementally sync `workspace_tree` (`bb:sha256/<hex>`) into the run's warm sandbox (O(1) no-op on hash match)."""
     _require_token(x_htn_internal_token)
     try:
         return await providers.workspace_checkout(
@@ -228,6 +232,7 @@ async def workspace_checkout(
             data_class=body.data_class,
             manifest=body.manifest,
             blobs_b64=body.blobs_b64,
+            target_tree_hash=body.target_tree_hash,
             timeout_s=body.timeout_s,
         )
     except providers.SandboxError as exc:
@@ -239,6 +244,8 @@ class WorkspaceCommitRequest(BaseModel):
     network: Literal["deny-all", "github", "public_only"] = "deny-all"
     data_class: Literal["standard", "strict_zdr"] = "standard"
     known_hashes: dict[str, str] = Field(default_factory=dict)
+    expected_tree_hash: Optional[str] = Field(default=None, max_length=128)
+    new_tree_hash: Optional[str] = Field(default=None, max_length=128)
     timeout_s: int = Field(default=60, ge=5, le=180)
 
 
@@ -247,7 +254,7 @@ async def workspace_commit(
     body: WorkspaceCommitRequest,
     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
 ):
-    """Return new/changed workspace files (SHA-256 + base64) and deleted paths from `/home/node/work`."""
+    """Return new/changed workspace files (SHA-256 + base64) and deleted paths from `/home/node/work` with CAS."""
     _require_token(x_htn_internal_token)
     try:
         return await providers.workspace_commit(
@@ -255,10 +262,27 @@ async def workspace_commit(
             network=body.network,
             data_class=body.data_class,
             known_hashes=body.known_hashes,
+            expected_tree_hash=body.expected_tree_hash,
+            new_tree_hash=body.new_tree_hash,
             timeout_s=body.timeout_s,
         )
     except providers.SandboxError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
+
+
+class WorkspaceInvalidateRequest(BaseModel):
+    run_id: str = Field(min_length=1, max_length=128)
+    network: Optional[Literal["deny-all", "github", "public_only"]] = None
+
+
+@router.post("/workspace/invalidate")
+async def workspace_invalidate(
+    body: WorkspaceInvalidateRequest,
+    x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
+):
+    """Mark a warm lease dirty so the next step forces a clean delta checkout (Slice 22 §3 D.3)."""
+    _require_token(x_htn_internal_token)
+    return providers.invalidate_workspace_lease(body.run_id, network=body.network)
 
 
 @router.delete("/run/{run_id}")

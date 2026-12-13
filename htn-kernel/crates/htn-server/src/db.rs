@@ -226,6 +226,64 @@ CREATE TABLE IF NOT EXISTS problem_bank (
 
 CREATE INDEX IF NOT EXISTS problem_bank_tenant
     ON problem_bank (tenant_id, difficulty_tier, created_at_ms);
+
+-- ---------------------------------------------------------------- Slice 22: CQRS, Revisions, Events, Step Journal
+CREATE TABLE IF NOT EXISTS room_state (
+    run_id            TEXT PRIMARY KEY,
+    schema_version    INTEGER NOT NULL DEFAULT 2,
+    current_revision  INTEGER NOT NULL DEFAULT 1,
+    lease_epoch       INTEGER NOT NULL DEFAULT 0,
+    status            TEXT NOT NULL,
+    tree_hash         TEXT NOT NULL DEFAULT '',
+    state_json        TEXT NOT NULL,
+    updated_at_ms     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS room_revisions (
+    run_id              TEXT NOT NULL,
+    revision            INTEGER NOT NULL,
+    schema_version      INTEGER NOT NULL DEFAULT 2,
+    parent_revision     INTEGER,
+    step_coord          TEXT,
+    tree_hash           TEXT NOT NULL DEFAULT '',
+    diff_json           TEXT,
+    workspace_tree_json TEXT NOT NULL DEFAULT '{}',
+    fields_index_json   TEXT NOT NULL DEFAULT '[]',
+    snapshot_json       TEXT NOT NULL,
+    created_at_ms       INTEGER NOT NULL,
+    PRIMARY KEY (run_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS room_kernel_events (
+    global_seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id          TEXT NOT NULL,
+    revision        INTEGER NOT NULL,
+    lease_epoch     INTEGER NOT NULL DEFAULT 0,
+    event_type      TEXT NOT NULL,
+    schema_version  INTEGER NOT NULL DEFAULT 2,
+    payload_json    TEXT NOT NULL DEFAULT '{}',
+    created_at_ms   INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_kernel_events_run ON room_kernel_events (run_id, global_seq);
+
+CREATE TABLE IF NOT EXISTS room_step_journal (
+    run_id          TEXT NOT NULL,
+    step_coord      TEXT NOT NULL,
+    attempt         INTEGER NOT NULL DEFAULT 1,
+    sub_seq         INTEGER NOT NULL,
+    lease_epoch     INTEGER NOT NULL DEFAULT 0,
+    kind            TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    input_digest    TEXT NOT NULL DEFAULT '',
+    tree_hash       TEXT NOT NULL DEFAULT '',
+    payload_uri     TEXT NOT NULL DEFAULT '',
+    payload_json    TEXT NOT NULL DEFAULT '{}',
+    cost_inr        REAL NOT NULL DEFAULT 0.0,
+    status          TEXT NOT NULL DEFAULT 'committed',
+    created_at_ms   INTEGER NOT NULL,
+    PRIMARY KEY (run_id, step_coord, attempt, sub_seq),
+    UNIQUE (run_id, idempotency_key)
+);
 "#;
 
 /// The room columns added after the first `runs` table shipped. Adding a nullable column is the
@@ -2573,5 +2631,364 @@ fn refutation_from_sqlite(row: sqlx::sqlite::SqliteRow) -> htn_core::Refutation 
         minimal: row.get::<i64, _>("minimal") != 0,
         detail: row.get("detail"),
         module_digest: row.get("module_digest"),
+    }
+}
+
+/// One durable sub-step journal entry for crash-resumable `agent_turn`, `tool_call`, or `sweep_item`
+/// execution (Slice 22 §3 C.1).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StepJournalEntry {
+    pub run_id: String,
+    pub step_coord: String,
+    pub attempt: u32,
+    pub sub_seq: u32,
+    pub lease_epoch: i64,
+    pub kind: String,
+    pub idempotency_key: String,
+    pub input_digest: String,
+    pub tree_hash: String,
+    pub payload_uri: String,
+    pub payload_json: serde_json::Value,
+    pub cost_inr: f64,
+    pub status: String,
+    pub created_at_ms: i64,
+}
+
+impl Db {
+    /// Atomically persist canonical CQRS state (`room_state`), append an immutable `room_revisions`
+    /// row, and append an outbox event to `room_events` in one transaction (Slice 22 §3 A).
+    ///
+    /// Enforces `lease_epoch` fencing when `expected_lease_epoch` is `Some(epoch)`.
+    pub async fn save_cqrs_state(
+        &self,
+        doc: &htn_core::BlackboardDoc,
+        step_coord: Option<&str>,
+        expected_lease_epoch: Option<i64>,
+        event_type: &str,
+        now_ms: i64,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let tree_hash = doc.scoped_tree_hash(htn_core::Sensitivity::Private);
+        let state_json = serde_json::to_string(doc).unwrap_or_else(|_| "{}".to_string());
+        let epoch = expected_lease_epoch.unwrap_or(0);
+
+        let existing: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT current_revision, lease_epoch FROM room_state WHERE run_id = ?",
+        )
+        .bind(&doc.run_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some((_cur_rev, cur_epoch)) = existing {
+            if let Some(exp) = expected_lease_epoch {
+                if cur_epoch != exp {
+                    tx.rollback().await?;
+                    return Ok(false);
+                }
+            }
+            sqlx::query(
+                "UPDATE room_state
+                    SET schema_version = ?, current_revision = ?, lease_epoch = ?,
+                        status = ?, tree_hash = ?, state_json = ?, updated_at_ms = ?
+                  WHERE run_id = ?",
+            )
+            .bind(doc.schema_version as i64)
+            .bind(doc.revision as i64)
+            .bind(epoch)
+            .bind(&doc.status)
+            .bind(&tree_hash)
+            .bind(&state_json)
+            .bind(now_ms)
+            .bind(&doc.run_id)
+            .execute(&mut *tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO room_state
+                    (run_id, schema_version, current_revision, lease_epoch, status, tree_hash, state_json, updated_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&doc.run_id)
+            .bind(doc.schema_version as i64)
+            .bind(doc.revision as i64)
+            .bind(epoch)
+            .bind(&doc.status)
+            .bind(&tree_hash)
+            .bind(&state_json)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Write full out-of-line immutable revision snapshot (never capped at 12!).
+        let parent_rev = if doc.revision > 1 {
+            Some((doc.revision - 1) as i64)
+        } else {
+            None
+        };
+        let latest_diff = doc
+            .revisions
+            .last()
+            .and_then(|s| s.workspace_diff.as_ref())
+            .and_then(|d| serde_json::to_string(d).ok());
+        let ws_tree_json = serde_json::to_string(&doc.workspace_tree).unwrap_or_else(|_| "{}".to_string());
+        let fields_idx_json = serde_json::to_string(
+            &doc.fields.keys().cloned().collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".to_string());
+        let snap = htn_core::RevisionSnapshot {
+            revision: doc.revision,
+            schema_version: doc.schema_version,
+            at_ms: now_ms as u64,
+            reason: doc
+                .revisions
+                .last()
+                .map(|s| s.reason.clone())
+                .unwrap_or_else(|| event_type.to_string()),
+            steps: doc.steps.values().cloned().collect(),
+            fields: doc
+                .fields
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            workspace_tree: doc.workspace_tree.clone(),
+            workspace_diff: doc.revisions.last().and_then(|s| s.workspace_diff.clone()),
+        };
+        let snap_json = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string());
+
+        sqlx::query(
+            "INSERT OR IGNORE INTO room_revisions
+                (run_id, revision, schema_version, parent_revision, step_coord, tree_hash,
+                 diff_json, workspace_tree_json, fields_index_json, snapshot_json, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&doc.run_id)
+        .bind(doc.revision as i64)
+        .bind(doc.schema_version as i64)
+        .bind(parent_rev)
+        .bind(step_coord)
+        .bind(&tree_hash)
+        .bind(latest_diff)
+        .bind(&ws_tree_json)
+        .bind(&fields_idx_json)
+        .bind(&snap_json)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?;
+
+        let ev_payload = serde_json::json!({
+            "step_coord": step_coord,
+            "tree_hash": tree_hash,
+            "status": doc.status,
+        })
+        .to_string();
+        sqlx::query(
+            "INSERT INTO room_kernel_events
+                (run_id, revision, lease_epoch, event_type, schema_version, payload_json, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&doc.run_id)
+        .bind(doc.revision as i64)
+        .bind(epoch)
+        .bind(event_type)
+        .bind(doc.schema_version as i64)
+        .bind(&ev_payload)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Increment `lease_epoch` on `room_state` to fence off zombie workers.
+    pub async fn bump_cqrs_lease_epoch(&self, run_id: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query("UPDATE room_state SET lease_epoch = lease_epoch + 1 WHERE run_id = ?")
+            .bind(run_id)
+            .execute(&self.pool)
+            .await?;
+        let epoch: Option<i64> =
+            sqlx::query_scalar("SELECT lease_epoch FROM room_state WHERE run_id = ?")
+                .bind(run_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(epoch.unwrap_or(0))
+    }
+
+    /// Load canonical `BlackboardDoc` from `room_state` through `upcast_blackboard()` (never parses HTML).
+    pub async fn load_cqrs_state(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<htn_core::BlackboardDoc>, String> {
+        let raw: Option<String> =
+            sqlx::query_scalar("SELECT state_json FROM room_state WHERE run_id = ?")
+                .bind(run_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| format!("load_cqrs_state: {e}"))?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let val: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("load_cqrs_state json: {e}"))?;
+        let doc = htn_core::upcast_blackboard(val).map_err(|e| e.to_string())?;
+        Ok(Some(doc))
+    }
+
+    /// Load any historical revision from out-of-line `room_revisions` (supports 30+ step rollbacks).
+    pub async fn load_revision(
+        &self,
+        run_id: &str,
+        revision: u32,
+    ) -> Result<Option<htn_core::RevisionSnapshot>, String> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT snapshot_json FROM room_revisions WHERE run_id = ? AND revision = ?",
+        )
+        .bind(run_id)
+        .bind(revision as i64)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| format!("load_revision: {e}"))?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let snap: htn_core::RevisionSnapshot =
+            serde_json::from_str(&raw).map_err(|e| format!("load_revision json: {e}"))?;
+        Ok(Some(snap))
+    }
+
+    /// Count out-of-line revisions recorded for `run_id`.
+    pub async fn count_revisions(&self, run_id: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT COUNT(*) FROM room_revisions WHERE run_id = ?")
+            .bind(run_id)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    /// Record a durable sub-step journal entry (`agent_turn`, `tool_call`, `sweep_item`), fenced by
+    /// `lease_epoch` and deduplicated by `idempotency_key` (Slice 22 §3 C).
+    pub async fn record_step_journal(&self, entry: &StepJournalEntry) -> Result<bool, sqlx::Error> {
+        if let Some(cur_epoch) = sqlx::query_scalar::<_, i64>(
+            "SELECT lease_epoch FROM room_state WHERE run_id = ?",
+        )
+        .bind(&entry.run_id)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            if cur_epoch != entry.lease_epoch {
+                return Ok(false);
+            }
+        }
+        let payload_str =
+            serde_json::to_string(&entry.payload_json).unwrap_or_else(|_| "{}".to_string());
+        let res = sqlx::query(
+            "INSERT OR IGNORE INTO room_step_journal
+                (run_id, step_coord, attempt, sub_seq, lease_epoch, kind, idempotency_key,
+                 input_digest, tree_hash, payload_uri, payload_json, cost_inr, status, created_at_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&entry.run_id)
+        .bind(&entry.step_coord)
+        .bind(entry.attempt as i64)
+        .bind(entry.sub_seq as i64)
+        .bind(entry.lease_epoch)
+        .bind(&entry.kind)
+        .bind(&entry.idempotency_key)
+        .bind(&entry.input_digest)
+        .bind(&entry.tree_hash)
+        .bind(&entry.payload_uri)
+        .bind(&payload_str)
+        .bind(entry.cost_inr)
+        .bind(&entry.status)
+        .bind(entry.created_at_ms)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Load committed sub-step journal entries for crash-resume of a `pi` turn loop or `- sweep:`.
+    pub async fn load_step_journal(
+        &self,
+        run_id: &str,
+        step_coord: &str,
+        attempt: u32,
+    ) -> Result<Vec<StepJournalEntry>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT run_id, step_coord, attempt, sub_seq, lease_epoch, kind, idempotency_key,
+                    input_digest, tree_hash, payload_uri, payload_json, cost_inr, status, created_at_ms
+               FROM room_step_journal
+              WHERE run_id = ? AND step_coord = ? AND attempt = ? AND status = 'committed'
+              ORDER BY sub_seq ASC",
+        )
+        .bind(run_id)
+        .bind(step_coord)
+        .bind(attempt as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| StepJournalEntry {
+                run_id: r.get("run_id"),
+                step_coord: r.get("step_coord"),
+                attempt: r.get::<i64, _>("attempt") as u32,
+                sub_seq: r.get::<i64, _>("sub_seq") as u32,
+                lease_epoch: r.get("lease_epoch"),
+                kind: r.get("kind"),
+                idempotency_key: r.get("idempotency_key"),
+                input_digest: r.get("input_digest"),
+                tree_hash: r.get("tree_hash"),
+                payload_uri: r.get("payload_uri"),
+                payload_json: serde_json::from_str(&r.get::<String, _>("payload_json"))
+                    .unwrap_or(serde_json::Value::Null),
+                cost_inr: r.get("cost_inr"),
+                status: r.get("status"),
+                created_at_ms: r.get("created_at_ms"),
+            })
+            .collect())
+    }
+
+    /// Mark-and-sweep GC of unreferenced `room_blobs` older than `cutoff_ms` (Slice 22 §3 B.2).
+    pub async fn gc_unreferenced_blobs(&self, cutoff_ms: i64) -> Result<u64, sqlx::Error> {
+        let all_blobs: Vec<String> = sqlx::query_scalar(
+            "SELECT digest FROM room_blobs WHERE created_at_ms < ?",
+        )
+        .bind(cutoff_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        if all_blobs.is_empty() {
+            return Ok(0);
+        }
+        let mut live_text = String::new();
+        for s in sqlx::query_scalar::<_, String>("SELECT state_json FROM room_state")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            live_text.push_str(&s);
+        }
+        for s in sqlx::query_scalar::<_, String>("SELECT workspace_tree_json FROM room_revisions")
+            .fetch_all(&self.pool)
+            .await?
+        {
+            live_text.push_str(&s);
+        }
+        for s in sqlx::query_scalar::<_, String>(
+            "SELECT payload_uri FROM room_step_journal WHERE status = 'committed'",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            live_text.push_str(&s);
+        }
+        let mut deleted = 0u64;
+        for digest in all_blobs {
+            if !live_text.contains(&digest) {
+                let res = sqlx::query("DELETE FROM room_blobs WHERE digest = ?")
+                    .bind(&digest)
+                    .execute(&self.pool)
+                    .await?;
+                deleted += res.rows_affected();
+            }
+        }
+        Ok(deleted)
     }
 }

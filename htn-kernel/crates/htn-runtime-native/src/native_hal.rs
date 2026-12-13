@@ -1154,8 +1154,14 @@ impl NativeHal {
             .get("__htn_max_input_kb")
             .and_then(Value::as_u64)
             .map(|n| n as usize);
+        let hydrated_inputs = self.hydrate_claim_checks(&invocation.inputs, run_id).await;
         let mut body =
-            prune_chat_wire_body(self.attach_image_inputs(&invocation.inputs, run_id).await);
+            prune_chat_wire_body(self.attach_image_inputs(&hydrated_inputs, run_id).await);
+        // Slice 22 §3 E: KV-cache prefix-stable Progressive Disclosure (Level 0 commit log +
+        // Level 1 bounded inline of <= 8 KiB newly-changed text files), appended strictly at the
+        // tail of the last user message so the static system prefix remains byte-identical.
+        self.append_progressive_disclosure_tail(&invocation.inputs, &mut body, run_id)
+            .await;
         // Slice 21 §3 A.1: on direct-gateway Model steps (`- harness: none`), fetch any `- locator:`
         // (`https://` or `bb:sha256/<hex>`) and prepend it in untrusted delimiters to the user prompt.
         if let Some(loc) = invocation
@@ -1381,6 +1387,152 @@ impl NativeHal {
         let _ = req.timeout(std::time::Duration::from_secs(10)).send().await;
     }
 
+    /// Mark a warm sandbox lease dirty so the next step forces a clean delta checkout (Slice 22 §3 D.3).
+    pub async fn invalidate_sandbox_lease(&self, run_id: &str, network: Option<&str>) {
+        let Some(base) = self.sandbox_base_url() else {
+            return;
+        };
+        let url = format!("{base}/workspace/invalidate");
+        let mut req = self
+            .client
+            .post(&url)
+            .json(&json!({ "run_id": run_id, "network": network }));
+        if let Some(token) = self.script_runner_token.as_ref() {
+            req = req.header("X-HTN-Internal-Token", token);
+        }
+        let _ = req.timeout(std::time::Duration::from_secs(10)).send().await;
+    }
+
+    /// Lazily hydrate any Claim-Check pointers (`{"$bb_claim": "bb:sha256/<hex>", ...}`) inside
+    /// projected step inputs (Slice 22 §3 B.3).
+    async fn hydrate_claim_checks(&self, inputs: &Value, run_id: &str) -> Value {
+        let Some(obj) = inputs.as_object() else {
+            return inputs.clone();
+        };
+        let mut out = obj.clone();
+        for (k, v) in obj {
+            if let Some(uri) = htn_core::claim_check_uri(v) {
+                if let Some(digest) = uri
+                    .strip_prefix("bb:sha256/")
+                    .or_else(|| uri.strip_prefix("bb://sha256/"))
+                {
+                    if let Some((bytes, mime)) = self.fetch_blob_bytes(run_id, digest).await {
+                        if mime.contains("json") {
+                            if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
+                                out.insert(k.clone(), parsed);
+                                continue;
+                            }
+                        }
+                        out.insert(
+                            k.clone(),
+                            Value::String(String::from_utf8_lossy(&bytes).to_string()),
+                        );
+                    }
+                }
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// Append Level-0 commit log + Level-1 small text diffs (<= 8 KiB, max 2 files) strictly at
+    /// the tail of the last user message to preserve KV-cache prefix stability (Slice 22 §3 E).
+    async fn append_progressive_disclosure_tail(
+        &self,
+        raw_inputs: &Value,
+        body: &mut Value,
+        run_id: &str,
+    ) {
+        let mut tail_sections: Vec<String> = Vec::new();
+        if let Some(log) = raw_inputs.get("__htn_commit_log").and_then(Value::as_array) {
+            let mut lines: Vec<String> = Vec::new();
+            for entry in log {
+                if let Some(diff) = entry.get("diff").and_then(Value::as_object) {
+                    let rev = entry.get("revision").and_then(Value::as_u64).unwrap_or(0);
+                    let coord = diff.get("step_coord").and_then(Value::as_str).unwrap_or("?");
+                    let added = diff.get("added").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                    let modified = diff.get("modified").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                    let deleted = diff.get("deleted").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                    lines.push(format!("- rev {rev} (step {coord}): +{added} ~{modified} -{deleted}"));
+                }
+            }
+            if !lines.is_empty() {
+                tail_sections.push(format!("<workspace_commit_log>\n{}\n</workspace_commit_log>", lines.join("\n")));
+            }
+        }
+        // Level 1: auto-inline up to 2 small newly added/modified text files (<= 8 KiB each).
+        if let (Some(log), Some(files)) = (
+            raw_inputs.get("__htn_commit_log").and_then(Value::as_array),
+            raw_inputs.get("__htn_workspace_files").and_then(Value::as_object),
+        ) {
+            if let Some(latest_diff) = log.last().and_then(|e| e.get("diff")).and_then(Value::as_object) {
+                let mut candidates: Vec<&str> = Vec::new();
+                for k in ["added", "modified"] {
+                    if let Some(arr) = latest_diff.get(k).and_then(Value::as_array) {
+                        for p in arr.iter().filter_map(Value::as_str) {
+                            candidates.push(p);
+                        }
+                    }
+                }
+                let mut inlined = 0usize;
+                for path in candidates {
+                    if inlined >= 2 {
+                        break;
+                    }
+                    let low = path.to_ascii_lowercase();
+                    let is_text = low.ends_with(".md")
+                        || low.ends_with(".json")
+                        || low.ends_with(".csv")
+                        || low.ends_with(".txt")
+                        || low.ends_with(".tex");
+                    if !is_text {
+                        continue;
+                    }
+                    let Some(meta) = files.get(path).and_then(Value::as_object) else {
+                        continue;
+                    };
+                    let size = meta.get("size_bytes").and_then(Value::as_u64).unwrap_or(u64::MAX);
+                    if size > 8192 {
+                        continue;
+                    }
+                    let Some(uri) = meta.get("uri").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Some(digest) = uri
+                        .strip_prefix("bb:sha256/")
+                        .or_else(|| uri.strip_prefix("bb://sha256/"))
+                    {
+                        if let Some((bytes, _)) = self.fetch_blob_bytes(run_id, digest).await {
+                            let content = String::from_utf8_lossy(&bytes);
+                            tail_sections.push(format!(
+                                "<workspace_file path=\"{path}\">\n{content}\n</workspace_file>"
+                            ));
+                            inlined += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if tail_sections.is_empty() {
+            return;
+        }
+        let suffix = format!("\n\n{}", tail_sections.join("\n\n"));
+        if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            if let Some(last_user) = msgs
+                .iter_mut()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+            {
+                match last_user.get_mut("content") {
+                    Some(Value::String(s)) => s.push_str(&suffix),
+                    Some(Value::Array(parts)) => {
+                        parts.push(json!({"type": "text", "text": suffix}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// Fetch a step's `- locator:` (`https://...` or `bb:sha256/<hex>`) for mounting or prompt injection.
     async fn fetch_locator_bytes(&self, locator: &str, run_id: &str) -> Option<(String, Vec<u8>)> {
         let loc = locator.trim();
@@ -1589,10 +1741,11 @@ impl NativeHal {
             .get("__htn_sandbox_network")
             .and_then(Value::as_str)
             .unwrap_or("deny-all");
+        let hydrated_stdin = self.hydrate_claim_checks(&invocation.inputs, run_id).await;
         let body = json!({
             "language": "python",
             "script": script,
-            "stdin": invocation.inputs,
+            "stdin": hydrated_stdin,
             "timeout_s": 180,
             "network": sandbox_network,
             "run_id": run_id,

@@ -794,6 +794,34 @@ impl Engine {
                         .or_insert_with(|| Value::String(loc.to_string()));
                 }
             }
+            // Slice 22 §3 E: Level-0 Progressive Disclosure — inject IFC-scoped workspace index
+            // and compact recent commit log (pushed strictly at tail on Model prompts for KV-cache).
+            let max_sens = match sandbox_zone {
+                crate::ifc::SandboxZone::DenyAll => Sensitivity::Private,
+                crate::ifc::SandboxZone::PublicOnly => Sensitivity::Internal,
+            };
+            if !doc.workspace_tree.is_empty() {
+                let mut ws_index = serde_json::Map::new();
+                for (path, entry) in &doc.workspace_tree {
+                    if entry.sensitivity <= max_sens {
+                        ws_index.insert(
+                            path.clone(),
+                            serde_json::json!({
+                                "uri": entry.uri,
+                                "size_bytes": entry.size_bytes,
+                                "mime": entry.mime,
+                            }),
+                        );
+                    }
+                }
+                if !ws_index.is_empty() {
+                    obj.insert("__htn_workspace_files".to_string(), Value::Object(ws_index));
+                }
+            }
+            let commit_log = doc.recent_commit_log(5);
+            if !commit_log.is_empty() {
+                obj.insert("__htn_commit_log".to_string(), Value::Array(commit_log));
+            }
         }
         // Slice 21 §3 B.2: harness selection. Explicit `none` stays on direct gateway; otherwise
         // explicit harness, `- locator:` on a model step, or `HTN_MODEL_DEFAULT_SANDBOX=on` routes

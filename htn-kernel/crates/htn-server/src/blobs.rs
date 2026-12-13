@@ -63,6 +63,41 @@ pub fn key_from_secret(secret: &[u8]) -> [u8; 32] {
     key
 }
 
+/// Magic header for deflate-compressed plaintext sealed inside XChaCha20-Poly1305 (Slice 22 §3 B.2).
+const COMPRESSED_MAGIC: &[u8; 4] = b"KZ01";
+
+/// Compress-then-encrypt for text/JSON/LaTeX payloads >= 1 KiB (skips already-compressed binaries).
+pub fn encrypt_for_mime(key: &[u8; 32], plaintext: &[u8], mime: &str) -> Result<Vec<u8>, String> {
+    let low = mime.to_ascii_lowercase();
+    let compressible = plaintext.len() >= 1024
+        && (low.starts_with("text/")
+            || low.contains("json")
+            || low.contains("xml")
+            || low.contains("latex")
+            || low.contains("tex")
+            || low.contains("csv")
+            || low.contains("javascript")
+            || low.contains("yaml"));
+    if compressible {
+        use flate2::write::DeflateEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let mut enc = DeflateEncoder::new(Vec::with_capacity(plaintext.len() / 2), Compression::fast());
+        if enc.write_all(plaintext).is_ok() {
+            if let Ok(compressed) = enc.finish() {
+                if compressed.len() + COMPRESSED_MAGIC.len() < plaintext.len() {
+                    let mut framed = Vec::with_capacity(COMPRESSED_MAGIC.len() + compressed.len());
+                    framed.extend_from_slice(COMPRESSED_MAGIC);
+                    framed.extend_from_slice(&compressed);
+                    return encrypt(key, &framed);
+                }
+            }
+        }
+    }
+    encrypt(key, plaintext)
+}
+
 /// Seal `plaintext`. The nonce is prepended, so the ciphertext is self-describing.
 pub fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = XChaCha20Poly1305::new(key.into());
@@ -77,16 +112,27 @@ pub fn encrypt(key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Open a sealed blob.
+/// Open a sealed blob (transparently decompresses `KZ01`-framed payloads).
 pub fn decrypt(key: &[u8; 32], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
     if ciphertext.len() <= NONCE_LEN {
         return Err("a sealed blob is shorter than its nonce".to_string());
     }
     let (nonce, sealed) = ciphertext.split_at(NONCE_LEN);
     let cipher = XChaCha20Poly1305::new(key.into());
-    cipher
+    let plain = cipher
         .decrypt(XNonce::from_slice(nonce), sealed)
-        .map_err(|_| "this blob cannot be opened with the configured key".to_string())
+        .map_err(|_| "this blob cannot be opened with the configured key".to_string())?;
+    if plain.starts_with(COMPRESSED_MAGIC) {
+        use flate2::read::DeflateDecoder;
+        use std::io::Read;
+
+        let mut dec = DeflateDecoder::new(&plain[COMPRESSED_MAGIC.len()..]);
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out)
+            .map_err(|e| format!("decompressing blob failed: {e}"))?;
+        return Ok(out);
+    }
+    Ok(plain)
 }
 
 #[cfg(test)]

@@ -607,7 +607,7 @@ async fn seal_step_artifacts(state: &AppState, run_id: &str, output: &mut serde_
             .to_string();
         let digest = crate::blobs::digest_of(&bytes);
         let uri = crate::blobs::uri_for(&bytes);
-        let Ok(sealed) = crate::blobs::encrypt(&state.blob_key, &bytes) else {
+        let Ok(sealed) = crate::blobs::encrypt_for_mime(&state.blob_key, &bytes, &content_type) else {
             continue;
         };
         if state
@@ -848,14 +848,66 @@ fn apply(
     }
 }
 
+/// Auto-spill any `BlackboardDoc.fields` value exceeding `FIELD_CLAIM_CHECK_THRESHOLD_BYTES` (16 KiB)
+/// into the encrypted CAS blob store (`bb:sha256/<hex>`), replacing it inline with a `$bb_claim`
+/// pointer so `room_state` stays compact (Slice 22 §3 B.1).
+pub async fn spill_large_fields(state: &AppState, run_id: &str, doc: &mut BlackboardDoc) -> usize {
+    let room_id = match state.rooms.load(run_id).await {
+        Ok(Some(row)) => row.room_id().to_string(),
+        _ => run_id.to_string(),
+    };
+    let now_ms = state.now() as i64;
+    let mut spilled = 0usize;
+    for (_key, entry) in doc.fields.iter_mut() {
+        if htn_core::claim_check_uri(&entry.value).is_some() {
+            continue;
+        }
+        let (raw_bytes, mime, preview) = match &entry.value {
+            Value::String(s) if s.len() > htn_core::FIELD_CLAIM_CHECK_THRESHOLD_BYTES => {
+                (s.as_bytes().to_vec(), "text/plain", s.clone())
+            }
+            other => {
+                let Ok(encoded) = serde_json::to_vec(other) else {
+                    continue;
+                };
+                if encoded.len() <= htn_core::FIELD_CLAIM_CHECK_THRESHOLD_BYTES {
+                    continue;
+                }
+                let prev = String::from_utf8_lossy(&encoded[..encoded.len().min(512)]).to_string();
+                (encoded, "application/json", prev)
+            }
+        };
+        let digest = crate::blobs::digest_of(&raw_bytes);
+        let uri = crate::blobs::uri_for(&raw_bytes);
+        let Ok(sealed) = crate::blobs::encrypt_for_mime(&state.blob_key, &raw_bytes, mime) else {
+            continue;
+        };
+        if state
+            .rooms
+            .put_blob(&digest, &room_id, &sealed, mime, now_ms)
+            .await
+            .is_ok()
+        {
+            entry.value = htn_core::make_claim_check(&uri, raw_bytes.len(), mime, &preview);
+            spilled += 1;
+        }
+    }
+    spilled
+}
+
 async fn persist(state: &AppState, run_id: &str, doc: &BlackboardDoc) {
+    let now_ms = state.now() as i64;
+    let _ = state
+        .db
+        .save_cqrs_state(doc, None, None, "state_persisted", now_ms)
+        .await;
     let html = doc.to_html();
     // The inline runner has no lease: it owns the run through `AppState.runners`, not through the
     // room pool. `lease_owner IS NULL` is the correct fence for it - it must not write over a room
     // the pool has claimed.
     let _ = state
         .rooms
-        .save_workspace_unleased(run_id, &html, &doc.status, state.now() as i64)
+        .save_workspace_unleased(run_id, &html, &doc.status, now_ms)
         .await;
 }
 

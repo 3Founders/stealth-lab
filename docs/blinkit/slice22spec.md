@@ -201,7 +201,7 @@ When sibling branches (`1a.`, `1b.`, `1c.` or `2a.`, `2b.`) execute concurrently
      1. **Disjoint paths:** Merge cleanly in O(1).
      2. **Same path, identical new SHA-256:** Idempotent merge (no conflict).
      3. **Same UTF-8 JSON object (`*.json`), recursive deep key merge:** Recursively 3-way merge nested JSON objects against `base` (so branches adding sibling keys under `config.scoring.*` merge cleanly). For **JSON arrays**, identical arrays merge idempotently; differing concurrent mutations to the same array fail deterministically with `WorkspaceMergeConflict` (never silently interleave positional indices).
-     4. **Same UTF-8 text file, non-overlapping line hunks:** Standard 3-way `diff3` merge against `base` using **Histogram diff** (Rust `similar` crate — Git's modern default, far more accurate than Myers on structured Markdown, LaTeX, and code with repeated headings/braces).
+     4. **Same UTF-8 text file, non-overlapping line hunks:** Standard 3-way `diff3` merge against `base` using **Histogram diff** (pure-Rust, far more accurate than Myers on structured Markdown, LaTeX, and code with repeated headings/braces).
      5. **True conflict (overlapping lines, same JSON key with differing values, concurrent array edits, binary collision, or modify-vs-delete):** Record a first-class `WorkspaceConflict { path, base_uri, branches: Vec<(coord, Option<uri>)> }` and fail the batch deterministically with `KernelError::WorkspaceMergeConflict` (with an optional HITL / resolver hook).
 3. **Post-Merge Sync:** After merging into `rev_base + 1`, mark `lease.checked_out_tree_hash = None` so the join step (`2.` / `3.`) checks out the merged tree once into `/home/node/work/`.
 

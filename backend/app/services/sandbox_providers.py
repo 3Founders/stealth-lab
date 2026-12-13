@@ -221,8 +221,38 @@ class WarmSandboxPool:
                 "template": template,
                 "created_at": now,
                 "last_used": now,
+                "checked_out_tree_hash": None,
             }
             return str(iid), False
+
+    def get_tree_hash(self, *, run_id: str, network: str, template: Optional[str] = None) -> Optional[str]:
+        zone = _zone_for_network(network)
+        for (rid, z, tpl), entry in self._leases.items():
+            if rid == run_id and z == zone and (template is None or tpl == template):
+                return entry.get("checked_out_tree_hash")
+        return None
+
+    def set_tree_hash(
+        self,
+        *,
+        run_id: str,
+        network: str,
+        tree_hash: Optional[str],
+        template: Optional[str] = None,
+    ) -> None:
+        zone = _zone_for_network(network)
+        for (rid, z, tpl), entry in self._leases.items():
+            if rid == run_id and z == zone and (template is None or tpl == template):
+                entry["checked_out_tree_hash"] = tree_hash
+
+    def invalidate_tree_hash(self, run_id: str, network: Optional[str] = None) -> int:
+        zone = _zone_for_network(network) if network else None
+        count = 0
+        for (rid, z, _tpl), entry in self._leases.items():
+            if rid == run_id and (zone is None or z == zone):
+                entry["checked_out_tree_hash"] = None
+                count += 1
+        return count
 
     def evict(self, *, run_id: str, network: str, template: str, instance_id: str) -> None:
         zone = _zone_for_network(network)
@@ -324,6 +354,7 @@ class Agent37:
         *,
         run_id: Optional[str] = None,
         step_coord: Optional[str] = None,
+        branch_mode: bool = False,
     ) -> dict:
         key = _env("AGENT37_API_KEY", "AGENT37_KEY")
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
@@ -338,6 +369,7 @@ class Agent37:
         async with httpx.AsyncClient(timeout=timeout) as client:
             for attempt in range(2 if warm else 1):
                 artifacts: list[dict[str, Any]] = []
+                branch_dir = ""
                 if warm:
                     iid, reused = await WARM_POOL.acquire(
                         run_id=clean_run_id,
@@ -352,10 +384,25 @@ class Agent37:
                     tmp_dir = f"/tmp/kell_step_{slug}"
                     script_path = f"{tmp_dir}/htn_step.{ext}"
                     payload_path = f"{tmp_dir}/htn_payload.json"
+                    if branch_mode:
+                        # Slice 22 §3 F.1: Inode-independent CoW clone (NEVER `cp -al` hardlinks!).
+                        # Uses block-level `--reflink=auto` where supported, falling back to `cp -a`,
+                        # and strips SUID/SGID bits for unprivileged container hygiene.
+                        branch_dir = f"/tmp/kell_branch_{slug}"
+                        work_dir = branch_dir
+                        clone_cmd = (
+                            f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(branch_dir)} && "
+                            f"(cp -a --reflink=auto {shlex.quote(WORKSPACE_ROOT)}/. {shlex.quote(branch_dir)}/ 2>/dev/null "
+                            f"|| cp -a {shlex.quote(WORKSPACE_ROOT)}/. {shlex.quote(branch_dir)}/ 2>/dev/null || true) && "
+                            f"(chmod -R u-s,g-s {shlex.quote(branch_dir)} 2>/dev/null || true)"
+                        )
+                    else:
+                        work_dir = WORKSPACE_ROOT
+                        clone_cmd = f"mkdir -p {shlex.quote(WORKSPACE_ROOT)}"
                     setup_prefix = (
-                        f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
-                        f"&& cd {shlex.quote(WORKSPACE_ROOT)} "
-                        f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)}"
+                        f"{clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
+                        f"&& cd {shlex.quote(work_dir)} "
+                        f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)} KELL_WORKSPACE_ROOT={shlex.quote(work_dir)}"
                     )
                 else:
                     reused = False
@@ -424,12 +471,13 @@ class Agent37:
                     return res
                 finally:
                     if warm:
-                        # Per-step integrity hygiene: scrub this step's isolated tmp/out dirs immediately.
+                        # Per-step integrity hygiene: scrub this step's isolated tmp/out/branch dirs immediately.
+                        scrub_targets = [tmp_dir, out_dir] + ([branch_dir] if branch_dir else [])
                         try:
                             await client.post(
                                 exec_url,
                                 headers=exec_headers,
-                                json={"command": f"rm -rf {shlex.quote(tmp_dir)} {shlex.quote(out_dir)}"},
+                                json={"command": "rm -rf " + " ".join(shlex.quote(p) for p in scrub_targets)},
                             )
                         except Exception:  # noqa: BLE001
                             pass
@@ -773,7 +821,7 @@ def _is_retryable_infra_error(exc: Exception) -> bool:
 async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network: str = "deny-all",
               provider: Optional[str] = None, data_class: str = "standard",
               repo_spec: Optional[str] = None, run_id: Optional[str] = None,
-              step_coord: Optional[str] = None) -> dict:
+              step_coord: Optional[str] = None, branch_mode: bool = False) -> dict:
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
@@ -791,7 +839,7 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
             if isinstance(adapter, Agent37):
                 out = await adapter.exec_script(
                     language, script, stdin, timeout_s, network,
-                    run_id=run_id, step_coord=step_coord,
+                    run_id=run_id, step_coord=step_coord, branch_mode=branch_mode,
                 )
             else:
                 out = await adapter.exec_script(language, script, stdin, timeout_s, network)
@@ -899,9 +947,16 @@ async def workspace_checkout(
     data_class: str = "standard",
     manifest: dict[str, str],
     blobs_b64: dict[str, str],
+    target_tree_hash: Optional[str] = None,
     timeout_s: int = 60,
 ) -> dict[str, Any]:
-    """Incrementally sync `manifest` (`{path: sha256}`) + changed `blobs_b64` into `/home/node/work`."""
+    """Incrementally sync `manifest` (`{path: sha256}`) + changed `blobs_b64` into `/home/node/work`.
+
+    Slice 22 §3 D.3: O(1) fast-path no-op when `target_tree_hash` already matches the warm lease's
+    `checked_out_tree_hash` (0 ms, 0 HTTP calls).
+    """
+    if target_tree_hash and WARM_POOL.get_tree_hash(run_id=run_id, network=network) == target_tree_hash:
+        return {"noop": True, "tree_hash": target_tree_hash, "written": [], "skipped": list(manifest.keys()), "deleted": []}
     out = await run(
         language="python",
         script=_WORKSPACE_CHECKOUT_PY,
@@ -912,10 +967,16 @@ async def workspace_checkout(
         run_id=run_id,
         step_coord="checkout",
     )
+    if target_tree_hash and out.get("exit_code") == 0:
+        WARM_POOL.set_tree_hash(run_id=run_id, network=network, tree_hash=target_tree_hash)
     try:
-        return json.loads((out.get("stdout") or "{}").strip() or "{}")
+        parsed = json.loads((out.get("stdout") or "{}").strip() or "{}")
+        parsed["noop"] = False
+        if target_tree_hash:
+            parsed["tree_hash"] = target_tree_hash
+        return parsed
     except Exception:
-        return {"written": [], "skipped": [], "deleted": [], "raw": out.get("stdout", "")}
+        return {"noop": False, "written": [], "skipped": [], "deleted": [], "raw": out.get("stdout", "")}
 
 
 async def workspace_commit(
@@ -924,9 +985,26 @@ async def workspace_commit(
     network: str = "deny-all",
     data_class: str = "standard",
     known_hashes: dict[str, str],
+    expected_tree_hash: Optional[str] = None,
+    new_tree_hash: Optional[str] = None,
     timeout_s: int = 60,
 ) -> dict[str, Any]:
-    """Scan `/home/node/work` and return only new/changed files (with SHA-256 + base64) and deleted paths."""
+    """Scan `/home/node/work` and return only new/changed files (with SHA-256 + base64) and deleted paths.
+
+    Enforces optimistic CAS (`409 WORKSPACE_CAS_CONFLICT`) when `expected_tree_hash` mismatches the
+    warm lease's current `checked_out_tree_hash` (Slice 22 §3 D.3).
+    """
+    if expected_tree_hash:
+        cur_hash = WARM_POOL.get_tree_hash(run_id=run_id, network=network)
+        if cur_hash is not None and cur_hash != expected_tree_hash:
+            raise SandboxError(
+                409,
+                {
+                    "code": "WORKSPACE_CAS_CONFLICT",
+                    "expected_tree_hash": expected_tree_hash,
+                    "actual_tree_hash": cur_hash,
+                },
+            )
     out = await run(
         language="python",
         script=_WORKSPACE_COMMIT_PY,
@@ -937,7 +1015,15 @@ async def workspace_commit(
         run_id=run_id,
         step_coord="commit",
     )
+    if new_tree_hash and out.get("exit_code") == 0:
+        WARM_POOL.set_tree_hash(run_id=run_id, network=network, tree_hash=new_tree_hash)
     try:
         return json.loads((out.get("stdout") or "{}").strip() or "{}")
     except Exception:
         return {"changed": {}, "unchanged": [], "deleted": [], "raw": out.get("stdout", "")}
+
+
+def invalidate_workspace_lease(run_id: str, network: Optional[str] = None) -> dict[str, Any]:
+    """Mark a warm lease's `checked_out_tree_hash` dirty (e.g. after Op::Discard or post-merge)."""
+    n = WARM_POOL.invalidate_tree_hash(run_id, network=network)
+    return {"run_id": run_id, "invalidated": n}
