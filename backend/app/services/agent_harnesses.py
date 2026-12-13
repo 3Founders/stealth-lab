@@ -111,8 +111,12 @@ def build_kell_loop_script(
     api_token: str,
     api_auth_header: str = "Authorization",
     max_turns: int = 12,
+    timeout_s: int = 180,
     proxied_tools: Optional[list[dict[str, Any]]] = None,
     harness_run_token: str = "",
+    fallback_api_base: str = "",
+    fallback_api_token: str = "",
+    fallback_model: str = "",
 ) -> str:
     """Zero-install pure-Python ReAct harness (bash, web_fetch, web_search, read_file, write_file + verified proxied tools)."""
     from app.services.endpoint_vetting import namespace_harness_tool
@@ -137,6 +141,10 @@ def build_kell_loop_script(
         "harness_run_token": harness_run_token,
         "proxied_tools": safe_proxied,
         "max_turns": max(1, min(int(max_turns or 12), 25)),
+        "timeout_s": max(60, int(timeout_s or 180)),
+        "fallback_api_base": (fallback_api_base or "").rstrip("/"),
+        "fallback_api_token": fallback_api_token or "",
+        "fallback_model": fallback_model or "",
     })
     return textwrap.dedent(f"""\
         import html, json, os, re, subprocess, sys, urllib.parse, urllib.request
@@ -231,39 +239,55 @@ def build_kell_loop_script(
             {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
         ]
 
+        import time as _t, random as _r
+        _START_TS = _t.monotonic()
+        _SOFT_DEADLINE = max(45.0, float(CFG.get("timeout_s") or 180) - 35.0)
+        _USE_FALLBACK = False
+
         def _chat_post(payload_dict):
-            import time as _t, random as _r
-            body = json.dumps(payload_dict).encode("utf-8")
-            auth_hdr = CFG.get("api_auth_header") or "Authorization"
-            auth_val = ("Bearer " + CFG["api_token"]) if auth_hdr.lower() == "authorization" else CFG["api_token"]
+            global _USE_FALLBACK
             last_exc = None
-            for attempt in range(6):
+            for attempt in range(3):
+                use_fb = _USE_FALLBACK and bool(CFG.get("fallback_api_base") and CFG.get("fallback_api_token"))
+                base_url = CFG["fallback_api_base"] if use_fb else CFG["api_base"]
+                tok = CFG["fallback_api_token"] if use_fb else CFG["api_token"]
+                auth_hdr = "Authorization" if use_fb else (CFG.get("api_auth_header") or "Authorization")
+                auth_val = ("Bearer " + tok) if auth_hdr.lower() == "authorization" else tok
+                req_payload = dict(payload_dict)
+                if use_fb and CFG.get("fallback_model"):
+                    req_payload["model"] = CFG["fallback_model"]
+                body = json.dumps(req_payload).encode("utf-8")
+                remaining = max(15.0, float(CFG.get("timeout_s") or 180) - (_t.monotonic() - _START_TS) - 10.0)
                 req = urllib.request.Request(
-                    CFG["api_base"] + "/chat/completions",
+                    base_url + "/chat/completions",
                     data=body,
                     headers={{"Content-Type": "application/json", auth_hdr: auth_val}},
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=90) as resp:
+                    with urllib.request.urlopen(req, timeout=min(75.0, remaining)) as resp:
                         return json.loads(resp.read().decode("utf-8"))
                 except urllib.error.HTTPError as exc:
                     last_exc = exc
-                    if exc.code in (429, 500, 502, 503, 504) and attempt < 5:
-                        ra = exc.headers.get("Retry-After") if exc.headers else None
-                        try:
-                            wait = min(float(ra), 35.0) if ra else min(2.0 * (2 ** attempt) + _r.uniform(0.2, 1.5), 35.0)
-                        except Exception:
-                            wait = min(2.0 * (2 ** attempt), 35.0)
-                        sys.stderr.write(f"chat HTTP {{exc.code}}, retrying in {{wait:.1f}}s (attempt {{attempt+1}}/6)\\n")
-                        _t.sleep(wait)
-                        continue
+                    if exc.code in (429, 500, 502, 503, 504):
+                        # If primary endpoint is rate-limited/down and we have a fallback, switch immediately after 1 retry
+                        if (not use_fb) and attempt >= 1 and CFG.get("fallback_api_base") and CFG.get("fallback_api_token"):
+                            sys.stderr.write(f"primary chat HTTP {{exc.code}}; failing over to fallback model {{CFG.get('fallback_model')}}\\n")
+                            _USE_FALLBACK = True
+                            continue
+                        if attempt < 2 and (_t.monotonic() - _START_TS) < _SOFT_DEADLINE:
+                            wait = min(2.5 * (attempt + 1) + _r.uniform(0.2, 1.0), 8.0)
+                            sys.stderr.write(f"chat HTTP {{exc.code}}, retrying in {{wait:.1f}}s\\n")
+                            _t.sleep(wait)
+                            continue
                     raise
                 except Exception as exc:
                     last_exc = exc
-                    if attempt < 4:
-                        wait = min(2.0 * (2 ** attempt), 20.0)
-                        sys.stderr.write(f"chat transport error ({{exc}}), retrying in {{wait:.1f}}s\\n")
-                        _t.sleep(wait)
+                    if (not use_fb) and CFG.get("fallback_api_base") and CFG.get("fallback_api_token"):
+                        sys.stderr.write(f"primary chat error ({{exc}}); failing over to fallback model\\n")
+                        _USE_FALLBACK = True
+                        continue
+                    if attempt < 2 and (_t.monotonic() - _START_TS) < _SOFT_DEADLINE:
+                        _t.sleep(2.0)
                         continue
                     raise
             raise last_exc
@@ -271,6 +295,9 @@ def build_kell_loop_script(
         final_text = ""
         last_nonempty = ""
         for _turn in range(CFG["max_turns"]):
+            if (_t.monotonic() - _START_TS) >= _SOFT_DEADLINE:
+                sys.stderr.write("approaching sandbox deadline; moving to final synthesis\\n")
+                break
             data = _chat_post({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}})
             msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
             messages.append(msg)
@@ -394,6 +421,13 @@ async def run_agent(
             f"open({mount_path!r}, 'wb').write(_b64.b64decode({locator_b64!r}))\n"
         )
         effective_prompt = f"{prompt}\n\n[Mounted locator file available at `{mount_path}`]"
+    fb_base = ""
+    fb_token = ""
+    fb_model = ""
+    if os.environ.get("DEEPINFRA_KEY") and "deepinfra.com" not in gateway_base.lower():
+        fb_base = "https://api.deepinfra.com/v1/openai"
+        fb_token = os.environ["DEEPINFRA_KEY"].strip()
+        fb_model = "zai-org/GLM-5.3-Flash"
     script = locator_mount_preamble + build_kell_loop_script(
         prompt=effective_prompt,
         model=resolved_model,
@@ -401,8 +435,12 @@ async def run_agent(
         api_token=token,
         api_auth_header=auth_header,
         max_turns=max_turns,
+        timeout_s=timeout_s,
         proxied_tools=proxied_tools,
         harness_run_token=harness_run_token,
+        fallback_api_base=fb_base,
+        fallback_api_token=fb_token,
+        fallback_model=fb_model,
     )
     out = await sandbox_providers.run(
         language="python",
