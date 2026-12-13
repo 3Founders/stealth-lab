@@ -285,8 +285,10 @@ def build_kell_loop_script(
                 final_text = str(msg.get("content") or msg.get("reasoning_content") or "").strip()
             except Exception as exc:
                 sys.stderr.write(f"final synthesis turn failed: {{exc}}\\n")
-        if not final_text.strip():
-            # Harvest any text deliverable written to /out or /home/node/work before giving up
+        if len(final_text.strip()) < 600:
+            # Harvest any text deliverable written to /out or /home/node/work when stdout is empty
+            # or only a brief meta-note like "Writing the deliverables now."
+            harvested_parts = []
             for dpath in ("/out", "/home/node/work"):
                 if os.path.isdir(dpath):
                     for fn in sorted(os.listdir(dpath)):
@@ -295,13 +297,16 @@ def build_kell_loop_script(
                             if os.path.isfile(fp):
                                 try:
                                     txt = open(fp, "r", encoding="utf-8", errors="replace").read().strip()
-                                    if txt:
-                                        final_text = txt[:40000]
-                                        break
+                                    if txt and len(txt) > len(final_text.strip()):
+                                        harvested_parts.append(f"## Deliverable: {{fn}}\\n\\n{{txt[:35000]}}")
                                 except Exception:
                                     pass
-                if final_text.strip():
+                if harvested_parts:
                     break
+            if harvested_parts:
+                combined = "\\n\\n---\\n\\n".join(harvested_parts)
+                final_text = (final_text.strip() + "\\n\\n" + combined).strip() if final_text.strip() else combined
+                final_text = final_text[:45000]
         if not final_text.strip() and last_nonempty:
             final_text = last_nonempty
         if not final_text.strip():

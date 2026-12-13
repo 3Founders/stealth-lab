@@ -1260,6 +1260,78 @@ impl NativeHal {
                     .map(str::to_string);
                 let mut continuations: u32 = 0;
 
+                // Reasoning models (e.g. GLM-5.3-Flash, DeepSeek-R1) occasionally exhaust their
+                // token budget inside `reasoning_content` and emit `content: ""`. Never silently
+                // accept an empty model output as DONE: first retry once with a direct-answer
+                // instruction, then fall back to `reasoning_content`, and fail if still empty.
+                if text.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    let mut retry_body = body.clone();
+                    if let Some(msgs) = retry_body.get_mut("messages").and_then(Value::as_array_mut) {
+                        msgs.push(serde_json::json!({
+                            "role": "user",
+                            "content": "Your previous response had empty final content. Output the complete final answer directly now without lengthy internal reasoning.",
+                        }));
+                        if let Ok(retry_resp) = http::guarded_post_json_with_timeout(
+                            &self.guarded,
+                            target_url,
+                            &retry_body,
+                            &headers,
+                            resolve_ssrf,
+                            http::MODEL_REQUEST_TIMEOUT,
+                        )
+                        .await
+                        {
+                            if (200..=299).contains(&retry_resp.status) {
+                                let extra_cost = http::metered_or_bid(
+                                    retry_resp.metered_cost_inr,
+                                    (invocation.max_cost_inr - total_cost).max(0.0),
+                                );
+                                total_cost = (total_cost + extra_cost).min(invocation.max_cost_inr);
+                                if let Some(retry_txt) = retry_resp
+                                    .body
+                                    .pointer("/choices/0/message/content")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    out_body = retry_resp.body.clone();
+                                    finish_reason = out_body
+                                        .pointer("/choices/0/finish_reason")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_string);
+                                    text = Some(retry_txt.to_string());
+                                    self.note("model:retried_empty_content".to_string());
+                                }
+                            }
+                        }
+                    }
+                    if text.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        let fallback_reasoning = out_body
+                            .pointer("/choices/0/message/reasoning_content")
+                            .or_else(|| out_body.pointer("/choices/0/message/reasoning"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        if let Some(rtxt) = fallback_reasoning {
+                            if let Some(msg) = out_body
+                                .pointer_mut("/choices/0/message")
+                                .and_then(Value::as_object_mut)
+                            {
+                                msg.insert("content".to_string(), Value::String(rtxt.clone()));
+                            }
+                            text = Some(rtxt);
+                            self.note("model:fallback_reasoning_content".to_string());
+                        }
+                    }
+                    if text.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        return Err(HalError::Protocol(format!(
+                            "MODEL_EMPTY_OUTPUT: {} returned empty content (finish_reason={:?})",
+                            invocation.url, finish_reason
+                        )));
+                    }
+                }
+
                 // If the model hit its output token cap mid-document (e.g. long LaTeX/HTML/JSON),
                 // perform one bounded continuation turn so downstream steps don't receive a broken fragment.
                 if finish_reason.as_deref() == Some("length") {
@@ -1403,35 +1475,200 @@ impl NativeHal {
         let _ = req.timeout(std::time::Duration::from_secs(10)).send().await;
     }
 
-    /// Lazily hydrate any Claim-Check pointers (`{"$bb_claim": "bb:sha256/<hex>", ...}`) inside
-    /// projected step inputs (Slice 22 §3 B.3).
-    async fn hydrate_claim_checks(&self, inputs: &Value, run_id: &str) -> Value {
-        let Some(obj) = inputs.as_object() else {
-            return inputs.clone();
+    /// Best-effort O(1) Merkle `tree_hash` workspace checkout into a warm `(run_id, zone)` sandbox
+    /// before executing a sandboxed step (`/exec` or `/agent`) (Slice 21 §3 C.2 / Slice 22 §3 D.1).
+    pub async fn sync_workspace_checkout(&self, run_id: &str, network: &str, inputs: &Value) {
+        let Some(base) = self.sandbox_base_url() else {
+            return;
         };
-        let mut out = obj.clone();
-        for (k, v) in obj {
-            if let Some(uri) = htn_core::claim_check_uri(v) {
+        let Some(ws_files) = inputs
+            .get("__htn_workspace_files")
+            .and_then(Value::as_object)
+            .filter(|m| !m.is_empty())
+        else {
+            return;
+        };
+        let target_tree_hash = inputs
+            .get("__htn_workspace_tree_hash")
+            .and_then(Value::as_str);
+        let mut manifest = serde_json::Map::new();
+        let mut blobs_b64 = serde_json::Map::new();
+        use base64::Engine as _;
+        for (path, meta) in ws_files {
+            if let Some(uri) = meta.get("uri").and_then(Value::as_str) {
+                manifest.insert(path.clone(), Value::String(uri.to_string()));
                 if let Some(digest) = uri
                     .strip_prefix("bb:sha256/")
                     .or_else(|| uri.strip_prefix("bb://sha256/"))
                 {
-                    if let Some((bytes, mime)) = self.fetch_blob_bytes(run_id, digest).await {
-                        if mime.contains("json") {
-                            if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
-                                out.insert(k.clone(), parsed);
-                                continue;
-                            }
+                    if let Some((bytes, _)) = self.fetch_blob_bytes(run_id, digest).await {
+                        if bytes.len() <= 4 * 1024 * 1024 {
+                            blobs_b64.insert(
+                                uri.to_string(),
+                                Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                            );
                         }
-                        out.insert(
-                            k.clone(),
-                            Value::String(String::from_utf8_lossy(&bytes).to_string()),
-                        );
                     }
                 }
             }
         }
-        Value::Object(out)
+        if manifest.is_empty() {
+            return;
+        }
+        let url = format!("{base}/workspace/checkout");
+        let mut req = self.client.post(&url).json(&json!({
+            "run_id": run_id,
+            "network": network,
+            "manifest": manifest,
+            "blobs_b64": blobs_b64,
+            "target_tree_hash": target_tree_hash,
+        }));
+        if let Some(token) = self.script_runner_token.as_ref() {
+            req = req.header("X-HTN-Internal-Token", token);
+        }
+        let _ = req.timeout(std::time::Duration::from_secs(30)).send().await;
+    }
+
+    /// Capture new/modified/deleted files from `/home/node/work` with optimistic CAS (Slice 22 §3 D.3).
+    pub async fn workspace_commit(
+        &self,
+        run_id: &str,
+        network: &str,
+        known_hashes: &serde_json::Map<String, Value>,
+        expected_tree_hash: Option<&str>,
+        new_tree_hash: Option<&str>,
+    ) -> Option<Value> {
+        let base = self.sandbox_base_url()?;
+        let url = format!("{base}/workspace/commit");
+        let mut req = self.client.post(&url).json(&json!({
+            "run_id": run_id,
+            "network": network,
+            "known_hashes": known_hashes,
+            "expected_tree_hash": expected_tree_hash,
+            "new_tree_hash": new_tree_hash,
+        }));
+        if let Some(token) = self.script_runner_token.as_ref() {
+            req = req.header("X-HTN-Internal-Token", token);
+        }
+        let resp = req.timeout(std::time::Duration::from_secs(30)).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().await.ok()
+    }
+
+    /// Lazily hydrate any Claim-Check pointers (`{"$bb_claim": "bb:sha256/<hex>", ...}`) inside
+    /// projected step inputs — including nested objects/arrays and serialized `$bb_claim` JSON
+    /// substrings inside chat `messages[i]["content"]` for Model steps (Slice 22 §3 B.3).
+    async fn hydrate_claim_checks(&self, inputs: &Value, run_id: &str) -> Value {
+        let mut out = inputs.clone();
+        self.hydrate_claim_value(&mut out, run_id, 0).await;
+        out
+    }
+
+    async fn resolve_claim_uri(&self, uri: &str, run_id: &str) -> Option<Value> {
+        let digest = uri
+            .strip_prefix("bb:sha256/")
+            .or_else(|| uri.strip_prefix("bb://sha256/"))?;
+        let (bytes, mime) = self.fetch_blob_bytes(run_id, digest).await?;
+        if mime.contains("json") {
+            if let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) {
+                return Some(parsed);
+            }
+        }
+        Some(Value::String(String::from_utf8_lossy(&bytes).to_string()))
+    }
+
+    fn hydrate_claim_value<'a>(
+        &'a self,
+        val: &'a mut Value,
+        run_id: &'a str,
+        depth: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if depth > 8 {
+                return;
+            }
+            if let Some(uri) = htn_core::claim_check_uri(val) {
+                if let Some(hydrated) = self.resolve_claim_uri(&uri, run_id).await {
+                    *val = hydrated;
+                }
+                return;
+            }
+            match val {
+                Value::Object(map) => {
+                    for (_, v) in map.iter_mut() {
+                        self.hydrate_claim_value(v, run_id, depth + 1).await;
+                    }
+                }
+                Value::Array(arr) => {
+                    for v in arr.iter_mut() {
+                        self.hydrate_claim_value(v, run_id, depth + 1).await;
+                    }
+                }
+                Value::String(s) if s.contains("\"$bb_claim\"") => {
+                    let mut hydrated_str = s.clone();
+                    let mut search_from = 0usize;
+                    while let Some(rel) = hydrated_str[search_from..].find("\"$bb_claim\"") {
+                        let key_pos = search_from + rel;
+                        let Some(open_brace) = hydrated_str[..key_pos].rfind('{') else {
+                            search_from = key_pos + 11;
+                            continue;
+                        };
+                        // Find matching closing brace for the claim JSON object.
+                        let bytes = hydrated_str.as_bytes();
+                        let mut brace_depth = 0i32;
+                        let mut in_str = false;
+                        let mut esc = false;
+                        let mut close_brace = None;
+                        for (idx, &b) in bytes[open_brace..].iter().enumerate() {
+                            if in_str {
+                                if esc {
+                                    esc = false;
+                                } else if b == b'\\' {
+                                    esc = true;
+                                } else if b == b'"' {
+                                    in_str = false;
+                                }
+                                continue;
+                            }
+                            match b {
+                                b'"' => in_str = true,
+                                b'{' => brace_depth += 1,
+                                b'}' => {
+                                    brace_depth -= 1;
+                                    if brace_depth == 0 {
+                                        close_brace = Some(open_brace + idx);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let Some(end) = close_brace else {
+                            break;
+                        };
+                        let slice = &hydrated_str[open_brace..=end];
+                        if let Ok(parsed) = serde_json::from_str::<Value>(slice) {
+                            if let Some(uri) = htn_core::claim_check_uri(&parsed) {
+                                if let Some(resolved) = self.resolve_claim_uri(&uri, run_id).await {
+                                    let replacement = match resolved {
+                                        Value::String(text) => text,
+                                        other => other.to_string(),
+                                    };
+                                    hydrated_str.replace_range(open_brace..=end, &replacement);
+                                    search_from = open_brace + replacement.len();
+                                    continue;
+                                }
+                            }
+                        }
+                        search_from = end + 1;
+                    }
+                    *s = hydrated_str;
+                }
+                _ => {}
+            }
+        })
     }
 
     /// Append Level-0 commit log + Level-1 small text diffs (<= 8 KiB, max 2 files) strictly at
@@ -1623,18 +1860,61 @@ impl NativeHal {
             })
             .unwrap_or_default();
 
+        // Slice 22 §3 B.3 + E: hydrate Claim-Check pointers before dispatching to the sandbox agent,
+        // and append Level-0 workspace commit log tail to the prompt.
+        let hydrated_inputs = self.hydrate_claim_checks(&invocation.inputs, run_id).await;
+        let mut agent_prompt = hydrated_inputs
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|msgs| {
+                msgs.iter()
+                    .rev()
+                    .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                    .and_then(|m| {
+                        m.get("content").and_then(|c| match c {
+                            Value::String(s) => Some(s.clone()),
+                            Value::Array(parts) => Some(
+                                parts
+                                    .iter()
+                                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            ),
+                            _ => None,
+                        })
+                    })
+            })
+            .unwrap_or(prompt);
+        if let Some(log) = invocation.inputs.get("__htn_commit_log").and_then(Value::as_array) {
+            if !log.is_empty() {
+                let mut lines = Vec::new();
+                for entry in log.iter().take(5) {
+                    let rev = entry.get("revision").and_then(Value::as_u64).unwrap_or(0);
+                    let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("");
+                    lines.push(format!("- r{rev}: {reason}"));
+                }
+                agent_prompt.push_str(&format!(
+                    "\n\n<workspace_commit_log>\n{}\n</workspace_commit_log>",
+                    lines.join("\n")
+                ));
+            }
+        }
+
         // Slice 21 §3 D: enforce IFC sandbox zone (`deny-all` when step reads Private data).
         let sandbox_network = invocation
             .inputs
             .get("__htn_sandbox_network")
             .and_then(Value::as_str)
             .unwrap_or("public_only");
+        // Slice 22 §3 D.1: O(1) Merkle tree_hash workspace checkout before running the agent.
+        self.sync_workspace_checkout(run_id, sandbox_network, &invocation.inputs)
+            .await;
 
         let mut body = json!({
             "harness": harness,
             "model": model,
-            "prompt": prompt,
-            "stdin": invocation.inputs,
+            "prompt": agent_prompt,
+            "stdin": hydrated_inputs,
             "network": sandbox_network,
             "max_turns": 12,
             "timeout_s": 180,
@@ -1741,6 +2021,9 @@ impl NativeHal {
             .get("__htn_sandbox_network")
             .and_then(Value::as_str)
             .unwrap_or("deny-all");
+        // Slice 22 §3 D.1: O(1) Merkle tree_hash workspace checkout before executing the script.
+        self.sync_workspace_checkout(run_id, sandbox_network, &invocation.inputs)
+            .await;
         let hydrated_stdin = self.hydrate_claim_checks(&invocation.inputs, run_id).await;
         let body = json!({
             "language": "python",

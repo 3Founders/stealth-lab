@@ -757,8 +757,15 @@ impl Engine {
         let inputs = Value::Object(map);
         let sweep_items = if let Some(sweep_expr) = step.sweep.as_deref() {
             let ctx = EvalCtx::from_doc(doc, None);
-            let outcome = projection::eval(sweep_expr, &ctx)?;
-            Some(extract_sweep_items(&outcome.value))
+            let sweep_val = match projection::eval(sweep_expr, &ctx) {
+                Ok(outcome) if !absent(&outcome.value) => outcome.value,
+                Ok(_) | Err(KernelError::UnknownPath(_)) => {
+                    resolve_sweep_from_step_outputs(doc, sweep_expr)
+                        .ok_or_else(|| KernelError::UnknownPath(sweep_expr.to_string()))?
+                }
+                Err(err) => return Err(err),
+            };
+            Some(extract_sweep_items(&sweep_val))
         } else {
             None
         };
@@ -818,9 +825,13 @@ impl Engine {
                 }
                 if !ws_index.is_empty() {
                     obj.insert("__htn_workspace_files".to_string(), Value::Object(ws_index));
+                    obj.insert(
+                        "__htn_workspace_tree_hash".to_string(),
+                        Value::String(doc.scoped_tree_hash(max_sens)),
+                    );
                 }
             }
-            let commit_log = doc.recent_commit_log(5);
+            let commit_log = doc.recent_commit_log_scoped(5, max_sens);
             if !commit_log.is_empty() {
                 obj.insert("__htn_commit_log".to_string(), Value::Array(commit_log));
             }
@@ -1184,6 +1195,12 @@ impl Engine {
         }
 
         if step.commit {
+            if integrity == crate::parser::Integrity::Untrusted {
+                return Err(KernelError::IntegrityViolation {
+                    coord: coord.raw_id.clone(),
+                    detail: "untrusted data cannot drive a `commit: true` step without a sanitizer or human gate".to_string(),
+                });
+            }
             let key = idempotency_key(&self.run_id, coord, doc.revision, &out_json);
             doc.pending_commits.push(PendingCommit {
                 step_coord: coord.clone(),
@@ -1805,4 +1822,78 @@ pub fn extract_sweep_items(val: &Value) -> Vec<Value> {
     };
     items.truncate(MAX_SWEEP_ITEMS);
     items
+}
+
+/// Fallback for `- sweep: $.foo` when the upstream LLM step wrote JSON (e.g. `{"foo": [...]}`)
+/// into a `step_<coord>` field rather than exposing `foo` as a top-level blackboard key.
+fn resolve_sweep_from_step_outputs(doc: &BlackboardDoc, sweep_expr: &str) -> Option<Value> {
+    let trimmed = sweep_expr.trim().trim_end_matches('?');
+    let rest = trimmed
+        .strip_prefix("$.")
+        .or_else(|| trimmed.strip_prefix('$'))
+        .unwrap_or(trimmed)
+        .trim_start_matches('.');
+    let segments: Vec<&str> = rest.split('.').filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return None;
+    }
+
+    fn navigate<'a>(val: &'a Value, segments: &[&str]) -> Option<&'a Value> {
+        let mut cur = val;
+        for seg in segments {
+            cur = cur.get(*seg)?;
+        }
+        if cur.is_null() {
+            None
+        } else {
+            Some(cur)
+        }
+    }
+
+    fn parse_json_object(raw: &str) -> Option<Value> {
+        let unwrapped = projection::unwrap_code_fence(raw).trim();
+        if let Ok(v) = serde_json::from_str::<Value>(unwrapped) {
+            if v.is_object() {
+                return Some(v);
+            }
+        }
+        // Extract first balanced `{...}` object if wrapped in prose.
+        let start = unwrapped.find('{')?;
+        let end = unwrapped.rfind('}')?;
+        if end > start {
+            if let Ok(v) = serde_json::from_str::<Value>(&unwrapped[start..=end]) {
+                if v.is_object() {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    // Check most recently written fields first (reverse insertion order in IndexMap).
+    for (_key, entry) in doc.fields.iter().rev() {
+        match &entry.value {
+            Value::Object(_) => {
+                if let Some(found) = navigate(&entry.value, &segments) {
+                    return Some(found.clone());
+                }
+                if let Some(text) = entry.value.get("text").and_then(Value::as_str) {
+                    if let Some(parsed) = parse_json_object(text) {
+                        if let Some(found) = navigate(&parsed, &segments) {
+                            return Some(found.clone());
+                        }
+                    }
+                }
+            }
+            Value::String(s) => {
+                if let Some(parsed) = parse_json_object(s) {
+                    if let Some(found) = navigate(&parsed, &segments) {
+                        return Some(found.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

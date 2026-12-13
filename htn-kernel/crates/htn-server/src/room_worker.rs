@@ -337,7 +337,7 @@ pub async fn run_room(
             applied.push(coord.raw_id.clone());
         }
         if !applied.is_empty() {
-            if !persist(state, &doc, db::RUNNING, None, &lease).await {
+            if !persist(state, &mut doc, db::RUNNING, None, &lease).await {
                 return RoomOutcome::LeaseLost;
             }
             for coord in applied {
@@ -562,6 +562,8 @@ pub async fn run_room(
         outcome,
         RoomOutcome::Verified | RoomOutcome::RolledBack(_) | RoomOutcome::Failed(_)
     ) {
+        // Tear down warm sandbox leases for this run so containers do not leak until TTL expiry.
+        state.hal.teardown_run_sandboxes(&run_id).await;
         let _ = state
             .rooms
             .release(&run_id, &lease, state.now() as i64)
@@ -626,7 +628,8 @@ async fn drive(
                     .dispatch_as(&invocation, &run_id, 0, Some(caller))
                     .await;
                 match outcome {
-                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                    Ok(AdapterOutcome::Completed { mut output, meter }) => {
+                        crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
                         match engine.complete_step(
                             doc,
                             &invocation.coord,
@@ -858,7 +861,8 @@ async fn drive(
                 let mut failures: Vec<(StepCoord, String)> = Vec::new();
                 for (coord, outcome) in outcomes {
                     match outcome {
-                        Ok(AdapterOutcome::Completed { output, meter }) => {
+                        Ok(AdapterOutcome::Completed { mut output, meter }) => {
+                            crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
                             results.push((coord, output, meter.cost_inr));
                         }
                         Ok(AdapterOutcome::AsyncPending {
@@ -869,8 +873,29 @@ async fn drive(
                             let _ = engine.mark_running(doc, &coord, task_handle, poll_url, now);
                             parked = true;
                         }
-                        Ok(AdapterOutcome::ToolJobPending { job_id, .. }) => {
-                            let _ = engine.mark_running(doc, &coord, Some(job_id), None, now);
+                        Ok(AdapterOutcome::ToolJobPending {
+                            job_id,
+                            expires_at_ms,
+                            ..
+                        }) => {
+                            let callback_id = format!("tool:{job_id}");
+                            let _ = engine.suspend_step(
+                                doc,
+                                &coord,
+                                callback_id.clone(),
+                                Some(expires_at_ms),
+                                now,
+                            );
+                            let _ = state
+                                .rooms
+                                .open_callback(
+                                    &run_id,
+                                    &coord.raw_id,
+                                    &callback_id,
+                                    Some(expires_at_ms as i64),
+                                    now as i64,
+                                )
+                                .await;
                             parked = true;
                         }
                         Ok(AdapterOutcome::Suspended {
@@ -998,7 +1023,8 @@ async fn drive(
                     .dispatch_as(&invocation, &run_id, 0, Some(caller))
                     .await
                 {
-                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                    Ok(AdapterOutcome::Completed { mut output, meter }) => {
+                        crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
                         match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
                             Ok(Some(KernelAction::RollbackAndFail { .. })) => {
                                 flush_refutations(state, engine, &run_id, room_id, lease).await;
@@ -1055,7 +1081,8 @@ async fn drive(
                     .poll(task_handle.as_deref(), poll_url.as_deref(), max_cost_inr)
                     .await
                 {
-                    Ok(AdapterOutcome::Completed { output, meter }) => {
+                    Ok(AdapterOutcome::Completed { mut output, meter }) => {
+                        crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
                         match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
                             Ok(Some(KernelAction::RollbackAndFail { .. })) => {
                                 flush_refutations(state, engine, &run_id, room_id, lease).await;
@@ -1337,12 +1364,18 @@ async fn drive(
 /// worker, so the caller must stop writing and return `LeaseLost` rather than finish the run.
 async fn persist(
     state: &AppState,
-    doc: &BlackboardDoc,
+    doc: &mut BlackboardDoc,
     status: &str,
     error: Option<&str>,
     lease: &db::Lease,
 ) -> bool {
+    let run_id = doc.run_id.clone();
+    let _ = crate::runner::spill_large_fields(state, &run_id, doc).await;
     let now = state.now() as i64;
+    let _ = state
+        .db
+        .save_cqrs_state(doc, None, None, "state_persisted", now)
+        .await;
     let outputs = public_outputs(doc);
     match state
         .rooms
@@ -1374,11 +1407,18 @@ async fn persist(
 async fn fail(state: &AppState, run_id: &str, message: &str, lease: &db::Lease) -> RoomOutcome {
     let now = state.now() as i64;
     if let Ok(Some(row)) = state.rooms.load(run_id).await {
+        let updated_html = match BlackboardDoc::from_html(&row.workspace_html) {
+            Ok(mut doc) => {
+                doc.status = "ROLLED_BACK".to_string();
+                doc.to_html()
+            }
+            Err(_) => row.workspace_html.clone(),
+        };
         match state
             .rooms
             .save_room_state(
                 run_id,
-                &row.workspace_html,
+                &updated_html,
                 db::FAILED,
                 row.current_revision,
                 None,
@@ -1899,9 +1939,11 @@ async fn spawn_child_room(
     // leave the machine. The child inherits the highest sensitivity the spawning step read, so the
     // taint follows the data instead of stopping at the room boundary.
     let inherited = inherited_sensitivity(doc, coord);
+    let inherited_int = inherited_integrity(doc, coord);
     for field in child_doc.fields.values_mut() {
         if field.author == "input" {
             field.sensitivity = field.sensitivity.max(inherited);
+            field.integrity = field.integrity.max(inherited_int);
         }
     }
 
@@ -2049,6 +2091,25 @@ pub fn inherited_sensitivity(
                 .unwrap_or(htn_core::Sensitivity::Public)
         })
         .unwrap_or(htn_core::Sensitivity::Public)
+}
+
+/// FIDES/CaMeL integrity inherited across a child Way spawn so untrusted taint cannot be
+/// laundered by delegating to a nested Way.
+pub fn inherited_integrity(
+    doc: &BlackboardDoc,
+    coord: &StepCoord,
+) -> htn_core::Integrity {
+    doc.steps
+        .get(coord)
+        .map(|record| {
+            record
+                .reads
+                .iter()
+                .filter_map(|key| doc.fields.get(key).map(|field| field.integrity))
+                .max()
+                .unwrap_or(htn_core::Integrity::Trusted)
+        })
+        .unwrap_or(htn_core::Integrity::Trusted)
 }
 
 /// True when the buyer answers this step, so it parks in the canvas instead of the review queue.
