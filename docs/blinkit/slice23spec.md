@@ -162,7 +162,7 @@ When the author clicks **Reuse this Way** on step `N`:
 1. Rewrites step `N`'s header to the canonical nested Way form:
    `N. [<Original Title>][procedure][https://kell.org.in/way/<submission_id>]`
 2. **Auto-maps `- inputs:` and `- outputs:`:**
-   - Matches the parent step's available upstream fields against the reused Way's `input_keys` (by exact key, normalized slug, or matching type); any unmatched required input is highlighted inline so the author fills the `$.var` binding in 1 click.
+   - Matches the parent step's available upstream fields against the reused Way's `input_keys` (by exact key, normalized slug, or matching type); any unmatched required input is highlighted inline using the canonical Studio pill/token system from [`docs/design.md`](../design.md) so the author fills the `$.var` binding in 1 click.
    - Preserves the parent step's downstream `- outputs:` aliases so Steps `N+1…` keep working without broken references.
 3. **Undo / Keep custom:** Clicking **Keep mine** dismisses the suggestion for that step (stored in local draft state) and never blocks submission.
 
@@ -170,12 +170,13 @@ When the author clicks **Reuse this Way** on step `N`:
 
 ### Component D — Studio Upload UI (`SubmitWay.tsx`, `submit.css`)
 
-Strictly follows `docs/design.md` (no-stroke shadow pills, Liquid Glass surfaces) and `docs/ios_animation.md` (GPU-only `dg-pop` / `--dg-micro` transitions):
+**Mandatory Design & Motion Contract:** Every card, badge, pill button, popover, and transition in Component C & D **must** strictly follow [`docs/design.md`](../design.md) (Sections 2 & 5 — zero-border shadow roles, Liquid Glass surfaces `var(--liquid-glass-bg)` / `var(--liquid-glass-blur)` / `var(--liquid-glass-shadow)`, `@media (prefers-reduced-transparency: reduce)` fallback, and registry entry in `docs/design.md` §5.3) and [`docs/ios_animation.md`](../ios_animation.md) (`--dg-micro`, `--dg-apple`, `dg-pop` / opacity+transform GPU-only entrances, `useSlideHighlight` where applicable, and `@media (prefers-reduced-motion: reduce)` fallbacks).
+
 1. **Automatic non-blocking scan:** Runs debounced (`600 ms`) whenever steps are parsed from uploaded/pasted `procedure.md` (with a subtle `"Checking Kell library…"` indicator; never blocks the **Publish** button).
-2. **Per-step Reuse Card:** Appears neatly below any step with a `strong` or `exact` match:
-   - Shows matched Way title, **Verified** badge, pass rate (`96% pass · 42 runs`), price (`₹1/run` or `Free`), and a 1-line `match_reason`.
-   - Actions: **`Reuse this Way`** (primary pill), **`Inspect ↗`** (opens `/way/<id>` in new tab), **`Keep mine`** (dismiss).
-3. **Whole-Way Duplicate Banner:** If `whole_way_match` is returned, displays a calm banner at the top of the preview: *"A similar verified Way already exists: **\<Title\>**. You can fork it or continue publishing your own."*
+2. **Per-step Reuse Card:** Appears neatly below any step with a `strong` or `exact` match using `docs/design.md` §5 Liquid Glass surface tokens and `dg-pop` entrance (`docs/ios_animation.md` §4.6):
+   - Shows matched Way title, **Verified** pill, pass rate (`96% pass · 42 runs`), price (`₹1/run` or `Free`), and a 1-line `match_reason`.
+   - Actions (using `docs/design.md` §2.1 no-stroke shadow pill roles + `--dg-micro` press feedback): **`Reuse this Way`** (primary pill), **`Inspect ↗`** (Liquid Glass secondary pill opening `/way/<id>`), **`Keep mine`** (dismiss chip).
+3. **Whole-Way Duplicate Banner:** If `whole_way_match` is returned, displays a calm `docs/design.md` shadow card at the top of the preview: *"A similar verified Way already exists: **\<Title\>**. You can fork it or continue publishing your own."*
 
 ---
 
