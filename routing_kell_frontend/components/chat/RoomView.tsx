@@ -232,6 +232,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
   const [lastSelectedRoom, setLastSelectedRoom] = useState<string | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [roomFilter, setRoomFilter] = useState<"all" | "runs" | "needs" | "archived">("all");
+  const [pinnedRooms, setPinnedRooms] = useState<string[]>([]);
+  const [archivedRooms, setArchivedRooms] = useState<string[]>([]);
+  const [roomMenu, setRoomMenu] = useState<{ room: string; top: number; left: number } | null>(null);
+  const [renamingRoom, setRenamingRoom] = useState<{ room: string; value: string } | null>(null);
+  const [copiedRoom, setCopiedRoom] = useState<string | null>(null);
+  const roomMenuRef = useRef<HTMLDivElement | null>(null);
   const [panelHidden, setPanelHidden] = useState(false); // wide screens: the room list can be closed to give the chat the whole window
   const controllers = useRef(new Map<string, AbortController>());
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -1903,25 +1910,131 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   const full = agents.length >= MAX_AGENTS;
   const count = 1 + agents.length + relayAgents.length;   // kell itself, its instances, and connected agents: all agents
 
-  const sortedRooms = useMemo(
-    () =>
-      [...roomList.rooms].sort((a, b) => {
-        const ta = tempRef.current.has(a) ? 1 : 0;
-        const tb = tempRef.current.has(b) ? 1 : 0;
-        if (ta !== tb) return tb - ta;
-        const ba = roomBump[a] || 0;
-        const bb = roomBump[b] || 0;
-        if (ba !== bb) return bb - ba;
-        // Server room IDs are UUIDv7 (time-ordered), so descending ID puts most recent runs first.
-        const ida = info[a]?.id || "";
-        const idb = info[b]?.id || "";
-        if (ida && idb && ida !== idb) return idb.localeCompare(ida);
-        if (idb && !ida) return 1;
-        if (ida && !idb) return -1;
-        return 0;
-      }),
-    [roomList.rooms, roomBump, info],
+  // Persist per-user pinned and archived rooms in localStorage for instant sidebar organization.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const key = subject || "anon";
+    try {
+      const p = JSON.parse(window.localStorage.getItem(`kell:pinned-rooms:${key}`) || "[]");
+      const a = JSON.parse(window.localStorage.getItem(`kell:archived-rooms:${key}`) || "[]");
+      setPinnedRooms(Array.isArray(p) ? p.filter((x): x is string => typeof x === "string") : []);
+      setArchivedRooms(Array.isArray(a) ? a.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      setPinnedRooms([]);
+      setArchivedRooms([]);
+    }
+  }, [subject]);
+
+  const updatePinnedRooms = useCallback((fn: (prev: string[]) => string[]) => {
+    setPinnedRooms((prev) => {
+      const next = fn(prev);
+      try { window.localStorage.setItem(`kell:pinned-rooms:${subject || "anon"}`, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, [subject]);
+
+  const updateArchivedRooms = useCallback((fn: (prev: string[]) => string[]) => {
+    setArchivedRooms((prev) => {
+      const next = fn(prev);
+      try { window.localStorage.setItem(`kell:archived-rooms:${subject || "anon"}`, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, [subject]);
+
+  // Dismiss room row menu on outside click, scroll, or Escape.
+  useEffect(() => {
+    if (!roomMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (roomMenuRef.current && !roomMenuRef.current.contains(e.target as Node)) setRoomMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setRoomMenu(null); };
+    const onScroll = () => setRoomMenu(null);
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [roomMenu]);
+
+  const stopRoomRun = useCallback(async (target: string) => {
+    const sid = infoRef.current[target]?.id || engineRef.current?.roomId(target);
+    if (!sid) return;
+    try {
+      const tok = await getAccessToken();
+      if (!tok) return;
+      const origin = (process.env.NEXT_PUBLIC_MCP_ORIGIN || "https://mcp.kell.org.in").replace(/\/+$/, "");
+      await fetch(`${origin}/v1/rooms/${encodeURIComponent(sid)}/run/cancel`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}` },
+      });
+      setRoomRunState((prev) => {
+        if (!(target in prev)) return prev;
+        const next = { ...prev };
+        delete next[target];
+        return next;
+      });
+    } catch { /* best-effort */ }
+  }, []);
+
+  const commitInlineRename = useCallback(async (target: string, raw: string) => {
+    const trimmed = raw.trim();
+    setRenamingRoom(null);
+    if (!trimmed) return;
+    const sid = infoRef.current[target]?.id || engineRef.current?.roomId(target);
+    setInfo((prev) => (prev[target] ? { ...prev, [target]: { ...prev[target], display_name: trimmed } } : prev));
+    if (sid) {
+      try { await rapi.setRoomName(sid, trimmed); } catch { /* local display_name already updated */ }
+    }
+  }, [rapi]);
+
+  const copyRoomLink = useCallback((target: string) => {
+    const sid = infoRef.current[target]?.id || engineRef.current?.roomId(target) || target;
+    const url = typeof window !== "undefined" ? `${window.location.origin}/chat?room=${encodeURIComponent(sid)}` : "";
+    if (url && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url);
+      setCopiedRoom(target);
+      window.setTimeout(() => setCopiedRoom((cur) => (cur === target ? null : cur)), 1800);
+    }
+  }, []);
+
+  const needsYouCount = useMemo(
+    () => roomList.rooms.filter((r) => !archivedRooms.includes(r) && (roomRunState[r] === "running" || roomRunState[r] === "waiting_human")).length,
+    [roomList.rooms, archivedRooms, roomRunState],
   );
+
+  const sortedRooms = useMemo(() => {
+    const pinnedSet = new Set(pinnedRooms);
+    const archivedSet = new Set(archivedRooms);
+    const filtered = roomList.rooms.filter((r) => {
+      const isArch = archivedSet.has(r);
+      if (roomFilter === "archived") return isArch;
+      if (isArch) return false;
+      if (roomFilter === "runs") return info[r]?.kind === "execution";
+      if (roomFilter === "needs") return roomRunState[r] === "running" || roomRunState[r] === "waiting_human";
+      return true;
+    });
+    return filtered.sort((a, b) => {
+      const ta = tempRef.current.has(a) ? 1 : 0;
+      const tb = tempRef.current.has(b) ? 1 : 0;
+      if (ta !== tb) return tb - ta;
+      const pa = pinnedSet.has(a) ? 1 : 0;
+      const pb = pinnedSet.has(b) ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      const ba = roomBump[a] || 0;
+      const bb = roomBump[b] || 0;
+      if (ba !== bb) return bb - ba;
+      // Server room IDs are UUIDv7 (time-ordered), so descending ID puts most recent runs first.
+      const ida = info[a]?.id || "";
+      const idb = info[b]?.id || "";
+      if (ida && idb && ida !== idb) return idb.localeCompare(ida);
+      if (idb && !ida) return 1;
+      if (ida && !idb) return -1;
+      return 0;
+    });
+  }, [roomList.rooms, pinnedRooms, archivedRooms, roomFilter, roomRunState, roomBump, info]);
   // FLIP animation when rooms reorder (docs/ios_animation.md §6: GPU-only transform on Apple ease).
   useLayoutEffect(() => {
     const ul = roomsUlRef.current;
@@ -1977,12 +2090,49 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             </button>
           )}
         </div>
+        <div className="dg-rooms-filters" role="tablist" aria-label="Filter rooms">
+          {([
+            ["all", "All"],
+            ["runs", "Runs"],
+            ["needs", needsYouCount > 0 ? `Active (${needsYouCount})` : "Active"],
+            ...(archivedRooms.length > 0 ? ([["archived", `Archived (${archivedRooms.length})`]] as const) : []),
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={roomFilter === key}
+              className="dg-rooms-filter"
+              data-on={roomFilter === key ? "on" : undefined}
+              onClick={() => {
+                setRoomFilter(key);
+                setSelectedRooms([]);
+                setLastSelectedRoom(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {sortedRooms.length === 0 && (
+          <p className="dg-rooms-empty">
+            {roomFilter === "archived"
+              ? "No archived rooms."
+              : roomFilter === "needs"
+              ? "No active or waiting runs."
+              : roomFilter === "runs"
+              ? "No Way runs yet."
+              : "No rooms yet."}
+          </p>
+        )}
         <ul className="dg-rooms" ref={roomsUlRef} data-selecting={selectMode ? "true" : undefined}>
           {sortedRooms.map((r) => {
             const label = tempRef.current.has(r) ? "Temporary" : shownName(r);
             const active = r === room;
             const isSelected = selectMode && selectedRooms.includes(r);
+            const isPinned = pinnedRooms.includes(r);
             const isFresh = Boolean(freshRooms[r] && Date.now() - freshRooms[r] < 2000);
+            const isRenaming = renamingRoom?.room === r;
             const measureTitle = (btn: HTMLElement | null) => {
               const wrap = btn?.querySelector<HTMLElement>(".dg-room-label");
               const txt = btn?.querySelector<HTMLElement>(".dg-room-text");
@@ -1999,7 +2149,30 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
               }
             };
             return (
-            <li key={r} data-room={r} className={isFresh ? "is-fresh" : undefined}>
+            <li key={r} data-room={r} data-menu-open={roomMenu?.room === r ? "true" : undefined} className={isFresh ? "is-fresh" : undefined}>
+              {isRenaming ? (
+                <form
+                  className="dg-room-rename"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void commitInlineRename(r, renamingRoom.value);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    aria-label={`Rename ${label}`}
+                    maxLength={80}
+                    value={renamingRoom.value}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setRenamingRoom({ room: r, value: e.target.value })}
+                    onBlur={() => void commitInlineRename(r, renamingRoom.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") { e.preventDefault(); setRenamingRoom(null); }
+                    }}
+                  />
+                </form>
+              ) : (
+              <div className="dg-room-row">
               <button
                 type="button"
                 className="dg-room"
@@ -2038,6 +2211,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                     )}
                   </span>
                 )}
+                {isPinned && !selectMode && (
+                  <span className="dg-room-pin" title="Pinned" aria-label="Pinned">
+                    <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <path d="M9.8 2.2a.75.75 0 0 1 1.06 0l2.94 2.94a.75.75 0 0 1-.27 1.24l-2.36.79-2.2 2.2.35 2.48a.75.75 0 0 1-1.27.64L6.1 10.54 3.28 13.36a.75.75 0 1 1-1.06-1.06l2.82-2.82-1.95-1.95a.75.75 0 0 1 .64-1.27l2.48.35 2.2-2.2.79-2.36a.75.75 0 0 1 .6-.48Z" />
+                    </svg>
+                  </span>
+                )}
                 <span className="dg-room-label">
                   <span className="dg-room-text">{label}</span>
                 </span>
@@ -2057,11 +2237,120 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 {tempRef.current.has(r) && <span className="dg-badge">not saved</span>}
                 {!selectMode && r !== room && (info[r]?.unread ?? 0) > 0 && <span className="dg-unread" aria-label={`${info[r]!.unread} unread`}>{info[r]!.unread > 99 ? "99+" : info[r]!.unread}</span>}
               </button>
+              {!selectMode && !tempRef.current.has(r) && (
+                <button
+                  type="button"
+                  className="dg-room-more"
+                  aria-label={`More actions for ${label}`}
+                  aria-haspopup="menu"
+                  aria-expanded={roomMenu?.room === r}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (roomMenu?.room === r) { setRoomMenu(null); return; }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const top = Math.min(window.innerHeight - 280, Math.max(12, rect.bottom + 4));
+                    const left = Math.min(window.innerWidth - 216, Math.max(12, rect.right - 196));
+                    setRoomMenu({ room: r, top, left });
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <circle cx="3.2" cy="8" r="1.35" />
+                    <circle cx="8" cy="8" r="1.35" />
+                    <circle cx="12.8" cy="8" r="1.35" />
+                  </svg>
+                </button>
+              )}
+              </div>
+              )}
             </li>
             );
           })}
         </ul>
-        {selectMode && (
+        {roomMenu && typeof document !== "undefined" && createPortal((() => {
+          const target = roomMenu.room;
+          const meta = info[target];
+          const isExec = meta?.kind === "execution";
+          const wayId = meta?.way_id || undefined;
+          const isPinned = pinnedRooms.includes(target);
+          const isArchived = archivedRooms.includes(target);
+          const isActiveRun = roomRunState[target] === "running" || roomRunState[target] === "waiting_human";
+          const canDelete = roomList.rooms.length > 1;
+          return (
+            <div
+              ref={roomMenuRef}
+              className="dg-room-pop"
+              role="menu"
+              aria-label={`Actions for ${shownName(target)}`}
+              style={{ top: roomMenu.top, left: roomMenu.left }}
+            >
+              <button type="button" role="menuitem" onClick={() => {
+                updatePinnedRooms((prev) => prev.includes(target) ? prev.filter((x) => x !== target) : [target, ...prev]);
+                setRoomMenu(null);
+              }}>
+                <span>{isPinned ? "Unpin" : "Pin to top"}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => {
+                setRenamingRoom({ room: target, value: shownName(target) });
+                setRoomMenu(null);
+              }}>
+                <span>Rename</span>
+              </button>
+              {isExec && wayId && (
+                <button type="button" role="menuitem" onClick={() => {
+                  setRoomMenu(null);
+                  window.location.href = `/chat?way=${encodeURIComponent(wayId)}`;
+                }}>
+                  <span>Run again</span>
+                </button>
+              )}
+              {isActiveRun && (
+                <button type="button" role="menuitem" onClick={() => {
+                  void stopRoomRun(target);
+                  setRoomMenu(null);
+                }}>
+                  <span>Stop run</span>
+                </button>
+              )}
+              {isExec && wayId && (
+                <button type="button" role="menuitem" onClick={() => {
+                  setRoomMenu(null);
+                  window.open(`/way/${encodeURIComponent(wayId)}`, "_blank", "noopener,noreferrer");
+                }}>
+                  <span>Open Way page ↗</span>
+                </button>
+              )}
+              <button type="button" role="menuitem" onClick={() => {
+                copyRoomLink(target);
+                setRoomMenu(null);
+              }}>
+                <span>{copiedRoom === target ? "Copied link" : "Copy link"}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => {
+                updateArchivedRooms((prev) => prev.includes(target) ? prev.filter((x) => x !== target) : [...prev, target]);
+                setRoomMenu(null);
+              }}>
+                <span>{isArchived ? "Unarchive" : "Archive"}</span>
+              </button>
+              <div className="dg-room-pop-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="is-danger"
+                disabled={!canDelete}
+                onClick={() => {
+                  setRoomMenu(null);
+                  void deleteRoom(target);
+                }}
+              >
+                <span>Delete</span>
+              </button>
+            </div>
+          );
+        })(), document.body)}
+        {selectMode && (() => {
+          const anyRunningSelected = selectedRooms.some((r) => roomRunState[r] === "running" || roomRunState[r] === "waiting_human");
+          const isArchivedView = roomFilter === "archived";
+          return (
           <div className="dg-bulk-bar" role="region" aria-label="Selected rooms actions">
             <span className="dg-bulk-count">
               {selectedRooms.length === 0 ? "Select rooms" : `${selectedRooms.length} selected`}
@@ -2072,7 +2361,7 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                 className="dg-bulk-btn"
                 disabled={bulkDeleting}
                 onClick={() => {
-                  const selectable = sortedRooms.slice(0, Math.max(0, sortedRooms.length - 1));
+                  const selectable = sortedRooms.slice(0, Math.max(0, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)));
                   if (selectedRooms.length >= selectable.length && selectable.length > 0) {
                     setSelectedRooms([]);
                   } else {
@@ -2080,8 +2369,46 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
                   }
                 }}
               >
-                {selectedRooms.length >= Math.max(1, sortedRooms.length - 1) ? "Clear" : "All"}
+                {selectedRooms.length >= Math.max(1, sortedRooms.length - (roomFilter === "archived" ? 0 : 1)) ? "Clear" : "All"}
               </button>
+              <button
+                type="button"
+                className="dg-bulk-btn"
+                disabled={selectedRooms.length === 0 || bulkDeleting}
+                onClick={() => {
+                  updateArchivedRooms((prev) => {
+                    const set = new Set(prev);
+                    for (const r of selectedRooms) {
+                      if (isArchivedView) set.delete(r);
+                      else set.add(r);
+                    }
+                    return Array.from(set);
+                  });
+                  setSelectedRooms([]);
+                  setLastSelectedRoom(null);
+                  setSelectMode(false);
+                }}
+              >
+                {isArchivedView ? "Unarchive" : "Archive"}
+              </button>
+              {anyRunningSelected && (
+                <button
+                  type="button"
+                  className="dg-bulk-btn"
+                  disabled={bulkDeleting}
+                  onClick={() => {
+                    for (const r of selectedRooms) {
+                      if (roomRunState[r] === "running" || roomRunState[r] === "waiting_human") {
+                        void stopRoomRun(r);
+                      }
+                    }
+                    setSelectedRooms([]);
+                    setSelectMode(false);
+                  }}
+                >
+                  Stop
+                </button>
+              )}
               <button
                 type="button"
                 className="dg-bulk-btn dg-bulk-danger"
@@ -2092,7 +2419,8 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
               </button>
             </div>
           </div>
-        )}
+          );
+        })()}
         {newRoom !== null && (
           <form className="dg-newroom-inline" onSubmit={(e) => {
             e.preventDefault();

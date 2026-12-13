@@ -313,16 +313,44 @@ export function RefutationCard({ refutation, onJump }: { refutation: Refutation;
   )
 }
 
+function formatBytes(n?: number | null): string {
+  if (!n || n <= 0) return "—"
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function humanLabel(key: string, label?: string): string {
+  if (label && label.trim()) return label.trim()
+  return key.replace(/^\d+\./, "").replace(/_required$/i, "").replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()).trim()
+}
+
+function humanStatusLabel(status?: string | null): string {
+  const s = String(status || "").toLowerCase()
+  if (s === "done" || s === "verified") return "Completed"
+  if (s === "running") return "Running"
+  if (s === "waiting_human" || s === "suspended") return "Needs your input"
+  if (s === "failed" || s === "rolled_back") return "Failed"
+  if (s === "cancelled") return "Cancelled"
+  return "Ready"
+}
+
 /**
- * The Workspace view (Slice 22): uses the same Guided rail+page layout (`wr-body` / `wr-rail` /
- * `wr-page` / `wr-pager`), where each rail tab is a Blackboard Commit (`rev 1`, `rev 2`, …).
- * Selecting a commit shows its workspace file diff, files in `workspace_tree`, fields at that
- * commit (with live Pin/Edit on HEAD), and step statuses.
+ * The Workspace view (Slice 22): human-first layout using the Guided rail+page rhythm (`wr-body` /
+ * `wr-rail` / `wr-page`). Leads with what matters to a person — deliverables/files, inputs given,
+ * and step progress — with technical blackboard fields & blob hashes neatly tucked below.
  */
-function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy, editing, onEditing, onField, onReload, onOpenFile }: {
+function WorkspaceInspector({
+  board, boardLoaded, hasRun, runStatus, files, downloadAllUrl,
+  fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy,
+  editing, onEditing, onField, onReload, onOpenFile,
+}: {
   board: TrialDocument | null
   boardLoaded: boolean
   hasRun: boolean
+  runStatus?: string
+  files?: FileOut[]
+  downloadAllUrl?: string
   fallbackInputs: Record<string, string | { name?: string }>
   fallbackSteps: RunStep[]
   fallbackOutputs: Output[]
@@ -348,7 +376,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
       list.push({
         revision: board.revision,
         at_ms: Date.now(),
-        reason: list.length === 0 ? "Initial commit" : `HEAD (rev ${board.revision})`,
+        reason: list.length === 0 ? "Initial state" : `Latest (rev ${board.revision})`,
         workspace_diff: null,
         workspace_tree: board.workspace_tree || {},
         fields: board.fields || {},
@@ -365,30 +393,78 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     return idx >= 0 ? idx : commits.length - 1
   }, [commits, selectedRev])
 
+  const deliverableFiles = files || []
+
   if (!board && !boardLoaded) {
     return (
       <section className="dg-way-workspace" aria-label="Workspace">
-        <p className="dg-way-note" aria-busy="true">Reading this run&rsquo;s commits…</p>
+        <p className="dg-way-note" aria-busy="true">Loading workspace…</p>
       </section>
     )
   }
   if (!board) {
-    const inputEntries = Object.entries(fallbackInputs || {})
+    const inputEntries = Object.entries(fallbackInputs || {}).filter(([k]) => !k.startsWith("_"))
     return (
       <section className="dg-way-workspace" aria-label="Workspace">
         <header className="dg-way-ws-head">
-          <p className="wr-meta">
-            {hasRun
-              ? `${inputEntries.length} input${inputEntries.length === 1 ? "" : "s"} · ${fallbackSteps.length || fallbackOutputs.length} step${(fallbackSteps.length || fallbackOutputs.length) === 1 ? "" : "s"}`
-              : "Not started"}
-          </p>
-          <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+          <div className="dg-way-ws-summary">
+            <span className="dg-way-ws-pill" data-state={String(runStatus || "ready").toLowerCase()}>
+              {humanStatusLabel(runStatus)}
+            </span>
+            <p className="wr-meta">
+              {hasRun
+                ? `${deliverableFiles.length} file${deliverableFiles.length === 1 ? "" : "s"} · ${inputEntries.length} input${inputEntries.length === 1 ? "" : "s"} · ${fallbackSteps.length || fallbackOutputs.length} step${(fallbackSteps.length || fallbackOutputs.length) === 1 ? "" : "s"}`
+                : "Not started yet"}
+            </p>
+          </div>
+          <div className="dg-way-ws-actions">
+            {downloadAllUrl && (
+              <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(downloadAllUrl, "outputs.zip")}>
+                Download all (.zip)
+              </button>
+            )}
+            <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+          </div>
         </header>
-        <p className="dg-way-note">
-          {hasRun
-            ? "This run has no recorded blackboard commits yet. Start a new run to inspect revision commits."
-            : "Start this Way to create its live commit history."}
-        </p>
+        {deliverableFiles.length > 0 && (
+          <section className="dg-way-ws-block" aria-label="Deliverables">
+            <h3>Deliverables ({deliverableFiles.length})</h3>
+            <ul className="dg-way-ws-files">
+              {deliverableFiles.map((f) => (
+                <li key={f.name} className="dg-way-ws-file">
+                  <div className="dg-way-ws-file-info">
+                    <span className="dg-way-fname">{f.name}</span>
+                    <span className="wr-meta">{formatBytes(f.size_bytes)}</span>
+                  </div>
+                  <div className="dg-way-ws-file-acts">
+                    {onOpenFile && <button type="button" className="dg-way-swap" onClick={() => onOpenFile(f)}>Open</button>}
+                    {f.url && <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(f.url, f.name)}>Download</button>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {inputEntries.length > 0 && (
+          <section className="dg-way-ws-block" aria-label="Your inputs">
+            <h3>Your inputs</h3>
+            <dl className="dg-way-ws-inputs">
+              {inputEntries.map(([k, v]) => (
+                <div key={k} className="dg-way-ws-input-row">
+                  <dt>{humanLabel(k)}</dt>
+                  <dd>{typeof v === "object" && v !== null ? (v.name || "Attached file") : String(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+        {deliverableFiles.length === 0 && inputEntries.length === 0 && (
+          <p className="dg-way-note">
+            {hasRun
+              ? "Outputs and files will appear here as steps finish."
+              : "Start this Way to see its deliverables, inputs, and revision history here."}
+          </p>
+        )}
       </section>
     )
   }
@@ -401,7 +477,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "")
   }
   const allFields = Object.entries(rawFields).filter(isPresentField)
-  const isBlobRef = (val: unknown) => typeof val === "string" && val.startsWith("bb:sha256/")
+  const isBlobRef = (val: unknown) => typeof val === "string" && (val.startsWith("bb:sha256/") || val.startsWith("bb://sha256/"))
   const isInternalField = (key: string): boolean => {
     const stepPrefixed = /^\d+\.(.+)$/.exec(key)
     if (stepPrefixed && stepPrefixed[1] in rawFields) return true
@@ -416,6 +492,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
   const wsEntries = Object.entries(wsTree)
   const diff = activeCommit?.workspace_diff
   const commitSteps = activeCommit?.steps || (board.steps || []).map((s) => ({ coord: s.coord, label: s.label, status: s.status }))
+  const doneStepsCount = commitSteps.filter((s) => String(s.status).toLowerCase() === "done").length
 
   const displayFieldValue = (key: string, val: unknown): string => {
     if (isBlobRef(val)) {
@@ -430,10 +507,30 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
     return norm(key) === norm(label)
   }
 
+  // Separate buyer-supplied inputs from step outputs for human-first clarity.
+  const buyerInputFields = primaryFields.filter(([key, f]) =>
+    f.author === "buyer" ||
+    f.author === "human" ||
+    key in (fallbackInputs || {}) ||
+    Object.keys(fallbackInputs || {}).some((ik) => ik.endsWith(`.${key}`)),
+  )
+  const canvasDeliverables = primaryFields
+    .filter(([key, f]) => !buyerInputFields.some(([bk]) => bk === key))
+    .map(([key, f], fi) => {
+      const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
+      return extractCanvasDoc(rawText, f.label || key, fi + 1)
+    })
+    .filter((doc): doc is FileOut => Boolean(doc))
+
+  const allDeliverables: FileOut[] = [
+    ...deliverableFiles,
+    ...canvasDeliverables.filter((cd) => !deliverableFiles.some((df) => df.name === cd.name)),
+  ]
+
   return (
-    <section className="dg-way-workspace" aria-label="Workspace commits">
+    <section className="dg-way-workspace" aria-label="Workspace">
       <div className="wr-body">
-        <nav className="wr-rail" aria-label="Blackboard commits">
+        <nav className="wr-rail" aria-label="Revisions">
           {commits.map((c, idx) => {
             const selected = idx === activeIdx
             const addN = c.workspace_diff?.added?.length || 0
@@ -446,7 +543,7 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                 type="button"
                 className="wr-rail-item"
                 data-active={selected || undefined}
-                data-state={c.revision === headRev ? "done" : "done"}
+                data-state="done"
                 aria-current={selected ? "step" : undefined}
                 onClick={() => setSelectedRev(c.revision)}
               >
@@ -465,141 +562,129 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
             <div className="wr-card" data-state="done">
               <header className="wr-card-head">
                 <div>
-                  <p className="wr-meta">
-                    Commit rev {activeCommit.revision} {isHead ? "· HEAD" : "· snapshot"}
-                    {diff?.new_tree_hash ? ` · tree ${diff.new_tree_hash.slice(0, 10)}` : ""}
-                  </p>
+                  <div className="dg-way-ws-summary">
+                    <span className="dg-way-ws-pill" data-state={String(runStatus || board.status || "done").toLowerCase()}>
+                      {humanStatusLabel(runStatus || board.status)}
+                    </span>
+                    <p className="wr-meta">
+                      {commitSteps.length > 0 ? `${doneStepsCount} of ${commitSteps.length} steps done · ` : ""}
+                      {isHead ? `Latest (rev ${activeCommit.revision})` : `Snapshot rev ${activeCommit.revision}`}
+                    </p>
+                  </div>
                   <h3 className="wr-card-title">{activeCommit.reason || `Revision ${activeCommit.revision}`}</h3>
                 </div>
-                <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+                <div className="dg-way-ws-actions">
+                  {downloadAllUrl && (
+                    <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(downloadAllUrl, "outputs.zip")}>
+                      Download all (.zip)
+                    </button>
+                  )}
+                  <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
+                </div>
               </header>
 
-              {diff && ((diff.added?.length || 0) + (diff.modified?.length || 0) + (diff.deleted?.length || 0) > 0) && (
-                <section className="dg-way-ws-block" aria-label="Commit diff">
-                  <h4>Commit diff</h4>
-                  <ul className="dg-way-ws-steps">
-                    {(diff.added || []).map((p) => (
-                      <li key={`a:${p}`}><span className="dg-way-ws-coord">+</span><code>{p}</code></li>
+              {/* 1. Deliverables & files — the #1 thing a person looks for */}
+              {(allDeliverables.length > 0 || wsEntries.length > 0) && (
+                <section className="dg-way-ws-block" aria-label="Outputs and files">
+                  <h3>Outputs &amp; files ({allDeliverables.length + wsEntries.filter(([p]) => !allDeliverables.some((d) => d.name === p)).length})</h3>
+                  <ul className="dg-way-ws-files">
+                    {allDeliverables.map((f) => (
+                      <li key={`del:${f.name}`} className="dg-way-ws-file">
+                        <div className="dg-way-ws-file-info">
+                          <span className="dg-way-fname">{f.name}</span>
+                          {f.size_bytes ? <span className="wr-meta">{formatBytes(f.size_bytes)}</span> : null}
+                        </div>
+                        <div className="dg-way-ws-file-acts">
+                          {onOpenFile && (
+                            <button type="button" className="dg-way-swap" onClick={() => onOpenFile(f)}>
+                              Open
+                            </button>
+                          )}
+                          {f.url && (
+                            <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(f.url, f.name)}>
+                              Download
+                            </button>
+                          )}
+                        </div>
+                      </li>
                     ))}
-                    {(diff.modified || []).map((p) => (
-                      <li key={`m:${p}`}><span className="dg-way-ws-coord">~</span><code>{p}</code></li>
-                    ))}
-                    {(diff.deleted || []).map((p) => (
-                      <li key={`d:${p}`}><span className="dg-way-ws-coord">-</span><code>{p}</code></li>
-                    ))}
+                    {wsEntries
+                      .filter(([path]) => !allDeliverables.some((d) => d.name === path || path.endsWith(`/${d.name}`)))
+                      .map(([path, ref]) => (
+                        <li key={`ws:${path}`} className="dg-way-ws-file" data-sensitivity={ref.sensitivity}>
+                          <div className="dg-way-ws-file-info">
+                            <span className="dg-way-fname">{path}</span>
+                            <span className="wr-meta">{formatBytes(ref.size_bytes)} · {ref.author_step}</span>
+                          </div>
+                        </li>
+                      ))}
                   </ul>
                 </section>
               )}
 
-              {wsEntries.length > 0 && (
-                <section className="dg-way-ws-block" aria-label="Workspace files">
-                  <h4>Workspace files ({wsEntries.length})</h4>
-                  <table className="dg-way-fields">
-                    <thead>
-                      <tr><th scope="col">Path</th><th scope="col">Author</th><th scope="col">Size</th><th scope="col">Blob</th></tr>
-                    </thead>
-                    <tbody>
-                      {wsEntries.map(([path, ref]) => (
-                        <tr key={path} data-sensitivity={ref.sensitivity}>
-                          <td><code>{path}</code></td>
-                          <td><span className="wr-meta">{ref.author_step}</span></td>
-                          <td><span className="wr-meta">{ref.size_bytes} B</span></td>
-                          <td><code>{ref.uri.slice(0, 22)}…</code></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </section>
-              )}
-
-              <section className="dg-way-ws-block" aria-label="Fields">
-                <div className="dg-way-ws-head">
-                  <h4>Blackboard fields ({fields.length})</h4>
-                  {hiddenCount > 0 && (
-                    <button type="button" className="dg-way-swap" onClick={() => setShowInternal((v) => !v)}>
-                      {showInternal ? "Hide internal" : `Show ${hiddenCount} internal`}
-                    </button>
-                  )}
-                </div>
-                <table className="dg-way-fields">
-                  <thead>
-                    <tr>
-                      <th scope="col">Field</th>
-                      <th scope="col">Value</th>
-                      <th scope="col">Written by</th>
-                      {isHead && <th scope="col">Pin</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fields.map(([key, f], fi) => {
+              {/* 2. Your inputs — what the person provided (editable on HEAD) */}
+              {buyerInputFields.length > 0 && (
+                <section className="dg-way-ws-block" aria-label="Your inputs">
+                  <h3>Your inputs</h3>
+                  <dl className="dg-way-ws-inputs">
+                    {buyerInputFields.map(([key, f]) => {
                       const shown = displayFieldValue(key, f.value)
-                      const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
-                      const isBuyerInput =
-                        f.author === "buyer" ||
-                        f.author === "human" ||
-                        key in (fallbackInputs || {}) ||
-                        Object.keys(fallbackInputs || {}).some((ik) => ik.endsWith(`.${key}`))
-                      const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
                       return (
-                        <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
-                          <th scope="row">
-                            <code>{key}</code>
-                            {!sameFieldName(key, f.label) && (
-                              <span className="dg-way-ws-label">{f.label}</span>
-                            )}
-                            {f.sensitivity && f.sensitivity !== "INTERNAL" && (
-                              <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
-                            )}
-                          </th>
-                          <td>
+                        <div key={key} className="dg-way-ws-input-row">
+                          <dt>{humanLabel(key, f.label)}</dt>
+                          <dd>
                             {isHead && editing?.key === key ? (
                               <div className="dg-way-ws-edit">
-                                <input aria-label={`New value for ${key}`} value={editing.text} autoFocus
+                                <input aria-label={`Edit ${humanLabel(key, f.label)}`} value={editing.text} autoFocus
                                   onChange={(e) => onEditing({ key, text: e.target.value })}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter") void onField(key, parseValue(editing.text))
                                     if (e.key === "Escape") onEditing(null)
                                   }} />
                                 <button type="button" className="dg-way-swap" disabled={busy}
-                                  onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
+                                  onClick={() => void onField(key, parseValue(editing.text))}>Save</button>
                                 <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
                               </div>
-                            ) : wsCanvasDoc && onOpenFile ? (
-                              <div className="dg-way-filerow">
-                                <span className="dg-way-fname">{wsCanvasDoc.name}</span>
-                                <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
-                                  Open in Canvas
-                                </button>
-                              </div>
                             ) : (
-                              <span className="dg-way-ws-value" title={renderValue(f.value)}
-                                onDoubleClick={() => { if (isHead) onEditing({ key, text: renderValue(f.value) }) }}>
-                                {shown}
-                              </span>
+                              <div className="dg-way-ws-input-val">
+                                <span>{shown}</span>
+                                {isHead && !isBlobRef(f.value) && (
+                                  <button type="button" className="dg-way-ws-edit-btn" onClick={() => onEditing({ key, text: renderValue(f.value) })}>
+                                    Edit
+                                  </button>
+                                )}
+                              </div>
                             )}
-                          </td>
-                          <td><span className="wr-meta align-keep">{f.author || "—"}</span></td>
-                          {isHead && (
-                            <td>
-                              <button type="button" className="dg-way-swap" disabled={busy}
-                                aria-pressed={f.pinned}
-                                title={f.pinned ? "Unpin: let the run write this field again" : "Pin: keep this value whatever the run writes"}
-                                onClick={() => void onField(key, null, !f.pinned)}>
-                                {f.pinned ? "Pinned" : "Pin"}
-                              </button>
-                            </td>
-                          )}
-                        </tr>
+                          </dd>
+                        </div>
                       )
                     })}
-                  </tbody>
-                </table>
-                {fields.length === 0 && <p className="dg-way-note">No fields committed at this revision.</p>}
-              </section>
+                  </dl>
+                </section>
+              )}
 
+              {/* 3. What changed in this revision */}
+              {diff && ((diff.added?.length || 0) + (diff.modified?.length || 0) + (diff.deleted?.length || 0) > 0) && (
+                <section className="dg-way-ws-block" aria-label="Changes in this revision">
+                  <h3>Changed in rev {activeCommit.revision}</h3>
+                  <ul className="dg-way-ws-diff-list">
+                    {(diff.added || []).map((p) => (
+                      <li key={`a:${p}`} data-kind="add"><span>+</span><code>{p}</code></li>
+                    ))}
+                    {(diff.modified || []).map((p) => (
+                      <li key={`m:${p}`} data-kind="mod"><span>~</span><code>{p}</code></li>
+                    ))}
+                    {(diff.deleted || []).map((p) => (
+                      <li key={`d:${p}`} data-kind="del"><span>−</span><code>{p}</code></li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {/* 4. Step progress */}
               {commitSteps.length > 0 && (
-                <section className="dg-way-ws-block" aria-label="Step states at commit">
-                  <h4>Steps at rev {activeCommit.revision}</h4>
+                <section className="dg-way-ws-block" aria-label="Step status">
+                  <h3>Step progress</h3>
                   <ol className="dg-way-dag">
                     {commitSteps.map((s) => (
                       <li key={s.coord} data-status={String(s.status).toLowerCase()}>
@@ -611,6 +696,93 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                 </section>
               )}
 
+              {/* 5. Technical blackboard fields & pins (collapsible so buyers aren't overwhelmed) */}
+              <details className="dg-way-ws-block dg-way-ws-details">
+                <summary>
+                  <span>All fields &amp; technical details ({fields.length})</span>
+                  {diff?.new_tree_hash ? <code className="wr-meta">tree {diff.new_tree_hash.slice(0, 10)}</code> : null}
+                </summary>
+                <div className="dg-way-ws-details-body">
+                  {hiddenCount > 0 && (
+                    <div className="dg-way-ws-details-bar">
+                      <button type="button" className="dg-way-swap" onClick={() => setShowInternal((v) => !v)}>
+                        {showInternal ? "Hide internal fields" : `Show ${hiddenCount} internal fields`}
+                      </button>
+                    </div>
+                  )}
+                  <table className="dg-way-fields">
+                    <thead>
+                      <tr>
+                        <th scope="col">Field</th>
+                        <th scope="col">Value</th>
+                        <th scope="col">Written by</th>
+                        {isHead && <th scope="col">Pin</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fields.map(([key, f], fi) => {
+                        const shown = displayFieldValue(key, f.value)
+                        const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
+                        const isBuyerInput = buyerInputFields.some(([bk]) => bk === key)
+                        const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
+                        return (
+                          <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
+                            <th scope="row">
+                              <code>{key}</code>
+                              {!sameFieldName(key, f.label) && (
+                                <span className="dg-way-ws-label">{f.label}</span>
+                              )}
+                              {f.sensitivity && f.sensitivity !== "INTERNAL" && (
+                                <span className="dg-way-ws-sens" data-sensitivity={f.sensitivity}>{f.sensitivity.toLowerCase()}</span>
+                              )}
+                            </th>
+                            <td>
+                              {isHead && editing?.key === key ? (
+                                <div className="dg-way-ws-edit">
+                                  <input aria-label={`New value for ${key}`} value={editing.text} autoFocus
+                                    onChange={(e) => onEditing({ key, text: e.target.value })}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter") void onField(key, parseValue(editing.text))
+                                      if (e.key === "Escape") onEditing(null)
+                                    }} />
+                                  <button type="button" className="dg-way-swap" disabled={busy}
+                                    onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
+                                  <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
+                                </div>
+                              ) : wsCanvasDoc && onOpenFile ? (
+                                <div className="dg-way-filerow">
+                                  <span className="dg-way-fname">{wsCanvasDoc.name}</span>
+                                  <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
+                                    Open in Canvas
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="dg-way-ws-value" title={renderValue(f.value)}
+                                  onDoubleClick={() => { if (isHead) onEditing({ key, text: renderValue(f.value) }) }}>
+                                  {shown}
+                                </span>
+                              )}
+                            </td>
+                            <td><span className="wr-meta align-keep">{f.author || "—"}</span></td>
+                            {isHead && (
+                              <td>
+                                <button type="button" className="dg-way-swap" disabled={busy}
+                                  aria-pressed={f.pinned}
+                                  title={f.pinned ? "Unpin: let the run write this field again" : "Pin: keep this value whatever the run writes"}
+                                  onClick={() => void onField(key, null, !f.pinned)}>
+                                  {f.pinned ? "Pinned" : "Pin"}
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                  {fields.length === 0 && <p className="dg-way-note">No fields committed at this revision.</p>}
+                </div>
+              </details>
+
               {commits.length > 1 && (
                 <footer className="wr-pager">
                   <button
@@ -619,16 +791,16 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
                     disabled={activeIdx <= 0}
                     onClick={() => setSelectedRev(commits[Math.max(0, activeIdx - 1)].revision)}
                   >
-                    Previous commit
+                    Previous revision
                   </button>
-                  <span className="wr-meta">Commit {activeIdx + 1} of {commits.length}</span>
+                  <span className="wr-meta">Revision {activeIdx + 1} of {commits.length}</span>
                   <button
                     type="button"
                     className="dg-way-swap"
                     disabled={activeIdx >= commits.length - 1}
                     onClick={() => setSelectedRev(commits[Math.min(commits.length - 1, activeIdx + 1)].revision)}
                   >
-                    Next commit
+                    Next revision
                   </button>
                 </footer>
               )}
@@ -636,6 +808,132 @@ function WorkspaceInspector({ board, boardLoaded, hasRun, fallbackInputs, fallba
           )}
         </div>
       </div>
+    </section>
+  )
+}
+
+/**
+ * The Procedure tab: renders the Way's `procedure.md` source (fetched from the submission endpoint
+ * when public/owned, or synthesized cleanly from the Way's steps) with Copy and Open Way actions.
+ */
+function ProcedureViewer({
+  submissionId,
+  title,
+  steps,
+  inputs,
+}: {
+  submissionId?: string
+  title?: string
+  steps: StepDef[]
+  inputs: InputDef[]
+}) {
+  const [source, setSource] = useState<string | null>(null)
+  const [isPrivate, setIsPrivate] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    if (!submissionId) return
+    let cancelled = false
+    setLoading(true)
+    void (async () => {
+      try {
+        const tok = await getAccessToken()
+        const origin = MCP_ORIGIN.replace(/\/+$/, "")
+        const res = await fetch(`${origin}/v1/goals/submissions/${encodeURIComponent(submissionId)}`, {
+          headers: tok ? { authorization: `Bearer ${tok}` } : {},
+        })
+        if (!res.ok || cancelled) return
+        const data = await res.json() as {
+          body_md?: string | null
+          procedure_md?: string | null
+          source_visibility?: string | null
+        }
+        if (cancelled) return
+        const md = (data.body_md || data.procedure_md || "").trim()
+        if (md) {
+          setSource(md)
+          setIsPrivate(false)
+        } else if (data.source_visibility === "private") {
+          setIsPrivate(true)
+        }
+      } catch {
+        // Fallback to synthesized step outline below.
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [submissionId])
+
+  const fallbackMarkdown = useMemo(() => {
+    const lines: string[] = [`# ${title || "Procedure"}`, ""]
+    if (steps.length > 0) {
+      lines.push("## Steps", "")
+      for (const s of steps) {
+        const kind = s.is_human
+          ? "[human]"
+          : s.locator?.type === "tool" && s.locator.value
+          ? `[tool][${s.locator.value}]`
+          : `[model][${s.model || "auto"}]`
+        lines.push(`${s.order}. [${s.title}]${kind}`)
+        const stepInputs = inputs.filter((i) => i.step === s.order)
+        if (stepInputs.length > 0) {
+          lines.push(`   - inputs: ${stepInputs.map((i) => `${i.label} (${i.kind || "text"}${i.required ? "" : ", optional"})`).join(", ")}`)
+        }
+        if (s.locator?.value && s.locator.type !== "tool") {
+          lines.push(`   - locator: ${s.locator.value}`)
+        }
+        if (s.prompt?.trim()) {
+          lines.push(`   - ${s.is_human ? "do" : "prompt"}: ${s.prompt.trim()}`)
+        }
+        lines.push("")
+      }
+    }
+    return lines.join("\n").trim()
+  }, [title, steps, inputs])
+
+  const shownMarkdown = source || fallbackMarkdown
+
+  const copyProcedure = () => {
+    if (!shownMarkdown || !navigator.clipboard?.writeText) return
+    void navigator.clipboard.writeText(shownMarkdown)
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1800)
+  }
+
+  return (
+    <section className="dg-way-workspace dg-way-procedure" aria-label="Procedure file">
+      <header className="dg-way-ws-head">
+        <div>
+          <p className="wr-meta">procedure.md</p>
+          <h3 className="wr-card-title">{title || "Procedure definition"}</h3>
+        </div>
+        <div className="dg-way-ws-actions">
+          <button type="button" className="dg-way-swap" onClick={copyProcedure} disabled={!shownMarkdown}>
+            {copied ? "Copied" : "Copy procedure.md"}
+          </button>
+          {submissionId && (
+            <a
+              href={`/way/${encodeURIComponent(submissionId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="dg-way-swap"
+            >
+              Open Way ↗
+            </a>
+          )}
+        </div>
+      </header>
+      {loading && !source && <p className="dg-way-note" aria-busy="true">Loading procedure.md…</p>}
+      {isPrivate && !source && (
+        <p className="dg-way-note">
+          The creator kept the raw prompt source private. Showing the public step outline below.
+        </p>
+      )}
+      <section className="dg-way-ws-block dg-way-proc-block" aria-label="Procedure markdown source">
+        <pre className="dg-way-proc-pre"><code>{shownMarkdown || "No procedure steps available."}</code></pre>
+      </section>
     </section>
   )
 }
@@ -1078,8 +1376,8 @@ export default function WayRunPanel({
   /** The kernel's blackboard (fields, revision, DAG), for the Workspace view and for pin/unpin. Null until loaded. */
   const [board, setBoard] = useState<TrialDocument | null>(initialSnap?.board ?? null)
   const [boardLoaded, setBoardLoaded] = useState(Boolean(initialSnap?.boardLoaded))
-  /** `Guided` is the full deck (default); `Your steps` shows only steps needing human intervention; `Workspace` is the blackboard, DAG, and source. */
-  const [pane, setPane] = useState<"guided" | "human" | "workspace">("guided")
+  /** `Guided` is the full deck (default); `Your steps` shows only steps needing human intervention; `Workspace` shows deliverables, inputs & commits; `Procedure` shows `procedure.md`. */
+  const [pane, setPane] = useState<"guided" | "human" | "workspace" | "procedure">("guided")
   /** A field the person is editing, by key, and what they have typed. */
   const [editing, setEditing] = useState<{ key: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -2173,10 +2471,10 @@ export default function WayRunPanel({
       {/* Two views of ONE snapshot (S02 §3.5): the deck a buyer reads, and the workspace an author inspects. They share
           `board` (the kernel's `snapshot_json`) and every action; switching is a display change, not a second state. */}
       <div className="dg-way-pane-switch" role="tablist" aria-label="How to read this run" ref={slidePane}>
-        {(["guided", "human", "workspace"] as const).map((p) => (
+        {(["guided", "human", "workspace", "procedure"] as const).map((p) => (
           <button key={p} type="button" role="tab" aria-selected={pane === p} className="dg-way-pane-tab"
             data-on={pane === p ? "on" : undefined} onClick={() => { setPane(p); mainScroll.scrollTo(0) }}>
-            {p === "guided" ? "Guided" : p === "human" ? "Your steps" : "Workspace"}
+            {p === "guided" ? "Guided" : p === "human" ? "Your steps" : p === "workspace" ? "Workspace" : "Procedure"}
           </button>
         ))}
       </div>
@@ -2276,10 +2574,21 @@ export default function WayRunPanel({
           layout and the accessibility tree while its loaded source and state survive. */}
       <div className={`dg-way-pane${pane === "workspace" ? " is-active" : ""}`} data-pane="workspace" hidden={pane !== "workspace"}>
         <WorkspaceInspector board={board} boardLoaded={boardLoaded} hasRun={Boolean(view?.run?.run_id)}
+          runStatus={view?.state} files={files} downloadAllUrl={downloadAllUrl}
           fallbackInputs={runInputs} fallbackSteps={runSteps} fallbackOutputs={outputs}
           revision={board?.revision} busy={busy} editing={editing}
           onEditing={setEditing} onField={setField} onReload={() => void load()} onOpenFile={onOpenFile} roomId={roomId} />
       </div>
+      {pane === "procedure" && (
+        <div className="dg-way-pane is-active" data-pane="procedure">
+          <ProcedureViewer
+            submissionId={view?.submission_id || wayId || undefined}
+            title={title}
+            steps={steps}
+            inputs={view?.inputs || []}
+          />
+        </div>
+      )}
       {pane === "human" && (() => {
         const boardStepFor = (order: number) =>
           (board?.steps || []).find((bs) => String(bs.coord) === String(order) || String(bs.coord).startsWith(`${order}.`))
