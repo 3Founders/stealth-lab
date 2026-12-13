@@ -12,16 +12,16 @@ Specializes: <Single Domain>
 Visibility: public | unlisted | private
 Pricing: auto_paid | free
 Data-Class: standard | strict_zdr
-Needs: <comma-separated Step 1 input labels>
+Inputs: <comma-separated Step 1 input labels>
 \`\`\`
 
 ## \`## Steps\` Grammar
 \`<coord>. [<Title>][<kind>][<target>]\` (optional 4th \`[<harness>]\`), 3-space indented \`- key: value\`.
 
 ### 1. Human (\`[human][human:self | human:expert]\`)
-- \`- assignee: buyer | reviewer\`, \`- do:\`, \`- needs:\`, \`- outputs: key\`
-- **\`- needs:\` exact grammar:** Comma-separated fields at top level. Every field is **required** unless \`optional\` is inside its parentheses. Commas inside parentheses are ONLY allowed for file extension lists and \`, optional\`:
-  - \`- needs: Topic, Notes (file:.pdf,.md,.txt, optional), Whiteboard (image, optional)\`
+- \`- assignee: buyer | reviewer\`, \`- do:\`, \`- inputs:\`, \`- outputs: key\`
+- **\`- inputs:\` exact grammar:** Comma-separated fields at top level (legacy \`- needs:\` is also accepted). Every field is **required** unless \`optional\` is inside its parentheses. Commas inside parentheses are ONLY allowed for file extension lists and \`, optional\`:
+  - \`- inputs: Topic, Notes (file:.pdf,.md,.txt, optional), Whiteboard (image, optional)\`
   - Keep field labels plain (no extra commas or parentheses inside the label text itself).
   - Supported file extensions: \`.pdf,.md,.txt,.csv,.json,.py,.ts,.js\`; raw photos/diagrams via \`(image)\` or \`(image, optional)\` (\`.png,.jpg,.jpeg,.webp,.gif\`). Scanned image-only PDFs are automatically rendered as page images for vision models.
 - NEVER put \`- prompt:\` on human steps; no \`.zip\` archives; keep URLs separate from file uploads.
@@ -52,7 +52,7 @@ When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public 
 - **Single-Call Runtime Semantics:** A \`[tool]\` step executes **one direct tool call** (NOT an agentic multi-call LLM loop) and returns the tool's raw payload (often raw Markdown or text, NOT formatted JSON).
   - For multiple queries, fan out with \`- sweep: $.queries\` and \`{{item}}\` in \`- prompt:\`.
   - If downstream steps need structured JSON from raw search Markdown, follow the \`[tool]\` step with a \`[model]\` parser step.
-- Always include \`- prompt:\` and \`- outputs:\`; NEVER put \`- needs:\` or API keys in \`procedure.md\`.
+- Always include \`- prompt:\` and \`- outputs:\`; NEVER put \`- inputs:\` (form fields) or API keys in \`procedure.md\` tool steps.
 
 ### 5. Execution Barriers, Parallelism, Checks & Nested Ways
 - **Strict Stage Barriers:** Stage \`N\` waits for ALL steps in stages \`< N\` to complete before dispatching. Sibling branches (\`2a.\`, \`2b.\`) run concurrently (isolated from each other) and join at \`3.\`. Multi-step branch tracks (\`2a.\` -> \`2a.1.\` beside \`2b.\` -> \`2b.1.\`) stay isolated until \`3.\`. \`- group:\` is for context-window grouping only, NOT dependency ordering.
@@ -61,9 +61,9 @@ When a step attaches a hosted script via \`- locator:\` (raw GitHub/Gist/public 
 - **Nested Service:** \`[Title][procedure][https://www.kell.org.in/proc/<id>]\` (also accepts \`/way/<id>\`).
 
 ## Mandatory \`## Example\` Section (Required for Every Compulsory Input)
-A \`## Example\` section at the bottom of \`procedure.md\` is **MANDATORY** whenever your Way declares any required \`- needs:\` inputs (submission is blocked if any required input is missing an example):
-- **Every required input** declared in \`- needs:\` across any \`[human]\` step MUST have a matching \`- <Exact field label>: <realistic non-secret value>\` line under \`## Example\` (for required file inputs, provide a representative text excerpt or public sample URL).
-- Optional inputs may also be included when helpful; mid-run \`[human]\` checkpoints without \`- needs:\` get \`- Step <coord> (<Step title>): <realistic reply>\`.
+A \`## Example\` section at the bottom of \`procedure.md\` is **MANDATORY** whenever your Way declares any required \`- inputs:\` fields (submission is blocked if any required input is missing an example):
+- **Every required input** declared in \`- inputs:\` across any \`[human]\` step MUST have a matching \`- <Exact field label>: <realistic non-secret value>\` line under \`## Example\` (for required file inputs, provide a representative text excerpt or public sample URL).
+- Optional inputs may also be included when helpful; mid-run \`[human]\` checkpoints without \`- inputs:\` get \`- Step <coord> (<Step title>): <realistic reply>\`.
 - **How keळ uses \`## Example\`:** During pricing & judging, keळ runs your Way **twice** — **once with your submitted \`## Example\` inputs** (producing the live **Example output** shown to buyers on \`/way/[id]\`), and **once without your example** (independent synthetic inputs to verify generalizability and measure cost fairly).
 
 ## Minimal Example
@@ -73,13 +73,13 @@ Compare systems from live sources and deliver a verified HTML deck.
 Specializes: Deep Research
 Visibility: public
 Pricing: auto_paid
-Needs: Topic, Focus areas (optional)
+Inputs: Topic, Focus areas (optional)
 
 ## Steps
 1. [Define scope][human][human:self]
    - assignee: buyer
    - do: Enter the systems to compare and any specific focus areas.
-   - needs: Topic, Focus areas (optional)
+   - inputs: Topic, Focus areas (optional)
 2a. [Search web][tool][web/web_search]
    - prompt: Find recent benchmarks and official docs for Topic.
    - outputs: web_results
@@ -109,13 +109,13 @@ Pull live filings from a custom MCP server and score risk using a fine-tuned mod
 Specializes: Compliance
 Visibility: public
 Pricing: auto_paid
-Needs: Company ticker
+Inputs: Company ticker
 
 ## Steps
 1. [Enter company ticker][human][human:self]
    - assignee: buyer
    - do: Provide the public ticker symbol to audit.
-   - needs: Company ticker
+   - inputs: Company ticker
 2. [Fetch latest filing][tool][https://mcp.filings.example.com/mcp::get_latest_10k]
    - prompt: Retrieve the latest annual filing sections for Company ticker.
    - outputs: filing_json
@@ -136,13 +136,13 @@ Clone an authorized repository and run an offensive security review with a custo
 Specializes: Security
 Visibility: public
 Pricing: auto_paid
-Needs: Repo URL, Authorization confirmation
+Inputs: Repo URL, Authorization confirmation
 
 ## Steps
 1. [Collect repo and authorization][human][human:self]
    - assignee: buyer
    - do: Provide the GitHub repository URL and written authorization to audit it.
-   - needs: Repo URL, Authorization confirmation
+   - inputs: Repo URL, Authorization confirmation
 2. [Clone and scan repository][model][https://inference.hinoki.security/v1::hinoki-offensive][pi]
    - network: public_only
    - prompt: Clone Repo URL, inspect auth and state-machine flows, and write evidence-backed findings to /out/findings.md.

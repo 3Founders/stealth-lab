@@ -454,6 +454,9 @@ def normalize_simple_markdown(text: str) -> str:
     needs: list[str] = []
     for raw in lines:
         stripped = raw.strip()
+        if stripped.lower().startswith("inputs:"):
+            needs.extend(p.strip() for p in stripped[7:].split(",") if p.strip())
+            continue
         if stripped.lower().startswith("needs:"):
             needs.extend(p.strip() for p in stripped[6:].split(",") if p.strip())
             continue
@@ -577,7 +580,7 @@ def validate_document(body_md: str) -> list[str]:
             names = ", ".join(dict.fromkeys(lbl for _, lbl in missing))
             problems.append((
                 missing[0][0],
-                f"every required `- needs:` input must have an example under `## Example` (missing: {names})",
+                f"every required `- inputs:` field must have an example under `## Example` (missing: {names})",
             ))
 
     return problems

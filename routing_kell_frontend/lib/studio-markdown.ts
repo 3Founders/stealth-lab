@@ -143,7 +143,7 @@ export function draftToProcedureMd(draft: WayDraft): string {
     }
   }
   if (allNeeds.length > 0) {
-    lines.push(`Needs: ${allNeeds.join(", ")}`);
+    lines.push(`Inputs: ${allNeeds.join(", ")}`);
   }
 
   lines.push("");
@@ -253,7 +253,7 @@ export function draftToProcedureMd(draft: WayDraft): string {
     }
     const stepNeeds = (step.inputs || []).map(formatInputToken).filter(Boolean);
     if (stepNeeds.length > 0) {
-      lines.push(`   - needs: ${stepNeeds.join(", ")}`);
+      lines.push(`   - inputs: ${stepNeeds.join(", ")}`);
     }
   });
 
@@ -374,8 +374,8 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         data_class = dc === "strict_zdr" || dc === "strict" ? "strict_zdr" : "standard";
         continue;
       }
-      if (/^needs:\s*/i.test(trimmed)) {
-        topNeeds = parseInputList(trimmed.replace(/^needs:\s*/i, ""));
+      if (/^(?:inputs|needs):\s*/i.test(trimmed)) {
+        topNeeds = parseInputList(trimmed.replace(/^(?:inputs|needs):\s*/i, ""));
         continue;
       }
     }
@@ -725,7 +725,7 @@ export function draftToSkillMd(draft: WayDraft): string {
       if (loc && !/^tool:\/\//i.test(loc)) lines.push(`   - locator: ${loc}`);
     }
     const stepNeeds = (step.inputs || []).map(formatInputToken).filter(Boolean);
-    if (stepNeeds.length > 0) lines.push(`   - needs: ${stepNeeds.join(", ")}`);
+    if (stepNeeds.length > 0) lines.push(`   - inputs: ${stepNeeds.join(", ")}`);
     if (step.outputs?.trim()) lines.push(`   - outputs: ${step.outputs.trim()}`);
     if (step.check?.trim()) lines.push(`   - check: ${step.check.trim()}`);
   });
@@ -974,14 +974,14 @@ Look back over our entire conversation above and turn what we just solved and bu
 Fetch and follow the full syntax & runtime contract at: https://www.kell.org.in/syntax.md
 Live tool/model catalogs (if you can fetch): https://mcp.kell.org.in/v1/tools/catalog?q=<q> · https://mcp.kell.org.in/v1/models/catalog?q=<q>
 Runtime contract & offline cheat-sheet (follow strictly):
-- Header: \`# Title\`, 1–2 sentence description, \`Specializes:\`, \`Visibility: public\`, \`Pricing: auto_paid\`, \`Needs:\`.
+- Header: \`# Title\`, 1–2 sentence description, \`Specializes:\`, \`Visibility: public\`, \`Pricing: auto_paid\`, \`Inputs:\`.
 - \`## Steps\` numbered \`N. [Title][kind][target]\` (3-space indented \`- key: value\`):
-  - **Human (\`[human][human:self | human:expert]\`):** \`- assignee: buyer | reviewer\`, \`- do:\`, \`- needs: Topic, Notes (file:.pdf,.md,.txt, optional), Diagram (image, optional)\`, \`- outputs: key\`. Every \`- needs:\` field is **required** unless \`optional\` is inside its parentheses; commas inside parentheses are ONLY for extensions + \`, optional\` (keep labels plain, no extra commas/parens). NEVER put \`- prompt:\` on human steps.
+  - **Human (\`[human][human:self | human:expert]\`):** \`- assignee: buyer | reviewer\`, \`- do:\`, \`- inputs: Topic, Notes (file:.pdf,.md,.txt, optional), Diagram (image, optional)\`, \`- outputs: key\`. Every \`- inputs:\` field is **required** unless \`optional\` is inside its parentheses; commas inside parentheses are ONLY for extensions + \`, optional\` (keep labels plain, no extra commas/parens). NEVER put \`- prompt:\` on human steps.
   - **Model (\`[model][auto | <catalog-id> | https://host/v1::model-id]\` + optional 4th \`[pi]\`):** \`- prompt:\`, \`- outputs: snake_case\`, optional \`- produces:\`, \`- locator:\`, \`- check: <expr>\` (NEVER \`- do:\`). **Token budget:** single stateless model steps have ~4k–8k output token cap — split long LaTeX/HTML/report outputs across chunked steps (\`4a.\`, \`4b.\`) and merge in \`5.\`.
   - **Hosted Script (\`- locator: https://.../*.py | *.js | *.sh\`):** NO CLI args. Kell pipes **one JSON object** into \`sys.stdin\` with Step 1 text inputs (\`<slug>\`), Step 1 file texts (\`<slug>_text\`), and upstream outputs keyed BOTH as \`step_<coord>\` AND each declared \`- outputs:\` key (read \`data.get("<out_key>") or data.get("step_<coord>")\`). **Multi-output per step:** \`- outputs: key1, key2, ...\` binds top-level keys of a JSON object on \`stdout\` AND slugified filenames harvested from \`$KELL_OUTPUT_DIR\` (\`/out/\`, up to 8 files <= 8 MB — e.g. \`Exam_Guide.pdf\` -> \`exam_guide_pdf\`), rendering ONLY the downloadable PDF/file cards on the Guided UI step card. \`pdflatex\`/LaTeX is auto-provisioned when invoked (always escape \`^\`, \`&\`, \`_\`, \`%\`, \`#\`, \`~\`, \`\\sim\` inside \`\\texttt{...}\`). Default network is \`deny-all\`; set \`- network: public_only\` if the script needs outbound HTTP.
   - **Tool (\`[tool][<server>/<tool>]\` — NEVER write a \`tool:\` prefix!):** Verified catalog handles: \`web/web_search\`, \`web/web_fetch\`, \`exa/web_search_exa\`, \`github/fetch_github_repo\`, etc., or custom \`[tool][https://host/mcp::action_name]\`. A \`[tool]\` step executes **ONE direct tool call** and returns raw text/Markdown (NOT an agentic LLM loop); use \`- sweep: $.queries\` + \`{{item}}\` for multiple queries, and add a downstream \`[model]\` step to parse raw Markdown into structured JSON.
   - **Barriers & \`- check:\`:** Stage \`N\` strictly waits for ALL steps in stages \`< N\`. Siblings (\`2a.\`, \`2b.\`) run in parallel and join at \`3.\`. \`- group:\` is context grouping only, NOT dependency ordering. \`- check:\` evaluates parsed JSON paths (\`$.verified == true\`, \`$.count > 0\`, \`and\`/\`or\`/\`not\`) — for JSON outputs assert concrete fields, not just \`!= ''\`.
-- **MANDATORY \`## Example\` section (compulsory for EVERY required input):** Always end \`procedure.md\` with \`## Example\` giving realistic, non-secret example values for **literally EVERY required \`- needs:\` input** across ALL \`[human]\` steps (\`- <Exact field label>: <realistic value>\`; for required file inputs, a representative text excerpt or public sample URL), plus \`- Step <coord> (<Step title>): <realistic human reply>\` for any mid-run \`[human]\` checkpoint. Submission is blocked if any required input is missing an example. Kell runs your Way **twice** during pricing & judging: once with your \`## Example\` inputs (producing the public Example output on \`/way/[id]\`), and once without them on independent synthetic inputs.
+- **MANDATORY \`## Example\` section (compulsory for EVERY required input):** Always end \`procedure.md\` with \`## Example\` giving realistic, non-secret example values for **literally EVERY required \`- inputs:\` field** across ALL \`[human]\` steps (\`- <Exact field label>: <realistic value>\`; for required file inputs, a representative text excerpt or public sample URL), plus \`- Step <coord> (<Step title>): <realistic human reply>\` for any mid-run \`[human]\` checkpoint. Submission is blocked if any required input is missing an example. Kell runs your Way **twice** during pricing & judging: once with your \`## Example\` inputs (producing the public Example output on \`/way/[id]\`), and once without them on independent synthetic inputs.
 </syntax_spec>
 
 <extraction_rules>
@@ -992,7 +992,7 @@ Purify our conversation above into a clean, generalizable executable procedure (
 2. **Important steers & critiques from me (SCoRe / CAFT):** Every time I interrupted, rejected an output, redirected your approach, or corrected a priority above marks a critical decision boundary. Extract both the **rule AND its rationale ("why")** into \`- prompt:\` if universal, or turn it into a \`[human][human:self]\` / \`[human][human:expert]\` checkpoint if it requires per-run taste or approval.
 3. **Success after repeated trials — contrastive pivots (PROVER / CSO / Reflexion):** Whenever an approach failed 1+ times above before finally working, isolate the exact **diff between the last failed attempt and the winning attempt**. Encode that pivot explicitly (*"Do X instead of Y, because Y failed when Z"*) in \`- prompt:\` + add a deterministic \`- check:\` blocking the earlier failure mode.
 4. **State-delta pruning, negative constraints & shortcut removal (SRFT / CLEANER / AutoManual):** Delete zero-delta turns from our chat (dead-end probes, syntax-error loops, apologies, retries) and strip lucky shortcuts or hardcoded/mocked values. Keep explicit \`DO NOT\` anti-patterns and applicability preconditions we discovered above.
-5. **Evidence anchors, parameterization & concrete \`## Example\` (SSPO / Kimi Long2Short):** Never emit vague prompts ("analyze", "summarize") — name the exact upstream field, threshold, or source that must ground each step, and retain a final verification step when accuracy/citations/formatting matter. Parameterize chat-specific details into Step 1 \`- needs:\` (marking non-required ones \`(optional)\`), and populate \`## Example\` with concrete, domain-authentic example values for **every \`[human]\` step** so Kell's sample run produces a realistic output preview.
+5. **Evidence anchors, parameterization & concrete \`## Example\` (SSPO / Kimi Long2Short):** Never emit vague prompts ("analyze", "summarize") — name the exact upstream field, threshold, or source that must ground each step, and retain a final verification step when accuracy/citations/formatting matter. Parameterize chat-specific details into Step 1 \`- inputs:\` (marking non-required ones \`(optional)\`), and populate \`## Example\` with concrete, domain-authentic example values for **every \`[human]\` step** so Kell's sample run produces a realistic output preview.
 </extraction_rules>
 
 Extra notes (optional):

@@ -15,14 +15,14 @@ Specializes: <Optional parent Goal name>
 Visibility: public | private
 Pricing: free | auto_paid
 Data-Class: standard | strict_zdr
-Needs: <Comma-separated summary of Step 1 inputs>
+Inputs: <Comma-separated summary of Step 1 inputs>
 
 ## Steps
 
 1. [<Step title>][human][human:self]
    - assignee: buyer
    - do: <Clear instructions for what the person enters or uploads.>
-   - needs: <Field label>, <File label> (file:.pdf,.csv,.md), <Optional field> (optional)
+   - inputs: <Field label>, <File label> (file:.pdf,.csv,.md), <Optional field> (optional)
    - outputs: <output_key>
 
 2. [<Step title>][tool][tool:<registration_id>/<tool_name>]
@@ -43,9 +43,9 @@ Needs: <Comma-separated summary of Step 1 inputs>
 
 | Step Type | Header Syntax | Notes |
 |---|---|---|
-| **Human intake / HITL checkpoint** | `1. [Title][human][human:self]` (or `[human:expert]`) | Include `- assignee: buyer` (or `reviewer`), `- do:`, `- needs:`, and `- outputs:`. Add `(optional)` inside parentheses for any non-required input; add `(file:.pdf,.csv)` for file uploads. |
+| **Human intake / HITL checkpoint** | `1. [Title][human][human:self]` (or `[human:expert]`) | Include `- assignee: buyer` (or `reviewer`), `- do:`, `- inputs:`, and `- outputs:`. Add `(optional)` inside parentheses for any non-required input; add `(file:.pdf,.csv)` for file uploads (legacy `- needs:` is still accepted). |
 | **Model (LLM)** | `2. [Title][model][auto]` | Include `- prompt:`, `- outputs:`, optional `- produces: <file>` (HTML/LaTeX opens automatically in Canvas), optional `- group:`, and `- check:`. |
-| **Registered Tool / MCP** | `3. [Title][tool][tool:<registration_id>/<tool_name>]` | Use `tool:<id>/<tool>` (single colon, no `//`; legacy `tool://` is still accepted for backwards compatibility). Always include `- prompt:` and `- outputs:`. Never put `- needs:` on a `[tool]` step. Never embed API keys — credentials live in the Tool Registry (`byo_only` tools prompt the buyer inline via OAuth or API key). |
+| **Registered Tool / MCP** | `3. [Title][tool][tool:<registration_id>/<tool_name>]` | Use `tool:<id>/<tool>` (single colon, no `//`; legacy `tool://` is still accepted for backwards compatibility). Always include `- prompt:` and `- outputs:`. Never put `- inputs:` (form fields) on a `[tool]` step. Never embed API keys — credentials live in the Tool Registry (`byo_only` tools prompt the buyer inline via OAuth or API key). |
 | **Nested Way / Sub-Procedure** | `4. [Title][procedure][https://kell.org.in/proc/<id>]` | Invokes another approved Way as a child room (S10 §3.10). `kell-kernel` resolves the Way over its authenticated internal bridge so creator prompts stay private (`db:procedures/<id>` is also accepted). |
 
 ---
