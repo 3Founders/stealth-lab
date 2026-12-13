@@ -1021,7 +1021,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         is_procedure_step = bool(loc_val) and (loc_type == "procedure" or way_ref_id is not None)
         is_goal_step = bool(loc_val) and (
             loc_type == "goal"
-            or loc_val.lower().startswith(("db://goals/", "db://goal/", "goal://", "goal:"))
+            or loc_val.lower().startswith(("db:goals/", "db:goal/", "db://goals/", "db://goal/", "goal://", "goal:"))
         )
         if kind == "human":
             step_lines.append(f"{coord}. [{title}][human][human:self]")
@@ -1044,8 +1044,12 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 target = canonical_way_url(way_ref_id or loc_val)
             else:
                 target = loc_val
-                if not target.lower().startswith(("db://", "goal://", "goal:")):
-                    target = f"db://goals/{target.lstrip('/')}"
+                if target.lower().startswith("db://"):
+                    target = "db:" + target[len("db://"):]
+                elif target.lower().startswith("goal://"):
+                    target = "goal:" + target[len("goal://"):]
+                elif not target.lower().startswith(("db:", "goal:")):
+                    target = f"db:goals/{target.lstrip('/')}"
             step_lines.append(f"{coord}. [{title}][{executor}][{target}]")
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 50")
@@ -1078,13 +1082,13 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append(f"   - outputs: {{ step_{coord_slug}: $ }}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", title))
         elif is_tool_step:
-            if loc_val.startswith("tool://"):
-                tool_url = loc_val
-            elif loc_val.startswith("tool:"):
-                tool_url = "tool://" + loc_val[len("tool:"):].lstrip("/")
+            if loc_val.lower().startswith("tool://"):
+                tool_url = "tool:" + loc_val[len("tool://"):].lstrip("/")
+            elif loc_val.lower().startswith("tool:"):
+                tool_url = "tool:" + loc_val[len("tool:"):].lstrip("/")
             else:
-                tool_url = f"tool://{loc_val.lstrip('/')}"
-            if "/" not in tool_url[len("tool://"):]:
+                tool_url = f"tool:{loc_val.lstrip('/')}"
+            if "/" not in tool_url[len("tool:"):]:
                 tool_url = f"{tool_url}/run"
             step_lines.append(f"{coord}. [{title}]({tool_url})")
             step_lines.append("   - trust: PinnedDomain")

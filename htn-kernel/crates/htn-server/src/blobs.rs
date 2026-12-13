@@ -21,8 +21,8 @@ use chacha20poly1305::aead::{Aead, KeyInit, OsRng, rand_core::RngCore};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use sha2::{Digest, Sha256};
 
-/// The URI prefix a field uses.
-pub const PREFIX: &str = "bb://sha256/";
+/// The canonical URI prefix a field uses (single-colon URN, no `//`).
+pub const PREFIX: &str = "bb:sha256/";
 
 const NONCE_LEN: usize = 24;
 
@@ -36,13 +36,12 @@ pub fn uri_for(bytes: &[u8]) -> String {
     format!("{PREFIX}{}", digest_of(bytes))
 }
 
-/// Split a `bb://` URI into its digest. Both spellings are accepted: `bb://sha256/<hex>` is what the kernel
-/// emits, and `bb:sha256/<hex>` is the form a published document stores (S05 3.4).
+/// Split a `bb:sha256/<hex>` URI into its digest (legacy `bb://sha256/<hex>` is still accepted).
 pub fn digest_from_uri(uri: &str) -> Option<&str> {
     let trimmed = uri.trim();
     let digest = trimmed
         .strip_prefix(PREFIX)
-        .or_else(|| trimmed.strip_prefix("bb:sha256/"))?;
+        .or_else(|| trimmed.strip_prefix("bb://sha256/"))?;
     if digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(digest)
     } else {

@@ -2548,7 +2548,7 @@ async fn room_put_blob(
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "uri": format!("bb://sha256/{digest}"),
+            "uri": format!("bb:sha256/{digest}"),
             "sha256": digest,
             "digest": digest,
             "size": body.len(),

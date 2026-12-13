@@ -668,7 +668,7 @@ async def import_github(
     stored = None
     if source and store_blob is not None:
         stored = await store_blob(pool, source.encode("utf-8"), content_type="text/plain")
-        ref_script_bb = f"bb://sha256/{stored['sha256']}"
+        ref_script_bb = f"bb:sha256/{stored['sha256']}"
 
     attribution = attribution_text(target, commit_sha, spdx, license_text) if plan.attribution else None
     procedure_md = synthesize_procedure_md(

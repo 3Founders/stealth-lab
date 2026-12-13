@@ -752,7 +752,7 @@ export default function LocatorField({ n, value, onChange, disabled }: {
                     key={w.target}
                     type="button"
                     className="sw-tool-chip"
-                    data-active={value.trim() === uri || value.trim() === `db://procedures/${w.target}` || undefined}
+                    data-active={value.trim() === uri || value.trim() === `db:procedures/${w.target}` || value.trim() === `db://procedures/${w.target}` || undefined}
                     disabled={disabled}
                     onClick={() => onChange(uri)}
                     title={w.detail ? `${w.label} — ${w.detail}` : uri}

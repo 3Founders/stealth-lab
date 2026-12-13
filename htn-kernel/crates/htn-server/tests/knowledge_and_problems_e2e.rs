@@ -174,7 +174,7 @@ async fn ingest_pdf_blob_chunks_embeds_and_retrieves_via_mcp_http() {
         .store_knowledge_blob(TENANT_A, &two_page_pdf(), "application/pdf")
         .await
         .expect("the blob is stored");
-    assert!(uri.starts_with("bb://sha256/"), "{uri}");
+    assert!(uri.starts_with("bb:sha256/"), "{uri}");
 
     let (status, ingested) = post_as(
         &base,

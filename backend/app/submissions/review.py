@@ -317,7 +317,7 @@ async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id
     """
     raw = str(value or "").strip()
     if kind == "goal":
-        target = re.sub(r"^(db://goals?/|goal://|goal:)", "", raw, flags=re.I).strip("/ ")
+        target = re.sub(r"^(db:(?://)?goals?/|goal:(?://)?)", "", raw, flags=re.I).strip("/ ")
         if not target:
             return "a goal step names no goal id"
         if submission_id and target == str(submission_id):
@@ -331,7 +331,7 @@ async def _procedure_runnable(pool: Any, kind: str, value: str, *, submission_id
 
     from app.submissions.intake import extract_way_id
 
-    target = extract_way_id(raw) or re.sub(r"^db://procedures?/", "", raw, flags=re.I).strip("/ ")
+    target = extract_way_id(raw) or re.sub(r"^db:(?://)?procedures?/", "", raw, flags=re.I).strip("/ ")
     if not target:
         return "a Way step names no Way id"
     if submission_id and target == str(submission_id):

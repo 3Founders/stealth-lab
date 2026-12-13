@@ -137,11 +137,11 @@ _WAY_URL_RE = re.compile(
     r"^(?:https?://(?:www\.)?kell\.org\.in)?/(?:way|proc)/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
     re.I,
 )
-_DB_PROC_RE = re.compile(r"^db://procedures?/([^/\s?#]+)/?(?:[?#].*)?$", re.I)
+_DB_PROC_RE = re.compile(r"^db:(?://)?procedures?/([^/\s?#]+)/?(?:[?#].*)?$", re.I)
 
 
 def extract_way_id(value: str) -> Optional[str]:
-    """Return the id from `https://kell.org.in/proc/<id>`, `/way/<id>`, or legacy `db://procedures/<id>`."""
+    """Return the id from `https://kell.org.in/proc/<id>`, `/way/<id>`, or `db:procedures/<id>`."""
     raw = str(value or "").strip()
     if not raw:
         return None
@@ -173,8 +173,8 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
             if not way_id:
                 raise SubmissionError(f"{where}: a Way locator is https://kell.org.in/way/<id>")
             return {"type": "procedure", "value": canonical_way_url(way_id)}
-        if kind == "goal" and not re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
-            raise SubmissionError(f"{where}: a goal locator is db://goals/<id>")
+        if kind == "goal" and not re.match(r"^(db:(?://)?goals?/|goal:(?://)?)", value, re.I):
+            raise SubmissionError(f"{where}: a goal locator is goal:<id> or db:goals/<id>")
         return {"type": kind, "value": value}
     value = _text(raw, where, 2000)
     if not value:
@@ -184,8 +184,9 @@ def classify_locator(raw: Any, where: str) -> Optional[dict]:
     way_id = extract_way_id(value)
     if way_id:
         return {"type": "procedure", "value": canonical_way_url(way_id)}
-    if re.match(r"^(db://goals?/|goal://|goal:)", value, re.I):
-        return {"type": "goal", "value": value}
+    if re.match(r"^(db:(?://)?goals?/|goal:(?://)?)", value, re.I):
+        norm = re.sub(r"^(db|goal)://", r"\1:", value, flags=re.I)
+        return {"type": "goal", "value": norm}
     if re.match(r"^tool:(?://)?", value, re.I):
         norm = "tool:" + re.sub(r"^tool:(?://)?", "", value, flags=re.I).lstrip("/")
         return {"type": "tool", "value": norm}

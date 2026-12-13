@@ -114,7 +114,7 @@ impl PgStore {
         };
         Ok(Some(StoredHypertext {
             kind: DbKind::Procedure,
-            source: format!("db://procedures/{id}"),
+            source: format!("db:procedures/{id}"),
             id,
             body,
             owner: row.get::<Option<String>, _>("owner_id"),
@@ -164,7 +164,7 @@ impl PgStore {
         };
         Ok(Some(StoredHypertext {
             kind: DbKind::Goal,
-            source: format!("db://goals/{id}"),
+            source: format!("db:goals/{id}"),
             id,
             body,
             owner: row.get::<Option<String>, _>("owner_id"),
@@ -342,7 +342,7 @@ fn step_url(step: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-        return Some(format!("db://procedures/{id}"));
+        return Some(format!("db:procedures/{id}"));
     }
     if let Some(url) = step.get("url").and_then(Value::as_str) {
         if !url.trim().is_empty() {

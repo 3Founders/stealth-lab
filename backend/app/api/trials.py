@@ -141,7 +141,7 @@ async def upload_file(
         principal.subject[:200],
     )
     return {
-        "bb": f"bb://sha256/{stored['sha256']}",
+        "bb": f"bb:sha256/{stored['sha256']}",
         "name": body.name,
         "sha256": stored["sha256"],
         "size": stored["size"],

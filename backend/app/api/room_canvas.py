@@ -765,7 +765,7 @@ async def put_blob(
         created_by=principal.subject,
     )
     return {
-        "bb_uri": f"bb://sha256/{stored['sha256']}",
+        "bb_uri": f"bb:sha256/{stored['sha256']}",
         "sha256": stored["sha256"],
         "size": len(data),
         "content_type": content_type,

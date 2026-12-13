@@ -251,7 +251,7 @@ async function toBase64(file: File): Promise<string> {
 }
 
 /**
- * Freeze one input file and answer the `bb://sha256/<hex>` name that goes into the run's inputs.
+ * Freeze one input file and answer the `bb:sha256/<hex>` name that goes into the run's inputs.
  * Uploaded before the run, so an input cannot change under a running room.
  */
 export const uploadInputFile = async (roomId: string, file: File): Promise<TrialState<{ bb: string; name: string; sha256: string; size: number }>> =>

@@ -684,7 +684,7 @@ async fn a_blob_is_sealed_at_rest_and_only_the_room_can_read_it() {
     assert_eq!(uploaded.status(), reqwest::StatusCode::CREATED);
     let body: Value = uploaded.json().await.unwrap();
     let uri = body["uri"].as_str().unwrap().to_string();
-    assert!(uri.starts_with("bb://sha256/"), "{uri}");
+    assert!(uri.starts_with("bb:sha256/"), "{uri}");
     let digest = body["digest"].as_str().unwrap().to_string();
 
     // The row holds ciphertext, not the bytes.

@@ -53,7 +53,7 @@ const STUDIO_DOC_LINKS = [
   {
     href: "/docs#tools",
     title: "MCP & HTTPS Tools (Exa, Parallel, Monid)",
-    desc: "1-click free-tier presets, tool:// URIs, OAuth redirects, and async 202 tool jobs.",
+    desc: "1-click free-tier presets, tool: URIs, OAuth redirects, and async 202 tool jobs.",
   },
   {
     href: "/docs#models",

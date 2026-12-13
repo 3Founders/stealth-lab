@@ -278,7 +278,7 @@ impl AppState {
             )
             .await
             .map_err(|e| format!("storing the blob: {e}"))?;
-        Ok(format!("bb://sha256/{digest}"))
+        Ok(format!("bb:sha256/{digest}"))
     }
 
     /// Read a blob back, authorised by tenant. `None` when it does not exist *or* the caller may
@@ -289,7 +289,7 @@ impl AppState {
         uri: &str,
     ) -> Result<Option<(Vec<u8>, String)>, String> {
         let Some(digest) = blobs::digest_from_uri(uri) else {
-            return Err(format!("`{uri}` is not a bb://sha256/<hex> URI"));
+            return Err(format!("`{uri}` is not a bb:sha256/<hex> URI"));
         };
         let Some((ciphertext, content_type)) = self
             .rooms

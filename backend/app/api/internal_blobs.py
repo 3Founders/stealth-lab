@@ -140,7 +140,7 @@ async def write_blob(room_key: str, request: Request) -> dict:
         "kernel",
     )
     return {
-        "uri": f"bb://sha256/{stored['sha256']}",
+        "uri": f"bb:sha256/{stored['sha256']}",
         "sha256": stored["sha256"],
         "digest": stored["sha256"],
         "size": stored["size"],
