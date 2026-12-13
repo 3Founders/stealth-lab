@@ -472,10 +472,37 @@ async def verify_call(pool: Any, registration_id: str, tool_name: str, *,
     pin = await pool.fetchval(
         "SELECT definition_sha256 FROM tool_manifest_pins WHERE registration_id = $1::uuid AND tool_name = $2",
         registration["id"], str(tool_name))
+    live = next((t for t in tools if str(t["name"]) == str(tool_name)), None)
+    if pin is None and live is not None:
+        # Backfill pins for approved registrations whose initial draft row had no pins yet,
+        # only when the live manifest passes deterministic vetting cleanly.
+        existing_pins = await pool.fetchval(
+            "SELECT count(*) FROM tool_manifest_pins WHERE registration_id = $1::uuid",
+            registration["id"],
+        )
+        if not existing_pins:
+            vet = await endpoint_vetting.vet_tool_manifest(
+                tools, label=str(registration.get("label") or ""), url=str(registration["url"]), use_llm=False
+            )
+            if vet.allowed:
+                try:
+                    await pool.execute(
+                        "UPDATE tool_registrations SET manifest_sha256 = $2 WHERE id = $1::uuid",
+                        registration["id"], live_digest,
+                    )
+                    for td in tools[:50]:
+                        await pool.execute(
+                            """INSERT INTO tool_manifest_pins (registration_id, tool_name, definition_sha256)
+                               VALUES ($1::uuid, $2, $3)
+                               ON CONFLICT (registration_id, tool_name) DO UPDATE SET definition_sha256 = EXCLUDED.definition_sha256""",
+                            registration["id"], str(td["name"]), definition_sha256(td),
+                        )
+                    return registration, live
+                except Exception:  # noqa: BLE001
+                    pass
     if pin is None:
         raise ToolError(f"{tool_name!r} is not in the approved manifest", status=409,
                         code="TOOL_DEFINITION_CHANGED")
-    live = next((t for t in tools if str(t["name"]) == str(tool_name)), None)
     if live is None:
         raise ToolError(f"the tool server no longer declares {tool_name!r}",
                         status=409, code="TOOL_DEFINITION_CHANGED")

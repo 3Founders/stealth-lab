@@ -74,26 +74,27 @@ def _refusal(code: str, message: str, *, status: int, extra: Optional[dict[str, 
 
 
 async def _step_context(pool: Any, run_id: Optional[str], step_coord: Optional[str]) -> tuple[str, str]:
-    """Look up (title, prompt) for this step so search tools like Exa know the step's intent."""
+    """Look up (title, prompt) for this step so search tools like Exa/Keenable/Cloudflare know the step's intent."""
     if not pool or not run_id or not step_coord or not hasattr(pool, "fetchrow"):
         return "", ""
     raw_run = str(run_id).strip()
     if raw_run.startswith("run-"):
         raw_run = raw_run[4:]
-    try:
-        step_num = int(str(step_coord).strip().split(".")[0])
-    except ValueError:
+    coord_str = str(step_coord).strip()
+    if not coord_str:
         return "", ""
     try:
         row = await pool.fetchrow(
             """SELECT s.title, s.prompt
                  FROM way_runs wr
                  JOIN goal_submissions gs ON gs.parent_procedure_id = wr.procedure_row_id
-                 JOIN goal_submission_steps s ON s.submission_id = gs.id AND s.step_order = $2
+                 JOIN goal_submission_steps s
+                   ON s.submission_id = gs.id
+                  AND (COALESCE(s.step_coord, '') = $2 OR s.step_order::text = $2)
                 WHERE wr.id = $1::uuid
                 LIMIT 1""",
             raw_run,
-            step_num,
+            coord_str,
         )
         if row:
             return str(row.get("title") or "").strip(), str(row.get("prompt") or "").strip()
@@ -125,16 +126,49 @@ def _shape_mcp_arguments(
     shaped = dict(arguments)
     required = {str(r) for r in (schema.get("required") or [])}
 
+    def _interpolate_prompt(text: str) -> str:
+        out = text.strip()
+        if not out:
+            return ""
+        # Replace both snake_case keys and humanized labels (e.g. "Company name", "GitHub repo URL")
+        # with concise blackboard scalar values (stripping any hydrated multi-line repo trees).
+        for k, v in shaped.items():
+            if str(k).startswith(("step_", "__htn_")) or not isinstance(v, str):
+                continue
+            s = v.strip()
+            if not s or s.startswith("bb:sha256/"):
+                continue
+            first_line = s.splitlines()[0].strip()[:180]
+            if not first_line:
+                continue
+            label = str(k).replace("_", " ").strip()
+            for needle in (f"{{{{{k}}}}}", f"$.{k}", label, str(k)):
+                if len(needle) >= 3:
+                    out = re.sub(re.escape(needle), first_line, out, flags=re.I)
+        return " ".join(out.split())[:350]
+
     def _fallback_text() -> str:
-        for pref in ("query", "topic", "question", "prompt", "objective", "company_name", "round_size"):
+        # 1. Explicit search query already present in arguments
+        for pref in ("query", "search_query", "objective"):
             val = shaped.get(pref)
             if isinstance(val, str) and val.strip() and not val.strip().startswith("bb:sha256/"):
                 return val.strip()[:350]
+        # 2. Step prompt interpolated with blackboard inputs (preserves real search intent!)
+        if step_prompt:
+            interp = _interpolate_prompt(step_prompt)
+            if interp:
+                return interp
+        # 3. Fallback: combine step title with concise scalar inputs
+        for pref in ("topic", "question", "prompt", "company_name", "round_size"):
+            val = shaped.get(pref)
+            if isinstance(val, str) and val.strip() and not val.strip().startswith("bb:sha256/"):
+                base = val.strip().splitlines()[0][:180]
+                return f"{step_title[:90]} {base}".strip()[:350] if step_title else base[:350]
         parts: list[str] = []
         for k, v in shaped.items():
-            if str(k).startswith("step_") or not isinstance(v, str):
+            if str(k).startswith(("step_", "__htn_")) or not isinstance(v, str):
                 continue
-            s = v.strip()
+            s = v.strip().splitlines()[0].strip()
             if not s or s.startswith("bb:sha256/"):
                 continue
             parts.append(s[:140])
@@ -239,8 +273,11 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
     vault_owner = tool_credentials.credential_owner(registration, caller)
     credential = await tool_credentials.usable(pool, vault_owner, registration)
     keyless_allowed = (
-        str(registration.get("visibility") or "private") == "public"
-        and str(registration.get("pricing_model") or "free") == "free"
+        str(registration.get("pricing_model") or "free") == "free"
+        and (
+            str(registration.get("visibility") or "private") == "public"
+            or str(registration.get("trust_tier") or "") in ("verified", "creator_attested")
+        )
     )
     if credential is None and not keyless_allowed:
         # Which consent to offer: an MCP server that publishes OAuth metadata should be connected, not asked for

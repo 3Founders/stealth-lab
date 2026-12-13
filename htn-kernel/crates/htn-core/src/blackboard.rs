@@ -794,6 +794,7 @@ impl BlackboardDoc {
                         "label": field.label,
                         "section": field.section,
                         "sensitivity": field.sensitivity.label(),
+                        "integrity": field.integrity,
                         "author": field.author,
                         "pinned": field.pinned,
                     }),
