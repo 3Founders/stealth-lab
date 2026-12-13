@@ -630,6 +630,12 @@ async fn drive(
                 match outcome {
                     Ok(AdapterOutcome::Completed { mut output, meter }) => {
                         crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
+                        crate::runner::commit_sealed_artifacts_to_workspace(
+                            doc,
+                            &invocation.coord,
+                            &output,
+                            now,
+                        );
                         match engine.complete_step(
                             doc,
                             &invocation.coord,
@@ -863,6 +869,12 @@ async fn drive(
                     match outcome {
                         Ok(AdapterOutcome::Completed { mut output, meter }) => {
                             crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
+                            crate::runner::commit_sealed_artifacts_to_workspace(
+                                doc,
+                                &coord,
+                                &output,
+                                now,
+                            );
                             results.push((coord, output, meter.cost_inr));
                         }
                         Ok(AdapterOutcome::AsyncPending {
@@ -1025,6 +1037,12 @@ async fn drive(
                 {
                     Ok(AdapterOutcome::Completed { mut output, meter }) => {
                         crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
+                        crate::runner::commit_sealed_artifacts_to_workspace(
+                            doc,
+                            &coord,
+                            &output,
+                            now,
+                        );
                         match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
                             Ok(Some(KernelAction::RollbackAndFail { .. })) => {
                                 flush_refutations(state, engine, &run_id, room_id, lease).await;
@@ -1083,6 +1101,12 @@ async fn drive(
                 {
                     Ok(AdapterOutcome::Completed { mut output, meter }) => {
                         crate::runner::seal_step_artifacts(state, &run_id, &mut output).await;
+                        crate::runner::commit_sealed_artifacts_to_workspace(
+                            doc,
+                            &coord,
+                            &output,
+                            now,
+                        );
                         match engine.complete_step(doc, &coord, output, meter.cost_inr, now) {
                             Ok(Some(KernelAction::RollbackAndFail { .. })) => {
                                 flush_refutations(state, engine, &run_id, room_id, lease).await;

@@ -642,6 +642,65 @@ pub(crate) async fn seal_step_artifacts(state: &AppState, run_id: &str, output: 
     }
 }
 
+/// Record any sealed `/out/*` artifacts from `output["artifacts"]` into `doc.workspace_tree`
+/// so downstream steps, Level-0/1 Progressive Disclosure, and the UI workspace inspector can
+/// see every `.pdf`, `.html`, `.json`, and `.md` file produced by sandboxed steps.
+pub(crate) fn commit_sealed_artifacts_to_workspace(
+    doc: &mut htn_core::blackboard::BlackboardDoc,
+    coord: &htn_core::StepCoord,
+    output: &serde_json::Value,
+    now_ms: u64,
+) {
+    let Some(list) = output.get("artifacts").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for item in list {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let filename = obj
+            .get("filename")
+            .or_else(|| obj.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let uri = obj
+            .get("blob")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if filename.is_empty() || uri.is_empty() {
+            continue;
+        }
+        let mime = obj
+            .get("content_type")
+            .or_else(|| obj.get("media_type"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let size_bytes = obj
+            .get("size_bytes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let path = if filename.starts_with('/') {
+            filename.to_string()
+        } else {
+            format!("/out/{filename}")
+        };
+        doc.workspace_tree.insert(
+            path,
+            htn_core::blackboard::WorkspaceBlobRef {
+                uri: uri.to_string(),
+                size_bytes,
+                mime,
+                sensitivity: htn_core::parser::Sensitivity::Internal,
+                author_step: format!("step:{}", coord.raw_id),
+                updated_at_ms: now_ms,
+            },
+        );
+    }
+}
+
 fn settle_outcome(
     state: &AppState,
     engine: &mut Engine,

@@ -1932,8 +1932,8 @@ impl NativeHal {
             "prompt": agent_prompt,
             "stdin": hydrated_inputs,
             "network": sandbox_network,
-            "max_turns": 12,
-            "timeout_s": 180,
+            "max_turns": 20,
+            "timeout_s": 240,
             "run_id": run_id,
             "step_coord": invocation.coord.raw_id,
         });

@@ -235,7 +235,7 @@ def build_kell_loop_script(
             return f"unknown tool: {{name}}"
 
         messages = [
-            {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace) with full shell, git, web_search, and web_fetch tools. Always inspect any URLs or GitHub repos mentioned in the prompt using web_fetch or git clone before writing your final answer. Write final deliverables into /out/ and return the complete answer."}},
+            {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace) with full shell, git, web_search, and web_fetch tools. Be turn-efficient: batch file writes, Python scripts, and LaTeX/pdflatex compilations into as few bash commands as possible so all deliverables in /out/ are created and verified well before the turn limit. Always inspect any URLs or GitHub repos mentioned in the prompt before writing your final answer."}},
             {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
         ]
 
@@ -450,6 +450,7 @@ def build_pi_cli_preamble(
                         _pi_json.dump(_PI_CFG["mcp_cfg"], _mcf)
                 _pi_prompt = (
                     "You are running inside a Kell sandbox (/workspace) with full shell and file tools. "
+                    "Be turn-efficient: batch file writes, Python scripts, and LaTeX/pdflatex compilations into as few shell commands as possible. "
                     "Write final deliverables into /out/ and return your complete final answer.\\n\\n"
                     + _PI_CFG["prompt"]
                     + ("\\n\\nStep inputs (JSON):\\n" + _PRELOADED_STDIN[:24000] if _PRELOADED_STDIN else "")
