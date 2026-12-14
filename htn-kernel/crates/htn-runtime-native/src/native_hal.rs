@@ -2019,7 +2019,7 @@ impl NativeHal {
             .unwrap_or_default();
 
         self.note(format!("harness:{harness}:{model}"));
-        let response = http::post_json_with_timeout(
+        let mut response = http::post_json_with_timeout(
             &self.client,
             &endpoint,
             &body,
@@ -2027,6 +2027,22 @@ impl NativeHal {
             http::MODEL_REQUEST_TIMEOUT,
         )
         .await?;
+        let transient_exit = (200..=299).contains(&response.status)
+            && matches!(
+                response.body.get("exit_code").and_then(Value::as_i64),
+                Some(137 | 143)
+            );
+        if matches!(response.status, 502 | 503 | 504) || transient_exit {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            response = http::post_json_with_timeout(
+                &self.client,
+                &endpoint,
+                &body,
+                &headers,
+                http::MODEL_REQUEST_TIMEOUT,
+            )
+            .await?;
+        }
         if !(200..=299).contains(&response.status) {
             return Err(HalError::Protocol(format!(
                 "the sandbox agent runner ({harness}) answered {}: {}",

@@ -796,7 +796,21 @@ impl Engine {
                 Value::String(sandbox_zone.as_network_str().to_string()),
             );
             // Slice 21 §3 A: first-class `- locator:` forwarding across all executors.
-            if let Some(loc) = step.locator.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            // Also forward a dynamic intake `locator` field from the blackboard (e.g. `bb:sha256/...`
+            // uploaded room archive) when the step does not declare its own static `- locator:`.
+            let resolved_locator = step
+                .locator
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    doc.fields
+                        .get("locator")
+                        .and_then(|f| f.value.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(loc) = resolved_locator {
                 obj.insert("__htn_locator".to_string(), Value::String(loc.to_string()));
                 if step.executor == Executor::Python {
                     obj.entry("locator".to_string())
