@@ -41,7 +41,6 @@ export function ProcedurePostCard({
   const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : "Free";
   const goalHref = goalHrefForWay(way, details.goalId);
   const snippet = outputSnippetOf(details.sample_run);
-  const visualUrl = details.output?.thumb_url || way.thumb_url || null;
   const topComment = details.reviews[0] || null;
   const when = formatRelativeTime(way.created_at);
 
@@ -100,41 +99,33 @@ export function ProcedurePostCard({
 
         {way.description && <p className="kf-tweet-text">{way.description}</p>}
 
-        {(visualUrl || details.output || snippet) && (
+        {(details.output || snippet) && (
           <div className="kf-attach-grid">
-            {visualUrl && (
-              <Link href={`/way/${encodeURIComponent(way.id)}`} className="kf-attach-media" aria-label={`Visual preview of ${way.goal_name}`}>
-                <img src={visualUrl} alt={`${way.goal_name} visual preview`} loading="lazy" />
-              </Link>
-            )}
-
-            {(details.output || snippet) && (
-              <Link
-                href={details.output?.url || snippet?.pdfUrl || `/way/${encodeURIComponent(way.id)}`}
-                target={details.output?.url || snippet?.pdfUrl ? "_blank" : undefined}
-                rel={details.output?.url || snippet?.pdfUrl ? "noopener noreferrer" : undefined}
-                className="kf-attach-output"
-              >
-                <div className="kf-attach-badge-row">
-                  <span className="kf-kind-badge">
-                    {details.output?.kind === "pdf" || snippet?.pdfUrl
-                      ? "PDF Output"
-                      : `${(snippet?.kind || details.output?.kind || "Output").toUpperCase()} Output`}
-                  </span>
-                  <span className="caption">
-                    {snippet && snippet.count > 1
-                      ? `${snippet.count} deliverables`
-                      : `${way.step_count} step${way.step_count === 1 ? "" : "s"}`}
-                  </span>
-                </div>
-                <p className="kf-attach-snippet">
-                  {snippet?.text || details.output?.title || "Verified procedure deliverable attached."}
-                </p>
-                <span className="caption" style={{ color: "var(--ink)", fontWeight: 500 }}>
-                  {details.output?.kind === "pdf" || snippet?.pdfUrl ? "Open PDF →" : "Inspect example output →"}
+            <Link
+              href={details.output?.url || snippet?.pdfUrl || `/way/${encodeURIComponent(way.id)}`}
+              target={details.output?.url || snippet?.pdfUrl ? "_blank" : undefined}
+              rel={details.output?.url || snippet?.pdfUrl ? "noopener noreferrer" : undefined}
+              className="kf-attach-output"
+            >
+              <div className="kf-attach-badge-row">
+                <span className="kf-kind-badge">
+                  {details.output?.kind === "pdf" || snippet?.pdfUrl
+                    ? "PDF Output"
+                    : `${(snippet?.kind || details.output?.kind || "Output").toUpperCase()} Output`}
                 </span>
-              </Link>
-            )}
+                <span className="caption">
+                  {snippet && snippet.count > 1
+                    ? `${snippet.count} deliverables`
+                    : `${way.step_count} step${way.step_count === 1 ? "" : "s"}`}
+                </span>
+              </div>
+              <p className="kf-attach-snippet">
+                {snippet?.text || details.output?.title || "Verified procedure deliverable attached."}
+              </p>
+              <span className="caption" style={{ color: "var(--ink)", fontWeight: 500 }}>
+                {details.output?.kind === "pdf" || snippet?.pdfUrl ? "Open PDF →" : "Inspect example output →"}
+              </span>
+            </Link>
           </div>
         )}
 

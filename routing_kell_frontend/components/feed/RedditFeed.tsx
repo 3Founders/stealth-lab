@@ -26,7 +26,6 @@ function RedditPostCard({ way }: { way: PublicWay }) {
   const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : "Free";
   const goalHref = goalHrefForWay(way, details.goalId);
   const snippet = outputSnippetOf(details.sample_run);
-  const visualUrl = details.output?.thumb_url || way.thumb_url || null;
   const baseVotes = Math.max(1, details.reviewCount * 3 + (way.status === "approved" ? 4 : 2));
   const voteCount = baseVotes + (upvoted ? 1 : 0);
   const when = formatRelativeTime(way.created_at);
@@ -85,38 +84,31 @@ function RedditPostCard({ way }: { way: PublicWay }) {
         </h3>
 
         {/* Outputs displayed right alongside the title on the main feed */}
-        {(visualUrl || details.output || snippet) && (
+        {(details.output || snippet) && (
           <div className="kf-attach-grid">
-            {visualUrl && (
-              <Link href={`/way/${encodeURIComponent(way.id)}`} className="kf-attach-media" aria-label={`Attached visual for ${way.goal_name}`}>
-                <img src={visualUrl} alt={`${way.goal_name} output preview`} loading="lazy" />
-              </Link>
-            )}
-            {(details.output || snippet) && (
-              <Link
-                href={details.output?.url || snippet?.pdfUrl || `/way/${encodeURIComponent(way.id)}`}
-                target={details.output?.url || snippet?.pdfUrl ? "_blank" : undefined}
-                rel={details.output?.url || snippet?.pdfUrl ? "noopener noreferrer" : undefined}
-                className="kf-attach-output"
-              >
-                <div className="kf-attach-badge-row">
-                  <span className="kf-kind-badge">
-                    {details.output?.kind === "pdf" || snippet?.pdfUrl
-                      ? "PDF Deliverable"
-                      : `${(snippet?.kind || details.output?.kind || "Output").toUpperCase()} Output`}
-                  </span>
-                  {snippet && snippet.count > 1 && (
-                    <span className="caption">{snippet.count} deliverables</span>
-                  )}
-                </div>
-                <p className="kf-attach-snippet">
-                  {snippet?.text || details.output?.title || "Example deliverable attached."}
-                </p>
-                <span className="caption" style={{ color: "var(--ink)", fontWeight: 500 }}>
-                  {details.output?.kind === "pdf" || snippet?.pdfUrl ? "Open PDF →" : "Read output →"}
+            <Link
+              href={details.output?.url || snippet?.pdfUrl || `/way/${encodeURIComponent(way.id)}`}
+              target={details.output?.url || snippet?.pdfUrl ? "_blank" : undefined}
+              rel={details.output?.url || snippet?.pdfUrl ? "noopener noreferrer" : undefined}
+              className="kf-attach-output"
+            >
+              <div className="kf-attach-badge-row">
+                <span className="kf-kind-badge">
+                  {details.output?.kind === "pdf" || snippet?.pdfUrl
+                    ? "PDF Deliverable"
+                    : `${(snippet?.kind || details.output?.kind || "Output").toUpperCase()} Output`}
                 </span>
-              </Link>
-            )}
+                {snippet && snippet.count > 1 && (
+                  <span className="caption">{snippet.count} deliverables</span>
+                )}
+              </div>
+              <p className="kf-attach-snippet">
+                {snippet?.text || details.output?.title || "Example deliverable attached."}
+              </p>
+              <span className="caption" style={{ color: "var(--ink)", fontWeight: 500 }}>
+                {details.output?.kind === "pdf" || snippet?.pdfUrl ? "Open PDF →" : "Read output →"}
+              </span>
+            </Link>
           </div>
         )}
 
