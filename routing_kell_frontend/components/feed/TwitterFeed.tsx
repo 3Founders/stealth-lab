@@ -77,7 +77,7 @@ export function ProcedurePostCard({
         selfSub=""
         initials={initialsOf(creatorName)}
         photoUrl={creatorSub ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(creatorSub)}/photo` : null}
-        className="way-card-avatar"
+        className="kf-tweet-avatar"
       />
 
       <div style={{ minWidth: 0 }}>
