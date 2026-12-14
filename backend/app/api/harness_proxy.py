@@ -37,8 +37,21 @@ def _signing_secret() -> bytes:
         os.environ.get("KELL_HARNESS_TOKEN_SECRET")
         or os.environ.get("HTN_INTERNAL_TOKEN")
         or os.environ.get("SECRET_BOX_KEY")
-        or "kell-dev-harness-secret"
-    )
+        or ""
+    ).strip()
+    if not raw:
+        env_name = (
+            os.environ.get("AUTH_ENVIRONMENT")
+            or os.environ.get("STEALTHLAB_ENV")
+            or os.environ.get("RAILWAY_ENVIRONMENT")
+            or ""
+        ).strip().lower()
+        if env_name in ("production", "prod", "staging"):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "HARNESS_SECRET_UNCONFIGURED", "message": "harness signing secret is not configured"},
+            )
+        raw = "kell-dev-harness-secret"
     return raw.encode("utf-8")
 
 
@@ -110,7 +123,7 @@ async def _execute_proxied_tool(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     allowed = [str(x) for x in (claims.get("allowed_tool_registrations") or [])]
-    if allowed and str(registration_id) not in allowed:
+    if not allowed or str(registration_id) not in allowed:
         raise HTTPException(
             status_code=403,
             detail={"code": "HARNESS_TOOL_NOT_ALLOWLISTED", "message": f"tool registration {registration_id} is not bound to this run"},
@@ -122,7 +135,15 @@ async def _execute_proxied_tool(
     except tool_registry.ToolError as exc:
         raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from exc
 
-    caller = str(claims.get("owner_id") or registration["owner_id"])
+    is_public = str(registration.get("visibility") or "private") == "public"
+    caller = str(claims.get("owner_id") or "").strip()
+    if not caller:
+        if not is_public:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "HARNESS_OWNER_REQUIRED", "message": "run token missing owner_id for private tool registration"},
+            )
+        caller = str(registration["owner_id"])
     vault_owner = tool_credentials.credential_owner(registration, caller)
     credential = await tool_credentials.usable(pool, vault_owner, registration)
     keyless_allowed = (
@@ -382,7 +403,7 @@ async def harness_chat_completions(
                     last_body = resp.json()
                 except Exception:
                     last_body = {"error": {"message": resp.text[:400]}}
-                if resp.status_code in (429, 500, 502, 503, 504):
+                if resp.status_code in (402, 429, 500, 502, 503, 504):
                     _cb_record_failure(prov_name)
                     if idx + 1 < len(candidates):
                         continue
