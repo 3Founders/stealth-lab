@@ -144,17 +144,8 @@ export default function TaskPage() {
           </div>
         )}
 
-        <section aria-labelledby="h-ways" style={{ marginTop: 28, gridColumn: "1 / -1" }}>
-          <div className="kf-toolbar">
-            <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
-              <h2 id="h-ways" className="h2" style={{ margin: 0 }}>
-                {view === "current" ? "Ways" : "Goals"}
-              </h2>
-              <span className="caption">
-                {publicWays.state === "loading" ? "searching…" : publicWays.ways.length ? `${publicWays.ways.length} shown` : ""}
-              </span>
-            </div>
-
+        <section aria-label="Goals and Ways feed" style={{ marginTop: 20, gridColumn: "1 / -1" }}>
+          <div className="kf-toolbar" style={{ justifyContent: "center" }}>
             {/* 3-View Liquid Glass Segmented Toggle (docs/design.md §2.1 & docs/ios_animation.md §4.2) */}
             <div
               className="kf-seg dg-slide"
