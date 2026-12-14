@@ -288,13 +288,41 @@ async def harness_mcp_endpoint(
     return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": f"unsupported method {method!r}"}}
 
 
+# Slice 24D: lightweight per-provider circuit breaker (3 consecutive 429/5xx opens for 30s).
+_PROVIDER_CB: dict[str, dict[str, float]] = {}
+_CB_FAILURE_THRESHOLD = 3
+_CB_OPEN_SECONDS = 30.0
+
+
+def _cb_is_open(provider_key: str) -> bool:
+    st = _PROVIDER_CB.get(provider_key)
+    if not st:
+        return False
+    if st.get("open_until", 0.0) > time.monotonic():
+        return True
+    if st.get("open_until", 0.0) > 0.0:
+        _PROVIDER_CB.pop(provider_key, None)
+    return False
+
+
+def _cb_record_success(provider_key: str) -> None:
+    _PROVIDER_CB.pop(provider_key, None)
+
+
+def _cb_record_failure(provider_key: str) -> None:
+    st = _PROVIDER_CB.setdefault(provider_key, {"failures": 0.0, "open_until": 0.0})
+    st["failures"] = st.get("failures", 0.0) + 1.0
+    if st["failures"] >= _CB_FAILURE_THRESHOLD:
+        st["open_until"] = time.monotonic() + _CB_OPEN_SECONDS
+
+
 @router.post("/v1/chat/completions")
 async def harness_chat_completions(
     request: Request,
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_kell_run_token: Optional[str] = Header(default=None, alias="X-Kell-Run-Token"),
 ) -> Any:
-    """Gateway-only OpenAI-compatible chat proxy for sandboxed harnesses (Slice 24E).
+    """Gateway-only OpenAI-compatible chat proxy for sandboxed harnesses (Slice 24E + 24D CB).
 
     Authenticates strictly via a short-lived HMAC `krt1.*` run token so raw upstream API keys
     (`DEEPINFRA_KEY`, `HINOKI_API_KEY`) NEVER enter any sandbox container or script.
@@ -313,7 +341,7 @@ async def harness_chat_completions(
     raw_model = str(payload.get("model") or "auto").strip()
     resolved_model = canonical_model_handle(raw_model)
 
-    candidates: list[tuple[str, str, str]] = []
+    candidates: list[tuple[str, str, str, str]] = []
     hinoki_key = (os.environ.get("HINOKI_API_KEY") or "").strip()
     deepinfra_key = (os.environ.get("DEEPINFRA_KEY") or "").strip()
     deepinfra_map = {
@@ -322,14 +350,14 @@ async def harness_chat_completions(
         "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     }
 
-    if resolved_model.lower() == "hinoki-offensive" and hinoki_key:
+    if resolved_model.lower() == "hinoki-offensive" and hinoki_key and not _cb_is_open("hinoki"):
         hbase = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
-        candidates.append((f"{hbase}/chat/completions", hinoki_key, "hinoki-offensive"))
+        candidates.append(("hinoki", f"{hbase}/chat/completions", hinoki_key, "hinoki-offensive"))
     if deepinfra_key:
         di_model = deepinfra_map.get(resolved_model.lower(), resolved_model)
         if resolved_model.lower() == "hinoki-offensive":
             di_model = "zai-org/GLM-5.3-Flash"
-        candidates.append(("https://api.deepinfra.com/v1/openai/chat/completions", deepinfra_key, di_model))
+        candidates.append(("deepinfra", "https://api.deepinfra.com/v1/openai/chat/completions", deepinfra_key, di_model))
 
     if not candidates:
         raise HTTPException(status_code=503, detail="no upstream model credentials configured on gateway")
@@ -337,7 +365,7 @@ async def harness_chat_completions(
     last_status = 502
     last_body: Any = {"error": {"message": "upstream model gateway unavailable"}}
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-        for idx, (url, api_key, target_model) in enumerate(candidates):
+        for idx, (prov_name, url, api_key, target_model) in enumerate(candidates):
             fwd = dict(payload)
             fwd["model"] = target_model
             try:
@@ -347,16 +375,20 @@ async def harness_chat_completions(
                     headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 )
                 if 200 <= resp.status_code < 300:
+                    _cb_record_success(prov_name)
                     return JSONResponse(content=resp.json(), status_code=resp.status_code)
                 last_status = resp.status_code
                 try:
                     last_body = resp.json()
                 except Exception:
                     last_body = {"error": {"message": resp.text[:400]}}
-                if resp.status_code in (429, 500, 502, 503, 504) and idx + 1 < len(candidates):
-                    continue
+                if resp.status_code in (429, 500, 502, 503, 504):
+                    _cb_record_failure(prov_name)
+                    if idx + 1 < len(candidates):
+                        continue
                 return JSONResponse(content=last_body, status_code=last_status)
             except httpx.HTTPError as exc:
+                _cb_record_failure(prov_name)
                 last_status = 502
                 last_body = {"error": {"message": f"upstream transport error: {exc}"}}
                 if idx + 1 < len(candidates):
