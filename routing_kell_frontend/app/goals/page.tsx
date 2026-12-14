@@ -4,8 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePublicWays } from "@/lib/use-public-ways";
 import type { PublicWay } from "@/lib/public-ways";
-import { priceLabel } from "@/lib/way-rate";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
+import { ProcedurePostCard } from "@/components/feed/TwitterFeed";
 import { springVars } from "@/lib/chat/spring";
 import "@/components/feed/feed.css";
 import "../task/route.css";
@@ -112,11 +112,6 @@ export default function GoalsIndexPage() {
           <div className="kf-goals-grid kf-feed-stage">
             {goals.map((g) => {
               const top = g.topProcedure;
-              const topPrice =
-                top && top.price_paise && top.price_paise > 0
-                  ? priceLabel(top.price_paise, top.price_currency)
-                  : "Free";
-              const topCreator = top ? top.creator?.display_name || top.creator?.username || "kell creator" : "";
               return (
                 <article key={g.key} className="kf-goal-index-card">
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
@@ -128,14 +123,10 @@ export default function GoalsIndexPage() {
                   </h2>
                   <p className="kf-attach-snippet">{g.description}</p>
                   {top && (
-                    <Link href={`/way/${encodeURIComponent(top.id)}`} className="kf-attach-output" style={{ marginTop: 4 }}>
-                      <div className="kf-attach-badge-row">
-                        <span className="kf-kind-badge">Top procedure</span>
-                        <span className="kf-pill-price">{topPrice}</span>
-                      </div>
-                      <p style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{top.goal_name}</p>
-                      <span className="caption">By {topCreator} · {top.step_count} steps</span>
-                    </Link>
+                    <div className="kf-goal-top-wrap">
+                      <span className="kf-kind-badge">Top procedure</span>
+                      <ProcedurePostCard way={top} hideGoalPill embedded />
+                    </div>
                   )}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
                     <span className="caption">

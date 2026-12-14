@@ -23,9 +23,11 @@ import "./feed.css";
 export function ProcedurePostCard({
   way,
   hideGoalPill = false,
+  embedded = false,
 }: {
   way: PublicWay;
   hideGoalPill?: boolean;
+  embedded?: boolean;
 }) {
   const { details, refresh } = useWayFeedDetails(way.id);
   const [liked, setLiked] = useState(false);
@@ -71,7 +73,7 @@ export function ProcedurePostCard({
   }
 
   return (
-    <article className="kf-tweet-card">
+    <article className={embedded ? "kf-tweet-card kf-tweet-embedded" : "kf-tweet-card"}>
       <PersonAvatar
         sub={creatorSub}
         selfSub=""
@@ -253,9 +255,6 @@ export type FeedGoalCardItem = {
 
 function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
   const top = goal.topProcedure || null;
-  const topCreator = top ? top.creator?.display_name || top.creator?.username || "kell creator" : "";
-  const topPrice =
-    top && top.price_paise && top.price_paise > 0 ? priceLabel(top.price_paise, top.price_currency) : "Free";
 
   return (
     <article className="kf-tweet-card kf-tweet-goal-card">
@@ -276,19 +275,10 @@ function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
         {goal.description && <p className="kf-tweet-text">{goal.description}</p>}
 
         {top && (
-          <Link href={`/way/${encodeURIComponent(top.id)}`} className="kf-attach-output" style={{ marginTop: 12 }}>
-            <div className="kf-attach-badge-row">
-              <span className="kf-kind-badge">Top procedure</span>
-              <span className="kf-pill-price">{topPrice}</span>
-            </div>
-            <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>{top.goal_name}</p>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className="caption">
-                By {topCreator} · {top.step_count} step{top.step_count === 1 ? "" : "s"}
-              </span>
-              <span className="caption" style={{ color: "var(--ink)", fontWeight: 600 }}>View procedure →</span>
-            </div>
-          </Link>
+          <div className="kf-goal-top-wrap">
+            <span className="kf-kind-badge">Top procedure</span>
+            <ProcedurePostCard way={top} hideGoalPill embedded />
+          </div>
         )}
 
         <div className="kf-action-bar">

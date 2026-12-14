@@ -902,3 +902,34 @@
   font-weight: 500;
   color: var(--ink);
 }
+
+/* ── Embedded Full Top-Procedure Post Inside Goal Cards ──────────────────────────── */
+.kf-goal-top-wrap {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.kf-tweet-embedded {
+  width: 100%;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  border-radius: 14px;
+  padding: 14px 16px;
+}
+
+.kf-tweet-embedded:hover {
+  box-shadow: inset 0 0 0 1px var(--rule), var(--shadow-btn);
+}
+
+.kf-goals-grid {
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+}
+
+@media (max-width: 640px) {
+  .kf-goals-grid {
+    grid-template-columns: 1fr;
+  }
+}
