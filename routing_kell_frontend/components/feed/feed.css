@@ -311,7 +311,7 @@
   line-height: var(--kf-phi);
   color: var(--text-2);
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -405,6 +405,10 @@
   line-height: 1.22;
   letter-spacing: -0.02em;
   font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .kf-reddit-title a {
@@ -423,6 +427,10 @@
   line-height: var(--kf-phi);
   color: var(--text-2);
   max-width: 65ch;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .kf-action-bar {
@@ -627,6 +635,10 @@
   font-weight: 600;
   line-height: 1.272;
   letter-spacing: -0.015em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .kf-tweet-title a {
@@ -645,6 +657,10 @@
   line-height: var(--kf-phi);
   color: var(--text-2);
   max-width: 65ch;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .kf-top-comment {
@@ -674,6 +690,10 @@
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* ── Canonical Goal Page Layout (61.8% Feed / 38.2% Sticky Sidebar = 1.618fr : 1fr) */
