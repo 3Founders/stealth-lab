@@ -2,12 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { listPublicWaysPage, type PublicWay } from "@/lib/public-ways";
 import { searchGoals, type PublicGoal } from "@/lib/public-goals";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { springVars } from "@/lib/chat/spring";
-import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import { ProcedurePostCard } from "@/components/feed/TwitterFeed";
 import "@/components/feed/feed.css";
 
@@ -20,7 +18,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * - Sticky right sidebar: Canonical Goal name, description, stats, related Goals, and Submit CTA.
  */
 export default function GoalPage({ id }: { id: string }) {
-  const router = useRouter();
   const motionVars = useMemo(() => springVars(), []);
 
   const [goalName, setGoalName] = useState<string>("");
@@ -29,10 +26,6 @@ export default function GoalPage({ id }: { id: string }) {
   const [relatedGoals, setRelatedGoals] = useState<PublicGoal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  // Composer state for sharing a procedure / attaching an image or deliverable preview
-  const [note, setNote] = useState("");
-  const [attached, setAttached] = useState<{ name: string; type: string; dataUrl: string | null } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -146,14 +139,6 @@ export default function GoalPage({ id }: { id: string }) {
     return names.size;
   }, [ways]);
 
-  function openSubmitWithGoal(e: React.FormEvent) {
-    e.preventDefault();
-    const params = new URLSearchParams();
-    if (goalName) params.set("goal", goalName);
-    if (note.trim()) params.set("summary", note.trim());
-    router.push(`/submit?${params.toString()}`);
-  }
-
   return (
     <section className="frame kf-goal-shell" style={motionVars}>
       {/* Main Twitter-style Goal Feed */}
@@ -162,60 +147,18 @@ export default function GoalPage({ id }: { id: string }) {
           <Link href="/task?view=twitter" className="kf-btn-glass">
             ← Back to feed
           </Link>
-          <span className="caption">
-            {loading ? "Loading procedures…" : `${ways.length} procedure${ways.length === 1 ? "" : "s"} for this Goal`}
-          </span>
-        </div>
-
-        {/* Share a procedure / attach image or output preview composer */}
-        <form className="kf-goal-composer" onSubmit={openSubmitWithGoal}>
-          <textarea
-            className="kf-textarea"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder={`Share a procedure or verified outcome for “${goalName || "this Goal"}”…`}
-            rows={2}
-          />
-          {attached && (
-            <div className="kf-attached-preview">
-              {attached.dataUrl && attached.type.startsWith("image/") && (
-                <img src={attached.dataUrl} alt={attached.name} />
-              )}
-              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {attached.name}
-              </span>
-              <button
-                type="button"
-                className="kf-btn-glass"
-                onClick={() => setAttached(null)}
-              >
-                Remove
-              </button>
-            </div>
-          )}
-          <div className="kf-goal-composer-foot">
-            <FilePick
-              compact
-              as="url"
-              accept="image/*,.pdf,.md,.txt"
-              label="Attach image or output"
-              value={attached?.name}
-              onClear={() => setAttached(null)}
-              onChange={(_, results: ReadResult[]) => {
-                const first = results[0];
-                if (!first) return;
-                setAttached({
-                  name: first.file.name,
-                  type: first.file.type || "",
-                  dataUrl: typeof first.result === "string" ? first.result : null,
-                });
-              }}
-            />
-            <button type="submit" className="kf-btn-primary">
-              Post procedure
-            </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span className="caption">
+              {loading ? "Loading procedures…" : `${ways.length} procedure${ways.length === 1 ? "" : "s"} for this Goal`}
+            </span>
+            <Link
+              href={`/submit?goal=${encodeURIComponent(goalName || id)}`}
+              className="kf-btn-primary"
+            >
+              Submit a procedure
+            </Link>
           </div>
-        </form>
+        </div>
 
         {loading && <p className="caption" role="status">Loading Goal feed…</p>}
         {error && <p className="caption" style={{ color: "var(--critical, #b91c1c)" }}>{error}</p>}

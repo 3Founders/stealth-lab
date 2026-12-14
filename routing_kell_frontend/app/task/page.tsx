@@ -29,14 +29,6 @@ function initialsOf(name: string): string {
   return (parts.length > 1 ? `${parts[0][0]}${parts[parts.length - 1][0]}` : parts[0].slice(0, 2)).toUpperCase();
 }
 
-/** What people come here for, as a one-click search. */
-const EXAMPLES = [
-  "market research report",
-  "research talk with slides",
-  "NeurIPS paper report",
-  "research manuscript",
-];
-
 /**
  * The Goal-first main feed & Ways catalogue (`/`, `/task`):
  * Supports 3 switchable views above the feed via a Liquid Glass segmented toggle:
@@ -123,17 +115,7 @@ export default function TaskPage() {
           <button className="btn-ink" type="submit">Search</button>
         </form>
 
-        {!asked && !activeGoal && (
-          <div className="task-chips" aria-label="Try">
-            {EXAMPLES.map((example) => (
-              <button key={example} type="button" onClick={() => { setQuery(example); load(example); }}>
-                {example}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* After a search, default suggestions go away and are replaced by the active search chip + live matching Goals. */}
+        {/* Active search chip + live matching Goals when searching. */}
         {(asked || activeGoal || publicWays.goals.length > 0) && (
           <div className="task-goals" aria-label="Search filters and matching Goals">
             {(activeGoal || asked) && (
