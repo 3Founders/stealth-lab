@@ -31,6 +31,8 @@ export type WayFeedDetails = {
   reviewCount: number;
   averageRating: number | null;
   goalId: string | null;
+  thumbSource: "custom" | "generated" | null;
+  thumbUrl: string | null;
 };
 
 const DETAILS_CACHE = new Map<string, WayFeedDetails>();
@@ -44,6 +46,8 @@ const EMPTY_DETAILS: WayFeedDetails = {
   reviewCount: 0,
   averageRating: null,
   goalId: null,
+  thumbSource: null,
+  thumbUrl: null,
 };
 
 async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
@@ -67,12 +71,18 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
     let sample_run: ExampleRunData | null = null;
     let output: FeedOutput | null = null;
     let goalId: string | null = null;
+    let thumbSource: "custom" | "generated" | null = null;
+    let thumbUrl: string | null = null;
     if (subRes?.ok) {
       const body = await subRes.json().catch(() => null);
       if (body && typeof body === "object") {
         sample_run = (body.sample_run as ExampleRunData | null) ?? null;
         output = (body.output as FeedOutput | null) ?? null;
         goalId = typeof body.goal_id === "string" && body.goal_id ? body.goal_id : null;
+        if (body.thumb_source === "custom" || body.thumb_source === "generated") {
+          thumbSource = body.thumb_source;
+        }
+        thumbUrl = typeof body.thumb_url === "string" && body.thumb_url ? body.thumb_url : null;
       }
     }
 
@@ -96,6 +106,8 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
       reviewCount,
       averageRating,
       goalId,
+      thumbSource,
+      thumbUrl,
     };
     DETAILS_CACHE.set(wayId, result);
     INFLIGHT.delete(wayId);

@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePublicWays } from "@/lib/use-public-ways";
+import type { PublicWay } from "@/lib/public-ways";
+import { priceLabel } from "@/lib/way-rate";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
 import { springVars } from "@/lib/chat/spring";
 import "@/components/feed/feed.css";
@@ -15,6 +17,7 @@ type GoalSummary = {
   href: string;
   wayCount: number;
   creators: string[];
+  topProcedure: PublicWay | null;
 };
 
 export default function GoalsIndexPage() {
@@ -43,6 +46,7 @@ export default function GoalsIndexPage() {
         href: `/goal/${encodeURIComponent(g.id)}?name=${encodeURIComponent(g.canonical_name)}&gid=${encodeURIComponent(g.id)}`,
         wayCount: g.procedure_count,
         creators: [],
+        topProcedure: null,
       });
     }
     for (const w of publicWays.ways) {
@@ -54,6 +58,9 @@ export default function GoalsIndexPage() {
         if (!existing.description || existing.description.startsWith("Canonical Goal feed")) {
           existing.description = w.description || existing.description;
         }
+        if (!existing.topProcedure || (existing.topProcedure.status !== "approved" && w.status === "approved")) {
+          existing.topProcedure = w;
+        }
         if (!existing.creators.includes(creator)) existing.creators.push(creator);
       } else {
         map.set(k, {
@@ -63,6 +70,7 @@ export default function GoalsIndexPage() {
           href: goalHrefForWay(w),
           wayCount: 1,
           creators: [creator],
+          topProcedure: w,
         });
       }
     }
@@ -102,22 +110,44 @@ export default function GoalsIndexPage() {
         )}
         {goals.length > 0 && (
           <div className="kf-goals-grid kf-feed-stage">
-            {goals.map((g) => (
-              <Link key={g.key} href={g.href} className="kf-goal-index-card">
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <span className="kf-kind-badge">Goal</span>
-                  <span className="caption">{g.wayCount} procedure{g.wayCount === 1 ? "" : "s"}</span>
-                </div>
-                <h2 className="kf-goal-index-title">{g.name}</h2>
-                <p className="kf-attach-snippet">{g.description}</p>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
-                  <span className="caption">
-                    {g.creators.length > 0 ? `By ${g.creators.slice(0, 2).join(", ")}` : "Community Goal"}
-                  </span>
-                  <span className="caption" style={{ color: "var(--ink)", fontWeight: 600 }}>Open Goal feed →</span>
-                </div>
-              </Link>
-            ))}
+            {goals.map((g) => {
+              const top = g.topProcedure;
+              const topPrice =
+                top && top.price_paise && top.price_paise > 0
+                  ? priceLabel(top.price_paise, top.price_currency)
+                  : "Free";
+              const topCreator = top ? top.creator?.display_name || top.creator?.username || "kell creator" : "";
+              return (
+                <article key={g.key} className="kf-goal-index-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span className="kf-kind-badge">Goal</span>
+                    <span className="caption">{g.wayCount} procedure{g.wayCount === 1 ? "" : "s"}</span>
+                  </div>
+                  <h2 className="kf-goal-index-title">
+                    <Link href={g.href} style={{ color: "inherit", textDecoration: "none" }}>{g.name}</Link>
+                  </h2>
+                  <p className="kf-attach-snippet">{g.description}</p>
+                  {top && (
+                    <Link href={`/way/${encodeURIComponent(top.id)}`} className="kf-attach-output" style={{ marginTop: 4 }}>
+                      <div className="kf-attach-badge-row">
+                        <span className="kf-kind-badge">Top procedure</span>
+                        <span className="kf-pill-price">{topPrice}</span>
+                      </div>
+                      <p style={{ margin: 0, fontSize: 13.5, fontWeight: 600, color: "var(--ink)" }}>{top.goal_name}</p>
+                      <span className="caption">By {topCreator} · {top.step_count} steps</span>
+                    </Link>
+                  )}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
+                    <span className="caption">
+                      {g.creators.length > 0 ? `By ${g.creators.slice(0, 2).join(", ")}` : "Community Goal"}
+                    </span>
+                    <Link href={g.href} className="caption" style={{ color: "var(--ink)", fontWeight: 600, textDecoration: "none" }}>
+                      Open Goal feed →
+                    </Link>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
       </div>
