@@ -178,12 +178,29 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
     from app.services import tool_bridge as _tool_bridge
 
     _tool_poll_task = asyncio.create_task(_tool_bridge.poller_loop(pool))
+
+    # Self-heal deploy-interrupted and missing example/pricing runs on boot + every 30 minutes.
+    async def _auto_price_sweep_loop() -> None:
+        from app.services import auto_price as _auto_price
+        await asyncio.sleep(15)
+        while True:
+            try:
+                res = await _auto_price.sweep_unpriced(pool)
+                if res.get("seeded") or res.get("backfilled") or res.get("cancelled_stale"):
+                    logger.info("auto-price sweep: %s", res)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.warning("auto-price sweep loop failed", exc_info=True)
+            await asyncio.sleep(1800)
+
+    _auto_price_task = asyncio.create_task(_auto_price_sweep_loop(), name="auto-price-sweep")
     try:
         yield {"pool": pool}
     finally:
         _health.mark_draining("lifespan shutdown")
         _pending = [t for t in (_warm_task, _ledger_task, _review_task, _drain_task,
-                                _submission_review_task, _tool_poll_task) if t is not None]
+                                _submission_review_task, _tool_poll_task, _auto_price_task) if t is not None]
         for _task in _pending:
             _task.cancel()
         # Await every cancelled task before `pool.close()`: one still unwinding would hit a closed pool
