@@ -43,8 +43,32 @@ fn bind_address() -> Option<std::net::SocketAddr> {
 #[tokio::main]
 async fn main() {
     let database = std::env::var("HTN_DATABASE").unwrap_or_else(|_| "htn-server.sqlite".to_string());
-    let secret =
-        std::env::var("HTN_CALLBACK_SECRET").unwrap_or_else(|_| "kell-dev-secret".to_string());
+    let secret = std::env::var("HTN_CALLBACK_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::env::var("HTN_INTERNAL_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var("HTN_BLOB_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| {
+            let env_name = std::env::var("AUTH_ENVIRONMENT")
+                .or_else(|_| std::env::var("STEALTHLAB_ENV"))
+                .or_else(|_| std::env::var("RAILWAY_ENVIRONMENT"))
+                .unwrap_or_default()
+                .to_lowercase();
+            if matches!(env_name.as_str(), "production" | "prod" | "staging") {
+                eprintln!("FATAL: HTN_CALLBACK_SECRET (or HTN_INTERNAL_TOKEN/HTN_BLOB_KEY) must be set in {env_name}");
+                std::process::exit(1);
+            }
+            // Local dev only: ephemeral per-process random secret (never a hardcoded constant).
+            format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+        });
 
     let mut config = ServerConfig::new(database);
     config.callback_secret = secret.into_bytes();

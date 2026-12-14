@@ -351,7 +351,7 @@ async def harness_chat_completions(
     from fastapi.responses import JSONResponse
     from app.providers.model_catalog import canonical_model_handle
 
-    verify_run_token(x_kell_run_token or authorization)
+    claims = verify_run_token(x_kell_run_token or authorization)
     try:
         payload = await request.json()
     except Exception as exc:  # noqa: BLE001
@@ -361,6 +361,20 @@ async def harness_chat_completions(
 
     raw_model = str(payload.get("model") or "auto").strip()
     resolved_model = canonical_model_handle(raw_model)
+
+    allowed_models = [
+        canonical_model_handle(str(m)).lower()
+        for m in (claims.get("allowed_model_listings") or [])
+        if str(m).strip()
+    ]
+    if allowed_models and resolved_model.lower() not in allowed_models:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "HARNESS_MODEL_NOT_ALLOWLISTED",
+                "message": f"model {resolved_model!r} is not allowlisted for this run token",
+            },
+        )
 
     candidates: list[tuple[str, str, str, str]] = []
     hinoki_key = (os.environ.get("HINOKI_API_KEY") or "").strip()

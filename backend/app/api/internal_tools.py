@@ -302,7 +302,8 @@ async def call_tool(registration_id: str, body: CallBody, request: Request,
         raise _refusal("TOOL_URL_BLOCKED", str(exc), status=422) from exc
 
     headers = {name: value for name, value in tool_credentials.auth_headers(credential)} if credential else {}
-    if not credential and "api.keenable.ai" in url.lower():
+    from urllib.parse import urlparse
+    if not credential and (urlparse(url).hostname or "").lower() == "api.keenable.ai":
         from app.tool_providers.keenable.client import _key as _keenable_key
         k_key = _keenable_key()
         if k_key:

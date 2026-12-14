@@ -38,6 +38,7 @@ use crate::db::{Lease, RoomResult, RoomRole, RoomRow, RoomStore, RoomStoreError}
 
 pub struct PgRooms {
     pool: PgPool,
+    workspace_key: Option<[u8; 32]>,
 }
 
 impl PgRooms {
@@ -56,7 +57,56 @@ impl PgRooms {
             .acquire_timeout(Duration::from_secs(5))
             .connect_with(options)
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            workspace_key: None,
+        })
+    }
+
+    /// Seal `way_runs.room_workspace_html` at rest with XChaCha20-Poly1305 (`ke1:<b64>`).
+    /// Legacy plaintext rows (without the `ke1:` prefix) continue to read transparently.
+    pub fn with_workspace_key(mut self, key: [u8; 32]) -> Self {
+        self.workspace_key = Some(key);
+        self
+    }
+
+    fn seal_workspace(&self, html: &str) -> String {
+        if html.is_empty() || html.starts_with("ke1:") {
+            return html.to_string();
+        }
+        let Some(key) = &self.workspace_key else {
+            return html.to_string();
+        };
+        match crate::blobs::encrypt_for_mime(key, html.as_bytes(), "text/html") {
+            Ok(ct) => {
+                use base64::Engine as _;
+                format!("ke1:{}", base64::engine::general_purpose::STANDARD.encode(ct))
+            }
+            Err(_) => html.to_string(),
+        }
+    }
+
+    fn open_workspace(&self, raw: String) -> String {
+        let Some(b64) = raw.strip_prefix("ke1:") else {
+            return raw;
+        };
+        let Some(key) = &self.workspace_key else {
+            return raw;
+        };
+        use base64::Engine as _;
+        let Ok(ct) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+            return raw;
+        };
+        match crate::blobs::decrypt(key, &ct) {
+            Ok(plain) => String::from_utf8(plain).unwrap_or(raw),
+            Err(_) => raw,
+        }
+    }
+
+    fn decode_room(&self, row: &PgRow) -> RoomRow {
+        let mut r = room_from(row);
+        r.workspace_html = self.open_workspace(r.workspace_html);
+        r
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -243,7 +293,7 @@ impl RoomStore for PgRooms {
         .bind(row.created_at_ms)
         .bind(room_key)
         .bind(uuid_text(room_key))
-        .bind(&row.workspace_html)
+        .bind(self.seal_workspace(&row.workspace_html))
         .bind(row.current_revision)
         .bind(row.inputs_json.as_deref().unwrap_or("{}"))
         .bind(&row.outputs_json)
@@ -278,7 +328,7 @@ impl RoomStore for PgRooms {
             .bind(uuid_text(purchase_id))
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.as_ref().map(room_from))
+        Ok(row.as_ref().map(|r| self.decode_room(r)))
     }
 
     async fn open_human_job(
@@ -363,7 +413,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner = $10 AND lease_epoch = $11",
         )
         .bind(run_uuid(run_id)?)
-        .bind(html)
+        .bind(self.seal_workspace(html))
         .bind(status_to_db(status))
         .bind(revision)
         .bind(outputs_json)
@@ -394,7 +444,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner = $5 AND lease_epoch = $6",
         )
         .bind(run_uuid(run_id)?)
-        .bind(html)
+        .bind(self.seal_workspace(html))
         .bind(status_to_db(status))
         .bind(now_ms)
         .bind(&lease.owner)
@@ -432,7 +482,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
-        .bind(html)
+        .bind(self.seal_workspace(html))
         .bind(status_to_db(status))
         .bind(revision)
         .bind(outputs_json)
@@ -460,7 +510,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
-        .bind(html)
+        .bind(self.seal_workspace(html))
         .bind(status_to_db(status))
         .bind(now_ms)
         .execute(&self.pool)
@@ -499,7 +549,7 @@ impl RoomStore for PgRooms {
             .bind(run_id)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.as_ref().map(room_from))
+        Ok(row.as_ref().map(|r| self.decode_room(r)))
     }
 
     async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
@@ -537,7 +587,7 @@ impl RoomStore for PgRooms {
             .bind(row.created_at_ms)
             .bind(row.room_id())
             .bind(uuid_text(row.room_id()))
-            .bind(&row.workspace_html)
+            .bind(self.seal_workspace(&row.workspace_html))
             .bind(row.current_revision)
             .bind(row.inputs_json.as_deref().unwrap_or("{}"))
             .bind(&row.outputs_json)
@@ -563,7 +613,7 @@ impl RoomStore for PgRooms {
             .fetch_optional(&self.pool)
             .await?;
         if let Some(row) = inserted {
-            return Ok(room_from(&row));
+            return Ok(self.decode_room(&row));
         }
         // The child already exists: answer with it, so the caller can see whether it has finished.
         let sql = select_room("parent_room_key = $1 AND parent_coord = $2");
@@ -575,7 +625,7 @@ impl RoomStore for PgRooms {
             .ok_or_else(|| {
                 sqlx::Error::RowNotFound
             })?;
-        Ok(room_from(&existing))
+        Ok(self.decode_room(&existing))
     }
 
     async fn children(&self, room_id: &str) -> Result<Vec<RoomRow>, sqlx::Error> {
@@ -584,7 +634,7 @@ impl RoomStore for PgRooms {
             .bind(room_id)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.iter().map(room_from).collect())
+        Ok(rows.iter().map(|r| self.decode_room(r)).collect())
     }
 
     async fn all(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
@@ -592,7 +642,7 @@ impl RoomStore for PgRooms {
         // own executor's business, not this store's.
         let sql = select_room("room_key IS NOT NULL").to_string() + " ORDER BY started_at ASC";
         let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(room_from).collect())
+        Ok(rows.iter().map(|r| self.decode_room(r)).collect())
     }
 
     async fn unfinished(&self) -> Result<Vec<RoomRow>, sqlx::Error> {
@@ -600,7 +650,7 @@ impl RoomStore for PgRooms {
             select_room("room_key IS NOT NULL AND status IN ('queued', 'running', 'suspended', 'waiting_child')")
                 + " ORDER BY started_at ASC";
         let rows = sqlx::query(&sql).fetch_all(&self.pool).await?;
-        Ok(rows.iter().map(room_from).collect())
+        Ok(rows.iter().map(|r| self.decode_room(r)).collect())
     }
 
     async fn verified_workspaces(&self, limit: usize) -> Result<Vec<RoomRow>, sqlx::Error> {
@@ -610,7 +660,7 @@ impl RoomStore for PgRooms {
             .bind(limit as i64)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.iter().map(room_from).collect())
+        Ok(rows.iter().map(|r| self.decode_room(r)).collect())
     }
 
     async fn claim_due(
@@ -675,7 +725,7 @@ impl RoomStore for PgRooms {
             .bind(lease_ms)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.as_ref().map(room_from))
+        Ok(row.as_ref().map(|r| self.decode_room(r)))
     }
 
     async fn renew_lease(

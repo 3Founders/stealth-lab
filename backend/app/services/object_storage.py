@@ -100,10 +100,62 @@ def public_url_for(key: str) -> Optional[str]:
     return f"{base}/{key.strip('/')}"
 
 
+_KE1_MAGIC = b"KE1\x00"
+_KE1_AAD = b"kell:raw_object:v1"
+
+
+def _blob_kek() -> Optional[bytes]:
+    """32-byte AES-256-GCM key for private `raw_objects` at rest, or None if unconfigured."""
+    raw = (
+        os.environ.get("KELL_RUN_ENCRYPTION_KEY")
+        or os.environ.get("HTN_BLOB_KEY")
+        or os.environ.get("ORG_KEY_ENCRYPTION_KEY")
+        or ""
+    ).strip()
+    if not raw:
+        return None
+    return hashlib.sha256(raw.encode("utf-8")).digest()
+
+
+def _seal_raw_object(data: bytes) -> bytes:
+    kek = _blob_kek()
+    if kek is None:
+        return data
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    iv = os.urandom(12)
+    ct = AESGCM(kek).encrypt(iv, data, _KE1_AAD)
+    return _KE1_MAGIC + iv + ct
+
+
+def _open_raw_object(data: bytes) -> bytes:
+    if not data.startswith(_KE1_MAGIC):
+        return data
+    kek = _blob_kek()
+    if kek is None:
+        raise ObjectStoreCorrupt("encrypted raw_object cannot be opened: no encryption key configured")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    body = data[len(_KE1_MAGIC):]
+    if len(body) < 13:
+        raise ObjectStoreCorrupt("encrypted raw_object is truncated")
+    iv, ct = body[:12], body[12:]
+    try:
+        return AESGCM(kek).decrypt(iv, ct, _KE1_AAD)
+    except Exception as exc:  # noqa: BLE001
+        raise ObjectStoreCorrupt("encrypted raw_object failed authentication") from exc
+
+
 class ObjectStore:
     backend = "base"
 
-    async def put(self, data: bytes, *, content_type: str = "application/octet-stream") -> tuple[str, str]:
+    async def put(
+        self,
+        data: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        sha_override: Optional[str] = None,
+    ) -> tuple[str, str]:
         """Store bytes; returns (sha256, locator). Idempotent: identical bytes -> identical locator."""
         raise NotImplementedError
 
@@ -142,11 +194,11 @@ class MemoryStore(ObjectStore):
         self.objects: dict[str, bytes] = {}
         self.fail_next: Optional[Exception] = None
 
-    async def put(self, data, *, content_type="application/octet-stream"):
+    async def put(self, data, *, content_type="application/octet-stream", sha_override=None):
         if self.fail_next:
             e, self.fail_next = self.fail_next, None
             raise e
-        sha = sha256_hex(data)
+        sha = sha_override or sha256_hex(data)
         self.objects[f"memory://{_key(sha)}"] = data
         return sha, f"memory://{_key(sha)}"
 
@@ -155,7 +207,7 @@ class MemoryStore(ObjectStore):
             e, self.fail_next = self.fail_next, None
             raise e
         try:
-            return self.objects[locator]
+            return _open_raw_object(self.objects[locator])
         except KeyError as exc:
             raise ObjectStoreCorrupt(f"object {locator} not found") from exc
 
@@ -169,10 +221,10 @@ class LocalFileStore(ObjectStore):
     def _path(self, sha: str) -> str:
         return os.path.join(self.root, *_key(sha).split("/"))
 
-    async def put(self, data, *, content_type="application/octet-stream"):
+    async def put(self, data, *, content_type="application/octet-stream", sha_override=None):
         import asyncio
 
-        sha = sha256_hex(data)
+        sha = sha_override or sha256_hex(data)
         path = self._path(sha)
 
         def write() -> None:
@@ -196,7 +248,8 @@ class LocalFileStore(ObjectStore):
         if os.name == "nt" and path.startswith("/") and len(path) > 2 and path[2] == ":":
             path = path[1:]
         try:
-            return await asyncio.to_thread(lambda: open(path, "rb").read())
+            raw = await asyncio.to_thread(lambda: open(path, "rb").read())
+            return _open_raw_object(raw)
         except FileNotFoundError as exc:
             raise ObjectStoreCorrupt(f"object {locator} not found") from exc
         except OSError as exc:
@@ -230,10 +283,10 @@ class S3Store(ObjectStore):
             return ObjectStoreCorrupt(f"object not found ({code})")
         return ObjectStoreUnavailable(f"{type(exc).__name__}: {exc}")
 
-    async def put(self, data, *, content_type="application/octet-stream"):
+    async def put(self, data, *, content_type="application/octet-stream", sha_override=None):
         import asyncio
 
-        sha = sha256_hex(data)
+        sha = sha_override or sha256_hex(data)
         key = self._k(sha)
 
         def run() -> None:
@@ -257,7 +310,8 @@ class S3Store(ObjectStore):
         key = locator.split(f"s3://{self.bucket}/", 1)[1]
         try:
             resp = await asyncio.to_thread(lambda: self.client.get_object(Bucket=self.bucket, Key=key))
-            return await asyncio.to_thread(lambda: resp["Body"].read())
+            raw = await asyncio.to_thread(lambda: resp["Body"].read())
+            return _open_raw_object(raw)
         except Exception as exc:  # noqa: BLE001
             raise self._classify(exc) from exc
 
@@ -329,7 +383,13 @@ def _limits() -> tuple[int, int]:
 
 
 async def store_blob(pool: asyncpg.Pool, store: ObjectStore, data: bytes, *, content_type: str = "text/plain") -> dict:
-    sha, locator = await store.put(data, content_type=content_type)
+    plain_sha = sha256_hex(data)
+    sealed = _seal_raw_object(data)
+    sha, locator = await store.put(
+        sealed,
+        content_type="application/octet-stream" if sealed is not data else content_type,
+        sha_override=plain_sha,
+    )
     await pool.execute(
         "INSERT INTO raw_objects (sha256, locator, backend, size_bytes, content_type) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (sha256) DO NOTHING",
         sha, locator, store.backend, len(data), content_type)

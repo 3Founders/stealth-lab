@@ -402,7 +402,7 @@ impl ServerConfig {
     pub fn new(database: impl Into<PathBuf>) -> Self {
         Self {
             database: database.into(),
-            callback_secret: b"kell-dev-secret".to_vec(),
+            callback_secret: format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()).into_bytes(),
             human_ttl_ms: 72 * 60 * 60 * 1000,
             database_url: None,
             rooms_url: None,
@@ -447,10 +447,18 @@ impl Server {
         // Read before the fields below are moved into the state.
         let bind = config.bind;
 
+        let blob_key = config
+            .blob_key
+            .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
+
         // Rooms go to the product's Postgres when one is configured, and to the SQLite file above
         // otherwise. The choice is made once, here, and nothing downstream can tell the difference.
         let rooms: Arc<dyn RoomStore> = match &config.rooms_url {
-            Some(url) => Arc::new(crate::pg_rooms::PgRooms::connect(url).await?),
+            Some(url) => Arc::new(
+                crate::pg_rooms::PgRooms::connect(url)
+                    .await?
+                    .with_workspace_key(blob_key),
+            ),
             None => Arc::new(db.clone()),
         };
 
@@ -461,10 +469,6 @@ impl Server {
             (None, Some(store)) => Some(Arc::clone(store)),
             (None, None) => None,
         };
-
-        let blob_key = config
-            .blob_key
-            .unwrap_or_else(|| blobs::key_from_secret(&config.callback_secret));
 
         let mut hal = NativeHal::new()?
             .with_callback_secret(config.callback_secret.clone())

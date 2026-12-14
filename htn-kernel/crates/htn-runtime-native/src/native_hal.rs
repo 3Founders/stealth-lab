@@ -206,7 +206,19 @@ impl NativeHal {
             calls: Mutex::new(Vec::new()),
             last: Mutex::new(MeterReading::default()),
             next_id: AtomicU64::new(1),
-            callback_secret: b"kell-dev-secret".to_vec(),
+            callback_secret: {
+                use sha2::{Digest, Sha256};
+                use std::collections::hash_map::RandomState;
+                use std::hash::{BuildHasher, Hasher};
+                let mut h = Sha256::new();
+                h.update(RandomState::new().build_hasher().finish().to_le_bytes());
+                h.update(RandomState::new().build_hasher().finish().to_le_bytes());
+                h.update(std::process::id().to_le_bytes());
+                if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                    h.update(d.as_nanos().to_le_bytes());
+                }
+                h.finalize().to_vec()
+            },
             store: None,
             script_runner: None,
             script_runner_token: None,

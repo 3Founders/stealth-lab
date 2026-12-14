@@ -526,26 +526,24 @@ async def run_agent(
     effective_network: Literal["deny-all", "github", "public_only"] = (
         "deny-all" if data_class == "strict_zdr" else network
     )
-    gateway_base = (api_base or os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
-    auth_header = (os.environ.get("HTN_MODEL_AUTH_HEADER") or "Authorization").strip()
-    token = api_token or os.environ.get("HTN_MODEL_TOKEN") or ""
     from app.providers.model_catalog import canonical_model_handle
     from app.api import harness_proxy
 
     resolved_model = canonical_model_handle(model or "auto")
-    # Slice 24E: Gateway-only sandbox auth — NEVER embed raw DEEPINFRA_KEY or HINOKI_API_KEY
-    # inside sandbox scripts. Mint a short-lived HMAC `krt1.*` token bound to this run and route
-    # through Kell's `/v1/harness/v1/chat/completions` proxy (which holds keys & failover server-side).
+    # Slice 24E + Audit SVC-F1/API-F2: Gateway-only sandbox auth — NEVER embed raw HTN_MODEL_TOKEN,
+    # DEEPINFRA_KEY, or HINOKI_API_KEY inside sandbox scripts or ~/.pi/agent/models.json.
+    # Always mint a short-lived HMAC `krt1.*` token bound to this run and its allowed model, and
+    # route through Kell's `/v1/harness/v1/chat/completions` proxy (which holds keys server-side).
     effective_run_token = harness_run_token or harness_proxy.mint_run_token(
         run_id=run_id or "ephemeral",
         strict_zdr=(data_class == "strict_zdr"),
+        allowed_model_listings=[resolved_model],
         ttl_sec=max(300, int(timeout_s or 180) + 180),
     )
-    if not token:
-        public_v1 = (os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
-        gateway_base = f"{public_v1}/harness/v1"
-        auth_header = "Authorization"
-        token = effective_run_token
+    public_v1 = (os.environ.get("KELL_PUBLIC_API_BASE") or "https://mcp.kell.org.in/v1").rstrip("/")
+    gateway_base = f"{public_v1}/harness/v1"
+    auth_header = "Authorization"
+    token = effective_run_token
     effective_prompt = prompt
     locator_mount_preamble = ""
     if locator_filename and locator_b64:
