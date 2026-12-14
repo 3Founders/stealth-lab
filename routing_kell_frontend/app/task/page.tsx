@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
@@ -7,7 +7,21 @@ import { priceLabel } from "@/lib/way-rate";
 import { MCP_ORIGIN } from "@/lib/connector";
 import WayThumb from "@/components/way/WayThumb";
 import PersonAvatar from "@/components/chat/PersonAvatar";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
+import { springVars } from "@/lib/chat/spring";
+import RedditFeed from "@/components/feed/RedditFeed";
+import TwitterFeed from "@/components/feed/TwitterFeed";
+import "@/components/feed/feed.css";
 import "./route.css";
+
+type FeedView = "reddit" | "twitter" | "current";
+
+const VIEW_STORAGE_KEY = "kell:feed-view";
+
+function parseView(raw: string | null): FeedView | null {
+  if (raw === "reddit" || raw === "twitter" || raw === "current") return raw;
+  return null;
+}
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -24,60 +38,86 @@ const EXAMPLES = [
 ];
 
 /**
- * The Ways catalogue (owner, 2026-12-04): a compact search, a few suggestions, and the published Ways as equal cards.
- * The hero and the separate "Goals" tier are gone: a person searches for a Way and opens one.
+ * The Goal-first main feed & Ways catalogue (`/`, `/task`):
+ * Supports 3 switchable views above the feed via a Liquid Glass segmented toggle:
+ *   1) Reddit  — Goal as post title, outputs inline, procedure description as body, inline discussion thread + View procedure CTA
+ *   2) Twitter — Procedures + outcomes, visual + PDF/text output attachments, top comment + author
+ *   3) Current — Compact card grid with descriptions removed
  */
 export default function TaskPage() {
   const [query, setQuery] = useState("");
   const [asked, setAsked] = useState("");
   const [activeGoal, setActiveGoal] = useState<{ id: string; name: string } | null>(null);
+  const [view, setView] = useState<FeedView>("reddit");
   const publicWays = usePublicWays();
+  const slide = useSlideHighlight();
+  const motionVars = useMemo(() => springVars(), []);
 
-  /** Keep /task?goal=<id>&q=<name> in step with what is on screen (shareable, survives a reload). */
-  function syncUrl(term: string, goalId: string) {
+  /** Keep ?goal=<id>&q=<name>&view=<mode> in step with what is on screen (shareable, survives reload). */
+  function syncUrl(term: string, goalId: string, nextView: FeedView) {
     const params = new URLSearchParams();
     if (goalId) params.set("goal", goalId);
     if (term) params.set("q", term);
+    if (nextView) params.set("view", nextView);
     const qs = params.toString();
-    window.history.replaceState(null, "", qs ? `/task?${qs}` : "/task");
+    const base = window.location.pathname === "/" ? "/" : "/task";
+    window.history.replaceState(null, "", qs ? `${base}?${qs}` : base);
   }
 
-  function load(term: string, goal: { id: string; name: string } | null = null) {
+  function load(term: string, goal: { id: string; name: string } | null = null, nextView: FeedView = view) {
     const normalized = term.trim();
     setAsked(normalized);
     setActiveGoal(goal);
-    syncUrl(normalized, goal?.id || "");
+    syncUrl(normalized, goal?.id || "", nextView);
     void publicWays.load(normalized, goal?.id || "");
+  }
+
+  function switchView(nextView: FeedView) {
+    setView(nextView);
+    try {
+      window.localStorage.setItem(VIEW_STORAGE_KEY, nextView);
+    } catch {
+      /* ignore storage errors */
+    }
+    syncUrl(asked, activeGoal?.id || "", nextView);
   }
 
   function run(event: React.FormEvent) {
     event.preventDefault();
-    load(query, activeGoal);
+    load(query, activeGoal, view);
   }
 
   useEffect(() => {
-    // /task?q=... is where the homepage search lands; /task?goal=<id>&q=<name> is a Goal chip.
     const params = new URLSearchParams(window.location.search);
     const q = params.get("q") || "";
     const goalId = (params.get("goal") || "").trim();
+    const urlView = parseView(params.get("view"));
+    let storedView: FeedView | null = null;
+    try {
+      storedView = parseView(window.localStorage.getItem(VIEW_STORAGE_KEY));
+    } catch {
+      /* ignore */
+    }
+    const initialView: FeedView = urlView || storedView || "reddit";
+    setView(initialView);
     setQuery(q);
-    load(q, goalId ? { id: goalId, name: q } : null);
+    load(q, goalId ? { id: goalId, name: q } : null, initialView);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
     <>
-      <section className="frame grid task-top" style={{ paddingBottom: 120 }}>
-        <h1 className="visually-hidden">Find a Way to get it done</h1>
+      <section className="frame grid task-top" style={{ ...motionVars, paddingBottom: 120 }}>
+        <h1 className="visually-hidden">Explore Goals and Ways</h1>
         <form className="task-search" onSubmit={run} role="search">
-          <label htmlFor="route-goal" className="visually-hidden">Search Ways</label>
+          <label htmlFor="route-goal" className="visually-hidden">Search Goals and Ways</label>
           <svg className="task-search-ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
           <input
             id="route-goal"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search Ways, e.g. a market research report"
+            placeholder="Search Goals or Ways, e.g. a market research report"
             autoComplete="off"
           />
           <button className="btn-ink" type="submit">Search</button>
@@ -113,12 +153,7 @@ export default function TaskPage() {
               <Link
                 key={goal.id}
                 className="task-goal"
-                href={`/task?goal=${encodeURIComponent(goal.id)}&q=${encodeURIComponent(goal.canonical_name)}`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  setQuery(goal.canonical_name);
-                  load(goal.canonical_name, { id: goal.id, name: goal.canonical_name });
-                }}
+                href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
               >
                 <span>{goal.canonical_name}</span>
                 <small>{goal.procedure_count} {goal.procedure_count === 1 ? "Way" : "Ways"}</small>
@@ -127,12 +162,47 @@ export default function TaskPage() {
           </div>
         )}
 
-        <section aria-labelledby="h-ways" style={{ marginTop: 32, gridColumn: "1 / -1" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16, flexWrap: "wrap" }}>
-            <h2 id="h-ways" className="h2" style={{ margin: 0 }}>Ways</h2>
-            <span className="caption">{publicWays.state === "loading" ? "searching…" : publicWays.ways.length ? `${publicWays.ways.length} shown` : ""}</span>
+        <section aria-labelledby="h-ways" style={{ marginTop: 28, gridColumn: "1 / -1" }}>
+          <div className="kf-toolbar">
+            <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap" }}>
+              <h2 id="h-ways" className="h2" style={{ margin: 0 }}>
+                {view === "current" ? "Ways" : "Goals"}
+              </h2>
+              <span className="caption">
+                {publicWays.state === "loading" ? "searching…" : publicWays.ways.length ? `${publicWays.ways.length} shown` : ""}
+              </span>
+            </div>
+
+            {/* 3-View Liquid Glass Segmented Toggle (docs/design.md §2.1 & docs/ios_animation.md §4.2) */}
+            <div
+              className="kf-seg dg-slide"
+              role="tablist"
+              aria-label="Feed layout view"
+              ref={slide('[role="tab"]')}
+            >
+              {(
+                [
+                  { id: "reddit", label: "Reddit" },
+                  { id: "twitter", label: "Twitter" },
+                  { id: "current", label: "Current" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  className="kf-seg-btn"
+                  aria-selected={view === tab.id}
+                  data-active={view === tab.id ? "true" : "false"}
+                  onClick={() => switchView(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
-          {publicWays.state === "loading" && <p className="route-note" role="status">Searching the published Ways…</p>}
+
+          {publicWays.state === "loading" && <p className="route-note" role="status">Searching published Goals and Ways…</p>}
           {publicWays.state === "error" && <p className="route-note">The catalogue could not be reached.</p>}
           {publicWays.state === "ok" && publicWays.ways.length === 0 && (
             <div className="route-note" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
@@ -144,8 +214,28 @@ export default function TaskPage() {
               )}
             </div>
           )}
-          {publicWays.ways.length > 0 && (
-            <div style={{ gridColumn: "1 / -1", display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: "28px 24px", marginTop: 16, alignItems: "stretch" }}>
+
+          {publicWays.ways.length > 0 && view === "reddit" && (
+            <RedditFeed key="feed-reddit" ways={publicWays.ways} />
+          )}
+
+          {publicWays.ways.length > 0 && view === "twitter" && (
+            <TwitterFeed key="feed-twitter" ways={publicWays.ways} />
+          )}
+
+          {publicWays.ways.length > 0 && view === "current" && (
+            <div
+              key="feed-current"
+              className="kf-feed-stage"
+              style={{
+                gridColumn: "1 / -1",
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+                gap: "28px 24px",
+                marginTop: 16,
+                alignItems: "stretch",
+              }}
+            >
               {publicWays.ways.map((way) => {
                 const price = way.price_paise && way.price_paise > 0 ? priceLabel(way.price_paise, way.price_currency) : null;
                 const creatorName = way.creator?.display_name || way.creator?.username || "kell creator";
@@ -176,9 +266,6 @@ export default function TaskPage() {
                         <span className="caption">{way.mode_label || way.mode}</span>
                       </div>
                     </header>
-                    <p className="route-lead">
-                      {way.description || "A published Way."}
-                    </p>
                     <div className="route-tool-meta">
                       <span>{way.step_count} step{way.step_count === 1 ? "" : "s"}</span>
                       <span>{way.status === "approved" ? "Approved" : "AI approved"}</span>
@@ -188,6 +275,7 @@ export default function TaskPage() {
               })}
             </div>
           )}
+
           {publicWays.state === "ok" && (
             <LoadMore hasMore={publicWays.hasMore} busy={publicWays.loadingMore} onMore={publicWays.more} />
           )}
