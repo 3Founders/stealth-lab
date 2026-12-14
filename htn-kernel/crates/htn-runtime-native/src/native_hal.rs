@@ -674,10 +674,17 @@ impl NativeHal {
             // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
             // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
             match invocation.executor {
-                Executor::Human => Ok(AdapterOutcome::Suspended {
-                    callback_id: self.human_callback(run_id, &invocation.coord.raw_id, 0),
-                    expires_at_ms: None,
-                }),
+                Executor::Human => {
+                    let rev = invocation
+                        .inputs
+                        .get("__htn_revision")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32;
+                    Ok(AdapterOutcome::Suspended {
+                        callback_id: self.human_callback(run_id, &invocation.coord.raw_id, rev),
+                        expires_at_ms: None,
+                    })
+                }
                 Executor::Webmcp => self.delegate_hybrid(invocation, run_id),
                 Executor::Db => {
                     let (kind, id) = db::parse(&invocation.url).ok_or_else(|| {

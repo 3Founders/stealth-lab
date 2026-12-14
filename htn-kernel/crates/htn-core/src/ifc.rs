@@ -164,13 +164,15 @@ pub fn validate_workflow(procedure: &Workflow, goal: Option<&Workflow>) -> Resul
 /// FIDES / CaMeL integrity propagation for a single step.
 ///
 /// * Human steps and declared sanitizers endorse their output back to `Trusted`.
-/// * External third-party tool executors (`Mcp` / `WebMcp`) introduce `Untrusted` taint.
+/// * External third-party tool executors (`Mcp` / `Webmcp`) and probabilistic LLM steps (`Model`)
+///   produce `Untrusted` output by default so prompt-injected model text cannot directly drive
+///   `commit: true` side-effect steps without a declared sanitizer or human endorsement (Audit CORE-F2).
 /// * All other steps conservatively inherit the highest taint (`Trusted < Untrusted`) they read.
 pub fn step_output_integrity(step: &Step, read_integrity: Integrity, has_sanitizer: bool) -> Integrity {
     if step.is_human() || has_sanitizer {
         return Integrity::Trusted;
     }
-    if matches!(step.executor, Executor::Mcp | Executor::Webmcp) {
+    if matches!(step.executor, Executor::Mcp | Executor::Webmcp | Executor::Model) {
         return Integrity::Untrusted;
     }
     read_integrity
@@ -494,5 +496,18 @@ mod tests {
         assert!(html.contains("data-integrity=\"UNTRUSTED\""));
         let roundtripped = BlackboardDoc::from_html(&html).expect("round-trip");
         assert_eq!(roundtripped.fields["web_out"].integrity, Integrity::Untrusted);
+
+        // Audit CORE-F2: probabilistic [model] output is Untrusted by default and cannot
+        // directly drive a commit: true side-effect without a human gate or declared sanitizer.
+        let model_to_commit = crate::parser::parse_procedure(
+            "---\ntrust_ceiling: PinnedDomain\nmax_cost_inr: 10\n---\n\n\
+             # Model direct commit\n\n## Steps\n\n\
+             1. [Draft][model][auto]\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - outputs: { draft: $.text }\n\n\
+             2. [Publish][http][https://api.example.com/publish]\n   - trust: PinnedDomain\n   - max_cost_inr: 1\n   - commit: true\n   - inputs: { body: $.draft }\n   - outputs: { ok: $.ok }\n",
+        )
+        .expect("parses");
+        let err3 = validate_workflow(&model_to_commit, None)
+            .expect_err("model output must not directly drive commit: true");
+        assert!(matches!(err3, KernelError::IntegrityViolation { .. }), "got {err3:?}");
     }
 }

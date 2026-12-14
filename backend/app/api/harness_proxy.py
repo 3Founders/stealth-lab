@@ -40,13 +40,23 @@ def _signing_secret() -> bytes:
         or ""
     ).strip()
     if not raw:
+        # Audit API-F1: fail closed by default; only allow the dev constant in explicit local/dev/test
+        # environments (never when RAILWAY_ENVIRONMENT is set or when env vars are unset in prod).
+        is_railway = bool((os.environ.get("RAILWAY_ENVIRONMENT") or "").strip())
         env_name = (
             os.environ.get("AUTH_ENVIRONMENT")
             or os.environ.get("STEALTHLAB_ENV")
-            or os.environ.get("RAILWAY_ENVIRONMENT")
             or ""
         ).strip().lower()
-        if env_name in ("production", "prod", "staging"):
+        is_dev = (
+            (not is_railway)
+            and env_name not in ("production", "prod", "staging")
+            and (
+                env_name in ("dev", "development", "local", "test")
+                or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+            )
+        )
+        if not is_dev:
             raise HTTPException(
                 status_code=503,
                 detail={"code": "HARNESS_SECRET_UNCONFIGURED", "message": "harness signing secret is not configured"},
@@ -367,7 +377,8 @@ async def harness_chat_completions(
         for m in (claims.get("allowed_model_listings") or [])
         if str(m).strip()
     ]
-    if allowed_models and resolved_model.lower() not in allowed_models:
+    # Audit API-F2: fail closed — empty allowed_model_listings must never grant wildcard model access.
+    if not allowed_models or resolved_model.lower() not in allowed_models:
         raise HTTPException(
             status_code=403,
             detail={

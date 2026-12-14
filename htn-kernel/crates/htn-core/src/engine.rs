@@ -795,6 +795,11 @@ impl Engine {
                 "__htn_sandbox_network".to_string(),
                 Value::String(sandbox_zone.as_network_str().to_string()),
             );
+            // Audit RT-F4: bind human callback tokens to the live document revision instead of 0.
+            obj.insert(
+                "__htn_revision".to_string(),
+                Value::Number(serde_json::Number::from(doc.revision)),
+            );
             // Slice 21 §3 A: first-class `- locator:` forwarding across all executors.
             // Also forward a dynamic intake `locator` field from the blackboard (or a `bb:sha256/<64hex>`
             // URI embedded in `step_1` human/agent intake) when the step has no static `- locator:`.

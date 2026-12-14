@@ -62,7 +62,12 @@ async fn main() {
                 .or_else(|_| std::env::var("RAILWAY_ENVIRONMENT"))
                 .unwrap_or_default()
                 .to_lowercase();
-            if matches!(env_name.as_str(), "production" | "prod" | "staging") {
+            let is_railway = std::env::var("RAILWAY_ENVIRONMENT")
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
+            let is_explicit_dev = !is_railway
+                && matches!(env_name.as_str(), "dev" | "development" | "local" | "test");
+            if !is_explicit_dev && (is_railway || matches!(env_name.as_str(), "production" | "prod" | "staging")) {
                 eprintln!("FATAL: HTN_CALLBACK_SECRET (or HTN_INTERNAL_TOKEN/HTN_BLOB_KEY) must be set in {env_name}");
                 std::process::exit(1);
             }

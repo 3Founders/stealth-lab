@@ -17,10 +17,48 @@ def test_signing_secret_fails_closed_in_production(monkeypatch):
     assert exc.value.detail["code"] == "HARNESS_SECRET_UNCONFIGURED"
 
 
+def test_signing_secret_fails_closed_when_unset_or_on_railway(monkeypatch):
+    for var in (
+        "KELL_HARNESS_TOKEN_SECRET",
+        "HTN_INTERNAL_TOKEN",
+        "SECRET_BOX_KEY",
+        "AUTH_ENVIRONMENT",
+        "STEALTHLAB_ENV",
+        "RAILWAY_ENVIRONMENT",
+        "PYTEST_CURRENT_TEST",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(HTTPException) as exc:
+        harness_proxy._signing_secret()
+    assert exc.value.status_code == 503
+    assert exc.value.detail["code"] == "HARNESS_SECRET_UNCONFIGURED"
+
+    monkeypatch.setenv("STEALTHLAB_ENV", "dev")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "preview")
+    with pytest.raises(HTTPException) as exc2:
+        harness_proxy._signing_secret()
+    assert exc2.value.status_code == 503
+
+
 def test_signing_secret_allows_local_dev_fallback(monkeypatch):
     for var in ("KELL_HARNESS_TOKEN_SECRET", "HTN_INTERNAL_TOKEN", "SECRET_BOX_KEY", "AUTH_ENVIRONMENT", "STEALTHLAB_ENV", "RAILWAY_ENVIRONMENT"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("STEALTHLAB_ENV", "local")
     assert harness_proxy._signing_secret() == b"kell-dev-harness-secret"
+
+
+def test_empty_allowed_model_listings_fails_closed(monkeypatch):
+    monkeypatch.setenv("KELL_HARNESS_TOKEN_SECRET", "unit-test-secret")
+    tok = harness_proxy.mint_run_token(run_id="r1", allowed_model_listings=[])
+
+    class _FakeReq:
+        async def json(self):
+            return {"model": "glm-5.3-flash", "messages": [{"role": "user", "content": "hi"}]}
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(harness_proxy.harness_chat_completions(_FakeReq(), authorization=f"Bearer {tok}", x_kell_run_token=None))
+    assert exc.value.status_code == 403
+    assert exc.value.detail["code"] == "HARNESS_MODEL_NOT_ALLOWLISTED"
 
 
 def test_empty_allowed_tool_registrations_fails_closed():
