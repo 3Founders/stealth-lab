@@ -796,25 +796,46 @@ impl Engine {
                 Value::String(sandbox_zone.as_network_str().to_string()),
             );
             // Slice 21 §3 A: first-class `- locator:` forwarding across all executors.
-            // Also forward a dynamic intake `locator` field from the blackboard (e.g. `bb:sha256/...`
-            // uploaded room archive) when the step does not declare its own static `- locator:`.
-            let resolved_locator = step
+            // Also forward a dynamic intake `locator` field from the blackboard (or a `bb:sha256/<64hex>`
+            // URI embedded in `step_1` human/agent intake) when the step has no static `- locator:`.
+            let extract_bb_uri = |s: &str| -> Option<String> {
+                let idx = s.find("bb:sha256/")?;
+                let rest = &s[idx + "bb:sha256/".len()..];
+                let hex: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if hex.len() == 64 {
+                    Some(format!("bb:sha256/{hex}"))
+                } else {
+                    None
+                }
+            };
+            let resolved_locator: Option<String> = step
                 .locator
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .map(str::to_string)
                 .or_else(|| {
                     doc.fields
                         .get("locator")
                         .and_then(|f| f.value.as_str())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    doc.fields
+                        .get("step_1")
+                        .and_then(|f| f.value.as_str())
+                        .and_then(extract_bb_uri)
                 });
             if let Some(loc) = resolved_locator {
-                obj.insert("__htn_locator".to_string(), Value::String(loc.to_string()));
+                obj.insert("__htn_locator".to_string(), Value::String(loc.clone()));
                 if step.executor == Executor::Python {
                     obj.entry("locator".to_string())
-                        .or_insert_with(|| Value::String(loc.to_string()));
+                        .or_insert_with(|| Value::String(loc));
                 }
             }
             // Slice 22 §3 E: Level-0 Progressive Disclosure — inject IFC-scoped workspace index
