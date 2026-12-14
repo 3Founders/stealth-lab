@@ -814,3 +814,66 @@
     background: var(--surface);
   }
 }
+
+/* ── Goals Index Grid & Twitter Goal Post Card ───────────────────────────────────── */
+.kf-subfilter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.kf-tweet-goal-card {
+  background: linear-gradient(155deg, var(--surface) 0%, var(--surface) 74%, var(--soft) 100%);
+}
+
+.kf-goal-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  background: var(--yellow);
+  color: var(--on-yellow, #171717);
+  font-weight: 700;
+  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-btn);
+  flex-shrink: 0;
+}
+
+.kf-goals-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 20px;
+}
+
+.kf-goal-index-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px 22px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  box-shadow: var(--shadow-card);
+  transition:
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1)),
+    box-shadow 180ms ease;
+}
+
+.kf-goal-index-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.kf-goal-index-title {
+  margin: 2px 0 0;
+  font-size: 19px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-weight: 500;
+  color: var(--ink);
+}

@@ -220,7 +220,7 @@ export default function TaskPage() {
           )}
 
           {publicWays.ways.length > 0 && view === "twitter" && (
-            <TwitterFeed key="feed-twitter" ways={publicWays.ways} />
+            <TwitterFeed key="feed-twitter" ways={publicWays.ways} goals={publicWays.goals} />
           )}
 
           {publicWays.ways.length > 0 && view === "current" && (

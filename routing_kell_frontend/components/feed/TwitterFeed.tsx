@@ -231,18 +231,142 @@ export function ProcedurePostCard({
   );
 }
 
+export type FeedGoalCardItem = {
+  key: string;
+  name: string;
+  description: string;
+  href: string;
+  procedureCount: number;
+};
+
+function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
+  return (
+    <article className="kf-tweet-card kf-tweet-goal-card">
+      <div className="kf-goal-mark" aria-hidden="true">G</div>
+      <div style={{ minWidth: 0 }}>
+        <header className="kf-tweet-head">
+          <div className="kf-tweet-author">
+            <strong>Canonical Goal</strong>
+            <span>· {goal.procedureCount} procedure{goal.procedureCount === 1 ? "" : "s"}</span>
+          </div>
+          <span className="kf-kind-badge">Goal</span>
+        </header>
+
+        <h3 className="kf-tweet-title">
+          <Link href={goal.href}>{goal.name}</Link>
+        </h3>
+
+        {goal.description && <p className="kf-tweet-text">{goal.description}</p>}
+
+        <div className="kf-action-bar">
+          <Link href={`/submit?goal=${encodeURIComponent(goal.name)}`} className="kf-btn-glass">
+            Submit a procedure
+          </Link>
+          <Link href={goal.href} className="kf-btn-primary">
+            Open Goal feed →
+          </Link>
+        </div>
+      </div>
+    </article>
+  );
+}
+
 export default function TwitterFeed({
   ways,
+  goals = [],
   hideGoalPill = false,
+  showGoalsInFeed = true,
 }: {
   ways: PublicWay[];
+  goals?: { id: string; canonical_name: string; aliases?: string[]; procedure_count: number }[];
   hideGoalPill?: boolean;
+  showGoalsInFeed?: boolean;
 }) {
+  const [filter, setFilter] = useState<"all" | "goals" | "procedures">("all");
+
+  // Build deduplicated Goal cards from both matched canonical Goals and published Ways
+  const goalCards: FeedGoalCardItem[] = [];
+  if (showGoalsInFeed) {
+    const seen = new Set<string>();
+    for (const g of goals) {
+      const k = g.canonical_name.trim().toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      goalCards.push({
+        key: `g-${g.id}`,
+        name: g.canonical_name,
+        description: g.aliases?.length
+          ? `Explore procedures & outcomes for this Goal (${g.aliases.slice(0, 2).join(", ")}).`
+          : "Explore procedures, verified outcomes, and discussions for this Goal.",
+        href: `/goal/${encodeURIComponent(g.id)}?name=${encodeURIComponent(g.canonical_name)}&gid=${encodeURIComponent(g.id)}`,
+        procedureCount: g.procedure_count,
+      });
+    }
+    for (const w of ways) {
+      const k = w.goal_name.trim().toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const count = ways.filter((x) => x.goal_name.trim().toLowerCase() === k).length;
+      goalCards.push({
+        key: `gw-${w.id}`,
+        name: w.goal_name,
+        description: w.description || "Explore procedures and verified outcomes for this Goal.",
+        href: goalHrefForWay(w),
+        procedureCount: count,
+      });
+    }
+  }
+
+  // Interleave Goals and Procedures so both appear naturally in the Twitter stream when filter === "all"
+  const mixedItems: Array<{ kind: "goal"; goal: FeedGoalCardItem } | { kind: "way"; way: PublicWay }> = [];
+  if (filter === "goals") {
+    for (const g of goalCards) mixedItems.push({ kind: "goal", goal: g });
+  } else if (filter === "procedures") {
+    for (const w of ways) mixedItems.push({ kind: "way", way: w });
+  } else {
+    let gi = 0;
+    for (let wi = 0; wi < ways.length; wi++) {
+      if (showGoalsInFeed && wi % 2 === 0 && gi < goalCards.length) {
+        mixedItems.push({ kind: "goal", goal: goalCards[gi++] });
+      }
+      mixedItems.push({ kind: "way", way: ways[wi] });
+    }
+    while (showGoalsInFeed && gi < goalCards.length) {
+      mixedItems.push({ kind: "goal", goal: goalCards[gi++] });
+    }
+  }
+
   return (
     <div className="kf-twitter-list kf-feed-stage">
-      {ways.map((way) => (
-        <ProcedurePostCard key={way.id} way={way} hideGoalPill={hideGoalPill} />
-      ))}
+      {showGoalsInFeed && (
+        <div className="kf-subfilter-row" role="group" aria-label="Filter Twitter feed">
+          {(
+            [
+              { id: "all", label: `All (${goalCards.length + ways.length})` },
+              { id: "goals", label: `Goals (${goalCards.length})` },
+              { id: "procedures", label: `Procedures (${ways.length})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className="kf-btn-glass"
+              data-active={filter === f.id ? "true" : "false"}
+              onClick={() => setFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {mixedItems.map((item) =>
+        item.kind === "goal" ? (
+          <GoalFeedCard key={item.goal.key} goal={item.goal} />
+        ) : (
+          <ProcedurePostCard key={item.way.id} way={item.way} hideGoalPill={hideGoalPill} />
+        ),
+      )}
     </div>
   );
 }
