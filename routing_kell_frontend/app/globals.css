@@ -1355,6 +1355,16 @@ main section > .install + p { margin-top: 14px; }
   body.kell-has-sidebar .kf-rail-sticky {
     top: 28px !important;
   }
+
+  /* Creator Studio / Submit page goes all the way to the top on desktop */
+  body.kell-has-sidebar .st-page {
+    padding-top: 0 !important;
+  }
+
+  body.kell-has-sidebar .kwm-page,
+  body.kell-has-sidebar .dk-docs {
+    padding-top: 24px !important;
+  }
 }
 
 @media (max-width: 860px) {
