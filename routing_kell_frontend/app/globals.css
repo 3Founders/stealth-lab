@@ -110,6 +110,7 @@ body {
   margin: 0; background: var(--paper); color: var(--ink);
   font-family: var(--font); font-weight: 300; font-size: 16px; line-height: 1.55;
   -webkit-font-smoothing: antialiased; overflow-x: clip;
+  min-height: 100dvh; display: flex; flex-direction: column;
 }
 h1, h2, h3, h4 { font-weight: 400; margin: 0; letter-spacing: -0.02em; line-height: 1.02; }
 p { margin: 0; }
@@ -132,6 +133,7 @@ code, kbd, pre, .mono { font-family: "Cascadia Mono", ui-monospace, "SFMono-Regu
 .gridlines i:nth-child(3) { left: 50%; } .gridlines i:nth-child(4) { left: 75%; } .gridlines i:nth-child(5) { right: 0; }
 @media (max-width: 720px) { .gridlines i:nth-child(2), .gridlines i:nth-child(4) { display: none; } }
 main, footer { position: relative; z-index: 1; }
+#main { flex: 1 0 auto; min-height: 100dvh; }
 
 /* type — a tighter scale than before (the display heading was 112px at its largest). Headings keep the 0.98–1.1 line
    heights for a locked-up look, but every step is smaller so a headline reads as a headline, not as a wall. */
@@ -580,6 +582,8 @@ main, footer { position: relative; z-index: 1; }
   padding-block: clamp(56px, 7vw, 96px) 28px;
   position: relative;
   z-index: 2;
+  flex-shrink: 0;
+  margin-top: auto;
 }
 .footer a { color: var(--text-2); transition: color var(--dg-micro-d, 200ms) var(--dg-micro, cubic-bezier(.2, .85, .25, 1)); }
 .footer a:hover { color: var(--ink); }
@@ -1249,6 +1253,7 @@ main section > .install + p { margin-top: 14px; }
   body.kell-has-sidebar .footer-wrap,
   body.kell-has-sidebar footer {
     margin-left: var(--kell-rail-w);
+    width: calc(100% - var(--kell-rail-w));
   }
 
   .nav-wrap.kell-side-wrap {
@@ -1386,6 +1391,11 @@ main section > .install + p { margin-top: 14px; }
   body.kell-has-sidebar .dk-docs {
     padding-top: 24px !important;
   }
+}
+
+@media (min-width: 861px) and (max-width: 1120px) {
+  body.kell-has-sidebar .footer-mark { grid-column: 1 / -1; margin-bottom: 28px; }
+  body.kell-has-sidebar .footer-col { grid-column: span 4; margin-bottom: 24px; }
 }
 
 @media (max-width: 860px) {
