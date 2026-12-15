@@ -377,6 +377,94 @@ export async function fetchHiddenWayIds(): Promise<string[]> {
   return Array.isArray(data?.hidden_ids) ? (data.hidden_ids as string[]) : [];
 }
 
+export type SocialNotification = {
+  id: string;
+  actor_id: string;
+  actor_name: string;
+  actor_handle?: string | null;
+  kind: "like" | "repost" | "comment" | "comment_upvote";
+  submission_id: string;
+  comment_id?: string | null;
+  goal_name: string;
+  excerpt?: string | null;
+  read: boolean;
+  created_at?: string;
+};
+
+export async function fetchNotifications(
+  limit = 50,
+): Promise<{ unread_count: number; notifications: SocialNotification[] }> {
+  const token = await getAccessToken().catch(() => null);
+  if (!token) return { unread_count: 0, notifications: [] };
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/notifications?limit=${limit}`, {
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return { unread_count: 0, notifications: [] };
+  const data = await res.json().catch(() => null);
+  return {
+    unread_count: Number(data?.unread_count || 0),
+    notifications: Array.isArray(data?.notifications) ? (data.notifications as SocialNotification[]) : [],
+  };
+}
+
+export async function markNotificationsRead(id?: string): Promise<number> {
+  const token = await getAccessToken().catch(() => null);
+  if (!token) return 0;
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/notifications/read`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(id ? { id } : {}),
+  }).catch(() => null);
+  const data = await res?.json().catch(() => null);
+  const unread = Number(data?.unread_count ?? 0);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("kell:notifications-read", { detail: unread }));
+  }
+  return unread;
+}
+
+export type ProfileCollectionItem = {
+  id: string;
+  goal_id?: string | null;
+  goal_name: string;
+  description: string;
+  step_count: number;
+  creator: {
+    sub?: string | null;
+    display_name?: string | null;
+    username?: string | null;
+  };
+  reacted_at?: string;
+  created_at?: string;
+};
+
+export type ProfileCollections = {
+  saved: ProfileCollectionItem[];
+  liked: ProfileCollectionItem[];
+  reposted: ProfileCollectionItem[];
+};
+
+export async function fetchProfileCollections(limit = 50): Promise<ProfileCollections> {
+  const token = await getAccessToken().catch(() => null);
+  if (!token) return { saved: [], liked: [], reposted: [] };
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/profile/saved?limit=${limit}`, {
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return { saved: [], liked: [], reposted: [] };
+  const data = await res.json().catch(() => null);
+  return {
+    saved: Array.isArray(data?.saved) ? (data.saved as ProfileCollectionItem[]) : [],
+    liked: Array.isArray(data?.liked) ? (data.liked as ProfileCollectionItem[]) : [],
+    reposted: Array.isArray(data?.reposted) ? (data.reposted as ProfileCollectionItem[]) : [],
+  };
+}
+
 export async function postWayComment(
   wayId: string,
   rating: number,

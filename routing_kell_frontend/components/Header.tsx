@@ -8,12 +8,13 @@ import { adminSignInUrl } from "@/lib/admin-link";
 import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 import { getSession, onSessionChange } from "@/lib/session";
 import { track } from "@/lib/analytics";
+import { fetchNotifications } from "@/lib/feed-enrichment";
 import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
 import Wordmark from "./Wordmark";
 import { useSlideHighlight } from "./chat/useSlideHighlight";
 
-type NavLink = { href: string; label: string; icon: "feed" | "goals" | "creator" | "docs" | "about" | "rooms" };
+type NavLink = { href: string; label: string; icon: "feed" | "goals" | "creator" | "docs" | "about" | "rooms" | "notifications" };
 
 const links: NavLink[] = [
   { href: "/", label: "Feed", icon: "feed" },
@@ -54,6 +55,13 @@ function NavIcon({ kind }: { kind: NavLink["icon"] }) {
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
         </svg>
       );
+    case "notifications":
+      return (
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+      );
     case "docs":
       return (
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -85,8 +93,29 @@ export default function Header() {
   const sideSlide = useSlideHighlight();
   const [username, setUsername] = useState<string | null | undefined>(undefined);
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
+  const [unreadNotifs, setUnreadNotifs] = useState<number>(0);
 
   const isChatRoute = Boolean(pathname?.startsWith("/chat"));
+
+  useEffect(() => {
+    if (!signedIn) {
+      setUnreadNotifs(0);
+      return;
+    }
+    let live = true;
+    void fetchNotifications(1).then((res) => {
+      if (live) setUnreadNotifs(res.unread_count);
+    });
+    const onRead = (e: Event) => {
+      const next = Number((e as CustomEvent<number>).detail ?? 0);
+      setUnreadNotifs(Number.isFinite(next) ? Math.max(0, next) : 0);
+    };
+    window.addEventListener("kell:notifications-read", onRead);
+    return () => {
+      live = false;
+      window.removeEventListener("kell:notifications-read", onRead);
+    };
+  }, [signedIn, pathname]);
 
   useEffect(() => {
     document.body.classList.toggle("kell-has-sidebar", !isChatRoute);
@@ -120,7 +149,15 @@ export default function Header() {
   if (isChatRoute) return null;
 
   const navLinks: NavLink[] = signedIn
-    ? [links[0], links[1], { href: "/chat", label: "Rooms", icon: "rooms" }, links[2], links[3], links[4]]
+    ? [
+        links[0],
+        links[1],
+        { href: "/notifications", label: "Notifications", icon: "notifications" },
+        { href: "/chat", label: "Rooms", icon: "rooms" },
+        links[2],
+        links[3],
+        links[4],
+      ]
     : links;
 
   const isActive = (href: string) => {
@@ -150,6 +187,11 @@ export default function Header() {
             >
               <NavIcon kind={l.icon} />
               <span>{l.label}</span>
+              {l.icon === "notifications" && unreadNotifs > 0 && (
+                <span className="kell-side-badge mono" aria-label={`${unreadNotifs} unread`}>
+                  {unreadNotifs > 99 ? "99+" : unreadNotifs}
+                </span>
+              )}
             </Link>
           ))}
         </nav>

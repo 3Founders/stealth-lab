@@ -10,6 +10,7 @@ import { getMyProfile, removeAvatar, updateMyProfile, uploadAvatar, type MyProfi
 import type { ApiState } from "@/lib/api";
 import { AVATAR_MAX_BYTES, AVATAR_TYPES, TAGLINE_MAX, avatarProblem, profileChanges } from "@/lib/profile-form";
 import PlanBadge from "@/components/billing/PlanBadge";
+import ProfileSavedSection from "@/components/profile/ProfileSavedSection";
 import { getSession, onSessionChange, type Session } from "@/lib/session";
 
 /** Your profile: a photo, your username, a short line about you, and who can see it. Signed-in only. */
@@ -37,7 +38,12 @@ export default function ProfilePage() {
               <p><Link href="/sign-in?redirect=/account/profile" style={{ textDecoration: "underline" }}>Sign in</Link>.</p>
             </div>
           )}
-          {session && <Editor />}
+          {session && (
+            <>
+              <ProfileSavedSection />
+              <Editor />
+            </>
+          )}
         </div>
       </section>
     </>

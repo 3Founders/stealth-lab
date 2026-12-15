@@ -60,6 +60,27 @@ CREATE TABLE IF NOT EXISTS way_comment_votes (
 );
 CREATE INDEX IF NOT EXISTS idx_way_comment_votes_comment
     ON way_comment_votes (comment_id);
+
+CREATE TABLE IF NOT EXISTS social_notifications (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    recipient_user_id   UUID NOT NULL,
+    actor_user_id       UUID NOT NULL,
+    actor_name          TEXT,
+    actor_handle        TEXT,
+    kind                TEXT NOT NULL CHECK (kind IN ('like', 'repost', 'comment', 'comment_upvote')),
+    submission_id       UUID NOT NULL,
+    comment_id          UUID,
+    excerpt             TEXT,
+    scope               TEXT NOT NULL DEFAULT 'private',
+    source              TEXT NOT NULL DEFAULT 'website',
+    read_at             TIMESTAMPTZ,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_social_notifications_recipient
+    ON social_notifications (recipient_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_notifications_unread
+    ON social_notifications (recipient_user_id)
+    WHERE read_at IS NULL;
 """
 
 
@@ -313,11 +334,11 @@ async def set_reaction(
     if k not in VALID_REACTION_KINDS:
         raise SocialError("invalid reaction kind; expected like, repost, save, or hide")
 
-    exists = await pool.fetchval(
-        "SELECT 1 FROM goal_submissions WHERE id = $1::uuid",
+    sub_row = await pool.fetchrow(
+        "SELECT owner_id, goal_name FROM goal_submissions WHERE id = $1::uuid",
         sub_uuid,
     )
-    if not exists:
+    if not sub_row:
         raise LookupError("no such Way")
 
     currently = await pool.fetchval(
@@ -341,6 +362,33 @@ async def set_reaction(
             scope,
             str(source)[:40],
         )
+        if k in ("like", "repost"):
+            recipient_uid = _as_uuid(sub_row.get("owner_id"))
+            if recipient_uid and recipient_uid != uid:
+                actor_name, actor_handle = await _resolve_author(pool, uid)
+                # Deduplicate active like/repost notification from same actor on same submission
+                await pool.execute(
+                    """DELETE FROM social_notifications
+                        WHERE recipient_user_id = $1::uuid AND actor_user_id = $2::uuid
+                          AND kind = $3 AND submission_id = $4::uuid""",
+                    recipient_uid,
+                    uid,
+                    k,
+                    sub_uuid,
+                )
+                await pool.execute(
+                    """INSERT INTO social_notifications
+                           (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, excerpt, scope, source)
+                       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, 'private', $8)""",
+                    recipient_uid,
+                    uid,
+                    actor_name,
+                    actor_handle,
+                    k,
+                    sub_uuid,
+                    str(sub_row.get("goal_name") or "")[:160],
+                    str(source)[:40],
+                )
     else:
         await pool.execute(
             """DELETE FROM way_reactions
@@ -349,6 +397,14 @@ async def set_reaction(
             uid,
             k,
         )
+        if k in ("like", "repost"):
+            await pool.execute(
+                """DELETE FROM social_notifications
+                    WHERE actor_user_id = $1::uuid AND kind = $2 AND submission_id = $3::uuid AND read_at IS NULL""",
+                uid,
+                k,
+                sub_uuid,
+            )
 
     counts, viewer = await _reaction_summary(pool, sub_uuid, uid)
     return {"kind": k, "active": target_active, "counts": counts, "viewer": viewer}
@@ -393,11 +449,11 @@ async def add_comment(
         if parent_uuid is None:
             raise SocialError("invalid parent_id")
 
-    exists = await pool.fetchval(
-        "SELECT 1 FROM goal_submissions WHERE id = $1::uuid",
+    sub_row = await pool.fetchrow(
+        "SELECT owner_id, goal_name FROM goal_submissions WHERE id = $1::uuid",
         sub_uuid,
     )
-    if not exists:
+    if not sub_row:
         raise LookupError("no such Way")
 
     author_name, author_handle = await _resolve_author(pool, uid)
@@ -416,6 +472,21 @@ async def add_comment(
         score,
         str(source)[:40],
     )
+    recipient_uid = _as_uuid(sub_row.get("owner_id"))
+    if recipient_uid and recipient_uid != uid:
+        await pool.execute(
+            """INSERT INTO social_notifications
+                   (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, comment_id, excerpt, scope, source)
+               VALUES ($1::uuid, $2::uuid, $3, $4, 'comment', $5::uuid, $6::uuid, $7, 'private', $8)""",
+            recipient_uid,
+            uid,
+            author_name,
+            author_handle,
+            sub_uuid,
+            row["id"],
+            text[:160],
+            str(source)[:40],
+        )
     return {
         "id": row["id"],
         "parent_id": row["parent_id"],
@@ -491,6 +562,36 @@ async def toggle_comment_vote(
             uid,
             str(source)[:40],
         )
+        # Notify the comment's author if someone else upvoted their comment
+        c_row = await pool.fetchrow(
+            "SELECT author_user_id::text AS author_id, submission_id::text AS sub_id, body FROM way_comments WHERE id = $1::uuid",
+            cid,
+        )
+        if c_row:
+            recipient_uid = _as_uuid(c_row.get("author_id"))
+            if recipient_uid and recipient_uid != uid:
+                actor_name, actor_handle = await _resolve_author(pool, uid)
+                await pool.execute(
+                    """DELETE FROM social_notifications
+                        WHERE recipient_user_id = $1::uuid AND actor_user_id = $2::uuid
+                          AND kind = 'comment_upvote' AND comment_id = $3::uuid""",
+                    recipient_uid,
+                    uid,
+                    cid,
+                )
+                await pool.execute(
+                    """INSERT INTO social_notifications
+                           (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, comment_id, excerpt, scope, source)
+                       VALUES ($1::uuid, $2::uuid, $3, $4, 'comment_upvote', $5::uuid, $6::uuid, $7, 'private', $8)""",
+                    recipient_uid,
+                    uid,
+                    actor_name,
+                    actor_handle,
+                    c_row["sub_id"],
+                    cid,
+                    str(c_row.get("body") or "")[:160],
+                    str(source)[:40],
+                )
     else:
         await pool.execute(
             "DELETE FROM way_comment_votes WHERE comment_id = $1::uuid AND user_id = $2::uuid",
@@ -520,3 +621,186 @@ async def list_hidden_ids(pool: Any, user_id: Any) -> list[str]:
         uid,
     )
     return [r["id"] for r in rows]
+
+
+async def list_notifications(
+    pool: Any,
+    user_id: Any,
+    *,
+    limit: int = DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Return notifications for the signed-in user (likes, reposts, comments, comment upvotes)."""
+    await ensure_tables(pool)
+    uid = _as_uuid(user_id)
+    if uid is None:
+        return {"unread_count": 0, "notifications": []}
+    lim = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+
+    unread_count = await pool.fetchval(
+        """SELECT COUNT(*)::int
+             FROM social_notifications
+            WHERE recipient_user_id = $1::uuid AND read_at IS NULL""",
+        uid,
+    )
+    rows = await pool.fetch(
+        """SELECT n.id::text AS id,
+                  n.actor_user_id::text AS actor_id,
+                  COALESCE(
+                      NULLIF(NULLIF(trim(n.actor_name), ''), 'kell member'),
+                      NULLIF(trim(u.display_name), ''),
+                      NULLIF(trim(cp.username), ''),
+                      'kell member'
+                  ) AS actor_name,
+                  COALESCE(NULLIF(trim(n.actor_handle), ''), NULLIF(trim(cp.username), '')) AS actor_handle,
+                  n.kind,
+                  n.submission_id::text AS submission_id,
+                  n.comment_id::text AS comment_id,
+                  COALESCE(g.goal_name, '') AS goal_name,
+                  n.excerpt,
+                  n.read_at,
+                  n.created_at
+             FROM social_notifications n
+             LEFT JOIN goal_submissions g ON g.id = n.submission_id
+             LEFT JOIN LATERAL (
+                 SELECT id, display_name
+                   FROM users
+                  WHERE external_subject = n.actor_user_id::text OR id = n.actor_user_id
+                  LIMIT 1
+             ) u ON true
+             LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+            WHERE n.recipient_user_id = $1::uuid
+            ORDER BY n.created_at DESC
+            LIMIT $2""",
+        uid,
+        lim,
+    )
+    items = []
+    for r in rows:
+        items.append(
+            {
+                "id": r["id"],
+                "actor_id": r["actor_id"],
+                "actor_name": r["actor_name"],
+                "actor_handle": r["actor_handle"],
+                "kind": r["kind"],
+                "submission_id": r["submission_id"],
+                "comment_id": r["comment_id"],
+                "goal_name": r["goal_name"],
+                "excerpt": r["excerpt"],
+                "read": r["read_at"] is not None,
+                "created_at": _serialize_ts(r["created_at"]),
+            }
+        )
+    return {"unread_count": int(unread_count or 0), "notifications": items}
+
+
+async def mark_notifications_read(
+    pool: Any,
+    user_id: Any,
+    *,
+    notification_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Mark one or all notifications as read for the signed-in user."""
+    await ensure_tables(pool)
+    uid = _as_uuid(user_id)
+    if uid is None:
+        return {"unread_count": 0}
+    if notification_id:
+        nid = _as_uuid(notification_id)
+        if nid:
+            await pool.execute(
+                """UPDATE social_notifications
+                      SET read_at = now()
+                    WHERE id = $1::uuid AND recipient_user_id = $2::uuid AND read_at IS NULL""",
+                nid,
+                uid,
+            )
+    else:
+        await pool.execute(
+            """UPDATE social_notifications
+                  SET read_at = now()
+                WHERE recipient_user_id = $1::uuid AND read_at IS NULL""",
+            uid,
+        )
+    unread = await pool.fetchval(
+        "SELECT COUNT(*)::int FROM social_notifications WHERE recipient_user_id = $1::uuid AND read_at IS NULL",
+        uid,
+    )
+    return {"unread_count": int(unread or 0)}
+
+
+async def list_user_collections(
+    pool: Any,
+    user_id: Any,
+    *,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Return the signed-in user's Saved, Liked, and Reposted Ways for their Profile."""
+    await ensure_tables(pool)
+    uid = _as_uuid(user_id)
+    if uid is None:
+        return {"saved": [], "liked": [], "reposted": []}
+    lim = max(1, min(int(limit or 50), MAX_LIMIT))
+
+    rows = await pool.fetch(
+        """SELECT wr.kind,
+                  wr.created_at AS reacted_at,
+                  g.id::text AS id,
+                  g.goal_id::text AS goal_id,
+                  g.goal_name,
+                  g.description,
+                  g.created_at,
+                  COALESCE(sc.cnt, 0)::int AS step_count,
+                  COALESCE(
+                      NULLIF(trim(u.display_name), ''),
+                      NULLIF(trim(cp.username), ''),
+                      'kell creator'
+                  ) AS creator_name,
+                  NULLIF(trim(cp.username), '') AS creator_handle,
+                  g.owner_id AS creator_sub
+             FROM way_reactions wr
+             JOIN goal_submissions g ON g.id = wr.submission_id
+             LEFT JOIN (
+                 SELECT submission_id, COUNT(*)::int AS cnt
+                   FROM goal_submission_steps
+                  GROUP BY submission_id
+             ) sc ON sc.submission_id = g.id
+             LEFT JOIN LATERAL (
+                 SELECT id, display_name
+                   FROM users
+                  WHERE external_subject = g.owner_id OR id::text = g.owner_id
+                  LIMIT 1
+             ) u ON true
+             LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+            WHERE wr.user_id = $1::uuid
+              AND wr.kind IN ('save', 'like', 'repost')
+              AND g.hidden_at IS NULL
+            ORDER BY wr.created_at DESC
+            LIMIT $2""",
+        uid,
+        lim * 3,
+    )
+
+    buckets: dict[str, list[dict[str, Any]]] = {"saved": [], "liked": [], "reposted": []}
+    key_map = {"save": "saved", "like": "liked", "repost": "reposted"}
+    for r in rows:
+        bucket = buckets[key_map[r["kind"]]]
+        if len(bucket) >= lim:
+            continue
+        bucket.append(
+            {
+                "id": r["id"],
+                "goal_id": r["goal_id"],
+                "goal_name": r["goal_name"],
+                "description": r["description"] or "",
+                "step_count": int(r["step_count"] or 0),
+                "creator": {
+                    "sub": r["creator_sub"],
+                    "display_name": r["creator_name"],
+                    "username": r["creator_handle"],
+                },
+                "reacted_at": _serialize_ts(r["reacted_at"]),
+                "created_at": _serialize_ts(r["created_at"]),
+            }
+        )
+    return buckets

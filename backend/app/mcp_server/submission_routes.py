@@ -807,6 +807,46 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
             return early
         return _json(request, {"hidden_ids": await way_social.list_hidden_ids(pool, subject)})
 
+    @server.custom_route("/v1/goals/notifications", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def social_notifications(request: Request) -> Response:
+        """Return likes, reposts, comments, and comment upvotes for the signed-in user."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        return _json(request, await way_social.list_notifications(pool, subject, limit=limit))
+
+    @server.custom_route("/v1/goals/notifications/read", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def social_notifications_read(request: Request) -> Response:
+        """Mark one or all notifications as read."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        body = await _body(request)
+        nid = str(body.get("id")) if body.get("id") else None
+        return _json(request, await way_social.mark_notifications_read(pool, subject, notification_id=nid))
+
+    @server.custom_route("/v1/goals/profile/saved", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def profile_saved_collections(request: Request) -> Response:
+        """Return the signed-in user's Saved, Liked, and Reposted Ways for their Profile."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        return _json(request, await way_social.list_user_collections(pool, subject, limit=limit))
+
     @server.custom_route("/v1/goals/submissions/{submission_id}/suggestions", methods=["GET", "POST", "OPTIONS"],
                          include_in_schema=False)
     async def submission_suggestions(request: Request) -> Response:
