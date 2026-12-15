@@ -6,6 +6,7 @@ import type { PublicWay } from "@/lib/public-ways";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { priceLabel } from "@/lib/way-rate";
 import PersonAvatar from "@/components/chat/PersonAvatar";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import {
   formatRelativeTime,
   goalHrefForWay,
@@ -42,20 +43,56 @@ function GoalFeedItem({
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuClosing, setMenuClosing] = useState(false);
   const [repliesOpen, setRepliesOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState("");
   const [posting, setPosting] = useState(false);
   const [replyErr, setReplyErr] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const menuSlide = useSlideHighlight();
+
+  function openMenu() {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setMenuClosing(false);
+    setMenuOpen(true);
+  }
+
+  function closeMenu() {
+    if (!menuOpen || menuClosing) return;
+    setMenuClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      setMenuOpen(false);
+      setMenuClosing(false);
+      closeTimerRef.current = null;
+    }, 165);
+  }
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
-    const close = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) closeMenu();
     };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [menuOpen]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeMenu();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [menuOpen, menuClosing]);
 
   const creatorName = way.creator?.display_name || way.creator?.username || "kell creator";
   const creatorHandle = way.creator?.username ? `@${way.creator.username}` : "";
@@ -132,21 +169,30 @@ function GoalFeedItem({
           <div className="kf-more-wrap" ref={menuRef}>
             <button
               type="button"
-              className="kf-ic-btn"
+              className="kf-ic-btn kf-more-trigger"
+              data-open={menuOpen && !menuClosing ? "true" : "false"}
               aria-label="More options"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
+              aria-expanded={menuOpen && !menuClosing}
+              aria-haspopup="menu"
+              onClick={() => (menuOpen && !menuClosing ? closeMenu() : openMenu())}
             >
-              <MoreDotsIcon />
+              <span className="kf-more-glyph">
+                <MoreDotsIcon />
+              </span>
             </button>
             {menuOpen && (
-              <div className="kf-more-menu" role="menu">
+              <div
+                className="kf-more-menu kell-slide"
+                data-closing={menuClosing ? "true" : undefined}
+                role="menu"
+                ref={menuSlide("button, a")}
+              >
                 <button
                   type="button"
                   role="menuitem"
                   className="kf-more-item"
                   onClick={() => {
-                    setMenuOpen(false);
+                    closeMenu();
                     onHide(way.id);
                   }}
                 >
@@ -157,7 +203,7 @@ function GoalFeedItem({
                   role="menuitem"
                   className="kf-more-item"
                   onClick={() => {
-                    setMenuOpen(false);
+                    closeMenu();
                     sharePost();
                   }}
                 >
@@ -168,7 +214,7 @@ function GoalFeedItem({
                   role="menuitem"
                   className="kf-more-item"
                   style={{ textDecoration: "none" }}
-                  onClick={() => setMenuOpen(false)}
+                  onClick={() => closeMenu()}
                 >
                   Report a problem
                 </Link>
