@@ -58,6 +58,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script src="/theme-init.js" />
       </head>
       <body>
+        {/* Zero-dependency SVG Liquid Glass optical refraction filter (gracefully enhanced on Chromium; Safari/Firefox keep pure CSS backdrop-filter blur) */}
+        <svg aria-hidden="true" width="0" height="0" style={{ position: "fixed", pointerEvents: "none" }}>
+          <defs>
+            <filter id="kell-liquid-refract" x="-10%" y="-10%" width="120%" height="120%" colorInterpolationFilters="sRGB">
+              <feTurbulence type="fractalNoise" baseFrequency="0.012 0.018" numOctaves="2" seed="7" result="noise" />
+              <feGaussianBlur in="noise" stdDeviation="2.2" result="softNoise" />
+              <feDisplacementMap in="SourceGraphic" in2="softNoise" scale="9" xChannelSelector="R" yChannelSelector="G" />
+            </filter>
+          </defs>
+        </svg>
         <a className="skip" href="#main">Skip to content</a>
         <div className="gridlines" aria-hidden="true">
           <div className="frame"><i /><i /><i /><i /><i /></div>
