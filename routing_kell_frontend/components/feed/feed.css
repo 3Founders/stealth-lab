@@ -702,7 +702,7 @@
   grid-template-columns: minmax(0, 1.618fr) minmax(280px, 1fr);
   gap: var(--kf-space-md);
   align-items: start;
-  padding-top: var(--kf-space-md);
+  padding-top: clamp(96px, 9vw, 124px);
   padding-bottom: 100px;
 }
 
@@ -739,7 +739,7 @@
 
 .kf-goal-sidebar {
   position: sticky;
-  top: 84px;
+  top: 108px;
   display: flex;
   flex-direction: column;
   gap: 16px;
