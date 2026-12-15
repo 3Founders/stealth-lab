@@ -33,17 +33,38 @@ export default function AccountMenu({ username }: { username: string }) {
   const slideMenuRef = slide('a[role="menuitem"], button[role="menuitem"]');
   const router = useRouter();
   const [subject, setSubject] = useState<string | null>(null);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const [pos, setPos] = useState<{
+    placement: "top" | "bottom";
+    top?: number;
+    bottom?: number;
+    left?: number;
+    right?: number;
+  } | null>(null);
   useEffect(() => { let live = true; getSession().then((x) => { if (live) setSubject(x?.subject ?? null); }); return () => { live = false; }; }, []);
   const devicePhoto = useDevicePhoto(subject);
 
   // Portal outside .nav so .nav's backdrop-filter (Backdrop Root) never blocks .account-menu's own backdrop-filter blur.
+  // Automatically flip upward when anchored near the bottom of the viewport (e.g. left sidebar footer).
   useLayoutEffect(() => {
     if (!open) { setPos(null); return; }
     const place = () => {
       const r = triggerRef.current?.getBoundingClientRect();
       if (!r) return;
-      setPos({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right) });
+      const spaceBelow = window.innerHeight - r.bottom;
+      const openUp = spaceBelow < 320 && r.top > spaceBelow;
+      if (openUp) {
+        setPos({
+          placement: "top",
+          bottom: Math.max(8, window.innerHeight - r.top + 10),
+          left: Math.max(10, Math.min(r.left, window.innerWidth - 228)),
+        });
+      } else {
+        setPos({
+          placement: "bottom",
+          top: r.bottom + 8,
+          right: Math.max(8, window.innerWidth - r.right),
+        });
+      }
     };
     place();
     window.addEventListener("resize", place);
@@ -99,10 +120,18 @@ export default function AccountMenu({ username }: { username: string }) {
       {open && pos && typeof document !== "undefined" && createPortal(
         <div
           className="account-menu kell-slide"
+          data-placement={pos.placement}
           data-closing={closing ? "true" : undefined}
           role="menu"
           aria-label="Account"
-          style={{ position: "fixed", top: pos.top, right: pos.right, zIndex: 90 }}
+          style={{
+            position: "fixed",
+            top: pos.top,
+            bottom: pos.bottom,
+            left: pos.left,
+            right: pos.right,
+            zIndex: 90,
+          }}
           ref={(el) => { menuRef.current = el; slideMenuRef(el); }}
         >
           {PROJECT_SYNC_ENABLED && <Link href="/account" role="menuitem" onClick={() => setOpen(false)}>Projects</Link>}

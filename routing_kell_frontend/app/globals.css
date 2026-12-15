@@ -1029,7 +1029,9 @@ main, footer { position: relative; z-index: 1; }
 
 /* Account dropdown: grows out of the trigger on Apple ease (docs/ios_animation.md §3, §4.6); rows fade in opacity-only so useSlideHighlight never misplaces the highlight. */
 .account-menu { transform-origin: top right; animation: acct-in 260ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
+.account-menu[data-placement="top"] { transform-origin: bottom left; animation: acct-in-up 260ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
 .account-menu[data-closing="true"] { animation: acct-out 160ms cubic-bezier(.4, 0, 1, 1) both; pointer-events: none; }
+.account-menu[data-placement="top"][data-closing="true"] { animation: acct-out-up 160ms cubic-bezier(.4, 0, 1, 1) both; }
 .account-menu > * { animation: acct-item 200ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both; }
 .account-menu > *:nth-child(2) { animation-delay: 20ms; } .account-menu > *:nth-child(3) { animation-delay: 40ms; } .account-menu > *:nth-child(4) { animation-delay: 60ms; }
 .account-menu > *:nth-child(5) { animation-delay: 80ms; } .account-menu > *:nth-child(6) { animation-delay: 100ms; } .account-menu > *:nth-child(n+7) { animation-delay: 120ms; }
@@ -1039,6 +1041,8 @@ main, footer { position: relative; z-index: 1; }
 .account-menu a, .account-menu button { transition: color 160ms ease; }
 @keyframes acct-in { from { opacity: 0; transform: translate3d(0, -6px, 0) scale(.96); } to { opacity: 1; transform: none; } }
 @keyframes acct-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate3d(0, -4px, 0) scale(.97); } }
+@keyframes acct-in-up { from { opacity: 0; transform: translate3d(0, 6px, 0) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes acct-out-up { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate3d(0, 4px, 0) scale(.97); } }
 @keyframes acct-item { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .account-menu, .account-menu > *, .account-trigger .caret, .nav-panel { animation: none !important; transition: none; } }
 
