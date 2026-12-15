@@ -673,9 +673,9 @@ function NewWay({
               </div>
             )}
             <div className="sw-step-tools">
-              <button type="button" aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-              <button type="button" aria-label={`Move step ${i + 1} down`} disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
-              <button type="button" aria-label={`Remove step ${i + 1}`} disabled={steps.length === 1} onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}>Remove</button>
+              <button type="button" aria-label={`Move step ${i + 1} up`} title="Move step up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+              <button type="button" aria-label={`Move step ${i + 1} down`} title="Move step down" disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
+              <button type="button" aria-label={`Remove step ${i + 1}`} title="Remove step" disabled={steps.length === 1} onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}>−</button>
             </div>
           </li>
           );
