@@ -8,7 +8,7 @@ import { adminSignInUrl } from "@/lib/admin-link";
 import { PROJECT_SYNC_ENABLED } from "@/lib/features";
 import { getSession, onSessionChange } from "@/lib/session";
 import { track } from "@/lib/analytics";
-import { fetchNotifications } from "@/lib/feed-enrichment";
+import { fetchNotifications, subscribeLiveNotifications, type SocialNotification } from "@/lib/feed-enrichment";
 import AccountMenu from "./AccountMenu";
 import ThemeToggle from "./ThemeToggle";
 import Wordmark from "./Wordmark";
@@ -94,17 +94,34 @@ export default function Header() {
   const [username, setUsername] = useState<string | null | undefined>(undefined);
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
   const [unreadNotifs, setUnreadNotifs] = useState<number>(0);
+  const [liveToast, setLiveToast] = useState<SocialNotification | null>(null);
 
   const isChatRoute = Boolean(pathname?.startsWith("/chat"));
 
   useEffect(() => {
     if (!signedIn) {
       setUnreadNotifs(0);
+      setLiveToast(null);
       return;
     }
     let live = true;
+    let toastTimer: ReturnType<typeof setTimeout> | null = null;
     void fetchNotifications(1).then((res) => {
       if (live) setUnreadNotifs(res.unread_count);
+    });
+    const stopStream = subscribeLiveNotifications({
+      onUnread: (count) => {
+        if (live) setUnreadNotifs(Math.max(0, count));
+      },
+      onNotification: (notif) => {
+        if (!live) return;
+        setUnreadNotifs((c) => c + 1);
+        setLiveToast(notif);
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          if (live) setLiveToast(null);
+        }, 5500);
+      },
     });
     const onRead = (e: Event) => {
       const next = Number((e as CustomEvent<number>).detail ?? 0);
@@ -113,9 +130,11 @@ export default function Header() {
     window.addEventListener("kell:notifications-read", onRead);
     return () => {
       live = false;
+      stopStream();
+      if (toastTimer) clearTimeout(toastTimer);
       window.removeEventListener("kell:notifications-read", onRead);
     };
-  }, [signedIn, pathname]);
+  }, [signedIn]);
 
   useEffect(() => {
     document.body.classList.toggle("kell-has-sidebar", !isChatRoute);
@@ -246,6 +265,38 @@ export default function Header() {
           </nav>
         )}
       </header>
+      {liveToast && (
+        <div className="kell-live-toast" role="status" aria-live="polite">
+          <Link
+            href={`/solution/${encodeURIComponent(liveToast.submission_id)}`}
+            className="kell-live-toast-link"
+            onClick={() => setLiveToast(null)}
+          >
+            <span className="kell-live-toast-dot" aria-hidden="true" />
+            <div className="kell-live-toast-copy">
+              <strong>{liveToast.actor_name}</strong>{" "}
+              <span>
+                {liveToast.kind === "like"
+                  ? "liked your procedure"
+                  : liveToast.kind === "repost"
+                    ? "reposted your procedure"
+                    : liveToast.kind === "comment_upvote"
+                      ? "upvoted your comment"
+                      : "commented on your procedure"}
+              </span>
+              {liveToast.goal_name && <div className="kell-live-toast-sub">{liveToast.goal_name}</div>}
+            </div>
+          </Link>
+          <button
+            type="button"
+            className="kell-live-toast-x"
+            aria-label="Dismiss notification"
+            onClick={() => setLiveToast(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

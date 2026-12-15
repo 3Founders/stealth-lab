@@ -98,7 +98,17 @@ export default function NotificationsView() {
       setUnread(res.unread_count);
       setLoading(false);
     });
-    return () => { live = false; };
+    const onNewNotif = (e: Event) => {
+      const notif = (e as CustomEvent<SocialNotification>).detail;
+      if (!notif?.id) return;
+      setItems((prev) => (prev.some((x) => x.id === notif.id) ? prev : [notif, ...prev]));
+      setUnread((u) => u + 1);
+    };
+    window.addEventListener("kell:notification-new", onNewNotif);
+    return () => {
+      live = false;
+      window.removeEventListener("kell:notification-new", onNewNotif);
+    };
   }, [session]);
 
   const visible = useMemo(() => {

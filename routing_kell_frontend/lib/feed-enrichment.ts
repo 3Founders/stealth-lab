@@ -433,6 +433,104 @@ export async function fetchNotifications(
   };
 }
 
+/**
+ * Subscribe to the authenticated SSE stream `/v1/goals/notifications/stream`.
+ * Uses fetch() ReadableStream so the Bearer token stays in the Authorization header (never in a URL).
+ * Automatically reconnects with exponential backoff on disconnect.
+ */
+export function subscribeLiveNotifications(handlers: {
+  onUnread?: (count: number) => void;
+  onNotification?: (notif: SocialNotification) => void;
+}): () => void {
+  let stopped = false;
+  let ac: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let attempt = 0;
+
+  const scheduleReconnect = () => {
+    if (stopped) return;
+    const delay = Math.min(30_000, 1500 * Math.pow(2, Math.min(attempt, 4)));
+    attempt += 1;
+    retryTimer = setTimeout(() => {
+      void connect();
+    }, delay);
+  };
+
+  const connect = async () => {
+    if (stopped) return;
+    const token = await getAccessToken().catch(() => null);
+    if (!token || stopped) return;
+
+    ac = new AbortController();
+    try {
+      const res = await fetch(`${MCP_ORIGIN}/v1/goals/notifications/stream`, {
+        headers: {
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${token}`,
+        },
+        cache: "no-store",
+        signal: ac.signal,
+      });
+      if (!res.ok || !res.body) {
+        if (res.status === 401 || res.status === 403) return;
+        scheduleReconnect();
+        return;
+      }
+      attempt = 0;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (!stopped) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx = buf.indexOf("\n\n");
+        while (idx !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          idx = buf.indexOf("\n\n");
+          if (!block.trim() || block.startsWith(":")) continue;
+
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          const raw = dataLines.join("\n");
+          if (!raw) continue;
+          try {
+            const parsed = JSON.parse(raw);
+            if (eventName === "unread" && typeof parsed?.unread_count === "number") {
+              handlers.onUnread?.(parsed.unread_count);
+            } else if (eventName === "notification" && parsed?.id) {
+              const notif = parsed as SocialNotification;
+              handlers.onNotification?.(notif);
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("kell:notification-new", { detail: notif }));
+              }
+            }
+          } catch {
+            /* ignore malformed frame */
+          }
+        }
+      }
+    } catch {
+      /* aborted or network drop */
+    }
+    if (!stopped) scheduleReconnect();
+  };
+
+  void connect();
+
+  return () => {
+    stopped = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (ac) ac.abort();
+  };
+}
+
 export async function markNotificationsRead(id?: string): Promise<number> {
   const token = await getAccessToken().catch(() => null);
   if (!token) return 0;

@@ -42,7 +42,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from app.mcp_server.room_routes import _error, _json, cors_headers
 
@@ -806,6 +806,24 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         if early is not None:
             return early
         return _json(request, {"hidden_ids": await way_social.list_hidden_ids(pool, subject)})
+
+    @server.custom_route("/v1/goals/notifications/stream", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def social_notifications_stream(request: Request) -> Response:
+        """Live Server-Sent Events (SSE) stream of incoming social notifications for the signed-in user."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        return StreamingResponse(
+            way_social.stream_notifications(pool, subject, request.is_disconnected),
+            media_type="text/event-stream",
+            headers={
+                **cors_headers(request),
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @server.custom_route("/v1/goals/notifications", methods=["GET", "OPTIONS"], include_in_schema=False)
     async def social_notifications(request: Request) -> Response:

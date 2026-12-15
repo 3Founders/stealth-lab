@@ -6,13 +6,116 @@ execution metrics or pricing. Automatically ensures its additive tables exist on
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+import json
+from typing import Any, AsyncIterator, Optional
 from uuid import UUID
 
 VALID_REACTION_KINDS = frozenset({"like", "repost", "save", "hide"})
 MAX_BODY = 4000
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
+_PG_CHANNEL = "kell_social_notifs"
+_KEEPALIVE_SECONDS = 25.0
+
+
+class _NotificationHub:
+    """In-process fan-out per recipient user_id, backed by Postgres NOTIFY for multi-worker delivery."""
+
+    def __init__(self) -> None:
+        self._subs: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._listener_started = False
+        self._listener_lock = asyncio.Lock()
+
+    def subscribe(self, user_id: str) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        self._subs.setdefault(user_id, set()).add(q)
+        return q
+
+    def unsubscribe(self, user_id: str, q: asyncio.Queue[dict[str, Any]]) -> None:
+        bucket = self._subs.get(user_id)
+        if not bucket:
+            return
+        bucket.discard(q)
+        if not bucket:
+            self._subs.pop(user_id, None)
+
+    def publish_local(self, recipient_id: str, event: dict[str, Any]) -> None:
+        bucket = self._subs.get(recipient_id)
+        if not bucket:
+            return
+        for q in list(bucket):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(event)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    async def ensure_pg_listener(self, pool: Any) -> None:
+        if self._listener_started:
+            return
+        async with self._listener_lock:
+            if self._listener_started:
+                return
+            self._listener_started = True
+            asyncio.create_task(self._pg_listen_loop(pool))
+
+    async def _pg_listen_loop(self, pool: Any) -> None:
+        while True:
+            conn = None
+            try:
+                conn = await pool.acquire()
+                loop = asyncio.get_running_loop()
+                done = loop.create_future()
+
+                def _on_notify(_c: Any, _pid: int, _channel: str, payload: str) -> None:
+                    try:
+                        data = json.loads(payload)
+                        rid = str(data.get("recipient_id") or "")
+                        if rid:
+                            self.publish_local(rid, data)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                await conn.add_listener(_PG_CHANNEL, _on_notify)
+                try:
+                    # Keep listener alive while connection is healthy
+                    while not conn.is_closed():
+                        await asyncio.sleep(30.0)
+                finally:
+                    try:
+                        await conn.remove_listener(_PG_CHANNEL, _on_notify)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    if not done.done():
+                        done.set_result(None)
+            except asyncio.CancelledError:
+                return
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(3.0)
+            finally:
+                if conn is not None:
+                    try:
+                        await pool.release(conn)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+
+_HUB = _NotificationHub()
+
+
+async def _emit_live_notification(pool: Any, recipient_id: str, notif: dict[str, Any]) -> None:
+    """Publish a newly inserted notification to local SSE subscribers and Postgres NOTIFY."""
+    event = {"type": "notification", "recipient_id": recipient_id, "notification": notif}
+    _HUB.publish_local(recipient_id, event)
+    try:
+        payload = json.dumps(event, separators=(",", ":"))
+        if len(payload) < 7500:
+            await pool.execute("SELECT pg_notify($1, $2)", _PG_CHANNEL, payload)
+    except Exception:  # noqa: BLE001
+        pass
 
 _ENSURED = False
 _ENSURE_LOCK = asyncio.Lock()
@@ -376,10 +479,11 @@ async def set_reaction(
                     k,
                     sub_uuid,
                 )
-                await pool.execute(
+                nrow = await pool.fetchrow(
                     """INSERT INTO social_notifications
                            (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, excerpt, scope, source)
-                       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, 'private', $8)""",
+                       VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, 'private', $8)
+                       RETURNING id::text AS id, created_at""",
                     recipient_uid,
                     uid,
                     actor_name,
@@ -389,6 +493,24 @@ async def set_reaction(
                     str(sub_row.get("goal_name") or "")[:160],
                     str(source)[:40],
                 )
+                if nrow:
+                    await _emit_live_notification(
+                        pool,
+                        recipient_uid,
+                        {
+                            "id": nrow["id"],
+                            "actor_id": uid,
+                            "actor_name": actor_name,
+                            "actor_handle": actor_handle,
+                            "kind": k,
+                            "submission_id": sub_uuid,
+                            "comment_id": None,
+                            "goal_name": str(sub_row.get("goal_name") or ""),
+                            "excerpt": str(sub_row.get("goal_name") or "")[:160],
+                            "read": False,
+                            "created_at": _serialize_ts(nrow["created_at"]),
+                        },
+                    )
     else:
         await pool.execute(
             """DELETE FROM way_reactions
@@ -474,10 +596,11 @@ async def add_comment(
     )
     recipient_uid = _as_uuid(sub_row.get("owner_id"))
     if recipient_uid and recipient_uid != uid:
-        await pool.execute(
+        nrow = await pool.fetchrow(
             """INSERT INTO social_notifications
                    (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, comment_id, excerpt, scope, source)
-               VALUES ($1::uuid, $2::uuid, $3, $4, 'comment', $5::uuid, $6::uuid, $7, 'private', $8)""",
+               VALUES ($1::uuid, $2::uuid, $3, $4, 'comment', $5::uuid, $6::uuid, $7, 'private', $8)
+               RETURNING id::text AS id, created_at""",
             recipient_uid,
             uid,
             author_name,
@@ -487,6 +610,24 @@ async def add_comment(
             text[:160],
             str(source)[:40],
         )
+        if nrow:
+            await _emit_live_notification(
+                pool,
+                recipient_uid,
+                {
+                    "id": nrow["id"],
+                    "actor_id": uid,
+                    "actor_name": author_name,
+                    "actor_handle": author_handle,
+                    "kind": "comment",
+                    "submission_id": sub_uuid,
+                    "comment_id": row["id"],
+                    "goal_name": str(sub_row.get("goal_name") or ""),
+                    "excerpt": text[:160],
+                    "read": False,
+                    "created_at": _serialize_ts(nrow["created_at"]),
+                },
+            )
     return {
         "id": row["id"],
         "parent_id": row["parent_id"],
@@ -579,10 +720,11 @@ async def toggle_comment_vote(
                     uid,
                     cid,
                 )
-                await pool.execute(
+                nrow = await pool.fetchrow(
                     """INSERT INTO social_notifications
                            (recipient_user_id, actor_user_id, actor_name, actor_handle, kind, submission_id, comment_id, excerpt, scope, source)
-                       VALUES ($1::uuid, $2::uuid, $3, $4, 'comment_upvote', $5::uuid, $6::uuid, $7, 'private', $8)""",
+                       VALUES ($1::uuid, $2::uuid, $3, $4, 'comment_upvote', $5::uuid, $6::uuid, $7, 'private', $8)
+                       RETURNING id::text AS id, created_at""",
                     recipient_uid,
                     uid,
                     actor_name,
@@ -592,6 +734,28 @@ async def toggle_comment_vote(
                     str(c_row.get("body") or "")[:160],
                     str(source)[:40],
                 )
+                if nrow:
+                    gname = await pool.fetchval(
+                        "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid",
+                        c_row["sub_id"],
+                    )
+                    await _emit_live_notification(
+                        pool,
+                        recipient_uid,
+                        {
+                            "id": nrow["id"],
+                            "actor_id": uid,
+                            "actor_name": actor_name,
+                            "actor_handle": actor_handle,
+                            "kind": "comment_upvote",
+                            "submission_id": c_row["sub_id"],
+                            "comment_id": cid,
+                            "goal_name": str(gname or ""),
+                            "excerpt": str(c_row.get("body") or "")[:160],
+                            "read": False,
+                            "created_at": _serialize_ts(nrow["created_at"]),
+                        },
+                    )
     else:
         await pool.execute(
             "DELETE FROM way_comment_votes WHERE comment_id = $1::uuid AND user_id = $2::uuid",
@@ -804,3 +968,47 @@ async def list_user_collections(
             }
         )
     return buckets
+
+
+async def stream_notifications(
+    pool: Any,
+    user_id: Any,
+    is_disconnected: Any,
+) -> AsyncIterator[str]:
+    """Yield Server-Sent Events for live notifications for one signed-in user."""
+    await ensure_tables(pool)
+    uid = _as_uuid(user_id)
+    if uid is None:
+        return
+    await _HUB.ensure_pg_listener(pool)
+    q = _HUB.subscribe(uid)
+    seen_ids: set[str] = set()
+    try:
+        unread = await pool.fetchval(
+            "SELECT COUNT(*)::int FROM social_notifications WHERE recipient_user_id = $1::uuid AND read_at IS NULL",
+            uid,
+        )
+        yield f"event: unread\ndata: {json.dumps({'unread_count': int(unread or 0)})}\n\n"
+
+        while True:
+            if await is_disconnected():
+                break
+            try:
+                event = await asyncio.wait_for(q.get(), timeout=_KEEPALIVE_SECONDS)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            notif = event.get("notification") if isinstance(event, dict) else None
+            if isinstance(notif, dict):
+                nid = str(notif.get("id") or "")
+                if nid and nid in seen_ids:
+                    continue
+                if nid:
+                    seen_ids.add(nid)
+                    if len(seen_ids) > 200:
+                        seen_ids.clear()
+                yield f"event: notification\ndata: {json.dumps(notif)}\n\n"
+    except asyncio.CancelledError:
+        raise
+    finally:
+        _HUB.unsubscribe(uid, q)
