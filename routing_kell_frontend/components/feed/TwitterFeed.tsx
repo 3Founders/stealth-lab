@@ -250,11 +250,13 @@ export type FeedGoalCardItem = {
   description: string;
   href: string;
   procedureCount: number;
+  relationLabel?: string;
   topProcedure?: PublicWay | null;
 };
 
-function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
+export function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
   const top = goal.topProcedure || null;
+  const badge = goal.relationLabel || "Goal";
 
   return (
     <article className="kf-tweet-card kf-tweet-goal-card">
@@ -262,10 +264,10 @@ function GoalFeedCard({ goal }: { goal: FeedGoalCardItem }) {
       <div style={{ minWidth: 0 }}>
         <header className="kf-tweet-head">
           <div className="kf-tweet-author">
-            <strong>Canonical Goal</strong>
+            <strong>{goal.relationLabel ? `${goal.relationLabel} Goal` : "Canonical Goal"}</strong>
             <span>· {goal.procedureCount} procedure{goal.procedureCount === 1 ? "" : "s"}</span>
           </div>
-          <span className="kf-kind-badge">Goal</span>
+          <span className="kf-kind-badge">{badge}</span>
         </header>
 
         <h3 className="kf-tweet-title">

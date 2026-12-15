@@ -163,6 +163,135 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
         resp.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=60"
         return resp
 
+    @server.custom_route("/v1/goals/public/{goal_id}", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def goal_public_detail(request: Request) -> Response:
+        """Public canonical Goal detail + its `abstracts` (broader parent) and `specializes` (narrower child) Goals.
+
+        Accepts a canonical `goals.id` UUID, or a `goal_submissions.id` / `procedures.id` UUID (resolved to its Goal).
+        """
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        pool = pool_getter()
+        if pool is None:
+            return _error(request, "the server is starting; retry shortly", 503)
+        raw_id = (request.path_params.get("goal_id") or "").strip()
+        try:
+            import uuid as _uuid
+            clean_id = str(_uuid.UUID(raw_id))
+        except ValueError:
+            return _error(request, "invalid goal id", 400)
+
+        # Resolve either direct goals.id, goal_submissions.id -> goal_id, or procedures.id -> achieves_goal_id
+        goal_row = await pool.fetchrow(
+            """SELECT id::text AS id, canonical_name, COALESCE(description, objective, '') AS description,
+                      COALESCE(aliases, ARRAY[]::text[]) AS aliases
+                 FROM goals
+                WHERE id = $1::uuid AND t_invalid IS NULL
+                LIMIT 1""",
+            clean_id,
+        )
+        if goal_row is None:
+            goal_row = await pool.fetchrow(
+                """SELECT g.id::text AS id, g.canonical_name, COALESCE(g.description, g.objective, '') AS description,
+                          COALESCE(g.aliases, ARRAY[]::text[]) AS aliases
+                     FROM goal_submissions s
+                     LEFT JOIN procedures p ON p.id = s.parent_procedure_id
+                     JOIN goals g ON g.id = COALESCE(s.goal_id, p.achieves_goal_id)
+                    WHERE (s.id = $1::uuid OR s.parent_procedure_id = $1::uuid)
+                      AND g.t_invalid IS NULL
+                    LIMIT 1""",
+                clean_id,
+            )
+        if goal_row is None:
+            goal_row = await pool.fetchrow(
+                """SELECT g.id::text AS id, g.canonical_name, COALESCE(g.description, g.objective, '') AS description,
+                          COALESCE(g.aliases, ARRAY[]::text[]) AS aliases
+                     FROM procedures p
+                     JOIN goals g ON g.id = p.achieves_goal_id
+                    WHERE p.id = $1::uuid AND g.t_invalid IS NULL
+                    LIMIT 1""",
+                clean_id,
+            )
+        if goal_row is None:
+            return _json(request, {"goal": None, "specializes": [], "abstracts": []})
+
+        gid = str(goal_row["id"])
+        proc_count = await pool.fetchval(
+            """SELECT count(DISTINCT s.id)
+                 FROM goal_submissions s
+                 LEFT JOIN procedures p ON p.id = s.parent_procedure_id
+                WHERE s.status IN ('approved', 'ai_approved')
+                  AND s.hidden_at IS NULL
+                  AND (s.goal_id = $1::uuid OR p.achieves_goal_id = $1::uuid)""",
+            gid,
+        )
+
+        # Narrower / child Goals that specialize THIS goal (r.abstract_goal_id = gid -> r.specific_goal_id)
+        spec_rows = await pool.fetch(
+            """SELECT sg.id::text AS id, sg.canonical_name,
+                      COALESCE(sg.description, sg.objective, '') AS description,
+                      r.status, COALESCE(r.confidence, 0.0) AS confidence,
+                      (SELECT count(DISTINCT s.id)
+                         FROM goal_submissions s
+                         LEFT JOIN procedures p ON p.id = s.parent_procedure_id
+                        WHERE s.status IN ('approved', 'ai_approved') AND s.hidden_at IS NULL
+                          AND (s.goal_id = sg.id OR p.achieves_goal_id = sg.id)) AS procedure_count
+                 FROM goal_relations r
+                 JOIN goals sg ON sg.id = r.specific_goal_id
+                WHERE r.abstract_goal_id = $1::uuid
+                  AND sg.t_invalid IS NULL
+                  AND r.status IN ('accepted', 'proposed')
+                ORDER BY (r.status = 'accepted') DESC, procedure_count DESC, confidence DESC
+                LIMIT 12""",
+            gid,
+        )
+        # Broader / parent Goals that THIS goal specializes (r.specific_goal_id = gid -> r.abstract_goal_id)
+        abs_rows = await pool.fetch(
+            """SELECT ag.id::text AS id, ag.canonical_name,
+                      COALESCE(ag.description, ag.objective, '') AS description,
+                      r.status, COALESCE(r.confidence, 0.0) AS confidence,
+                      (SELECT count(DISTINCT s.id)
+                         FROM goal_submissions s
+                         LEFT JOIN procedures p ON p.id = s.parent_procedure_id
+                        WHERE s.status IN ('approved', 'ai_approved') AND s.hidden_at IS NULL
+                          AND (s.goal_id = ag.id OR p.achieves_goal_id = ag.id)) AS procedure_count
+                 FROM goal_relations r
+                 JOIN goals ag ON ag.id = r.abstract_goal_id
+                WHERE r.specific_goal_id = $1::uuid
+                  AND ag.t_invalid IS NULL
+                  AND r.status IN ('accepted', 'proposed')
+                ORDER BY (r.status = 'accepted') DESC, procedure_count DESC, confidence DESC
+                LIMIT 12""",
+            gid,
+        )
+
+        def _rel(r: Any) -> dict:
+            return {
+                "id": str(r["id"]),
+                "canonical_name": str(r["canonical_name"]),
+                "description": str(r["description"] or ""),
+                "status": str(r["status"] or "proposed"),
+                "confidence": float(r["confidence"] or 0.0),
+                "procedure_count": int(r["procedure_count"] or 0),
+            }
+
+        resp = _json(
+            request,
+            {
+                "goal": {
+                    "id": gid,
+                    "canonical_name": str(goal_row["canonical_name"]),
+                    "description": str(goal_row["description"] or ""),
+                    "aliases": list(goal_row["aliases"] or []),
+                    "procedure_count": int(proc_count or 0),
+                },
+                "specializes": [_rel(r) for r in spec_rows],
+                "abstracts": [_rel(r) for r in abs_rows],
+            },
+        )
+        resp.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=60"
+        return resp
+
     @server.custom_route("/v1/goals/submissions/{submission_id}", methods=["GET", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
     async def submission_get(request: Request) -> Response:
         # PUBLIC GET. A Way page is a sales page, so GET is readable without an account (docs/procedure_outputs.md).
