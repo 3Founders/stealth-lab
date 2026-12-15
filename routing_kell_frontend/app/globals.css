@@ -1233,3 +1233,152 @@ main section > .install + p { margin-top: 14px; }
 @media (prefers-reduced-motion: reduce) {
   .btn-line:hover, .btn-line:active { transform: none; }
 }
+
+/* ── Twitter/X-Style Fixed Left Navigation Sidebar (Desktop > 860px) ─────────────── */
+:root {
+  --kell-rail-w: 224px;
+}
+
+@media (min-width: 861px) {
+  body.kell-has-sidebar #main,
+  body.kell-has-sidebar .footer-wrap,
+  body.kell-has-sidebar footer {
+    margin-left: var(--kell-rail-w);
+  }
+
+  .nav-wrap.kell-side-wrap {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: var(--kell-rail-w);
+    height: 100dvh;
+    margin: 0;
+    z-index: 50;
+  }
+
+  .nav.kell-sidebar {
+    height: 100%;
+    width: 100%;
+    border-radius: 0;
+    border-right: 1px solid var(--rule);
+    padding: 20px 14px 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 14px;
+    background: var(--liquid-glass-sheen), var(--liquid-glass-bg);
+    -webkit-backdrop-filter: var(--liquid-glass-blur);
+    backdrop-filter: var(--liquid-glass-blur);
+    box-shadow: none;
+  }
+
+  .kell-side-logo {
+    padding: 2px 10px 6px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .nav-links.kell-side-links {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    font-size: 16px;
+  }
+
+  .nav-links.kell-side-links a.kell-side-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 999px;
+    color: var(--text-2);
+    font-weight: 500;
+    text-decoration: none;
+    transition:
+      color 150ms ease,
+      transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .nav-links.kell-side-links a.kell-side-link::after {
+    display: none;
+  }
+
+  .nav-links.kell-side-links a.kell-side-link:hover,
+  .nav-links.kell-side-links a.kell-side-link[aria-current="page"] {
+    color: var(--ink);
+  }
+
+  .nav-links.kell-side-links a.kell-side-link[aria-current="page"] {
+    font-weight: 700;
+  }
+
+  .kell-side-post {
+    width: 100%;
+    justify-content: center;
+    margin-top: 6px;
+    padding: 11px 16px;
+    border-radius: 999px;
+  }
+
+  .nav-right.kell-side-foot {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rule);
+  }
+
+  /* Account dropdown opens UPWARD from the bottom of the left sidebar so it never clips off-screen */
+  .kell-side-foot .account-menu {
+    top: auto;
+    bottom: calc(100% + 10px);
+    right: auto;
+    left: 0;
+    transform-origin: bottom left;
+  }
+
+  /* No top floating header bar on desktop, so top page clearance becomes clean & compact */
+  body.kell-has-sidebar .task-top {
+    padding-top: 28px !important;
+  }
+
+  body.kell-has-sidebar .kf-split-shell {
+    padding-top: 28px !important;
+  }
+
+  body.kell-has-sidebar .kf-rail-sticky {
+    top: 28px !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .nav-wrap.kell-side-wrap {
+    position: sticky;
+    top: 10px;
+    z-index: 50;
+    padding: 0 12px;
+    height: auto;
+    margin-top: 10px;
+  }
+
+  .nav.kell-sidebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-radius: 999px;
+  }
+
+  .kell-side-links,
+  .kell-side-post,
+  .kell-side-foot .account-wrap,
+  .kell-side-foot .nav-auth {
+    display: none;
+  }
+}
