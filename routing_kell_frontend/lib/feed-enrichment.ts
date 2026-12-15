@@ -8,10 +8,37 @@ import type { ExampleRunData } from "@/components/way/ExampleOutputCanvas";
 
 export type FeedReview = {
   id: string;
+  parent_id?: string | null;
   author_name?: string | null;
-  rating: number;
+  author_handle?: string | null;
+  rating?: number | null;
   body: string;
+  upvotes?: number;
+  upvoted?: boolean;
+  is_mine?: boolean;
   created_at?: string;
+};
+
+export type SocialReactionKind = "like" | "repost" | "save" | "hide";
+
+export type SocialCounts = {
+  likes: number;
+  reposts: number;
+  saves: number;
+  comments: number;
+};
+
+export type SocialViewer = {
+  liked: boolean;
+  reposted: boolean;
+  saved: boolean;
+  hidden: boolean;
+};
+
+export type WaySocialState = {
+  counts: SocialCounts;
+  viewer: SocialViewer;
+  comments: FeedReview[];
 };
 
 export type FeedOutput = {
@@ -33,6 +60,13 @@ export type WayFeedDetails = {
   goalId: string | null;
   thumbSource: "custom" | "generated" | null;
   thumbUrl: string | null;
+  social: WaySocialState;
+};
+
+const EMPTY_SOCIAL: WaySocialState = {
+  counts: { likes: 0, reposts: 0, saves: 0, comments: 0 },
+  viewer: { liked: false, reposted: false, saved: false, hidden: false },
+  comments: [],
 };
 
 const DETAILS_CACHE = new Map<string, WayFeedDetails>();
@@ -48,7 +82,35 @@ const EMPTY_DETAILS: WayFeedDetails = {
   goalId: null,
   thumbSource: null,
   thumbUrl: null,
+  social: EMPTY_SOCIAL,
 };
+
+export async function fetchWaySocial(wayId: string): Promise<WaySocialState | null> {
+  const token = await getAccessToken().catch(() => null);
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/social`, {
+    headers,
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  const body = await res.json().catch(() => null);
+  if (!body || typeof body !== "object") return null;
+  const comments = Array.isArray(body.comments) ? (body.comments as FeedReview[]) : [];
+  const counts: SocialCounts = {
+    likes: Number(body.counts?.likes || 0),
+    reposts: Number(body.counts?.reposts || 0),
+    saves: Number(body.counts?.saves || 0),
+    comments: Number(body.counts?.comments ?? comments.length),
+  };
+  const viewer: SocialViewer = {
+    liked: Boolean(body.viewer?.liked),
+    reposted: Boolean(body.viewer?.reposted),
+    saved: Boolean(body.viewer?.saved),
+    hidden: Boolean(body.viewer?.hidden),
+  };
+  return { counts, viewer, comments };
+}
 
 async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
   const cached = DETAILS_CACHE.get(wayId);
@@ -57,15 +119,12 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
   if (existing) return existing;
 
   const task = (async (): Promise<WayFeedDetails> => {
-    const [subRes, revRes] = await Promise.all([
+    const [subRes, socialRes] = await Promise.all([
       fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}`, {
         headers: { Accept: "application/json" },
         cache: "no-store",
       }).catch(() => null),
-      fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/reviews`, {
-        headers: { Accept: "application/json" },
-        cache: "no-store",
-      }).catch(() => null),
+      fetchWaySocial(wayId),
     ]);
 
     let sample_run: ExampleRunData | null = null;
@@ -86,15 +145,29 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
       }
     }
 
-    let reviews: FeedReview[] = [];
-    let reviewCount = 0;
+    let social: WaySocialState = socialRes ?? EMPTY_SOCIAL;
+    let reviews: FeedReview[] = social.comments;
+    let reviewCount = social.counts.comments;
     let averageRating: number | null = null;
-    if (revRes?.ok) {
-      const body = await revRes.json().catch(() => null);
-      if (body && typeof body === "object") {
-        reviews = Array.isArray(body.reviews) ? (body.reviews as FeedReview[]) : [];
-        reviewCount = Number(body.count || reviews.length || 0);
-        averageRating = typeof body.average === "number" ? body.average : null;
+
+    // Fallback to legacy /reviews if /social is unavailable on an older backend
+    if (!socialRes) {
+      const revRes = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/reviews`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      }).catch(() => null);
+      if (revRes?.ok) {
+        const body = await revRes.json().catch(() => null);
+        if (body && typeof body === "object") {
+          reviews = Array.isArray(body.reviews) ? (body.reviews as FeedReview[]) : [];
+          reviewCount = Number(body.count || reviews.length || 0);
+          averageRating = typeof body.average === "number" ? body.average : null;
+          social = {
+            ...EMPTY_SOCIAL,
+            counts: { ...EMPTY_SOCIAL.counts, comments: reviewCount },
+            comments: reviews,
+          };
+        }
       }
     }
 
@@ -108,6 +181,7 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
       goalId,
       thumbSource,
       thumbUrl,
+      social,
     };
     DETAILS_CACHE.set(wayId, result);
     INFLIGHT.delete(wayId);
@@ -147,18 +221,21 @@ export function useWayFeedDetails(wayId: string) {
   return { details, refresh };
 }
 
-export async function postWayComment(
+export async function postWayDiscussionComment(
   wayId: string,
-  rating: number,
   body: string,
-): Promise<{ ok: true } | { ok: false; error: string; needsSignIn?: boolean }> {
+  opts?: { parentId?: string; rating?: number | null },
+): Promise<{ ok: true; comment?: FeedReview } | { ok: false; error: string; needsSignIn?: boolean }> {
   const token = await getAccessToken();
   if (!token) {
     return { ok: false, error: "Sign in to join the discussion.", needsSignIn: true };
   }
   try {
+    const payload: Record<string, unknown> = { body: body.trim() };
+    if (opts?.parentId) payload.parent_id = opts.parentId;
+    if (typeof opts?.rating === "number") payload.rating = opts.rating;
     const res = await fetch(
-      `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/reviews`,
+      `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/comments`,
       {
         method: "POST",
         headers: {
@@ -166,7 +243,7 @@ export async function postWayComment(
           Accept: "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ rating, body: body.trim() }),
+        body: JSON.stringify(payload),
       },
     );
     const data = await res.json().catch(() => ({}));
@@ -174,10 +251,139 @@ export async function postWayComment(
       const msg = data?.error?.message || data?.error || data?.detail || `Server answered ${res.status}.`;
       return { ok: false, error: String(msg) };
     }
-    return { ok: true };
+    DETAILS_CACHE.delete(wayId);
+    return { ok: true, comment: data?.comment as FeedReview | undefined };
   } catch {
     return { ok: false, error: "Could not post comment. Check your connection." };
   }
+}
+
+export async function toggleWayReaction(
+  wayId: string,
+  kind: SocialReactionKind,
+  active?: boolean,
+): Promise<
+  | { ok: true; active: boolean; counts: { likes: number; reposts: number; saves: number }; viewer: SocialViewer }
+  | { ok: false; error: string; needsSignIn?: boolean }
+> {
+  const token = await getAccessToken();
+  if (!token) {
+    return { ok: false, error: "Sign in to interact with posts.", needsSignIn: true };
+  }
+  try {
+    const payload: Record<string, unknown> = { kind };
+    if (typeof active === "boolean") payload.active = active;
+    const res = await fetch(
+      `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/reactions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || data?.error || data?.detail || `Server answered ${res.status}.`;
+      return { ok: false, error: String(msg) };
+    }
+    const cached = DETAILS_CACHE.get(wayId);
+    if (cached) {
+      DETAILS_CACHE.set(wayId, {
+        ...cached,
+        social: {
+          ...cached.social,
+          counts: {
+            ...cached.social.counts,
+            likes: Number(data?.counts?.likes ?? cached.social.counts.likes),
+            reposts: Number(data?.counts?.reposts ?? cached.social.counts.reposts),
+            saves: Number(data?.counts?.saves ?? cached.social.counts.saves),
+          },
+          viewer: {
+            liked: Boolean(data?.viewer?.liked),
+            reposted: Boolean(data?.viewer?.reposted),
+            saved: Boolean(data?.viewer?.saved),
+            hidden: Boolean(data?.viewer?.hidden),
+          },
+        },
+      });
+    }
+    return {
+      ok: true,
+      active: Boolean(data?.active),
+      counts: {
+        likes: Number(data?.counts?.likes || 0),
+        reposts: Number(data?.counts?.reposts || 0),
+        saves: Number(data?.counts?.saves || 0),
+      },
+      viewer: {
+        liked: Boolean(data?.viewer?.liked),
+        reposted: Boolean(data?.viewer?.reposted),
+        saved: Boolean(data?.viewer?.saved),
+        hidden: Boolean(data?.viewer?.hidden),
+      },
+    };
+  } catch {
+    return { ok: false, error: "Could not save reaction. Check your connection." };
+  }
+}
+
+export async function toggleCommentUpvote(
+  commentId: string,
+  active?: boolean,
+): Promise<{ ok: true; upvoted: boolean; upvotes: number } | { ok: false; error: string; needsSignIn?: boolean }> {
+  const token = await getAccessToken();
+  if (!token) {
+    return { ok: false, error: "Sign in to upvote comments.", needsSignIn: true };
+  }
+  try {
+    const payload: Record<string, unknown> = {};
+    if (typeof active === "boolean") payload.active = active;
+    const res = await fetch(
+      `${MCP_ORIGIN}/v1/goals/comments/${encodeURIComponent(commentId)}/vote`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || data?.error || data?.detail || `Server answered ${res.status}.`;
+      return { ok: false, error: String(msg) };
+    }
+    return { ok: true, upvoted: Boolean(data?.upvoted), upvotes: Number(data?.upvotes || 0) };
+  } catch {
+    return { ok: false, error: "Could not upvote comment. Check your connection." };
+  }
+}
+
+export async function fetchHiddenWayIds(): Promise<string[]> {
+  const token = await getAccessToken().catch(() => null);
+  if (!token) return [];
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/feed/hidden`, {
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return [];
+  const data = await res.json().catch(() => null);
+  return Array.isArray(data?.hidden_ids) ? (data.hidden_ids as string[]) : [];
+}
+
+export async function postWayComment(
+  wayId: string,
+  rating: number,
+  body: string,
+): Promise<{ ok: true } | { ok: false; error: string; needsSignIn?: boolean }> {
+  const res = await postWayDiscussionComment(wayId, body, { rating });
+  return res.ok ? { ok: true } : res;
 }
 
 export function goalHrefForWay(way: PublicWay, resolvedGoalId?: string | null): string {

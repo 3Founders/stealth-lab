@@ -9,17 +9,24 @@ import { springVars } from "@/lib/chat/spring";
 import PersonAvatar from "@/components/chat/PersonAvatar";
 import ExampleOutputCanvas, { type ExampleRunData } from "@/components/way/ExampleOutputCanvas";
 import {
+  fetchWaySocial,
   formatRelativeTime,
   initialsOf,
-  postWayComment,
+  postWayDiscussionComment,
+  toggleCommentUpvote,
+  toggleWayReaction,
   type FeedOutput,
   type FeedReview,
+  type SocialReactionKind,
 } from "@/lib/feed-enrichment";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  BookmarkIcon,
   GoalTargetIcon,
+  HeartIcon,
   PlayProcedureIcon,
+  RepostIcon,
   UpvoteIcon,
 } from "@/components/feed/FeedIcons";
 import "@/components/feed/feed.css";
@@ -62,13 +69,27 @@ export default function SolutionPage({ id }: { id: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [upvotedComments, setUpvotedComments] = useState<Set<string>>(() => new Set());
+  const [liked, setLiked] = useState(false);
+  const [reposted, setReposted] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [repostCount, setRepostCount] = useState(0);
   const [draft, setDraft] = useState("");
   const [rating, setRating] = useState(5);
   const [posting, setPosting] = useState(false);
   const [postErr, setPostErr] = useState<string | null>(null);
 
-  async function loadReviews(subId: string) {
+  async function loadSocial(subId: string) {
+    const social = await fetchWaySocial(subId);
+    if (social) {
+      setReviews(social.comments);
+      setLiked(social.viewer.liked);
+      setReposted(social.viewer.reposted);
+      setSaved(social.viewer.saved);
+      setLikeCount(social.counts.likes);
+      setRepostCount(social.counts.reposts);
+      return;
+    }
     try {
       const res = await fetch(
         `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(subId)}/reviews`,
@@ -81,6 +102,63 @@ export default function SolutionPage({ id }: { id: string }) {
     } catch {
       /* ignore */
     }
+  }
+
+  async function handleReaction(kind: Exclude<SocialReactionKind, "hide">) {
+    if (!sol) return;
+    const prev = { liked, reposted, saved, likeCount, repostCount };
+    const nextActive = kind === "like" ? !liked : kind === "repost" ? !reposted : !saved;
+    if (kind === "like") {
+      setLiked(nextActive);
+      setLikeCount((c) => Math.max(0, c + (nextActive ? 1 : -1)));
+    } else if (kind === "repost") {
+      setReposted(nextActive);
+      setRepostCount((c) => Math.max(0, c + (nextActive ? 1 : -1)));
+    } else {
+      setSaved(nextActive);
+    }
+    const res = await toggleWayReaction(sol.id, kind, nextActive);
+    if (!res.ok) {
+      setLiked(prev.liked);
+      setReposted(prev.reposted);
+      setSaved(prev.saved);
+      setLikeCount(prev.likeCount);
+      setRepostCount(prev.repostCount);
+      if (res.needsSignIn) {
+        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname)}`);
+      }
+      return;
+    }
+    setLiked(res.viewer.liked);
+    setReposted(res.viewer.reposted);
+    setSaved(res.viewer.saved);
+    setLikeCount(res.counts.likes);
+    setRepostCount(res.counts.reposts);
+  }
+
+  async function handleUpvote(commentId: string) {
+    const prevReviews = reviews;
+    const target = reviews.find((r) => r.id === commentId);
+    if (!target) return;
+    const nextUp = !target.upvoted;
+    setReviews((list) =>
+      list.map((r) =>
+        r.id === commentId
+          ? { ...r, upvoted: nextUp, upvotes: Math.max(0, (r.upvotes || 0) + (nextUp ? 1 : -1)) }
+          : r,
+      ),
+    );
+    const res = await toggleCommentUpvote(commentId, nextUp);
+    if (!res.ok) {
+      setReviews(prevReviews);
+      if (res.needsSignIn) {
+        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname)}`);
+      }
+      return;
+    }
+    setReviews((list) =>
+      list.map((r) => (r.id === commentId ? { ...r, upvoted: res.upvoted, upvotes: res.upvotes } : r)),
+    );
   }
 
   useEffect(() => {
@@ -128,7 +206,7 @@ export default function SolutionPage({ id }: { id: string }) {
       }
       setCanonicalGoalId(gid);
 
-      void loadReviews(detail.id || decoded);
+      void loadSocial(detail.id || decoded);
 
       // Load ranked sibling procedures for the same Goal
       const siblings = await listPublicWaysPage(gid ? "" : detail.goal_name, 20, 0, gid);
@@ -153,13 +231,13 @@ export default function SolutionPage({ id }: { id: string }) {
 
   async function submitDiscussion(e: React.FormEvent) {
     e.preventDefault();
-    if (!sol || draft.trim().length < 3) {
+    if (!sol || draft.trim().length < 1) {
       setPostErr("Write a comment before posting.");
       return;
     }
     setPosting(true);
     setPostErr(null);
-    const res = await postWayComment(sol.id, rating, draft);
+    const res = await postWayDiscussionComment(sol.id, draft, { rating });
     setPosting(false);
     if (!res.ok) {
       if (res.needsSignIn) {
@@ -170,7 +248,7 @@ export default function SolutionPage({ id }: { id: string }) {
       return;
     }
     setDraft("");
-    await loadReviews(sol.id);
+    await loadSocial(sol.id);
   }
 
   if (loading) {
@@ -267,7 +345,7 @@ export default function SolutionPage({ id }: { id: string }) {
         {/* Actual Procedure Description */}
         {sol.description && <p className="kf-sol-desc">{sol.description}</p>}
 
-        {/* Open Procedure CTA (buy & run) + Goal page button */}
+        {/* Open Procedure CTA (buy & run) + Goal page button + Like/Repost/Save */}
         <div className="kf-sol-actions">
           <Link href={`/way/${encodeURIComponent(sol.id)}`} className="kf-btn-primary">
             <PlayProcedureIcon />
@@ -277,6 +355,46 @@ export default function SolutionPage({ id }: { id: string }) {
             <GoalTargetIcon />
             <span>All solutions for this Goal</span>
           </Link>
+          <div className="kf-icon-group" style={{ marginLeft: "auto" }}>
+            <button
+              type="button"
+              className="kf-ic-btn"
+              data-tone="like"
+              data-active={liked ? "true" : "false"}
+              aria-label="Like"
+              aria-pressed={liked}
+              title="Like"
+              onClick={() => void handleReaction("like")}
+            >
+              <HeartIcon filled={liked} />
+              {likeCount > 0 && <span>{likeCount}</span>}
+            </button>
+            <button
+              type="button"
+              className="kf-ic-btn"
+              data-tone="repost"
+              data-active={reposted ? "true" : "false"}
+              aria-label="Repost"
+              aria-pressed={reposted}
+              title="Repost"
+              onClick={() => void handleReaction("repost")}
+            >
+              <RepostIcon />
+              {repostCount > 0 && <span>{repostCount}</span>}
+            </button>
+            <button
+              type="button"
+              className="kf-ic-btn"
+              data-tone="save"
+              data-active={saved ? "true" : "false"}
+              aria-label="Save"
+              aria-pressed={saved}
+              title="Save"
+              onClick={() => void handleReaction("save")}
+            >
+              <BookmarkIcon filled={saved} />
+            </button>
+          </div>
         </div>
 
         {/* Actual Output of the Procedure */}
@@ -343,7 +461,8 @@ export default function SolutionPage({ id }: { id: string }) {
               <p className="caption">No comments yet. Start the discussion above.</p>
             ) : (
               reviews.map((rev) => {
-                const up = upvotedComments.has(rev.id);
+                const up = Boolean(rev.upvoted);
+                const votes = Number(rev.upvotes || 0);
                 return (
                   <div key={rev.id} className="kf-reddit-comment">
                     <button
@@ -351,22 +470,19 @@ export default function SolutionPage({ id }: { id: string }) {
                       className="kf-ic-btn"
                       data-active={up ? "true" : "false"}
                       aria-label="Upvote comment"
-                      onClick={() =>
-                        setUpvotedComments((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(rev.id)) next.delete(rev.id);
-                          else next.add(rev.id);
-                          return next;
-                        })
-                      }
+                      aria-pressed={up}
+                      onClick={() => void handleUpvote(rev.id)}
                       style={{ height: 28, padding: "0 6px", alignSelf: "start" }}
                     >
                       <UpvoteIcon size={14} />
+                      {votes > 0 && <span>{votes}</span>}
                     </button>
                     <div>
                       <div className="kf-author-line">
                         <strong>{rev.author_name || "Member"}</strong>
-                        <span>{"★".repeat(Math.max(1, Math.min(5, Math.round(rev.rating || 5))))}</span>
+                        {typeof rev.rating === "number" && (
+                          <span>{"★".repeat(Math.max(1, Math.min(5, Math.round(rev.rating))))}</span>
+                        )}
                         {rev.created_at && <span>· {formatRelativeTime(rev.created_at)}</span>}
                       </div>
                       <p className="kf-post-body" style={{ marginTop: 4 }}>{rev.body}</p>

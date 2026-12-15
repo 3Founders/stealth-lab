@@ -674,6 +674,139 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
             return _error(request, str(exc), 400)
         return _json(request, {"review": review}, 201)
 
+    @server.custom_route("/v1/goals/submissions/{submission_id}/social", methods=["GET", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_social(request: Request) -> Response:
+        """Likes, reposts, saves, comments & viewer state on a Way. Public GET with optional Bearer auth."""
+        from app.services import way_social
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        pool = pool_getter()
+        if pool is None:
+            return _error(request, "the server is starting; retry shortly", 503)
+        viewer_sub = None
+        if request.headers.get("authorization"):
+            subj, refusal = await gate.subject(request)
+            if refusal is None and subj:
+                viewer_sub = subj
+        submission_id = request.path_params["submission_id"]
+        try:
+            limit = int(request.query_params.get("limit") or 50)
+        except ValueError:
+            limit = 50
+        try:
+            data = await way_social.get_social(pool, submission_id, viewer_user_id=viewer_sub, limit=limit)
+        except LookupError:
+            return _error(request, "no such Way", 404)
+        return _json(request, data)
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/reactions", methods=["POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_reactions(request: Request) -> Response:
+        """Toggle or set a like, repost, save, or hide reaction on a Way."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        submission_id = request.path_params["submission_id"]
+        body = await _body(request)
+        active_val = body.get("active")
+        active = bool(active_val) if isinstance(active_val, bool) else None
+        try:
+            res = await way_social.set_reaction(
+                pool, submission_id=submission_id, user_id=subject,
+                kind=body.get("kind"), active=active, source="website")
+        except LookupError:
+            return _error(request, "no such Way", 404)
+        except way_social.SocialError as exc:
+            return _error(request, str(exc), 400)
+        return _json(request, res)
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/comments", methods=["POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def submission_comments(request: Request) -> Response:
+        """Post a comment or reply on a Way (supports multiple comments per user)."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        submission_id = request.path_params["submission_id"]
+        body = await _body(request)
+        try:
+            comment = await way_social.add_comment(
+                pool,
+                submission_id=submission_id,
+                author_user_id=subject,
+                body=body.get("body"),
+                parent_id=(str(body.get("parent_id")) if body.get("parent_id") else None),
+                rating=body.get("rating"),
+                source="website",
+            )
+        except LookupError:
+            return _error(request, "no such Way", 404)
+        except way_social.SocialError as exc:
+            return _error(request, str(exc), 400)
+        return _json(request, {"comment": comment}, 201)
+
+    @server.custom_route("/v1/goals/submissions/{submission_id}/comments/{comment_id}",
+                         methods=["DELETE", "OPTIONS"], include_in_schema=False)
+    async def submission_comment_delete(request: Request) -> Response:
+        """Delete (soft-hide) the caller's own comment."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        try:
+            await way_social.delete_comment(
+                pool,
+                submission_id=request.path_params["submission_id"],
+                comment_id=request.path_params["comment_id"],
+                user_id=subject,
+            )
+        except LookupError:
+            return _error(request, "no such comment", 404)
+        return _json(request, {"deleted": True})
+
+    @server.custom_route("/v1/goals/comments/{comment_id}/vote", methods=["POST", "OPTIONS"],
+                         include_in_schema=False)
+    async def comment_vote(request: Request) -> Response:
+        """Toggle or set an upvote on a comment."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        body = await _body(request)
+        active_val = body.get("active")
+        active = bool(active_val) if isinstance(active_val, bool) else None
+        try:
+            res = await way_social.toggle_comment_vote(
+                pool,
+                comment_id=request.path_params["comment_id"],
+                user_id=subject,
+                active=active,
+                source="website",
+            )
+        except LookupError:
+            return _error(request, "no such comment", 404)
+        except way_social.SocialError as exc:
+            return _error(request, str(exc), 400)
+        return _json(request, res)
+
+    @server.custom_route("/v1/goals/feed/hidden", methods=["GET", "OPTIONS"], include_in_schema=False)
+    async def feed_hidden(request: Request) -> Response:
+        """Return submission IDs this user has removed from their feed."""
+        from app.services import way_social
+
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        return _json(request, {"hidden_ids": await way_social.list_hidden_ids(pool, subject)})
+
     @server.custom_route("/v1/goals/submissions/{submission_id}/suggestions", methods=["GET", "POST", "OPTIONS"],
                          include_in_schema=False)
     async def submission_suggestions(request: Request) -> Response:

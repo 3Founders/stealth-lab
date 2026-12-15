@@ -8,12 +8,15 @@ import { priceLabel } from "@/lib/way-rate";
 import PersonAvatar from "@/components/chat/PersonAvatar";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import {
+  fetchHiddenWayIds,
   formatRelativeTime,
   goalHrefForWay,
   initialsOf,
   outputSnippetOf,
-  postWayComment,
+  postWayDiscussionComment,
+  toggleWayReaction,
   useWayFeedDetails,
+  type SocialReactionKind,
 } from "@/lib/feed-enrichment";
 import {
   BookmarkIcon,
@@ -38,9 +41,11 @@ function GoalFeedItem({
 }) {
   const { details, refresh } = useWayFeedDetails(way.id);
   const [expandedText, setExpandedText] = useState(false);
-  const [liked, setLiked] = useState(false);
-  const [reposted, setReposted] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [liked, setLiked] = useState(details.social.viewer.liked);
+  const [reposted, setReposted] = useState(details.social.viewer.reposted);
+  const [saved, setSaved] = useState(details.social.viewer.saved);
+  const [likeCount, setLikeCount] = useState(details.social.counts.likes);
+  const [repostCount, setRepostCount] = useState(details.social.counts.reposts);
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
@@ -51,6 +56,52 @@ function GoalFeedItem({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const menuSlide = useSlideHighlight();
+
+  useEffect(() => {
+    if (!details.loaded) return;
+    setLiked(details.social.viewer.liked);
+    setReposted(details.social.viewer.reposted);
+    setSaved(details.social.viewer.saved);
+    setLikeCount(details.social.counts.likes);
+    setRepostCount(details.social.counts.reposts);
+  }, [details]);
+
+  async function handleReaction(kind: Exclude<SocialReactionKind, "hide">) {
+    const prevLiked = liked;
+    const prevReposted = reposted;
+    const prevSaved = saved;
+    const prevLikes = likeCount;
+    const prevReposts = repostCount;
+
+    const nextActive = kind === "like" ? !liked : kind === "repost" ? !reposted : !saved;
+    if (kind === "like") {
+      setLiked(nextActive);
+      setLikeCount((c) => Math.max(0, c + (nextActive ? 1 : -1)));
+    } else if (kind === "repost") {
+      setReposted(nextActive);
+      setRepostCount((c) => Math.max(0, c + (nextActive ? 1 : -1)));
+    } else {
+      setSaved(nextActive);
+    }
+
+    const res = await toggleWayReaction(way.id, kind, nextActive);
+    if (!res.ok) {
+      setLiked(prevLiked);
+      setReposted(prevReposted);
+      setSaved(prevSaved);
+      setLikeCount(prevLikes);
+      setRepostCount(prevReposts);
+      if (res.needsSignIn) {
+        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+      }
+      return;
+    }
+    setLiked(res.viewer.liked);
+    setReposted(res.viewer.reposted);
+    setSaved(res.viewer.saved);
+    setLikeCount(res.counts.likes);
+    setRepostCount(res.counts.reposts);
+  }
 
   function openMenu() {
     if (closeTimerRef.current) {
@@ -128,10 +179,10 @@ function GoalFeedItem({
 
   async function submitReply(e: React.FormEvent) {
     e.preventDefault();
-    if (replyDraft.trim().length < 3) return;
+    if (replyDraft.trim().length < 1) return;
     setPosting(true);
     setReplyErr(null);
-    const res = await postWayComment(way.id, 5, replyDraft);
+    const res = await postWayDiscussionComment(way.id, replyDraft);
     setPosting(false);
     if (!res.ok) {
       if (res.needsSignIn) {
@@ -289,10 +340,10 @@ function GoalFeedItem({
               aria-label="Like"
               aria-pressed={liked}
               title="Like"
-              onClick={() => setLiked((v) => !v)}
+              onClick={() => void handleReaction("like")}
             >
               <HeartIcon filled={liked} />
-              {liked && <span>1</span>}
+              {likeCount > 0 && <span>{likeCount}</span>}
             </button>
 
             <button
@@ -316,9 +367,10 @@ function GoalFeedItem({
               aria-label="Repost"
               aria-pressed={reposted}
               title="Repost"
-              onClick={() => setReposted((v) => !v)}
+              onClick={() => void handleReaction("repost")}
             >
               <RepostIcon />
+              {repostCount > 0 && <span>{repostCount}</span>}
             </button>
 
             <button
@@ -329,7 +381,7 @@ function GoalFeedItem({
               aria-label="Save"
               aria-pressed={saved}
               title="Save"
-              onClick={() => setSaved((v) => !v)}
+              onClick={() => void handleReaction("save")}
             >
               <BookmarkIcon filled={saved} />
             </button>
@@ -385,7 +437,7 @@ function GoalFeedItem({
                   placeholder="Add a reply…"
                   aria-label="Add a reply"
                 />
-                <button type="submit" className="kf-nav-pill" disabled={posting || replyDraft.trim().length < 3}>
+                <button type="submit" className="kf-nav-pill" disabled={posting || replyDraft.trim().length < 1}>
                   {posting ? "…" : "Post"}
                 </button>
               </form>
@@ -400,6 +452,23 @@ function GoalFeedItem({
 
 export default function GoalFeed({ ways }: { ways: PublicWay[] }) {
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    let live = true;
+    void fetchHiddenWayIds().then((ids) => {
+      if (live && ids.length > 0) {
+        setHiddenIds((prev) => {
+          const next = new Set(prev);
+          for (const id of ids) next.add(id);
+          return next;
+        });
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
   const visible = ways.filter((w) => !hiddenIds.has(w.id));
 
   return (
@@ -408,7 +477,10 @@ export default function GoalFeed({ ways }: { ways: PublicWay[] }) {
         <GoalFeedItem
           key={way.id}
           way={way}
-          onHide={(id) => setHiddenIds((prev) => new Set(prev).add(id))}
+          onHide={(id) => {
+            setHiddenIds((prev) => new Set(prev).add(id));
+            void toggleWayReaction(id, "hide", true);
+          }}
         />
       ))}
     </div>
