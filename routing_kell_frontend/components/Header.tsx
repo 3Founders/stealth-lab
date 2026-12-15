@@ -14,14 +14,6 @@ import Wordmark from "./Wordmark";
 import { useSlideHighlight } from "./chat/useSlideHighlight";
 
 type NavLink = { href: string; label: string; icon: "feed" | "goals" | "creator" | "docs" | "about" | "rooms" };
-type StudioTabId = "create" | "ways" | "catalog" | "supply";
-
-const STUDIO_TABS: { id: StudioTabId; label: string; badge?: string }[] = [
-  { id: "create", label: "Author Way" },
-  { id: "ways", label: "My Ways" },
-  { id: "catalog", label: "Models, tools & MCP" },
-  { id: "supply", label: "Supply & Revenue", badge: "04" },
-];
 
 const links: NavLink[] = [
   { href: "/", label: "Feed", icon: "feed" },
@@ -91,44 +83,10 @@ export default function Header() {
   const [open, setOpen] = useState(false);
   const slide = useSlideHighlight();
   const sideSlide = useSlideHighlight();
-  const studioSlide = useSlideHighlight();
   const [username, setUsername] = useState<string | null | undefined>(undefined);
   const [signedIn, setSignedIn] = useState<boolean | undefined>(undefined);
-  const [studioTab, setStudioTab] = useState<StudioTabId>("create");
 
   const isChatRoute = Boolean(pathname?.startsWith("/chat"));
-  const isStudioRoute = Boolean(pathname === "/studio" || pathname === "/submit" || pathname?.startsWith("/studio/"));
-
-  useEffect(() => {
-    if (!isStudioRoute) return;
-    try {
-      const t = new URLSearchParams(window.location.search).get("tab");
-      if (t === "create" || t === "ways" || t === "catalog" || t === "supply") {
-        setStudioTab(t);
-      } else {
-        setStudioTab("create");
-      }
-    } catch { /* ignore */ }
-    const onStudioTab = (e: Event) => {
-      const next = (e as CustomEvent<string>).detail;
-      if (next === "create" || next === "ways" || next === "catalog" || next === "supply") {
-        setStudioTab(next);
-      }
-    };
-    window.addEventListener("kell:studio-tab", onStudioTab);
-    return () => window.removeEventListener("kell:studio-tab", onStudioTab);
-  }, [isStudioRoute, pathname]);
-
-  const selectStudioTab = (next: StudioTabId) => {
-    setStudioTab(next);
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set("tab", next);
-      window.history.replaceState(null, "", url.pathname + url.search);
-    } catch { /* ignore */ }
-    window.dispatchEvent(new CustomEvent("kell:studio-tab", { detail: next }));
-    setOpen(false);
-  };
 
   useEffect(() => {
     document.body.classList.toggle("kell-has-sidebar", !isChatRoute);
@@ -199,34 +157,6 @@ export default function Header() {
         <Link href="/submit" className="btn-ink desk kell-side-post" onClick={() => setOpen(false)}>
           <span>Submit</span>
         </Link>
-
-        {isStudioRoute && signedIn && (
-          <div className="kell-side-studio">
-            <span className="kell-side-studio-label mono">Creator Studio</span>
-            <nav
-              aria-label="Creator Studio sections"
-              className="kell-side-studio-nav kell-slide"
-              ref={studioSlide('button, a', '[aria-selected="true"]')}
-            >
-              {STUDIO_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="kell-side-studio-item"
-                  aria-selected={studioTab === t.id}
-                  onClick={() => selectStudioTab(t.id)}
-                >
-                  <span>{t.label}</span>
-                  {t.badge && <span className="kell-side-studio-badge mono">{t.badge}</span>}
-                </button>
-              ))}
-              <Link href="/account/earnings" className="kell-side-studio-item" onClick={() => setOpen(false)}>
-                <span>Earnings</span>
-                <span aria-hidden="true">→</span>
-              </Link>
-            </nav>
-          </div>
-        )}
 
         <div className="nav-right kell-side-foot">
           <ThemeToggle className="nav-theme" />
