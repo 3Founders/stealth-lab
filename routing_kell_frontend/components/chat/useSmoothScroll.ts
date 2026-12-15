@@ -71,12 +71,30 @@ export function useSmoothScroll() {
     };
     const stop = () => { gesture.current = { ...GESTURE }; spring.current?.cancel(); };
 
+    const hasScrollableInner = (target: EventTarget | null, a: Axis, d: number): boolean => {
+      let node = target instanceof HTMLElement ? target : null;
+      while (node && node !== el) {
+        const style = window.getComputedStyle(node);
+        const ov = a === "y" ? style.overflowY : style.overflowX;
+        if (ov === "auto" || ov === "scroll" || ov === "overlay") {
+          const hi = maxOf(node, a);
+          if (hi > 1) {
+            const cur = posOf(node, a);
+            if ((d < 0 && cur > 0) || (d > 0 && cur < hi - 1)) return true;
+          }
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
     const onWheel = (e: WheelEvent) => {
       if (e.ctrlKey || reduced()) return;                       // pinch-zoom and reduced motion stay native
       const a = axisOf(el);
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? sizeOf(el, a) : 1;
       const d = (a === "y" ? e.deltaY : (e.deltaX || e.deltaY)) * unit;
       if (!d) return;
+      if (hasScrollableInner(e.target, a, d)) return;           // let nested logs/consoles scroll first
       const cur = posOf(el, a);
       const hi = Math.max(0, maxOf(el, a));
       if ((cur <= 0 && d < 0) || (cur >= hi - 1 && d > 0)) return;   // at an end: let the browser chain
