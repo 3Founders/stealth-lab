@@ -13,11 +13,12 @@ import {
   goalHrefForWay,
   initialsOf,
   outputSnippetOf,
-  postWayDiscussionComment,
   toggleWayReaction,
   useWayFeedDetails,
+  type FeedReview,
   type SocialReactionKind,
 } from "@/lib/feed-enrichment";
+import CommentThread from "@/components/feed/CommentThread";
 import {
   BookmarkIcon,
   CheckIcon,
@@ -50,9 +51,7 @@ function GoalFeedItem({
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
   const [repliesOpen, setRepliesOpen] = useState(false);
-  const [replyDraft, setReplyDraft] = useState("");
-  const [posting, setPosting] = useState(false);
-  const [replyErr, setReplyErr] = useState<string | null>(null);
+  const [comments, setComments] = useState<FeedReview[]>(details.reviews);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<number | null>(null);
   const menuSlide = useSlideHighlight();
@@ -64,6 +63,7 @@ function GoalFeedItem({
     setSaved(details.social.viewer.saved);
     setLikeCount(details.social.counts.likes);
     setRepostCount(details.social.counts.reposts);
+    setComments(details.reviews);
   }, [details]);
 
   async function handleReaction(kind: Exclude<SocialReactionKind, "hide">) {
@@ -164,7 +164,6 @@ function GoalFeedItem({
 
   const bodyText = (way.description || "").trim();
   const isLong = bodyText.length > 190;
-  const visibleReplies = repliesOpen ? details.reviews : details.reviews.slice(0, 1);
 
   function sharePost() {
     try {
@@ -175,26 +174,6 @@ function GoalFeedItem({
     } catch {
       /* ignore */
     }
-  }
-
-  async function submitReply(e: React.FormEvent) {
-    e.preventDefault();
-    if (replyDraft.trim().length < 1) return;
-    setPosting(true);
-    setReplyErr(null);
-    const res = await postWayDiscussionComment(way.id, replyDraft);
-    setPosting(false);
-    if (!res.ok) {
-      if (res.needsSignIn) {
-        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`);
-        return;
-      }
-      setReplyErr(res.error);
-      return;
-    }
-    setReplyDraft("");
-    setRepliesOpen(true);
-    await refresh();
   }
 
   return (
@@ -356,7 +335,7 @@ function GoalFeedItem({
               onClick={() => setRepliesOpen((v) => !v)}
             >
               <CommentIcon />
-              {details.reviewCount > 0 && <span>{details.reviewCount}</span>}
+              {comments.length > 0 && <span>{comments.length}</span>}
             </button>
 
             <button
@@ -409,41 +388,17 @@ function GoalFeedItem({
           </div>
         </div>
 
-        {/* Instagram-style inline reply thread */}
-        {(visibleReplies.length > 0 || repliesOpen) && (
-          <div className="kf-ig-replies">
-            {visibleReplies.map((rev) => (
-              <div key={rev.id} className="kf-ig-reply">
-                <strong>{rev.author_name || "member"}</strong>
-                <span>{rev.body}</span>
-              </div>
-            ))}
-            {!repliesOpen && details.reviewCount > 1 && (
-              <button
-                type="button"
-                className="kf-show-more"
-                style={{ alignSelf: "flex-start" }}
-                onClick={() => setRepliesOpen(true)}
-              >
-                View all {details.reviewCount} replies
-              </button>
-            )}
-            {repliesOpen && (
-              <form className="kf-ig-form" onSubmit={submitReply}>
-                <input
-                  className="kf-ig-input"
-                  value={replyDraft}
-                  onChange={(e) => setReplyDraft(e.target.value)}
-                  placeholder="Add a reply…"
-                  aria-label="Add a reply"
-                />
-                <button type="submit" className="kf-nav-pill" disabled={posting || replyDraft.trim().length < 1}>
-                  {posting ? "…" : "Post"}
-                </button>
-              </form>
-            )}
-            {replyErr && <span className="caption" style={{ color: "var(--critical, #b91c1c)" }}>{replyErr}</span>}
-          </div>
+        {/* Instagram-style threaded inline replies */}
+        {(comments.length > 0 || repliesOpen) && (
+          <CommentThread
+            wayId={way.id}
+            variant="instagram"
+            comments={comments}
+            onCommentsChange={setComments}
+            onRefresh={refresh}
+            expanded={repliesOpen}
+            onRequestExpand={() => setRepliesOpen(true)}
+          />
         )}
       </div>
     </article>

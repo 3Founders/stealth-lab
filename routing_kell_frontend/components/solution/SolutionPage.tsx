@@ -12,13 +12,12 @@ import {
   fetchWaySocial,
   formatRelativeTime,
   initialsOf,
-  postWayDiscussionComment,
-  toggleCommentUpvote,
   toggleWayReaction,
   type FeedOutput,
   type FeedReview,
   type SocialReactionKind,
 } from "@/lib/feed-enrichment";
+import CommentThread from "@/components/feed/CommentThread";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -27,7 +26,6 @@ import {
   HeartIcon,
   PlayProcedureIcon,
   RepostIcon,
-  UpvoteIcon,
 } from "@/components/feed/FeedIcons";
 import "@/components/feed/feed.css";
 
@@ -74,10 +72,6 @@ export default function SolutionPage({ id }: { id: string }) {
   const [saved, setSaved] = useState(false);
   const [likeCount, setLikeCount] = useState(0);
   const [repostCount, setRepostCount] = useState(0);
-  const [draft, setDraft] = useState("");
-  const [rating, setRating] = useState(5);
-  const [posting, setPosting] = useState(false);
-  const [postErr, setPostErr] = useState<string | null>(null);
 
   async function loadSocial(subId: string) {
     const social = await fetchWaySocial(subId);
@@ -134,31 +128,6 @@ export default function SolutionPage({ id }: { id: string }) {
     setSaved(res.viewer.saved);
     setLikeCount(res.counts.likes);
     setRepostCount(res.counts.reposts);
-  }
-
-  async function handleUpvote(commentId: string) {
-    const prevReviews = reviews;
-    const target = reviews.find((r) => r.id === commentId);
-    if (!target) return;
-    const nextUp = !target.upvoted;
-    setReviews((list) =>
-      list.map((r) =>
-        r.id === commentId
-          ? { ...r, upvoted: nextUp, upvotes: Math.max(0, (r.upvotes || 0) + (nextUp ? 1 : -1)) }
-          : r,
-      ),
-    );
-    const res = await toggleCommentUpvote(commentId, nextUp);
-    if (!res.ok) {
-      setReviews(prevReviews);
-      if (res.needsSignIn) {
-        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname)}`);
-      }
-      return;
-    }
-    setReviews((list) =>
-      list.map((r) => (r.id === commentId ? { ...r, upvoted: res.upvoted, upvotes: res.upvotes } : r)),
-    );
   }
 
   useEffect(() => {
@@ -228,28 +197,6 @@ export default function SolutionPage({ id }: { id: string }) {
       live = false;
     };
   }, [id]);
-
-  async function submitDiscussion(e: React.FormEvent) {
-    e.preventDefault();
-    if (!sol || draft.trim().length < 1) {
-      setPostErr("Write a comment before posting.");
-      return;
-    }
-    setPosting(true);
-    setPostErr(null);
-    const res = await postWayDiscussionComment(sol.id, draft, { rating });
-    setPosting(false);
-    if (!res.ok) {
-      if (res.needsSignIn) {
-        window.location.assign(`/sign-in?redirect=${encodeURIComponent(window.location.pathname)}`);
-        return;
-      }
-      setPostErr(res.error);
-      return;
-    }
-    setDraft("");
-    await loadSocial(sol.id);
-  }
 
   if (loading) {
     return (
@@ -422,77 +369,14 @@ export default function SolutionPage({ id }: { id: string }) {
           </div>
         </section>
 
-        {/* Reddit-style Discussion Thread */}
-        <section className="kf-reddit-thread" aria-label="Discussion">
-          <span className="kf-rail-kicker">Discussion ({reviews.length})</span>
-
-          <form onSubmit={submitDiscussion} style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
-            <textarea
-              className="kf-textarea"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Discuss this procedure, edge cases, or your run results…"
-              rows={3}
-            />
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }} role="radiogroup" aria-label="Rating">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className="kf-ic-btn"
-                    style={{ padding: "0 4px", height: 28, color: n <= rating ? "var(--yellow, #d97706)" : "var(--grey)" }}
-                    onClick={() => setRating(n)}
-                    aria-label={`${n} stars`}
-                  >
-                    ★
-                  </button>
-                ))}
-              </div>
-              <button type="submit" className="kf-btn-primary" disabled={posting}>
-                {posting ? "Posting…" : "Comment"}
-              </button>
-            </div>
-            {postErr && <p className="caption" style={{ color: "var(--critical, #b91c1c)", margin: 0 }}>{postErr}</p>}
-          </form>
-
-          <div style={{ marginTop: 16 }}>
-            {reviews.length === 0 ? (
-              <p className="caption">No comments yet. Start the discussion above.</p>
-            ) : (
-              reviews.map((rev) => {
-                const up = Boolean(rev.upvoted);
-                const votes = Number(rev.upvotes || 0);
-                return (
-                  <div key={rev.id} className="kf-reddit-comment">
-                    <button
-                      type="button"
-                      className="kf-ic-btn"
-                      data-active={up ? "true" : "false"}
-                      aria-label="Upvote comment"
-                      aria-pressed={up}
-                      onClick={() => void handleUpvote(rev.id)}
-                      style={{ height: 28, padding: "0 6px", alignSelf: "start" }}
-                    >
-                      <UpvoteIcon size={14} />
-                      {votes > 0 && <span>{votes}</span>}
-                    </button>
-                    <div>
-                      <div className="kf-author-line">
-                        <strong>{rev.author_name || "Member"}</strong>
-                        {typeof rev.rating === "number" && (
-                          <span>{"★".repeat(Math.max(1, Math.min(5, Math.round(rev.rating))))}</span>
-                        )}
-                        {rev.created_at && <span>· {formatRelativeTime(rev.created_at)}</span>}
-                      </div>
-                      <p className="kf-post-body" style={{ marginTop: 4 }}>{rev.body}</p>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        </section>
+        {/* Reddit-style Threaded Discussion */}
+        <CommentThread
+          wayId={sol.id}
+          variant="reddit"
+          comments={reviews}
+          onCommentsChange={setReviews}
+          onRefresh={() => loadSocial(sol.id)}
+        />
       </article>
 
       {/* Right Side Panel: Ranked List of Other Procedures for the Same Goal */}

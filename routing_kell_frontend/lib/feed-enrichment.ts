@@ -331,6 +331,31 @@ export async function toggleWayReaction(
   }
 }
 
+export async function deleteWayComment(
+  wayId: string,
+  commentId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const token = await getAccessToken();
+  if (!token) return { ok: false, error: "Sign in to delete your comment." };
+  try {
+    const res = await fetch(
+      `${MCP_ORIGIN}/v1/goals/submissions/${encodeURIComponent(wayId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: "DELETE",
+        headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      },
+    );
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { ok: false, error: String(data?.error?.message || data?.error || `Server answered ${res.status}.`) };
+    }
+    DETAILS_CACHE.delete(wayId);
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Could not delete comment." };
+  }
+}
+
 export async function toggleCommentUpvote(
   commentId: string,
   active?: boolean,
