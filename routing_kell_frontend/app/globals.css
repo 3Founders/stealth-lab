@@ -32,10 +32,10 @@
   --shadow-card-hover: 0 3px 8px rgba(23, 23, 23, .07), 0 14px 32px rgba(23, 23, 23, .08);
   /* Liquid Glass menu surface tokens (docs/design.md §5, docs/ios_animation.md §5):
      layered blurry warm-parchment gradient + specular inset rim + soft elevation, zero 1px border. */
-  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .62) 0%, rgba(255, 255, 255, 0) 62%);
-  --liquid-glass-bg: linear-gradient(155deg, rgba(255, 255, 255, .82) 0%, rgba(248, 246, 239, .66) 54%, rgba(255, 241, 168, .26) 100%);
-  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(255, 255, 255, .88) 0%, rgba(248, 246, 239, .76) 56%, rgba(255, 241, 168, .30) 100%);
-  --liquid-glass-blur: blur(24px) saturate(1.75) brightness(1.03);
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .58) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(255, 255, 255, .64) 0%, rgba(248, 246, 239, .50) 54%, rgba(255, 241, 168, .22) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(255, 255, 255, .70) 0%, rgba(248, 246, 239, .58) 56%, rgba(255, 241, 168, .24) 100%);
+  --liquid-glass-blur: blur(30px) saturate(1.85) brightness(1.04);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .92), inset 0 -1px 0.5px rgba(23, 23, 23, .05), inset 1px 0 0 rgba(255, 255, 255, .55), 0 18px 46px rgba(23, 23, 23, .14), 0 4px 12px rgba(23, 23, 23, .07);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .94) 0%, rgba(255, 226, 112, .86) 100%);
   /* Liquid Glass button / pill tokens (docs/design.md §2.1 & §5.1) */
@@ -63,10 +63,10 @@
   --shadow-btn-active: 0 1px 2px rgba(0, 0, 0, .50);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px rgba(0, 0, 0, .32), inset 0 1px 0 rgba(255, 255, 255, .05);
   --shadow-card-hover: 0 4px 10px rgba(0, 0, 0, .45), 0 16px 36px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .08);
-  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .11) 0%, rgba(255, 255, 255, 0) 62%);
-  --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .78) 0%, rgba(28, 27, 22, .70) 56%, rgba(58, 53, 18, .34) 100%);
-  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .86) 0%, rgba(30, 29, 23, .78) 58%, rgba(58, 53, 18, .38) 100%);
-  --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
+  --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .12) 0%, rgba(255, 255, 255, 0) 62%);
+  --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .60) 0%, rgba(28, 27, 22, .50) 56%, rgba(58, 53, 18, .28) 100%);
+  --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .66) 0%, rgba(30, 29, 23, .56) 58%, rgba(58, 53, 18, .32) 100%);
+  --liquid-glass-blur: blur(30px) saturate(1.8) brightness(1.06);
   --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
   --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
   --liquid-glass-btn-bg: linear-gradient(160deg, rgba(48, 46, 38, .82) 0%, rgba(30, 29, 23, .72) 100%);
@@ -87,10 +87,10 @@
     --wash-5: rgba(255, 255, 255, .05);
     --wash-6: rgba(255, 255, 255, .05);
     --wash-94: rgba(30, 29, 23, .94);
-    --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .11) 0%, rgba(255, 255, 255, 0) 62%);
-    --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .78) 0%, rgba(28, 27, 22, .70) 56%, rgba(58, 53, 18, .34) 100%);
-    --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .86) 0%, rgba(30, 29, 23, .78) 58%, rgba(58, 53, 18, .38) 100%);
-    --liquid-glass-blur: blur(24px) saturate(1.65) brightness(1.05);
+    --liquid-glass-sheen: radial-gradient(125% 85% at 12% 0%, rgba(255, 255, 255, .12) 0%, rgba(255, 255, 255, 0) 62%);
+    --liquid-glass-bg: linear-gradient(155deg, rgba(46, 44, 36, .60) 0%, rgba(28, 27, 22, .50) 56%, rgba(58, 53, 18, .28) 100%);
+    --liquid-glass-bg-strong: linear-gradient(155deg, rgba(50, 48, 39, .66) 0%, rgba(30, 29, 23, .56) 58%, rgba(58, 53, 18, .32) 100%);
+    --liquid-glass-blur: blur(30px) saturate(1.8) brightness(1.06);
     --liquid-glass-shadow: inset 0 1px 0.5px rgba(255, 255, 255, .18), inset 0 -1px 0.5px rgba(0, 0, 0, .40), inset 1px 0 0 rgba(255, 255, 255, .08), 0 22px 54px rgba(0, 0, 0, .52), 0 4px 14px rgba(0, 0, 0, .34);
     --liquid-glass-hl: linear-gradient(135deg, rgba(255, 210, 31, .95) 0%, rgba(255, 220, 82, .88) 100%);
     --liquid-glass-btn-bg: linear-gradient(160deg, rgba(48, 46, 38, .82) 0%, rgba(30, 29, 23, .72) 100%);
