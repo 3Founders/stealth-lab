@@ -6,8 +6,8 @@
 import type { KeyValue } from "@/lib/byok/spend";
 
 export const DEFAULT_ROOM = "#general";
-/** The server allows 50 rooms per owner (services/rooms.py); the list here matches it, so a room you can have is a room you can make. */
-export const MAX_ROOMS = 50;
+/** The server allows 5000 rooms per owner (services/rooms.py); the list here matches it, so a room you can have is a room you can make. */
+export const MAX_ROOMS = 5000;
 // The storage keys keep their original "delegator" name on purpose: renaming them would hide rooms already saved on a device.
 const key = (subject: string) => `kel.delegator.rooms.${subject}`;
 const ROOM = /^#[a-z0-9][a-z0-9_-]{0,29}$/;

@@ -35,7 +35,7 @@ from app.utils.ids import uuid7
 log = logging.getLogger(__name__)
 
 MAX_BODY = 8000
-MAX_ROOMS_PER_OWNER = 50
+MAX_ROOMS_PER_OWNER = 5000
 MAX_MEMBERS = 100
 MAX_EVENTS_PER_ROOM = 100_000
 MAX_BATCH = 50
@@ -188,9 +188,11 @@ async def create_room(pool: Any, sub: str, title: str, room_id: Optional[str] = 
     taken = await pool.fetchval("SELECT 1 FROM rooms WHERE id = $1", rid)
     if taken:
         raise RoomError("that room id is already in use", 409)
-    live = await pool.fetchval("SELECT count(*) FROM rooms WHERE owner_sub = $1 AND deleted_at IS NULL", sub)
-    if live >= MAX_ROOMS_PER_OWNER:
-        raise RoomError(f"at most {MAX_ROOMS_PER_OWNER} rooms per person; delete one first", 409)
+    from app.services.procedure_billing import _comp_subjects
+    if str(sub).strip() not in _comp_subjects():
+        live = await pool.fetchval("SELECT count(*) FROM rooms WHERE owner_sub = $1 AND deleted_at IS NULL", sub)
+        if live >= MAX_ROOMS_PER_OWNER:
+            raise RoomError(f"at most {MAX_ROOMS_PER_OWNER} rooms per person; delete one first", 409)
     try:
         row = await pool.fetchrow(
             "WITH r AS (INSERT INTO rooms (id, owner_sub, title) VALUES ($1, $2, $3) RETURNING *), "
