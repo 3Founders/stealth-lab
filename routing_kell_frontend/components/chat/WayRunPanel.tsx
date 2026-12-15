@@ -550,7 +550,7 @@ function WorkspaceInspector({
                 aria-current={selected ? "step" : undefined}
                 onClick={() => setSelectedRev(c.revision)}
               >
-                <span className="wr-rail-num">r{c.revision}</span>
+                <span className="wr-rail-num">{idx + 1}</span>
                 <span className="wr-rail-text">
                   <span className="wr-rail-title">{c.reason || `Revision ${c.revision}`}</span>
                   {diffBadge && <span className="wr-rail-sub">{diffBadge}</span>}
