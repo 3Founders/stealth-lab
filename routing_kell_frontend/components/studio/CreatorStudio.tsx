@@ -794,13 +794,42 @@ export default function CreatorStudio() {
     }
   }
 
-  const switchTab = (next: StudioTab) => {
-    if (next === tab) return;
-    setDir(TAB_ORDER.indexOf(next) >= TAB_ORDER.indexOf(prevTab.current) ? "next" : "prev");
-    prevTab.current = next;
-    setTab(next);
+  const switchTab = useCallback((next: StudioTab) => {
+    setTab((curr) => {
+      if (next === curr) return curr;
+      setDir(TAB_ORDER.indexOf(next) >= TAB_ORDER.indexOf(prevTab.current) ? "next" : "prev");
+      prevTab.current = next;
+      return next;
+    });
     canvasScroll.scrollTo(0);
-  };
+    if (typeof window !== "undefined") {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get("tab") !== next) {
+          url.searchParams.set("tab", next);
+          window.history.replaceState(null, "", url.pathname + url.search);
+        }
+      } catch { /* ignore */ }
+      window.dispatchEvent(new CustomEvent("kell:studio-tab", { detail: next }));
+    }
+  }, [canvasScroll]);
+
+  useEffect(() => {
+    const onStudioTab = (e: Event) => {
+      const next = (e as CustomEvent<string>).detail;
+      if (next === "create" || next === "ways" || next === "catalog" || next === "supply") {
+        setTab((curr) => {
+          if (next === curr) return curr;
+          setDir(TAB_ORDER.indexOf(next) >= TAB_ORDER.indexOf(prevTab.current) ? "next" : "prev");
+          prevTab.current = next;
+          return next;
+        });
+        canvasScroll.scrollTo(0);
+      }
+    };
+    window.addEventListener("kell:studio-tab", onStudioTab);
+    return () => window.removeEventListener("kell:studio-tab", onStudioTab);
+  }, [canvasScroll]);
 
   const openSubmittedWay = (id: string) => {
     setEditingId(id);
