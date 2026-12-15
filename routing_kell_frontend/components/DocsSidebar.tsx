@@ -63,8 +63,6 @@ const SECTIONS = [
   },
 ] as const satisfies readonly DocSectionMeta[];
 
-const GROUPS: readonly DocSectionMeta["group"][] = ["Using keळ", "Building on keळ", "Pricing & Trust"];
-
 // Keep every legacy deep-link working cleanly.
 const LEGACY_ALIASES: Record<string, SectionId> = {
   run: "start",
@@ -212,7 +210,27 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
 
   return (
     <div className="dk-docs-shell">
-      <aside className="dk-docs-rail" aria-label="Documentation navigation">
+      <header className="dk-docs-topbar" aria-label="Documentation navigation">
+        <nav
+          className="dk-docs-nav"
+          aria-label="Documentation sections"
+          ref={slide("a.dk-docs-link", '[aria-current="page"]')}
+        >
+          {SECTIONS.map((s) => (
+            <a
+              key={s.id}
+              href={`#${s.id}`}
+              className="dk-docs-link"
+              aria-current={active === s.id ? "page" : undefined}
+              onClick={(e) => {
+                e.preventDefault();
+                go(s.id);
+              }}
+            >
+              <span>{s.label}</span>
+            </a>
+          ))}
+        </nav>
         <button
           type="button"
           className="dk-search-trigger"
@@ -227,36 +245,7 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
           </span>
           <kbd className="mono">⌘K</kbd>
         </button>
-        <nav
-          className="dk-docs-nav"
-          aria-label="Documentation sections"
-          ref={slide("a.dk-docs-link", '[aria-current="page"]')}
-        >
-          {GROUPS.map((group) => {
-            const items = SECTIONS.filter((s) => s.group === group);
-            if (!items.length) return null;
-            return (
-              <div key={group} className="dk-docs-group">
-                <span className="dk-docs-group-label mono">{group}</span>
-                {items.map((s) => (
-                  <a
-                    key={s.id}
-                    href={`#${s.id}`}
-                    className="dk-docs-link"
-                    aria-current={active === s.id ? "page" : undefined}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      go(s.id);
-                    }}
-                  >
-                    <span>{s.label}</span>
-                  </a>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-      </aside>
+      </header>
 
       {paletteOpen && typeof document !== "undefined" && createPortal(
         <div
@@ -347,7 +336,8 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
         document.body,
       )}
 
-      <article key={active} className="dk-docs-main" id={active}>
+      <div className="dk-docs-body">
+        <article key={active} className="dk-docs-main" id={active}>
         <span className="dk-docs-kicker mono">{currentMeta.kicker}</span>
 
         {active === "start" && (
@@ -613,27 +603,28 @@ export default function DocsSidebar({ legalDocs }: { legalDocs: LegalDoc[] }) {
         )}
       </article>
 
-      <aside className="dk-docs-aside" aria-label="Quick actions">
-        <div className="dk-aside-card">
-          <span className="dk-aside-title mono">Jump into keळ</span>
-          <Link href="/task" className="dk-aside-link">
-            <span>Browse Ways</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-          <Link href="/studio" className="dk-aside-link">
-            <span>Creator Studio</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-          <Link href="/studio?tab=catalog" className="dk-aside-link">
-            <span>Models, tools, &amp; MCP</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-          <Link href="/account/earnings" className="dk-aside-link">
-            <span>Earnings</span>
-            <span aria-hidden="true">→</span>
-          </Link>
-        </div>
-      </aside>
+        <aside className="dk-docs-aside" aria-label="Quick actions">
+          <div className="dk-aside-card">
+            <span className="dk-aside-title mono">Jump into keळ</span>
+            <Link href="/task" className="dk-aside-link">
+              <span>Browse Ways</span>
+              <span aria-hidden="true">→</span>
+            </Link>
+            <Link href="/studio" className="dk-aside-link">
+              <span>Creator Studio</span>
+              <span aria-hidden="true">→</span>
+            </Link>
+            <Link href="/studio?tab=catalog" className="dk-aside-link">
+              <span>Models, tools, &amp; MCP</span>
+              <span aria-hidden="true">→</span>
+            </Link>
+            <Link href="/account/earnings" className="dk-aside-link">
+              <span>Earnings</span>
+              <span aria-hidden="true">→</span>
+            </Link>
+          </div>
+        </aside>
+      </div>
     </div>
   );
 }

@@ -96,54 +96,46 @@
 .st-shell {
   flex: 1 1 auto;
   min-height: 0;
-  display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 0;
-  align-items: stretch;
   overflow: hidden;
   background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--rule);
-}
-
-@media (max-width: 1120px) {
-  .st-shell {
-    grid-template-columns: 200px minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 780px) {
   .st-shell {
-    grid-template-columns: minmax(0, 1fr);
     overflow: visible;
   }
 }
 
-/* Left Studio Rail matching /chat (.dg-side): full-height warm parchment with inset divider */
-.st-rail {
+/* Top Studio Header & Horizontal Tab Bar (replaces inner left sidebar) */
+.st-topbar {
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-height: 0;
-  height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 16px 12px 16px 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  flex-wrap: wrap;
+  padding: 16px 24px 14px;
   background: var(--paper);
-  box-shadow: inset -1px 0 0 var(--rule);
+  box-shadow: inset 0 -1px 0 var(--rule);
 }
 
-.st-rail-brand {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 4px 2px 6px;
-}
-
-.st-rail-logo {
+.st-topbar-brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 6px;
+  min-width: 0;
+}
+
+.st-topbar-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  line-height: 1.2;
 }
 
 .st-rail-dot {
@@ -155,63 +147,26 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--yellow) 24%, transparent);
 }
 
-.st-rail-logo-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.st-rail-brand-title {
-  font-size: 14.5px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink);
-  line-height: 1.2;
-}
-
-.st-rail-brand-sub {
-  font-size: 11.5px;
-  color: var(--text-2);
-  line-height: 1.2;
-}
-
-.st-rail-browse {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: 34px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--text-2);
-  box-shadow: var(--shadow-btn);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-decoration: none;
-  transition: transform var(--dg-micro-d) var(--dg-micro), box-shadow var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro);
-}
-
-.st-rail-browse:hover {
-  color: var(--ink);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-btn-hover);
-}
-
 .st-nav {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
   gap: 4px;
-  padding: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px;
   border: 0;
-  border-radius: 16px;
+  border-radius: 999px;
   background: var(--liquid-glass-sheen), var(--liquid-glass-bg-strong);
   -webkit-backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
   backdrop-filter: var(--liquid-glass-blur, blur(24px) saturate(1.75));
   box-shadow: var(--liquid-glass-shadow, var(--shadow-card));
+}
+
+.st-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .st-nav.dg-slide::before,
@@ -222,17 +177,13 @@
   top: 0;
   width: var(--hl-w, 0px);
   height: var(--hl-h, 0px);
-  border-radius: 10px;
+  border-radius: 999px;
   background: var(--liquid-glass-hl, var(--soft));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .48), 0 2px 8px rgba(23, 23, 23, .08);
   opacity: var(--hl-on, 0);
   pointer-events: none;
   transform: translate3d(var(--hl-x, 0px), var(--hl-y, 0px), 0);
   transition: transform 240ms var(--dg-apple), width 240ms var(--dg-apple), height 240ms var(--dg-apple), opacity 140ms ease;
-}
-
-.st-seg.dg-slide::before {
-  border-radius: 999px;
 }
 
 .st-nav.dg-slide[data-snap]::before,
@@ -243,19 +194,20 @@
 .st-tab {
   position: relative;
   z-index: 1;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 12px;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 7px 14px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-2);
   font: inherit;
-  font-size: 14px;
-  text-align: left;
+  font-size: 13.5px;
+  text-decoration: none;
   cursor: pointer;
   transition: color var(--dg-micro-d) var(--dg-micro), transform var(--dg-micro-d) var(--dg-micro);
 }
@@ -274,12 +226,22 @@
 }
 
 .st-tab-count {
-  font-size: 11px;
-  padding: 2px 8px;
+  font-size: 10.5px;
+  padding: 1px 7px;
   border: 0;
   border-radius: 999px;
   background: var(--paper);
   color: var(--text-2);
+}
+
+@media (max-width: 780px) {
+  .st-topbar {
+    padding: 12px 16px;
+    gap: 10px;
+  }
+  .st-nav {
+    width: 100%;
+  }
 }
 
 .st-rail-links {
@@ -548,13 +510,123 @@
   font-size: 0.9em;
 }
 
-/* Import & starter workflow templates row in Create a new Way */
-.st-import-row {
+/* Author a Way toolbar: 3 modes on top left, icon buttons (New / Guide / Docs) on top right */
+.st-author-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.st-author-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--liquid-glass-btn-bg, var(--paper));
+  -webkit-backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  backdrop-filter: var(--liquid-glass-btn-blur, blur(14px) saturate(1.55));
+  color: var(--text-2);
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform var(--dg-micro-d) var(--dg-micro),
+    box-shadow var(--dg-micro-d) var(--dg-micro),
+    color var(--dg-micro-d) var(--dg-micro),
+    background-color var(--dg-micro-d) var(--dg-micro);
+}
+
+.st-icon-btn:hover {
+  color: var(--ink);
+  background: var(--liquid-glass-btn-bg-hover, var(--soft));
+  box-shadow: var(--liquid-glass-btn-shadow-hover, var(--shadow-btn-hover));
+  transform: translateY(-1px);
+}
+
+.st-icon-btn:active {
+  transform: scale(0.94);
+  box-shadow: var(--shadow-btn-active);
+}
+
+.st-icon-btn:focus-visible {
+  outline: 2px solid var(--cobalt);
+  outline-offset: 2px;
+}
+
+/* Import row: balanced 2-column strip aligning FilePick and Import from GitHub */
+.st-import-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.st-import-row .dg-filepick {
+  min-height: 46px;
+  padding: 9px 14px;
+  border-radius: 12px;
+}
+
+.st-import-row .dg-filepick-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.st-import-row .dg-filepick-copy b {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.st-import-row .gi-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform var(--dg-micro-d) var(--dg-micro),
+    box-shadow var(--dg-micro-d) var(--dg-micro),
+    background-color var(--dg-micro-d) var(--dg-micro);
+}
+
+.st-import-row .gi-trigger:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-card-hover);
+  background: var(--soft);
+}
+
+.st-import-row .gi-trigger:active {
+  transform: scale(0.97);
+  box-shadow: var(--shadow-btn-active);
+}
+
+@media (max-width: 560px) {
+  .st-import-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Draft with Gemini / Claude / ChatGPT helper card */
@@ -1785,6 +1857,7 @@
 /* Fallbacks required by docs/ios_animation.md §5 & §6 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .st-nav,
+  .st-icon-btn,
   .st-insp-box,
   .st-catalog-sheet,
   .st-inspect-drawer,
@@ -1798,6 +1871,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .st-nav,
+  .st-icon-btn,
   .st-insp-box,
   .st-catalog-sheet,
   .st-inspect-drawer,

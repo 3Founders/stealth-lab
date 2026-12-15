@@ -188,7 +188,9 @@ export default function FilePick({
       </span>
       <span className="dg-filepick-copy">
         <b>{busy ? "Reading…" : value ? "Replace the file" : label || "Drop a file here"}</b>
-        <small>{value || hint || (multiple ? "or choose files" : "or choose one")}</small>
+        {(value || hint !== "") && (
+          <small>{value || hint || (multiple ? "or choose files" : "or choose one")}</small>
+        )}
       </span>
       {value && onClear ? (
         <button

@@ -247,7 +247,6 @@ export default function CreatorStudio() {
 
   const api = useMemo(() => submissionsApi({ token: getAccessToken }), []);
   const slide = useSlideHighlight();
-  const railScroll = useSmoothScroll();
   const canvasScroll = useSmoothScroll();
   const formPaneScroll = useSmoothScroll();
   const mdPaneScroll = useSmoothScroll();
@@ -863,19 +862,11 @@ export default function CreatorStudio() {
       )}
 
       {session && (
-        <div className="st-shell" data-layout="split">
-          <aside className="st-rail" ref={railScroll.attach} data-lenis-prevent aria-label="Studio navigation">
-            <div className="st-rail-brand">
-              <div className="st-rail-logo">
-                <span className="st-rail-dot" aria-hidden="true" />
-                <div className="st-rail-logo-text">
-                  <span className="st-rail-brand-title">Creator Studio</span>
-                  <span className="st-rail-brand-sub">Author &amp; manage Ways</span>
-                </div>
-              </div>
-              <Link href="/task" className="st-rail-browse">
-                <span>← Browse Goals</span>
-              </Link>
+        <div className="st-shell" data-layout="top-tabs">
+          <header className="st-topbar" aria-label="Studio navigation">
+            <div className="st-topbar-brand">
+              <span className="st-rail-dot" aria-hidden="true" />
+              <h1 className="st-topbar-title">Creator Studio</h1>
             </div>
             <nav
               className="st-nav"
@@ -924,12 +915,8 @@ export default function CreatorStudio() {
                 <span>Earnings</span>
                 <span aria-hidden="true">→</span>
               </Link>
-              <button type="button" className="st-tab" onClick={() => setGuideOpen(true)}>
-                <span>Studio Guide &amp; Docs</span>
-                <span aria-hidden="true">?</span>
-              </button>
             </nav>
-          </aside>
+          </header>
 
           <main
             className="st-canvas"
@@ -939,54 +926,80 @@ export default function CreatorStudio() {
           >
             {tab === "create" && (
               <div key="create" className={`st-pane${isSplit ? " st-pane-split" : ""}`} data-dir={dir}>
-                <div className="st-section-head">
-                  <h2>Create a new Way</h2>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <div className="st-author-bar">
+                  <div
+                    className="st-seg"
+                    role="tablist"
+                    aria-label="Authoring format"
+                    ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
+                  >
                     <button
                       type="button"
-                      className="st-btn"
+                      role="tab"
+                      className="st-seg-btn"
+                      aria-selected={authorMode === "split"}
+                      onClick={() => setAuthorMode("split")}
+                    >
+                      Split view
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="st-seg-btn"
+                      aria-selected={authorMode === "guided"}
+                      onClick={() => setAuthorMode("guided")}
+                    >
+                      Guided form
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      className="st-seg-btn"
+                      aria-selected={authorMode === "markdown"}
+                      onClick={() => setAuthorMode("markdown")}
+                    >
+                      Markdown
+                    </button>
+                  </div>
+                  <div className="st-author-actions">
+                    <button
+                      type="button"
+                      className="st-icon-btn"
                       onClick={resetToBlankDraft}
-                      title="Clear the editor and start a blank Way"
+                      aria-label="New blank Way"
+                      title="New blank Way"
                     >
-                      New blank
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                        <line x1="12" y1="18" x2="12" y2="12" />
+                        <line x1="9" y1="15" x2="15" y2="15" />
+                      </svg>
                     </button>
-                    <button type="button" className="st-btn" onClick={() => setGuideOpen(true)}>
-                      Guide &amp; Docs
-                    </button>
-                    <div
-                      className="st-seg"
-                      role="tablist"
-                      aria-label="Authoring format"
-                      ref={slide('button.st-seg-btn', '[aria-selected="true"]')}
+                    <button
+                      type="button"
+                      className="st-icon-btn"
+                      onClick={() => setGuideOpen(true)}
+                      aria-label="Studio Guide"
+                      title="Studio Guide"
                     >
-                      <button
-                        type="button"
-                        role="tab"
-                        className="st-seg-btn"
-                        aria-selected={authorMode === "split"}
-                        onClick={() => setAuthorMode("split")}
-                      >
-                        Split view
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        className="st-seg-btn"
-                        aria-selected={authorMode === "guided"}
-                        onClick={() => setAuthorMode("guided")}
-                      >
-                        Guided form
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        className="st-seg-btn"
-                        aria-selected={authorMode === "markdown"}
-                        onClick={() => setAuthorMode("markdown")}
-                      >
-                        Markdown
-                      </button>
-                    </div>
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="10" />
+                        <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+                      </svg>
+                    </button>
+                    <Link
+                      href="/docs"
+                      className="st-icon-btn"
+                      aria-label="Documentation"
+                      title="Documentation"
+                    >
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+                        <path d="M8 7h8" />
+                        <path d="M8 11h6" />
+                      </svg>
+                    </Link>
                   </div>
                 </div>
 
@@ -1158,8 +1171,8 @@ export default function CreatorStudio() {
                           as="text"
                           multiple
                           accept=".md,.markdown,.txt"
-                          label="Drop procedure.md / goal.md files here"
-                          hint="select one or multiple .md files"
+                          label="Drop procedure.md / goal.md"
+                          hint=""
                           value={uploadedName || undefined}
                           onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
                           onChange={(_ev, results) => handleUploadFiles(results)}
@@ -1250,8 +1263,8 @@ export default function CreatorStudio() {
                         as="text"
                         multiple
                         accept=".md,.markdown,.txt"
-                        label="Drop procedure.md / goal.md files here"
-                        hint="select one or multiple .md files"
+                        label="Drop procedure.md / goal.md"
+                        hint=""
                         value={uploadedName || undefined}
                         onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
                         onChange={(_ev, results) => handleUploadFiles(results)}
@@ -1276,12 +1289,13 @@ export default function CreatorStudio() {
                         as="text"
                         multiple
                         accept=".md,.markdown,.txt"
-                        label="Drop procedure.md / goal.md files here"
-                        hint="select one or multiple .md files"
+                        label="Drop procedure.md / goal.md"
+                        hint=""
                         value={uploadedName || undefined}
                         onClear={() => { setUploadedName(""); setUploadQueue([]); setActiveQueueId(null); }}
                         onChange={(_ev, results) => handleUploadFiles(results)}
                       />
+                      <GithubImportDialog defaultMode="publish_way" />
                     </div>
                     <div className="st-md-bar">
                       <div
