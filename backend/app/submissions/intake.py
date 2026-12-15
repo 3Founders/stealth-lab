@@ -361,8 +361,18 @@ def parse(payload: Any) -> Submission:
         if raw_model and raw_model.lower() == "auto":
             raw_model = None
         step_inputs = classify_inputs(raw.get("inputs"), f"{where} inputs")
-        steps.append(Step(i, kind, title, description_i, prompt, locator, classify_produces(raw.get("produces"),
-                                                                                           f"{where} produces"),
+        raw_produces_val = raw.get("produces")
+        raw_outputs_val = raw.get("outputs")
+        merged_produces: list[str] = []
+        for src in (raw_produces_val, raw_outputs_val):
+            if isinstance(src, str) and src.strip():
+                merged_produces.extend([p.strip() for p in src.split(",") if p.strip()])
+            elif isinstance(src, list):
+                merged_produces.extend([str(x).strip() for x in src if isinstance(x, str) and x.strip()])
+            elif isinstance(src, dict) and isinstance(src.get("name"), str) and src["name"].strip():
+                merged_produces.append(src["name"].strip())
+        step_produces = classify_produces(merged_produces or None, f"{where} produces")
+        steps.append(Step(i, kind, title, description_i, prompt, locator, step_produces,
                           coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
