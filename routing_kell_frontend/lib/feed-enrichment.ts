@@ -9,6 +9,7 @@ import type { ExampleRunData } from "@/components/way/ExampleOutputCanvas";
 export type FeedReview = {
   id: string;
   parent_id?: string | null;
+  author_id?: string | null;
   author_name?: string | null;
   author_handle?: string | null;
   rating?: number | null;

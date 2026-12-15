@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { MCP_ORIGIN } from "@/lib/connector";
 import { springVars } from "@/lib/chat/spring";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import PersonAvatar from "@/components/chat/PersonAvatar";
@@ -113,10 +114,10 @@ function CommentRow({
     >
       <div className="kct-gutter">
         <PersonAvatar
-          sub={undefined}
+          sub={node.author_id || undefined}
           selfSub=""
           initials={initialsOf(author)}
-          photoUrl={null}
+          photoUrl={node.author_id ? `${MCP_ORIGIN}/v1/people/${encodeURIComponent(node.author_id)}/photo` : null}
           className={variant === "reddit" ? "kct-avatar" : "kct-avatar kct-avatar-sm"}
         />
         {variant === "reddit" && (childCount > 0 || !collapsed) && (

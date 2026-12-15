@@ -294,6 +294,7 @@ async def get_social(
     comment_rows = await pool.fetch(
         """SELECT c.id::text AS id,
                   c.parent_id::text AS parent_id,
+                  c.author_user_id::text AS author_id,
                   COALESCE(
                       NULLIF(NULLIF(trim(c.author_name), ''), 'kell member'),
                       NULLIF(trim(u.display_name), ''),
@@ -336,6 +337,7 @@ async def get_social(
             {
                 "id": r["id"],
                 "parent_id": r["parent_id"],
+                "author_id": r["author_id"],
                 "author_name": r["author_name"],
                 "author_handle": r["author_handle"],
                 "body": r["body"],
@@ -351,6 +353,7 @@ async def get_social(
     try:
         legacy_rows = await pool.fetch(
             """SELECT r.id::text AS id,
+                      r.author_user_id::text AS author_id,
                       COALESCE(
                           NULLIF(NULLIF(trim(r.author_name), ''), 'kell user'),
                           NULLIF(trim(u.display_name), ''),
@@ -393,6 +396,7 @@ async def get_social(
                 {
                     "id": r["id"],
                     "parent_id": None,
+                    "author_id": r["author_id"],
                     "author_name": r["author_name"],
                     "author_handle": r["author_handle"],
                     "body": r["body"],
@@ -631,6 +635,7 @@ async def add_comment(
     return {
         "id": row["id"],
         "parent_id": row["parent_id"],
+        "author_id": uid,
         "author_name": row["author_name"],
         "author_handle": row["author_handle"],
         "body": row["body"],
