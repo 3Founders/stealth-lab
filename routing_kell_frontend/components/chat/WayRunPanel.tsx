@@ -31,6 +31,7 @@ import Markdown from "@/components/chat/Markdown"
 import FilePick from "@/components/chat/FilePick"
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight"
 import { useSmoothScroll } from "@/components/chat/useSmoothScroll"
+import StepTraceInspector from "@/components/chat/StepTraceInspector"
 
 type InputDef = {
   step: number; step_title: string; key: string; label: string; required: boolean; help: string
@@ -681,19 +682,16 @@ function WorkspaceInspector({
                 </section>
               )}
 
-              {/* 4. Step progress */}
+              {/* 4. Two-Level Zoom: Step progress (Level 1 DAG) + Inner Execution Trace (Level 2) */}
               {commitSteps.length > 0 && (
-                <section className="dg-way-ws-block" aria-label="Step status">
-                  <h3>Step progress</h3>
-                  <ol className="dg-way-dag">
-                    {commitSteps.map((s) => (
-                      <li key={s.coord} data-status={String(s.status).toLowerCase()}>
-                        <span className="dg-way-dag-title">{s.label}</span>
-                        <span className="dg-way-ws-state">{String(s.status).toLowerCase()}</span>
-                      </li>
-                    ))}
-                  </ol>
-                </section>
+                <StepTraceInspector
+                  board={board}
+                  commitSteps={commitSteps}
+                  rawFields={rawFields}
+                  wsTree={wsTree}
+                  fallbackSteps={fallbackSteps}
+                  fallbackOutputs={fallbackOutputs}
+                />
               )}
 
               {/* 5. Technical blackboard fields & pins (collapsible so buyers aren't overwhelmed) */}
@@ -1378,6 +1376,29 @@ export default function WayRunPanel({
   const [boardLoaded, setBoardLoaded] = useState(Boolean(initialSnap?.boardLoaded))
   /** `Guided` is the full deck (default); `Your steps` shows only steps needing human intervention; `Workspace` shows deliverables, inputs & commits; `Procedure` shows `procedure.md`. */
   const [pane, setPane] = useState<"guided" | "human" | "workspace" | "procedure">("guided")
+  const [shredConfirm, setShredConfirm] = useState(false)
+  const [shredding, setShredding] = useState(false)
+  const [shreddedInfo, setShreddedInfo] = useState<{ run_ids?: string[]; objects_deleted?: number } | null>(null)
+  const [shredError, setShredError] = useState<string | null>(null)
+
+  async function shredRunData() {
+    if (!roomId || shredding) return
+    setShredding(true)
+    setShredError(null)
+    try {
+      const res = await call<{ shredded?: boolean; run_ids?: string[]; objects_deleted?: number }>(
+        `/v1/rooms/${encodeURIComponent(roomId)}/shred`,
+        { method: "POST", body: {} },
+      )
+      setShreddedInfo(res)
+      setShredConfirm(false)
+      setBoard(null)
+    } catch (e) {
+      setShredError(e instanceof Error ? e.message : "Failed to shred run data")
+    } finally {
+      setShredding(false)
+    }
+  }
   /** A field the person is editing, by key, and what they have typed. */
   const [editing, setEditing] = useState<{ key: string; text: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -2503,7 +2524,56 @@ export default function WayRunPanel({
             {p === "guided" ? "Guided" : p === "human" ? "Your steps" : p === "workspace" ? "Workspace" : "Procedure"}
           </button>
         ))}
+        {roomId && !shreddedInfo && (
+          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
+            {!shredConfirm ? (
+              <button
+                type="button"
+                className="dg-way-pane-tab"
+                style={{ color: "var(--danger, #b91c1c)", fontSize: "0.78rem" }}
+                title="Cryptographically destroy this run's encryption key, inputs, outputs, and blobs"
+                onClick={() => setShredConfirm(true)}
+              >
+                Shred run data
+              </button>
+            ) : (
+              <>
+                <span style={{ fontSize: "0.75rem", color: "var(--danger, #b91c1c)" }}>
+                  Permanently destroy key &amp; data?
+                </span>
+                <button
+                  type="button"
+                  className="dg-btn"
+                  style={{ background: "#b91c1c", color: "#fff", padding: "3px 10px", fontSize: "0.75rem" }}
+                  disabled={shredding}
+                  onClick={shredRunData}
+                >
+                  {shredding ? "Shredding…" : "Confirm shred"}
+                </button>
+                <button
+                  type="button"
+                  className="dg-way-pane-tab"
+                  style={{ fontSize: "0.75rem" }}
+                  disabled={shredding}
+                  onClick={() => setShredConfirm(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
+      {shredError && (
+        <div role="alert" style={{ padding: "8px 12px", margin: "6px 0", borderRadius: 8, background: "rgba(185,28,28,0.08)", color: "#b91c1c", fontSize: "0.82rem" }}>
+          {shredError}
+        </div>
+      )}
+      {shreddedInfo && (
+        <div role="status" style={{ padding: "10px 14px", margin: "8px 0", borderRadius: 10, border: "1px solid rgba(22,163,74,0.35)", background: "rgba(22,163,74,0.08)", fontSize: "0.84rem" }}>
+          <strong>Run data cryptographically shredded.</strong> The per-run encryption key, inputs, outputs, revisions, and unreferenced blobs for {(shreddedInfo.run_ids || []).length || 1} run(s) have been permanently destroyed.
+        </div>
+      )}
       {(refutations.length > 0 || wsAgents.length > 0 || agentMessages.length > 0) && (
         <section className="dg-way-children" aria-label="Agents and refutations">
           {(wsAgents.length > 0 || agentMessages.length > 0) && (

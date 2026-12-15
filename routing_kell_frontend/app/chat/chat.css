@@ -4165,3 +4165,248 @@ span.dg-replyq { cursor: default; }
     gap: 4px;
   }
 }
+
+/* ── Two-Level Zoom: Workspace Step Execution Trace Inspector (docs/design.md + ios_animation.md) ── */
+.dg-trace-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.dg-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.dg-trace-item {
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  transition: box-shadow var(--dg-micro-d, 160ms) ease;
+}
+
+.dg-trace-item[data-open="true"] {
+  box-shadow: var(--shadow-card-hover);
+}
+
+.dg-trace-row {
+  display: flex;
+  width: 100%;
+}
+
+.dg-trace-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.dg-trace-toggle:hover {
+  background: var(--paper);
+}
+
+.dg-trace-toggle:active {
+  transform: scale(0.995);
+}
+
+.dg-trace-coord {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dg-trace-pills {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dg-trace-caret {
+  font-size: 11px;
+  color: var(--grey);
+  margin-left: 2px;
+}
+
+@keyframes dg-trace-open {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.dg-trace-drawer {
+  padding: 12px 14px 14px;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: dg-trace-open 240ms var(--dg-apple, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+.dg-trace-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dg-trace-meta-left,
+.dg-trace-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dg-trace-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.dg-trace-chip[data-tone="ok"] {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.dg-trace-chip[data-tone="err"] {
+  background: rgba(185, 28, 28, 0.12);
+  color: var(--critical, #b91c1c);
+  box-shadow: none;
+}
+
+.dg-trace-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dg-trace-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--grey);
+}
+
+.dg-trace-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dg-trace-writes,
+.dg-trace-files,
+.dg-trace-calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dg-trace-writes li,
+.dg-trace-files li,
+.dg-trace-calls li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dg-trace-write-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dg-trace-write-val {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.dg-trace-call-args {
+  font-size: 12px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.dg-trace-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: "Cascadia Mono", ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 280px;
+  overflow: auto;
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+
+.dg-trace-pre[data-tone="err"] {
+  color: var(--critical, #b91c1c);
+  background: rgba(185, 28, 28, 0.06);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-trace-drawer,
+  .dg-trace-toggle,
+  .dg-trace-item {
+    animation: none !important;
+    transition: none !important;
+  }
+}

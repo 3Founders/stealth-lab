@@ -79,6 +79,7 @@ export type TrialField = {
   label: string;
   section: string;
   sensitivity: "PUBLIC" | "INTERNAL" | "PRIVATE";
+  integrity?: "trusted" | "untrusted" | string;
   author: string;
   pinned: boolean;
 };
