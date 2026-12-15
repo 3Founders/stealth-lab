@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import LoadMore from "@/components/LoadMore";
 import { listPublicWaysPage, type PublicWay } from "@/lib/public-ways";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { priceLabel } from "@/lib/way-rate";
@@ -94,7 +95,10 @@ export default function GoalPage({ id }: { id: string }) {
   const [abstracts, setAbstracts] = useState<GoalRelationNode[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pageCtx = useRef({ query: "", goalId: "", offset: 0, busy: false });
 
   useEffect(() => {
     let live = true;
@@ -135,10 +139,17 @@ export default function GoalPage({ id }: { id: string }) {
       }
 
       let fetchedWays: PublicWay[] = [];
+      let nextHasMore = false;
+      let nextOffset = 0;
+      let pageQuery = "";
+      let pageGoalId = "";
       if (effectiveGoalId) {
-        const byGoal = await listPublicWaysPage("", 30, 0, effectiveGoalId);
+        const byGoal = await listPublicWaysPage("", 16, 0, effectiveGoalId);
         if (byGoal.kind === "ok" && byGoal.data.ways.length > 0) {
           fetchedWays = byGoal.data.ways;
+          nextHasMore = byGoal.data.hasMore;
+          nextOffset = byGoal.data.nextOffset;
+          pageGoalId = effectiveGoalId;
         }
       }
 
@@ -181,8 +192,14 @@ export default function GoalPage({ id }: { id: string }) {
       }
 
       if (fetchedWays.length === 0 && (canonicalName || qName)) {
-        const byName = await listPublicWaysPage(canonicalName || qName, 24, 0);
-        if (byName.kind === "ok") fetchedWays = byName.data.ways;
+        const term = canonicalName || qName;
+        const byName = await listPublicWaysPage(term, 16, 0);
+        if (byName.kind === "ok") {
+          fetchedWays = byName.data.ways;
+          nextHasMore = byName.data.hasMore;
+          nextOffset = byName.data.nextOffset;
+          pageQuery = term;
+        }
       }
 
       if (!live) return;
@@ -194,8 +211,10 @@ export default function GoalPage({ id }: { id: string }) {
         return (b.step_count || 0) - (a.step_count || 0);
       });
 
+      pageCtx.current = { query: pageQuery, goalId: pageGoalId, offset: nextOffset, busy: false };
       setGoalName(canonicalName || qName || ranked[0]?.goal_name || "Goal");
       setWays(ranked);
+      setHasMore(nextHasMore);
       setHoveredId(ranked[0]?.id ?? null);
       setLoading(false);
     }
@@ -210,6 +229,23 @@ export default function GoalPage({ id }: { id: string }) {
       live = false;
     };
   }, [id]);
+
+  const loadMoreWays = useCallback(async () => {
+    const ctx = pageCtx.current;
+    if (ctx.busy || !hasMore) return;
+    ctx.busy = true;
+    setLoadingMore(true);
+    const page = await listPublicWaysPage(ctx.query, 16, ctx.offset, ctx.goalId);
+    ctx.busy = false;
+    setLoadingMore(false);
+    if (page.kind !== "ok") return;
+    ctx.offset = page.data.nextOffset;
+    setHasMore(page.data.hasMore);
+    setWays((prev) => {
+      const seen = new Set(prev.map((w) => w.id));
+      return [...prev, ...page.data.ways.filter((w) => !seen.has(w.id))];
+    });
+  }, [hasMore]);
 
   const activeWay = ways.find((w) => w.id === hoveredId) || ways[0] || null;
   const firstSpec = specializes[0] || null;
@@ -292,6 +328,15 @@ export default function GoalPage({ id }: { id: string }) {
               );
             })}
           </ol>
+        )}
+
+        {!loading && (
+          <LoadMore
+            hasMore={hasMore}
+            busy={loadingMore}
+            onMore={loadMoreWays}
+            label="more procedures"
+          />
         )}
       </div>
 

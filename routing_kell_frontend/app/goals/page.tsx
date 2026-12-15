@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
 import { springVars } from "@/lib/chat/spring";
@@ -25,7 +26,7 @@ type DirectoryGoal = {
  */
 export default function GoalsIndexPage() {
   const [query, setQuery] = useState("");
-  const publicWays = usePublicWays(40);
+  const publicWays = usePublicWays(20);
   const motionVars = useMemo(() => springVars(), []);
 
   useEffect(() => {
@@ -134,6 +135,15 @@ export default function GoalsIndexPage() {
               </li>
             ))}
           </ol>
+        )}
+
+        {publicWays.state === "ok" && (
+          <LoadMore
+            hasMore={publicWays.hasMore}
+            busy={publicWays.loadingMore}
+            onMore={publicWays.more}
+            label="more Goals"
+          />
         )}
       </div>
     </section>
