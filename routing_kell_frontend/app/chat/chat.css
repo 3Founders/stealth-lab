@@ -4410,3 +4410,48 @@ span.dg-replyq { cursor: default; }
     transition: none !important;
   }
 }
+
+/* ── WorkspaceInspector Scroll Containers (fixes .wr-body overflow:hidden clipping) ── */
+.dg-way-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dg-way-workspace > .wr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.dg-way-workspace .wr-rail {
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.dg-way-workspace .wr-page {
+  min-height: 0;
+  max-width: none;
+  padding: 18px 22px 36px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 760px) {
+  .dg-way-workspace .wr-rail {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 8px;
+  }
+}

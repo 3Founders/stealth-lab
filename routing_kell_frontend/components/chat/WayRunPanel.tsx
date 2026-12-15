@@ -366,6 +366,8 @@ function WorkspaceInspector({
 }) {
   const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const [showInternal, setShowInternal] = useState(false)
+  const wsRailScroll = useSmoothScroll()
+  const wsPageScroll = useSmoothScroll()
 
   // Build commit list from `board.revisions`, always ensuring HEAD is present as the last tab.
   const headRev = revision ?? board?.revision ?? 1
@@ -531,7 +533,7 @@ function WorkspaceInspector({
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
       <div className="wr-body">
-        <nav className="wr-rail" aria-label="Revisions">
+        <nav ref={wsRailScroll.attach} className="wr-rail" aria-label="Revisions">
           {commits.map((c, idx) => {
             const selected = idx === activeIdx
             const addN = c.workspace_diff?.added?.length || 0
@@ -558,7 +560,7 @@ function WorkspaceInspector({
           })}
         </nav>
 
-        <div className="wr-page">
+        <div ref={wsPageScroll.attach} className="wr-page">
           {activeCommit && (
             <div className="wr-card" data-state="done">
               <header className="wr-card-head">
