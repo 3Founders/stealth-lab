@@ -3,26 +3,29 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePublicWays } from "@/lib/use-public-ways";
-import type { PublicWay } from "@/lib/public-ways";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
-import { ProcedurePostCard } from "@/components/feed/TwitterFeed";
 import { springVars } from "@/lib/chat/spring";
+import { ArrowLeftIcon, ArrowRightIcon } from "@/components/feed/FeedIcons";
 import "@/components/feed/feed.css";
 import "../task/route.css";
 
-type GoalSummary = {
+type DirectoryGoal = {
   key: string;
   name: string;
   description: string;
   href: string;
   wayCount: number;
-  creators: string[];
-  topProcedure: PublicWay | null;
 };
 
+/**
+ * Part 5 — Goal Directory (`/goals`):
+ * Continuous ranked list of Goals (no boxy cards, hairline dividers):
+ * - Left/Main: Rank, Goal title, truncated description (2 lines), procedure count
+ * - Right side: Sleek `Specializes` and `Generalises` icon buttons.
+ */
 export default function GoalsIndexPage() {
   const [query, setQuery] = useState("");
-  const publicWays = usePublicWays(36);
+  const publicWays = usePublicWays(40);
   const motionVars = useMemo(() => springVars(), []);
 
   useEffect(() => {
@@ -35,59 +38,44 @@ export default function GoalsIndexPage() {
     void publicWays.load(query);
   }
 
-  const goals = useMemo<GoalSummary[]>(() => {
-    const map = new Map<string, GoalSummary>();
+  const goals = useMemo<DirectoryGoal[]>(() => {
+    const map = new Map<string, DirectoryGoal>();
     for (const g of publicWays.goals) {
       const k = g.canonical_name.trim().toLowerCase();
       map.set(k, {
         key: g.id,
         name: g.canonical_name,
-        description: g.aliases?.length ? `Also known as: ${g.aliases.slice(0, 3).join(", ")}` : "Canonical Goal feed with community procedures and verified outcomes.",
+        description: g.aliases?.length
+          ? `Also known as ${g.aliases.slice(0, 3).join(", ")}.`
+          : "Canonical Goal with ranked procedures and verified outcomes.",
         href: `/goal/${encodeURIComponent(g.id)}?name=${encodeURIComponent(g.canonical_name)}&gid=${encodeURIComponent(g.id)}`,
         wayCount: g.procedure_count,
-        creators: [],
-        topProcedure: null,
       });
     }
     for (const w of publicWays.ways) {
       const k = w.goal_name.trim().toLowerCase();
-      const creator = w.creator?.display_name || w.creator?.username || "kell creator";
       const existing = map.get(k);
       if (existing) {
-        existing.wayCount = Math.max(existing.wayCount, 1);
-        if (!existing.description || existing.description.startsWith("Canonical Goal feed")) {
+        existing.wayCount += 1;
+        if (!existing.description || existing.description.startsWith("Canonical Goal")) {
           existing.description = w.description || existing.description;
         }
-        if (!existing.topProcedure || (existing.topProcedure.status !== "approved" && w.status === "approved")) {
-          existing.topProcedure = w;
-        }
-        if (!existing.creators.includes(creator)) existing.creators.push(creator);
       } else {
         map.set(k, {
           key: w.id,
           name: w.goal_name,
-          description: w.description || "Procedures and verified outcomes for this Goal.",
+          description: w.description || "Ranked procedures and verified outcomes for this Goal.",
           href: goalHrefForWay(w),
           wayCount: 1,
-          creators: [creator],
-          topProcedure: w,
         });
       }
     }
-    return Array.from(map.values());
+    return Array.from(map.values()).sort((a, b) => b.wayCount - a.wayCount);
   }, [publicWays.goals, publicWays.ways]);
 
   return (
     <section className="frame grid task-top" style={{ ...motionVars, paddingBottom: 120 }}>
-      <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap", marginBottom: 12 }}>
-        <div>
-          <span className="kf-goal-kicker">Canonical Objects</span>
-          <h1 className="h2" style={{ margin: "4px 0 0" }}>Goals</h1>
-        </div>
-        <Link href="/task?view=twitter" className="kf-btn-glass">
-          ← Back to feed
-        </Link>
-      </div>
+      <h1 className="visually-hidden">Goal Directory</h1>
 
       <form className="task-search" onSubmit={run} role="search">
         <label htmlFor="goals-search" className="visually-hidden">Search Goals</label>
@@ -97,49 +85,55 @@ export default function GoalsIndexPage() {
           id="goals-search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search canonical Goals…"
+          placeholder="Search Goal directory…"
           autoComplete="off"
         />
         <button className="btn-ink" type="submit">Search</button>
       </form>
 
-      <div style={{ gridColumn: "1 / -1", marginTop: 24 }}>
-        {publicWays.state === "loading" && <p className="route-note" role="status">Loading Goals…</p>}
+      <div style={{ gridColumn: "1 / -1", maxWidth: 820, width: "100%", margin: "24px auto 0" }}>
+        {publicWays.state === "loading" && <p className="route-note" role="status" style={{ textAlign: "center" }}>Loading Goal directory…</p>}
         {publicWays.state === "ok" && goals.length === 0 && (
-          <p className="route-note">No Goals match that query yet.</p>
+          <p className="route-note" style={{ textAlign: "center" }}>No Goals match that query yet.</p>
         )}
+
         {goals.length > 0 && (
-          <div className="kf-goals-grid kf-feed-stage">
-            {goals.map((g) => {
-              const top = g.topProcedure;
-              return (
-                <article key={g.key} className="kf-goal-index-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <span className="kf-kind-badge">Goal</span>
-                    <span className="caption">{g.wayCount} procedure{g.wayCount === 1 ? "" : "s"}</span>
-                  </div>
-                  <h2 className="kf-goal-index-title">
-                    <Link href={g.href} style={{ color: "inherit", textDecoration: "none" }}>{g.name}</Link>
+          <ol className="kf-ranked-list kf-feed-stage" aria-label="Ranked Goals">
+            {goals.map((g, idx) => (
+              <li key={g.key} className="kf-dir-row">
+                <span className="kf-rank-num">#{idx + 1}</span>
+                <div style={{ minWidth: 0 }}>
+                  <h2 className="kf-dir-title">
+                    <Link href={g.href}>{g.name}</Link>
                   </h2>
-                  <p className="kf-attach-snippet">{g.description}</p>
-                  {top && (
-                    <div className="kf-goal-top-wrap">
-                      <span className="kf-kind-badge">Top procedure</span>
-                      <ProcedurePostCard way={top} hideGoalPill embedded />
-                    </div>
-                  )}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "auto", paddingTop: 8 }}>
-                    <span className="caption">
-                      {g.creators.length > 0 ? `By ${g.creators.slice(0, 2).join(", ")}` : "Community Goal"}
-                    </span>
-                    <Link href={g.href} className="caption" style={{ color: "var(--ink)", fontWeight: 600, textDecoration: "none" }}>
-                      Open Goal feed →
-                    </Link>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+                  <p className="kf-dir-desc">{g.description}</p>
+                  <span className="caption">
+                    {g.wayCount} procedure{g.wayCount === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <div className="kf-dir-rels">
+                  <Link
+                    href={g.href}
+                    className="kf-nav-pill"
+                    title={`Specializes of ${g.name}`}
+                    aria-label={`Specializes of ${g.name}`}
+                  >
+                    <ArrowLeftIcon size={13} />
+                    <span>Specializes</span>
+                  </Link>
+                  <Link
+                    href={g.href}
+                    className="kf-nav-pill"
+                    title={`Generalises of ${g.name}`}
+                    aria-label={`Generalises of ${g.name}`}
+                  >
+                    <span>Generalises</span>
+                    <ArrowRightIcon size={13} />
+                  </Link>
+                </div>
+              </li>
+            ))}
+          </ol>
         )}
       </div>
     </section>
