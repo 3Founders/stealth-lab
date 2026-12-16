@@ -37,6 +37,7 @@ header, and an auth middleware in front of it would refuse the preflight and blo
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import FastAPI
@@ -62,22 +63,30 @@ USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/mo
 INTERNAL_PREFIXES = ("/internal/", "/v1/internal/", "/v1/harness/")
 
 
+_AGENT_HANDOFF_PATH_RE = re.compile(
+    r"^/v1/rooms/[^/]+/agent-(brief|wait|resume|blobs/[0-9a-fA-F]{64})$"
+)
+
+
 def is_user_path(path: str) -> bool:
     """True only for the paths `app.main` serves from these routers."""
     # One-off Way checkout and preflight quote live on the MCP server (procedure_billing_routes.py),
     # not on app.api.procedures; letting `/v1/procedures` shadow them turned both into 404s.
     if path.startswith("/v1/procedures/") and (path.endswith("/purchase") or path.endswith("/quote")):
         return False
+    if _AGENT_HANDOFF_PATH_RE.match(path):
+        return False
     if path.startswith(USER_PREFIXES):
         return True
     return path.startswith("/v1/rooms/") and (
         "/canvas" in path or "/blobs" in path or "/recommendations" in path
-        or "/agent-" in path or path.endswith("/open") or path.endswith("/children")
+        or path.endswith("/agent-handoff") or path.endswith("/agent-presence")
+        or path.endswith("/open") or path.endswith("/children")
         or path.endswith("/shred") or path.endswith("/retention"))
 
 
 def is_internal_path(path: str) -> bool:
-    return path.startswith(INTERNAL_PREFIXES)
+    return path.startswith(INTERNAL_PREFIXES) or bool(_AGENT_HANDOFF_PATH_RE.match(path))
 
 
 def _new_app(title: str) -> FastAPI:
@@ -140,11 +149,12 @@ def _build_user_app() -> FastAPI:
 
 
 def _build_internal_app() -> FastAPI:
-    from app.api import harness_proxy, internal_blobs, internal_sandbox, internal_tools, internal_ways
+    from app.api import harness_proxy, internal_blobs, internal_sandbox, internal_tools, internal_ways, room_canvas
 
     app = _new_app("kell internal (mounted on the MCP server)")
     app.include_router(internal_sandbox.router)
     app.include_router(harness_proxy.router)
+    app.include_router(room_canvas.agent_router)
     # The kernel's tool bridge (S04 §3.6). It carries the credential, so it must not sit behind the actor
     # middleware: the caller is the kernel with `X-HTN-Internal-Token`, not a person with a bearer.
     app.include_router(internal_tools.router)

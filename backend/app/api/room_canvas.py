@@ -39,6 +39,7 @@ from app.services.auth_context import AuthContext
 from app.services.object_storage import get_store, sha256_hex, store_blob
 
 router = APIRouter(prefix="/v1/rooms", tags=["trial-canvas"])
+agent_router = APIRouter(prefix="/v1/rooms", tags=["coding-agent-handoff"])
 
 
 def _kernel() -> str:
@@ -529,6 +530,29 @@ async def room_children(
     return await fetch_room_children_snapshot(request.app.state.pool, room_id, principal.subject)
 
 
+@router.get("/{room_id}/trace")
+async def room_trace(
+    room_id: str,
+    request: Request,
+    include_children: bool = True,
+    idle_gap_ms: int | None = None,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Slice 27: Observability trace waterfall + O(N) cost/token/critical-path rollup."""
+    room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
+    run_id = _run_id(room)
+    qs = f"?include_children={'true' if include_children else 'false'}"
+    if idle_gap_ms is not None and idle_gap_ms >= 0:
+        qs += f"&idle_gap_ms={int(idle_gap_ms)}"
+    resp = await _kernel_call(
+        "GET",
+        f"/api/rooms/{quote(run_id)}/trace{qs}",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
+    return _forward(resp)
+
+
 @router.get("/{room_id}/canvas")
 async def canvas(
     room_id: str,
@@ -1006,7 +1030,7 @@ async def get_agent_presence(
     return room_agent_handoff.get_agent_presence(str(room["id"]))
 
 
-@router.get("/{room_id}/agent-brief")
+@agent_router.get("/{room_id}/agent-brief")
 async def get_agent_brief(room_id: str, request: Request) -> Response:
     """Return a self-contained, nonce-delimited Markdown Q&A brief for the external coding agent."""
     from app.services import room_agent_handoff
@@ -1029,7 +1053,7 @@ async def get_agent_brief(room_id: str, request: Request) -> Response:
     )
 
 
-@router.get("/{room_id}/agent-wait")
+@agent_router.get("/{room_id}/agent-wait")
 async def wait_for_agent_question(
     room_id: str,
     request: Request,
@@ -1064,7 +1088,7 @@ async def wait_for_agent_question(
     )
 
 
-@router.get("/{room_id}/agent-blobs/{sha}")
+@agent_router.get("/{room_id}/agent-blobs/{sha}")
 async def get_agent_blob(room_id: str, sha: str, request: Request):
     """Read-only artifact download scoped strictly to this room's `coding_agent_handoff` token."""
     from app.services import room_agent_handoff
@@ -1111,7 +1135,7 @@ async def get_agent_blob(room_id: str, sha: str, request: Request):
     raise HTTPException(status_code=404, detail="no such blob")
 
 
-@router.post("/{room_id}/agent-resume")
+@agent_router.post("/{room_id}/agent-resume")
 async def resume_as_coding_agent(
     room_id: str,
     body: AgentResumeRequest,
