@@ -4,6 +4,7 @@ import Link from "next/link";
 import SubmitWay from "@/components/submit/SubmitWay";
 import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
 import CatalogExplorer from "@/components/studio/CatalogExplorer";
+import ChildSuggestionDrawer from "@/components/studio/ChildSuggestionDrawer";
 import EndpointVerificationModal from "@/components/studio/EndpointVerificationModal";
 import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
@@ -109,12 +110,23 @@ function formatPrice(row: SubmissionRow): string {
   return "Unpriced";
 }
 
+const KELL_MCP_AGENT_PROMPT = `Connect to Kell's Remote MCP server at https://mcp.kell.org.in/mcp (OAuth 2.1) and read the official syntax at https://www.kell.org.in/syntax.md.
+
+Using our current session and workspace context:
+1. Draft a complete, runnable Kell \`procedure.md\` (mark any step where a coding agent should answer project questions read-only with \`- assignee: coding_agent\` or \`- assignee: human_or_agent\`, and keep human-only approvals as \`- assignee: buyer\`).
+2. Submit it directly to my Kell account using Kell's \`submit\` MCP tool (or \`submit_goal\` if creating a Goal + procedure pair), and share the review status and link.
+3. Whenever I run a Kell room, you can stay attached in this same session via \`kell_get_room_question\`, \`kell_wait_for_question\`, and \`kell_answer_question\` (read-only project Q&A only; do not edit files or push git commits unless I ask).`;
+
 function AiHelperCard({
   copied,
   onCopy,
+  mcpCopied,
+  onCopyMcp,
 }: {
   copied: boolean;
   onCopy: () => void;
+  mcpCopied: boolean;
+  onCopyMcp: () => void;
 }) {
   return (
     <div className="st-ai-helper" role="region" aria-label="Generate procedure.md and goal.md with your AI">
@@ -138,24 +150,44 @@ function AiHelperCard({
           </p>
         </div>
       </div>
-      <button
-        type="button"
-        className="st-btn st-ai-copy-btn"
-        data-copied={copied || undefined}
-        onClick={onCopy}
-      >
-        {copied ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M20 6 9 17l-5-5" />
-          </svg>
-        ) : (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="9" y="9" width="13" height="13" rx="2" />
-            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-          </svg>
-        )}
-        <span>{copied ? "Prompt copied" : "Copy format prompt"}</span>
-      </button>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <button
+          type="button"
+          className="st-btn st-ai-copy-btn"
+          data-copied={copied || undefined}
+          onClick={onCopy}
+        >
+          {copied ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+          )}
+          <span>{copied ? "Prompt copied" : "Copy format prompt"}</span>
+        </button>
+        <button
+          type="button"
+          className="st-btn st-ai-copy-btn"
+          data-copied={mcpCopied || undefined}
+          onClick={onCopyMcp}
+          title="Copy a 1-session prompt for Antigravity, Claude Code, Cursor, Claude.ai, or ChatGPT to submit procedures and answer room Q&A via Kell MCP"
+        >
+          {mcpCopied ? (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          ) : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
+            </svg>
+          )}
+          <span>{mcpCopied ? "MCP prompt copied" : "Copy MCP agent prompt"}</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -208,6 +240,7 @@ export default function CreatorStudio() {
     hidden_at?: string | null;
   } | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
+  const [mcpPromptCopied, setMcpPromptCopied] = useState(false);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -852,6 +885,17 @@ export default function CreatorStudio() {
     }
   };
 
+  const copyMcpAgentPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(KELL_MCP_AGENT_PROMPT);
+      setMcpPromptCopied(true);
+      setMdStatus("Copied MCP agent prompt — paste into Antigravity, Claude Code, Cursor, Claude.ai, or ChatGPT to submit procedures & answer room Q&A.");
+      window.setTimeout(() => setMcpPromptCopied(false), 2600);
+    } catch {
+      setMdStatus("Could not copy automatically — clipboard permission was blocked.");
+    }
+  };
+
   const copyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(activeMd);
@@ -1208,7 +1252,12 @@ export default function CreatorStudio() {
                         />
                         <GithubImportDialog defaultMode="publish_way" />
                       </div>
-                      <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
+                      <AiHelperCard
+                        copied={promptCopied}
+                        onCopy={() => void copyAuthorPrompt()}
+                        mcpCopied={mcpPromptCopied}
+                        onCopyMcp={() => void copyMcpAgentPrompt()}
+                      />
                       {rawCustomEndpoints.length > 0 && (
                         <div className="st-verify-alert" data-tone="ok" style={{ display: "grid", gap: 8, marginBottom: 12 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1300,7 +1349,12 @@ export default function CreatorStudio() {
                       />
                       <GithubImportDialog defaultMode="publish_way" />
                     </div>
-                    <AiHelperCard copied={promptCopied} onCopy={() => void copyAuthorPrompt()} />
+                    <AiHelperCard
+                        copied={promptCopied}
+                        onCopy={() => void copyAuthorPrompt()}
+                        mcpCopied={mcpPromptCopied}
+                        onCopyMcp={() => void copyMcpAgentPrompt()}
+                      />
                     <SubmitWay
                       api={api}
                       hideTabs
@@ -1367,6 +1421,21 @@ export default function CreatorStudio() {
                       spellCheck={false}
                     />
                     {mdStatus && <p className="small dim" role="status">{mdStatus}</p>}
+                    {docKind === "procedure" && (
+                      <ChildSuggestionDrawer
+                        parentProcedureId={draft.goal || "draft-parent"}
+                        draftRevision={procedureMd.length}
+                        stepIntent={draft.goal || ""}
+                        upstreamInputs={Object.fromEntries(
+                          draft.steps
+                            .flatMap((s) => s.inputs || [])
+                            .map((inp) => [inp.key || inp.label || "input", inp.kind || "any"]),
+                        )}
+                        onAcceptStep={(markdownStep) => {
+                          handleMarkdownChange(`${procedureMd.trimEnd()}\n\n${markdownStep}\n`);
+                        }}
+                      />
+                    )}
                   </div>
                 )}
               </div>
