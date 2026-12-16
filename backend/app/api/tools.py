@@ -13,9 +13,9 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.deps import require_authenticated_user
+from app.api.deps import get_auth_context, require_authenticated_user
 from app.services import tool_credentials, tool_oauth, tool_registry
-from app.services.auth_context import AuthContext
+from app.services.auth_context import AnonymousContext, AuthContext, Principal
 
 router = APIRouter(prefix="/v1/tools", tags=["tools"])
 
@@ -589,6 +589,7 @@ async def search_catalog(
     trust: str = "all",
     limit: int = 16,
     offset: int = 0,
+    principal: Principal = Depends(get_auth_context),
 ):
     """Callable-only live tool catalog (Slice 17 §3, §6.2): platform & creator-verified registrations only.
 
@@ -598,12 +599,13 @@ async def search_catalog(
     import re as _re
     from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
 
-    client_ip = (
-        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if getattr(request, "client", None) else "unknown")
-    ) if request is not None else "local"
-    authed = bool(request and request.headers.get("authorization"))
-    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools:{client_ip}", authenticated=authed, query=q)
+    authed = not isinstance(principal, AnonymousContext)
+    client_key = (
+        f"sub:{principal.subject}"
+        if authed and getattr(principal, "subject", None)
+        else (request.client.host if request is not None and getattr(request, "client", None) else "unknown")
+    )
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools:{client_key}", authenticated=authed, query=q)
     if not allowed:
         raise HTTPException(status_code=429, detail=why_429)
 
@@ -740,17 +742,22 @@ async def search_catalog(
 
 
 @router.get("/catalog/{registration_id}/inspect")
-async def inspect_catalog_tool(registration_id: str, request: Request):
+async def inspect_catalog_tool(
+    registration_id: str,
+    request: Request,
+    principal: Principal = Depends(get_auth_context),
+):
     """Monid-style Inspect payload: full Verification Passport, pinned tools, telemetry, and `procedure.md` snippet."""
     import re as _re
     from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
 
-    client_ip = (
-        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if getattr(request, "client", None) else "unknown")
-    ) if request is not None else "local"
-    authed = bool(request and request.headers.get("authorization"))
-    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools_inspect:{client_ip}", authenticated=authed, query="")
+    authed = not isinstance(principal, AnonymousContext)
+    client_key = (
+        f"sub:{principal.subject}"
+        if authed and getattr(principal, "subject", None)
+        else (request.client.host if request is not None and getattr(request, "client", None) else "unknown")
+    )
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"tools_inspect:{client_key}", authenticated=authed, query="")
     if not allowed:
         raise HTTPException(status_code=429, detail=why_429)
 

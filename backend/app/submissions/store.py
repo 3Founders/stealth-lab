@@ -153,10 +153,26 @@ async def link_specializes(pool: Any, child_goal_id: str, specializes: str, *, o
     if cyc:
         return None
     await pool.execute(
-        """INSERT INTO goal_relations (specific_goal_id, abstract_goal_id, relation_type, status, provenance)
-           VALUES ($1::uuid, $2::uuid, 'SPECIALIZES', 'accepted', 'submission_specializes')
+        """INSERT INTO goal_relations (
+               specific_goal_id, abstract_goal_id, relation_type, status, provenance,
+               scope_type, decided_by, decided_at, decision_metadata
+           )
+           VALUES (
+               $1::uuid, $2::uuid, 'SPECIALIZES', 'accepted', 'submission_specializes',
+               'global', $3, now(), '{"source":"submission_specializes"}'::jsonb
+           )
            ON CONFLICT (specific_goal_id, abstract_goal_id, relation_type)
-           DO UPDATE SET status = 'accepted', updated_at = now()""", child_id, parent_id)
+           DO UPDATE SET
+               status = 'accepted',
+               scope_type = COALESCE(goal_relations.scope_type, 'global'),
+               decided_by = COALESCE(NULLIF(BTRIM(goal_relations.decided_by), ''), EXCLUDED.decided_by),
+               decided_at = COALESCE(goal_relations.decided_at, now()),
+               decision_metadata = COALESCE(NULLIF(goal_relations.decision_metadata, '{}'::jsonb), EXCLUDED.decision_metadata),
+               updated_at = now()""",
+        child_id,
+        parent_id,
+        str(owner_id or "submission_specializes"),
+    )
     return parent_id
 
 

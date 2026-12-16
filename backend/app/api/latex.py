@@ -17,6 +17,7 @@ router = APIRouter(prefix="/v1/latex", tags=["latex"])
 
 _RATE_WINDOW_S = 60.0
 _RATE_LIMIT = 20
+_MAX_RATE_BUCKETS = 50_000
 _RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 
 
@@ -31,15 +32,18 @@ def _rate_key(request: Request, principal: Principal) -> str:
     subj = getattr(principal, "subject", None)
     if subj:
         return f"sub:{subj}"
-    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-    if fwd:
-        return f"ip:{fwd}"
     client = getattr(request, "client", None)
     return f"ip:{getattr(client, 'host', 'unknown')}"
 
 
 def _enforce_rate_limit(key: str) -> None:
     now = time.monotonic()
+    if key not in _RATE_BUCKETS and len(_RATE_BUCKETS) >= _MAX_RATE_BUCKETS:
+        stale = [k for k, dq in _RATE_BUCKETS.items() if not dq or now - dq[-1] > _RATE_WINDOW_S]
+        for k in stale:
+            _RATE_BUCKETS.pop(k, None)
+        if len(_RATE_BUCKETS) >= _MAX_RATE_BUCKETS:
+            raise HTTPException(status_code=503, detail="LaTeX compile rate-limiter busy; retry shortly.")
     q = _RATE_BUCKETS[key]
     while q and now - q[0] > _RATE_WINDOW_S:
         q.popleft()

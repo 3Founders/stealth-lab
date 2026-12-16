@@ -15,9 +15,9 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.deps import require_authenticated_user
+from app.api.deps import get_auth_context, require_authenticated_user
 from app.services import user_models
-from app.services.auth_context import AuthContext
+from app.services.auth_context import AnonymousContext, AuthContext, Principal
 
 router = APIRouter(prefix="/v1/account/models", tags=["account-models"])
 #: S10 3.6's probe lives at `/v1/models/probe`, beside the OpenAI-compatible `/v1/models` read, not under
@@ -109,6 +109,7 @@ async def models_catalog(
     trust: str = "all",
     limit: int = 20,
     offset: int = 0,
+    principal: Principal = Depends(get_auth_context),
 ):
     """Public searchable model catalog (Slice 17 §3, §6.2) with Trust Passport, ZDR & denormalized telemetry.
 
@@ -117,12 +118,13 @@ async def models_catalog(
     from app.providers import model_catalog, presets
     from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
 
-    client_ip = (
-        request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        or (request.client.host if getattr(request, "client", None) else "unknown")
-    ) if request is not None else "local"
-    authed = bool(request and request.headers.get("authorization"))
-    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"models:{client_ip}", authenticated=authed, query=q)
+    authed = not isinstance(principal, AnonymousContext)
+    client_key = (
+        f"sub:{principal.subject}"
+        if authed and getattr(principal, "subject", None)
+        else (request.client.host if request is not None and getattr(request, "client", None) else "unknown")
+    )
+    allowed, why_429 = CATALOG_SCRAPE_GUARD.check(f"models:{client_key}", authenticated=authed, query=q)
     if not allowed:
         raise HTTPException(status_code=429, detail=why_429)
 

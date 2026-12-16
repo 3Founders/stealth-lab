@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.services import sandbox_providers as providers
@@ -121,6 +121,7 @@ class AgentExecRequest(BaseModel):
 @router.post("/agent")
 async def exec_agent(
     body: AgentExecRequest,
+    request: Request,
     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
 ):
     """Run a model-agnostic + harness-agnostic headless agent inside a Kell sandbox (Slice 13 / 21)."""
@@ -142,6 +143,7 @@ async def exec_agent(
             step_coord=body.step_coord,
             locator_filename=body.locator_filename,
             locator_b64=body.locator_b64,
+            pool=getattr(request.app.state, "pool", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -174,6 +176,7 @@ class AgentSweepRequest(BaseModel):
 @router.post("/agent/sweep")
 async def exec_agent_sweep(
     body: AgentSweepRequest,
+    request: Request,
     x_htn_internal_token: Optional[str] = Header(default=None, alias="X-HTN-Internal-Token"),
 ):
     """Run a bounded concurrent `- sweep:` inside ONE warm sandbox (Slice 21 §3 B.3)."""
@@ -195,6 +198,7 @@ async def exec_agent_sweep(
             timeout_s=body.timeout_s,
             run_id=body.run_id,
             step_coord=body.step_coord,
+            pool=getattr(request.app.state, "pool", None),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

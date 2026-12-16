@@ -11,8 +11,11 @@ scoped run token — raw upstream API keys never enter the container.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import logging
 import os
+import posixpath
 import textwrap
 import time
 from typing import Any, Literal, Mapping, Optional
@@ -22,6 +25,131 @@ import httpx
 from app.providers import url_guard
 from app.providers.types import ProviderCallDenied
 from app.services import sandbox_providers
+
+logger = logging.getLogger(__name__)
+
+MAX_HYDRATE_FILE_BYTES = 1 * 1024 * 1024
+MAX_HYDRATE_TOTAL_BYTES = 4 * 1024 * 1024
+
+
+def _parse_bb_sha256(uri: Any) -> Optional[str]:
+    raw = str(uri or "").strip()
+    for prefix in ("bb:sha256/", "bb://sha256/"):
+        if raw.startswith(prefix):
+            digest = raw[len(prefix):].strip().lower()
+            if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+                return digest
+    return None
+
+
+def _safe_out_path(raw_path: Any) -> Optional[str]:
+    norm = posixpath.normpath(str(raw_path or "").strip())
+    if not norm.startswith("/out/") or norm == "/out" or ".." in norm.split("/"):
+        return None
+    return norm
+
+
+async def _build_workspace_hydration_preamble(
+    inputs: Any,
+    *,
+    run_id: Optional[str],
+    pool: Any,
+) -> tuple[str, list[str]]:
+    """Hydrate IFC-scoped `__htn_workspace_files` (`/out/*`) into the sandbox before the agent runs.
+
+    Only reads digests authorized for this room in `room_blobs` + `raw_objects`, verifies SHA-256
+    integrity, skips path-traversal attempts, and bounds total hydrated size. Parallel sibling
+    steps only receive what `htn-kernel` exposed in their snapshot's `__htn_workspace_files`.
+    """
+    if not isinstance(inputs, Mapping) or not run_id or pool is None:
+        return "", []
+    ws_files = inputs.get("__htn_workspace_files")
+    if not isinstance(ws_files, Mapping) or not ws_files:
+        return "", []
+
+    from app.services.object_storage import get_store, sha256_hex
+
+    store = get_store()
+    if store is None:
+        return "", []
+
+    try:
+        room_row = await pool.fetchrow(
+            "SELECT id::text AS id FROM rooms WHERE id::text = $1 OR way_run_id = $1",
+            str(run_id),
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("workspace hydration skipped: room lookup failed for run_id=%s", run_id, exc_info=True)
+        return "", []
+    if room_row is None:
+        return "", []
+    room_id = room_row["id"]
+
+    candidates: list[tuple[str, str]] = []
+    for raw_path, entry in sorted(ws_files.items()):
+        safe_path = _safe_out_path(raw_path)
+        if not safe_path or not isinstance(entry, Mapping):
+            continue
+        size_hint = entry.get("size_bytes")
+        if isinstance(size_hint, int) and size_hint > MAX_HYDRATE_FILE_BYTES:
+            continue
+        digest = _parse_bb_sha256(entry.get("uri"))
+        if digest:
+            candidates.append((safe_path, digest))
+    if not candidates:
+        return "", []
+
+    digests = list({d for _, d in candidates})
+    try:
+        rows = await pool.fetch(
+            "SELECT b.sha256, r.locator "
+            "  FROM room_blobs b "
+            "  JOIN raw_objects r ON r.sha256 = b.sha256 "
+            " WHERE b.room_key = $1 AND b.sha256 = ANY($2::text[])",
+            room_id,
+            digests,
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("workspace hydration skipped: room_blobs lookup failed for room=%s", room_id, exc_info=True)
+        return "", []
+    locator_by_digest = {str(r["sha256"]).lower(): r["locator"] for r in rows}
+
+    hydrated: list[tuple[str, str, str]] = []
+    total_bytes = 0
+    for safe_path, digest in candidates:
+        locator = locator_by_digest.get(digest)
+        if not locator:
+            continue
+        try:
+            data = await store.get(locator)
+        except Exception:  # noqa: BLE001
+            logger.debug("workspace hydration skipped missing blob %s for %s", digest[:12], safe_path)
+            continue
+        if len(data) > MAX_HYDRATE_FILE_BYTES or total_bytes + len(data) > MAX_HYDRATE_TOTAL_BYTES:
+            continue
+        if sha256_hex(data) != digest:
+            logger.warning("workspace hydration digest mismatch for %s (%s)", safe_path, digest[:12])
+            continue
+        total_bytes += len(data)
+        hydrated.append((safe_path, digest, base64.b64encode(data).decode("ascii")))
+
+    if not hydrated:
+        return "", []
+
+    payload_json = json.dumps(hydrated)
+    preamble = (
+        "import base64 as _ws_b64, hashlib as _ws_hl, json as _ws_json, os as _ws_os\n"
+        f"for _ws_p, _ws_sha, _ws_b in _ws_json.loads({payload_json!r}):\n"
+        "    _ws_os.makedirs(_ws_os.path.dirname(_ws_p), exist_ok=True)\n"
+        "    if _ws_os.path.isfile(_ws_p):\n"
+        "        try:\n"
+        "            if _ws_hl.sha256(open(_ws_p, 'rb').read()).hexdigest() == _ws_sha:\n"
+        "                continue\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "    open(_ws_p, 'wb').write(_ws_b64.b64decode(_ws_b))\n"
+    )
+    return preamble, [p for p, _, _ in hydrated]
 
 HARNESS_SPECS: dict[str, dict[str, Any]] = {
     "pi": {
@@ -517,6 +645,7 @@ async def run_agent(
     step_coord: Optional[str] = None,
     locator_filename: Optional[str] = None,
     locator_b64: Optional[str] = None,
+    pool: Any = None,
 ) -> dict[str, Any]:
     """Execute a headless agent harness inside a Kell sandbox and return stdout + `/out` artifacts."""
     resolved = normalize_harness(harness)
@@ -545,6 +674,14 @@ async def run_agent(
     auth_header = "Authorization"
     token = effective_run_token
     effective_prompt = prompt
+    workspace_hydration_preamble, hydrated_paths = await _build_workspace_hydration_preamble(
+        inputs, run_id=run_id, pool=pool
+    )
+    if hydrated_paths:
+        effective_prompt = (
+            f"{effective_prompt}\n\n"
+            f"[Hydrated {len(hydrated_paths)} prior workspace file(s) onto disk: {', '.join(hydrated_paths)}]"
+        )
     locator_mount_preamble = ""
     if locator_filename and locator_b64:
         safe_fn = "".join(c if c.isalnum() or c in (".", "_", "-") else "_" for c in locator_filename)[:120] or "locator.dat"
@@ -554,7 +691,7 @@ async def run_agent(
             "_os.makedirs('/home/node/work/.kell/locator', exist_ok=True)\n"
             f"open({mount_path!r}, 'wb').write(_b64.b64decode({locator_b64!r}))\n"
         )
-        effective_prompt = f"{prompt}\n\n[Mounted locator file available at `{mount_path}`]"
+        effective_prompt = f"{effective_prompt}\n\n[Mounted locator file available at `{mount_path}`]"
     # Failover is handled server-side inside `/v1/harness/v1/chat/completions`; never pass raw fallback keys.
     fb_base = ""
     fb_token = ""
@@ -569,7 +706,7 @@ async def run_agent(
             timeout_s=timeout_s,
             harness_run_token=effective_run_token,
         )
-    script = locator_mount_preamble + pi_preamble + build_kell_loop_script(
+    script = workspace_hydration_preamble + locator_mount_preamble + pi_preamble + build_kell_loop_script(
         prompt=effective_prompt,
         model=resolved_model,
         api_base=gateway_base,
@@ -615,6 +752,7 @@ async def run_agent_sweep(
     timeout_s: int = 300,
     run_id: Optional[str] = None,
     step_coord: Optional[str] = None,
+    pool: Any = None,
 ) -> dict[str, Any]:
     """Run a bounded concurrent `- sweep:` inside ONE warm sandbox (Slice 21 §3 B.3).
 
@@ -648,6 +786,7 @@ async def run_agent_sweep(
                     timeout_s=timeout_s,
                     run_id=sweep_run_id,
                     step_coord=coord,
+                    pool=pool,
                 )
                 return {"index": idx, "ok": res.get("exit_code") == 0, "result": res}
             except Exception as exc:  # noqa: BLE001
