@@ -49,6 +49,34 @@ def _safe_out_path(raw_path: Any) -> Optional[str]:
     return norm
 
 
+async def _fetch_blob_from_kernel(run_id: str, digest: str, *, owner_sub: Optional[str] = None) -> Optional[bytes]:
+    """Fetch a run-scoped blob from `htn-kernel`'s `/api/rooms/{run_id}/blobs/{digest}`."""
+    kernel_base = (os.environ.get("HTN_KERNEL_URL") or "").strip().rstrip("/")
+    token = (os.environ.get("HTN_INTERNAL_TOKEN") or "").strip()
+    if not kernel_base or not token:
+        return None
+    rid = str(run_id).removeprefix("run-")
+    url = f"{kernel_base}/api/rooms/{rid}/blobs/{digest}"
+    headers = {"X-HTN-Internal-Token": token}
+    if owner_sub:
+        headers["X-HTN-Subject"] = owner_sub
+        try:
+            from app.api import room_canvas
+            signed = room_canvas.subject_token(owner_sub, None)
+            if signed:
+                headers["X-HTN-Subject-Token"] = signed
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            resp = await client.get(url, headers=headers)
+        if resp.status_code == 200 and resp.content:
+            return resp.content
+    except Exception:  # noqa: BLE001
+        logger.debug("kernel blob fetch failed for run=%s digest=%s", rid, digest[:12], exc_info=True)
+    return None
+
+
 async def _build_workspace_hydration_preamble(
     inputs: Any,
     *,
@@ -57,33 +85,17 @@ async def _build_workspace_hydration_preamble(
 ) -> tuple[str, list[str]]:
     """Hydrate IFC-scoped `__htn_workspace_files` (`/out/*`) into the sandbox before the agent runs.
 
-    Only reads digests authorized for this room in `room_blobs` + `raw_objects`, verifies SHA-256
-    integrity, skips path-traversal attempts, and bounds total hydrated size. Parallel sibling
-    steps only receive what `htn-kernel` exposed in their snapshot's `__htn_workspace_files`.
+    Reads digests authorized for this room from `room_blobs` + `raw_objects` when available,
+    falling back to `htn-kernel`'s authenticated `/api/rooms/{run_id}/blobs/{digest}` endpoint.
+    Always verifies SHA-256 integrity, rejects path traversal, and bounds total hydrated size.
     """
-    if not isinstance(inputs, Mapping) or not run_id or pool is None:
+    if not isinstance(inputs, Mapping) or not run_id:
         return "", []
     ws_files = inputs.get("__htn_workspace_files")
     if not isinstance(ws_files, Mapping) or not ws_files:
         return "", []
 
     from app.services.object_storage import get_store, sha256_hex
-
-    store = get_store()
-    if store is None:
-        return "", []
-
-    try:
-        room_row = await pool.fetchrow(
-            "SELECT id::text AS id FROM rooms WHERE id::text = $1 OR way_run_id = $1",
-            str(run_id),
-        )
-    except Exception:  # noqa: BLE001
-        logger.debug("workspace hydration skipped: room lookup failed for run_id=%s", run_id, exc_info=True)
-        return "", []
-    if room_row is None:
-        return "", []
-    room_id = room_row["id"]
 
     candidates: list[tuple[str, str]] = []
     for raw_path, entry in sorted(ws_files.items()):
@@ -99,31 +111,46 @@ async def _build_workspace_hydration_preamble(
     if not candidates:
         return "", []
 
-    digests = list({d for _, d in candidates})
-    try:
-        rows = await pool.fetch(
-            "SELECT b.sha256, r.locator "
-            "  FROM room_blobs b "
-            "  JOIN raw_objects r ON r.sha256 = b.sha256 "
-            " WHERE b.room_key = $1 AND b.sha256 = ANY($2::text[])",
-            room_id,
-            digests,
-        )
-    except Exception:  # noqa: BLE001
-        logger.debug("workspace hydration skipped: room_blobs lookup failed for room=%s", room_id, exc_info=True)
-        return "", []
-    locator_by_digest = {str(r["sha256"]).lower(): r["locator"] for r in rows}
+    store = get_store()
+    locator_by_digest: dict[str, Any] = {}
+    owner_sub: Optional[str] = None
+    if pool is not None:
+        try:
+            rid_bare = str(run_id).removeprefix("run-")
+            room_row = await pool.fetchrow(
+                "SELECT id::text AS id, owner_sub FROM rooms WHERE id::text = $1 OR way_run_id = $1 OR way_run_id = $2",
+                rid_bare,
+                f"run-{rid_bare}",
+            )
+            if room_row is not None:
+                owner_sub = str(room_row.get("owner_sub") or "").strip() or None
+                if store is not None:
+                    digests = list({d for _, d in candidates})
+                    rows = await pool.fetch(
+                        "SELECT b.sha256, r.locator "
+                        "  FROM room_blobs b "
+                        "  JOIN raw_objects r ON r.sha256 = b.sha256 "
+                        " WHERE b.room_key = $1 AND b.sha256 = ANY($2::text[])",
+                        room_row["id"],
+                        digests,
+                    )
+                    locator_by_digest = {str(r["sha256"]).lower(): r["locator"] for r in rows}
+        except Exception:  # noqa: BLE001
+            logger.debug("workspace hydration room lookup failed for run_id=%s", run_id, exc_info=True)
 
     hydrated: list[tuple[str, str, str]] = []
     total_bytes = 0
     for safe_path, digest in candidates:
+        data: Optional[bytes] = None
         locator = locator_by_digest.get(digest)
-        if not locator:
-            continue
-        try:
-            data = await store.get(locator)
-        except Exception:  # noqa: BLE001
-            logger.debug("workspace hydration skipped missing blob %s for %s", digest[:12], safe_path)
+        if locator and store is not None:
+            try:
+                data = await store.get(locator)
+            except Exception:  # noqa: BLE001
+                logger.debug("workspace hydration skipped missing store blob %s for %s", digest[:12], safe_path)
+        if data is None:
+            data = await _fetch_blob_from_kernel(str(run_id), digest, owner_sub=owner_sub)
+        if not data:
             continue
         if len(data) > MAX_HYDRATE_FILE_BYTES or total_bytes + len(data) > MAX_HYDRATE_TOTAL_BYTES:
             continue
