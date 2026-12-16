@@ -832,7 +832,7 @@ def _needs_pdf_vision_fallback(name: str, data: bytes, extracted: str) -> bool:
 
 
 _GDRIVE_FILE_RE = re.compile(
-    r"^https?://drive\.google\.com/(?:file/d/([A-Za-z0-9_-]{10,})|(?:open|uc)\?[^#]*\bid=([A-Za-z0-9_-]{10,}))",
+    r"^https?://drive\.google\.com/(?:(?:u/\d+/)?file/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})|(?:u/\d+/)?(?:open|uc)\?[^#]*\bid=([A-Za-z0-9_-]{10,}))",
     re.I,
 )
 _GITHUB_BLOB_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$", re.I)

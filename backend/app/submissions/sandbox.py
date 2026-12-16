@@ -83,6 +83,41 @@ def runtime_for(name: str) -> Optional[tuple[str, ...]]:
     return next((cmd for ext, cmd in RUNTIMES.items() if path.endswith(ext)), None)
 
 
+def runtime_for_source(name: str, source: str = "", hint: str = "") -> Optional[tuple[str, ...]]:
+    """Determine script runtime from URL extension, else from shebang / source markers / step hint.
+
+    Allows extensionless hosted scripts (such as Google Drive download links) to be verified and
+    executed safely once their actual source text has been fetched.
+    """
+    direct = runtime_for(name)
+    if direct is not None:
+        return direct
+    head = (source or "").lstrip()[:800]
+    first_line = head.splitlines()[0].lower() if head else ""
+    if first_line.startswith("#!"):
+        if "python" in first_line:
+            return RUNTIMES[".py"]
+        if "bash" in first_line or "sh" in first_line:
+            return RUNTIMES[".sh"]
+        if "node" in first_line or "deno" in first_line:
+            return RUNTIMES[".js"]
+    src_low = head.lower()
+    if any(tok in src_low for tok in ("import ", "from ", "def ", "if __name__")):
+        return RUNTIMES[".py"]
+    if any(tok in src_low for tok in ("set -e", "echo ", "export ", "fi\n")):
+        return RUNTIMES[".sh"]
+    if any(tok in src_low for tok in ("const ", "function ", "module.exports", "require(")):
+        return RUNTIMES[".js"]
+    h_low = (hint or "").lower()
+    if any(tok in h_low for tok in (".py", "python3", "python ")):
+        return RUNTIMES[".py"]
+    if any(tok in h_low for tok in (".sh", "bash ", "shell script")):
+        return RUNTIMES[".sh"]
+    if any(tok in h_low for tok in (".js", ".mjs", "node ")):
+        return RUNTIMES[".js"]
+    return None
+
+
 async def _run_on_agent37(cmd: tuple[str, ...], code: str, stdin: str,
                           imports: Optional[Mapping[str, str]] = None) -> ScriptResult:
     """One script on a throwaway Agent37 instance: create, exec, delete.
@@ -237,7 +272,7 @@ async def run_script(code: str, name: str, stdin: str = "",
     instance is deleted — the deletion is in a `finally`, so a file requested afterwards would never arrive. With
     no `produces`, nothing is captured and a script step behaves exactly as it did before artifacts existed.
     """
-    cmd = runtime_for(name)
+    cmd = runtime_for_source(name, code)
     if cmd is None:
         raise SandboxUnavailable(f"{name} is not a Python, shell or JavaScript file")
     if len(code) > MAX_SCRIPT:

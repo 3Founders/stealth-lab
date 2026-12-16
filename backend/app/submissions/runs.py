@@ -61,22 +61,28 @@ class NeedsPerson(Exception):
 
 def raw_url(url: str) -> str:
     """A GitHub/GitLab/Google Drive share link to a file -> its raw downloadable content link."""
-    m = re.match(r"^https://github\.com/([^/]+)/([^/]+)/blob/(.+)$", url)
+    u = str(url or "").strip()
+    m = re.match(r"^https?://github\.com/([^/]+)/([^/@#]+)@([^#]+)#(.+)$", u, re.I)
+    if m:
+        return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}/{m.group(4).lstrip('/')}"
+    m = re.match(r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$", u, re.I)
     if m:
         return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}"
-    m = re.match(r"^https://gist\.github\.com/([^/]+)/([0-9a-f]+)/?$", url)
+    m = re.match(r"^https?://gist\.github\.com/([^/]+)/([0-9a-f]+)/?$", u, re.I)
     if m:
         return f"https://gist.githubusercontent.com/{m.group(1)}/{m.group(2)}/raw"
-    m = re.match(r"^(https://gitlab\.com/.+?)/-/blob/(.+)$", url)
+    m = re.match(r"^(https?://gitlab\.com/.+?)/-/blob/(.+)$", u, re.I)
     if m:
         return f"{m.group(1)}/-/raw/{m.group(2)}"
-    m = re.match(r"^https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)(?:/.*)?$", url)
+    m = re.match(
+        r"^https?://drive\.google\.com/(?:(?:u/\d+/)?file/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})|(?:u/\d+/)?(?:open|uc)\?[^#]*\bid=([A-Za-z0-9_-]{10,}))",
+        u,
+        re.I,
+    )
     if m:
-        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
-    m = re.match(r"^https://drive\.google\.com/open\?id=([A-Za-z0-9_-]+)", url)
-    if m:
-        return f"https://drive.google.com/uc?export=download&id={m.group(1)}"
-    return url
+        fid = m.group(1) or m.group(2)
+        return f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
+    return u
 
 
 async def fetch_text(url: str, *, as_code: bool = False, limit: int = MAX_PAGE) -> str:
@@ -86,7 +92,7 @@ async def fetch_text(url: str, *, as_code: bool = False, limit: int = MAX_PAGE) 
     url = raw_url(url)
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=False,
                                  headers={"User-Agent": "kell-way-run/1"}) as c:
-        for _ in range(4):
+        for _ in range(6):
             verdict = screen_locator(url)
             if not verdict["allowed"]:
                 raise RunError(f"{url} is not a public address ({verdict['reason']})")
@@ -101,6 +107,21 @@ async def fetch_text(url: str, *, as_code: bool = False, limit: int = MAX_PAGE) 
                 return _pdf_text(r.content)[:limit]
             text = r.text
             if as_code:
+                # Google Drive private links or interstitials return an HTML sign-in/warning page
+                # with HTTP 200 instead of raw script source; refuse them explicitly so the reviewer
+                # never treats an opaque HTML page as executable code.
+                head_low = text[:1200].lstrip().lower()
+                if "text/html" in ctype.lower() and (
+                    head_low.startswith("<!doctype html") or head_low.startswith("<html")
+                ):
+                    if any(
+                        tok in head_low
+                        for tok in ("accounts.google.com", "drive.google.com", "google drive", "sign in", "virus scan")
+                    ):
+                        raise RunError(
+                            "Google Drive returned an HTML sign-in or interstitial page instead of raw script source "
+                            "(share the file publicly as 'Anyone with the link' or host raw code on GitHub/Gist)"
+                        )
                 return text[: max(limit, 100_000)]
             if "html" in ctype:
                 text = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", text)
