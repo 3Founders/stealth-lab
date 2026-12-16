@@ -147,8 +147,20 @@ _ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
 WARM_IDLE_SECONDS = 300
 WARM_LEASE_TTL_S = 1800
 MAX_CONCURRENT_PER_VM = max(1, min(int(os.environ.get("KELL_SANDBOX_MAX_CONCURRENT_PER_VM") or "2"), 4))
+MIN_WARM_FREE_DISK_MB = max(128, int(os.environ.get("KELL_SANDBOX_MIN_FREE_DISK_MB") or "512"))
+MAX_WARM_MEM_PSI_AVG10 = float(os.environ.get("KELL_SANDBOX_MAX_MEM_PSI_AVG10") or "40.0")
 WORKSPACE_ROOT = "/home/node/work"
 _SANDBOX_MEM_ENV = "NODE_OPTIONS=--max-old-space-size=1024 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1"
+_SANDBOX_ULIMIT_PREFIX = "(ulimit -c 0 2>/dev/null || true); (ulimit -u 256 2>/dev/null || true)"
+_WARM_HEALTH_PROBE_CMD = (
+    "python3 -c 'import json,shutil; "
+    "f=shutil.disk_usage(\"/tmp\").free//(1024*1024); p=0.0\n"
+    "try:\n"
+    " for l in open(\"/proc/pressure/memory\"):\n"
+    "  if l.startswith(\"some\"): p=float(l.split(\"avg10=\")[1].split()[0])\n"
+    "except Exception: pass\n"
+    "print(json.dumps({\"free_mb\":f,\"psi_avg10\":p}))'"
+)
 
 
 def _zone_for_network(network: str) -> str:
@@ -463,6 +475,75 @@ async def teardown_run(run_id: str) -> dict[str, Any]:
     return await WARM_POOL.teardown_run(run_id)
 
 
+async def reconcile_orphan_sandboxes(pool: Any = None) -> dict[str, Any]:
+    """Reconcile Agent37 `kell-run-*` instances against active runs; reap orphans and sleeping/suspended VMs.
+
+    Designed to run every 5 minutes inside `kell-run-worker` so deploys, crashes, or `SUSPENDED`
+    human-in-the-loop gates never leave leaked VMs behind.
+    """
+    key = _env("AGENT37_API_KEY")
+    if not key:
+        return {"skipped": "no_agent37_key", "deleted": 0, "kept": 0}
+    api = (_env("AGENT37_API_BASE") or "https://www.agent37.com/api").rstrip("/")
+
+    active_prefixes: set[str] = set()
+    if pool is not None:
+        try:
+            rows = await pool.fetch(
+                "SELECT id::text AS id FROM way_runs WHERE status IN ('running', 'queued')"
+            )
+            active_prefixes = {str(r["id"])[:8] for r in rows if r.get("id")}
+        except Exception:  # noqa: BLE001
+            logger.debug("reconcile_orphan_sandboxes: way_runs query failed", exc_info=True)
+            return {"skipped": "db_error", "deleted": 0, "kept": 0}
+
+    deleted: list[str] = []
+    kept: list[str] = []
+    now = time.time()
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"})
+            if resp.status_code >= 400:
+                return {"error": f"list_http_{resp.status_code}", "deleted": 0, "kept": 0}
+            data = resp.json()
+            items = data if isinstance(data, list) else (data.get("instances") or data.get("data") or [])
+            for it in items:
+                iid = str(it.get("id") or "")
+                name = str(it.get("name") or "")
+                status = str(it.get("status") or "").lower()
+                if not iid or not name.startswith("kell-run-"):
+                    continue
+                prefix = name.removeprefix("kell-run-")[:8]
+                created_ts = it.get("created")
+                age_s = (now - float(created_ts)) if isinstance(created_ts, (int, float)) else 0.0
+                should_reap = (
+                    status == "sleeping"
+                    or (pool is not None and prefix not in active_prefixes)
+                    or age_s > WARM_LEASE_TTL_S
+                )
+                if should_reap:
+                    try:
+                        dr = await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                        if dr.status_code < 400 or dr.status_code == 404:
+                            deleted.append(iid)
+                            for k, v in list(WARM_POOL._leases.items()):
+                                if v.get("instance_id") == iid:
+                                    WARM_POOL._leases.pop(k, None)
+                            if pool is not None:
+                                try:
+                                    await pool.execute("DELETE FROM sandbox_leases WHERE instance_id = $1", iid)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    kept.append(iid)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("reconcile_orphan_sandboxes failed: %s", exc)
+        return {"error": str(exc)[:200], "deleted": len(deleted), "kept": len(kept)}
+    return {"deleted": len(deleted), "deleted_ids": deleted, "kept": len(kept)}
+
+
 def _parse_artifacts(raw_art: str) -> list[dict[str, Any]]:
     artifacts: list[dict[str, Any]] = []
     txt = (raw_art or "").strip()
@@ -551,7 +632,7 @@ class Agent37:
                         work_dir = WORKSPACE_ROOT
                         clone_cmd = f"mkdir -p {shlex.quote(WORKSPACE_ROOT)}"
                     setup_prefix = (
-                        f"{clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
+                        f"{_SANDBOX_ULIMIT_PREFIX}; {clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
                         f"&& cd {shlex.quote(work_dir)} "
                         f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)} "
                         f"KELL_WORKSPACE_ROOT={shlex.quote(work_dir)} {_SANDBOX_MEM_ENV}"
@@ -577,7 +658,7 @@ class Agent37:
                     tmp_dir = ""
                     script_path = f"/tmp/htn_step.{ext}"
                     payload_path = "/tmp/htn_payload.json"
-                    setup_prefix = f"mkdir -p /out && export KELL_OUTPUT_DIR=/out {_SANDBOX_MEM_ENV}"
+                    setup_prefix = f"{_SANDBOX_ULIMIT_PREFIX}; mkdir -p /out && export KELL_OUTPUT_DIR=/out {_SANDBOX_MEM_ENV}"
 
                 exec_url = f"{sandbox}/v1/instances/{iid}/exec"
                 exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
@@ -587,6 +668,40 @@ class Agent37:
                     if sem is not None:
                         await sem.acquire()
                     try:
+                        # Proactive disk + Linux PSI memory-pressure check on reused warm VMs before running the step.
+                        if warm and reused and attempt == 0:
+                            try:
+                                hp = await client.post(
+                                    exec_url,
+                                    headers=exec_headers,
+                                    json={"command": _WARM_HEALTH_PROBE_CMD},
+                                )
+                                if hp.status_code in (404, 410):
+                                    WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                                    oom_evicted = True
+                                    continue
+                                if hp.status_code < 400:
+                                    h_out = (hp.json() or {}).get("stdout") or ""
+                                    metrics = json.loads(h_out.strip().splitlines()[-1]) if h_out.strip() else {}
+                                    free_mb = metrics.get("free_mb")
+                                    psi = metrics.get("psi_avg10")
+                                    if (
+                                        (isinstance(free_mb, (int, float)) and free_mb < MIN_WARM_FREE_DISK_MB)
+                                        or (isinstance(psi, (int, float)) and psi >= MAX_WARM_MEM_PSI_AVG10)
+                                    ):
+                                        logger.warning(
+                                            "recycling degraded warm VM %s (free_mb=%s, psi_avg10=%s)",
+                                            iid, free_mb, psi,
+                                        )
+                                        WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                                        oom_evicted = True
+                                        try:
+                                            await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                                        except Exception:  # noqa: BLE001
+                                            pass
+                                        continue
+                            except Exception:  # noqa: BLE001 -- health probe is best-effort
+                                pass
                         payload = json.dumps(stdin if stdin is not None else {})
                         if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
                             cmd = f"{setup_prefix} && {shell_command(script, interpreter, script_path, payload)}"

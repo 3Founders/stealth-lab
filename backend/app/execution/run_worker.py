@@ -56,6 +56,7 @@ LEASE_SECONDS = int(os.environ.get("WAY_RUN_LEASE_SECONDS", "900"))
 HEARTBEAT_SECONDS = float(os.environ.get("WAY_RUN_HEARTBEAT_SECONDS", "60"))
 POLL_SECONDS = float(os.environ.get("WAY_RUN_POLL_SECONDS", "2"))
 CONCURRENCY = int(os.environ.get("WAY_RUN_CONCURRENCY", "1"))
+SANDBOX_RECONCILE_SECONDS = float(os.environ.get("KELL_SANDBOX_RECONCILE_SECONDS", "300"))
 
 
 def default_worker_id() -> str:
@@ -189,10 +190,29 @@ async def drain(pool: Any, worker_id: str, *, concurrency: int = 1) -> int:
     return done
 
 
+async def _sandbox_reconcile_loop(pool: Any, stop: asyncio.Event) -> None:
+    """Periodically reap orphaned/sleeping Agent37 `kell-run-*` VMs every `SANDBOX_RECONCILE_SECONDS`."""
+    from app.services import sandbox_providers
+
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=max(30.0, SANDBOX_RECONCILE_SECONDS))
+            break
+        except asyncio.TimeoutError:
+            pass
+        try:
+            summary = await sandbox_providers.reconcile_orphan_sandboxes(pool)
+            if summary.get("deleted"):
+                log.info("sandbox reconciler reaped %s orphan VM(s): %s", summary["deleted"], summary.get("deleted_ids"))
+        except Exception:  # noqa: BLE001 -- reconciler must never crash the worker
+            log.debug("sandbox reconciler cycle failed", exc_info=True)
+
+
 async def work(pool: Any, worker_id: str, stop: asyncio.Event, *, concurrency: int = 1) -> None:
     """Poll for due runs until `stop` is set, then let the runs already claimed finish."""
     sem = asyncio.Semaphore(max(1, concurrency))
     tasks: set[asyncio.Task] = set()
+    reconciler = asyncio.create_task(_sandbox_reconcile_loop(pool, stop))
 
     async def one(rid: str) -> None:
         try:
@@ -200,24 +220,28 @@ async def work(pool: Any, worker_id: str, stop: asyncio.Event, *, concurrency: i
         finally:
             sem.release()
 
-    while not stop.is_set():
-        await sem.acquire()
-        try:
-            rid = await claim(pool, worker_id)
-        except Exception:  # noqa: BLE001 -- a database blip must not kill the worker
-            sem.release()
-            log.warning("could not claim a run", exc_info=True)
-            await asyncio.sleep(POLL_SECONDS)
-            continue
-        if rid is None:
-            sem.release()
-            await asyncio.sleep(POLL_SECONDS)
-            continue
-        task = asyncio.create_task(one(rid))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+    try:
+        while not stop.is_set():
+            await sem.acquire()
+            try:
+                rid = await claim(pool, worker_id)
+            except Exception:  # noqa: BLE001 -- a database blip must not kill the worker
+                sem.release()
+                log.warning("could not claim a run", exc_info=True)
+                await asyncio.sleep(POLL_SECONDS)
+                continue
+            if rid is None:
+                sem.release()
+                await asyncio.sleep(POLL_SECONDS)
+                continue
+            task = asyncio.create_task(one(rid))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+    finally:
+        reconciler.cancel()
+        await asyncio.gather(reconciler, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _parse(argv: Optional[list[str]] = None) -> argparse.Namespace:
