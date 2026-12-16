@@ -110,12 +110,15 @@ function formatPrice(row: SubmissionRow): string {
   return "Unpriced";
 }
 
-const KELL_MCP_AGENT_PROMPT = `Connect to Kell's Remote MCP server at https://mcp.kell.org.in/mcp (OAuth 2.1) and read the official syntax at https://www.kell.org.in/syntax.md.
+const KELL_MCP_AGENT_PROMPT = `Read Kell's official procedure syntax at https://www.kell.org.in/syntax.md.
 
-Using our current session and workspace context:
+Using our current session and workspace context (if this is a fresh chat, ask me 2 quick questions about the goal first):
 1. Draft a complete, runnable Kell \`procedure.md\` (mark any step where a coding agent should answer project questions read-only with \`- assignee: coding_agent\` or \`- assignee: human_or_agent\`, and keep human-only approvals as \`- assignee: buyer\`).
-2. Submit it directly to my Kell account using Kell's \`submit\` MCP tool (or \`submit_goal\` if creating a Goal + procedure pair), and share the review status and link.
-3. Whenever I run a Kell room, you can stay attached in this same session via \`kell_get_room_question\`, \`kell_wait_for_question\`, and \`kell_answer_question\` (read-only project Q&A only; do not edit files or push git commits unless I ask).`;
+2. If Kell's MCP tools (\`submit\` / \`submit_goal\`) are connected in this session, submit the procedure directly to my Kell account and share the review status and link.
+3. If Kell MCP is NOT connected yet, output the full \`procedure.md\` so I can drop it into https://www.kell.org.in/studio — and remind me of the 1-time MCP setup:
+   - Claude Code: \`claude mcp add --transport http kell https://mcp.kell.org.in/mcp\`
+   - Claude.ai / ChatGPT Web / Cursor / Antigravity: add custom Remote MCP connector \`https://mcp.kell.org.in/mcp\` (OAuth 2.1).
+4. Once connected in a coding-agent session, you can stay attached to any Kell room for read-only project Q&A via \`kell_get_room_question\`, \`kell_wait_for_question\`, and \`kell_answer_question\`.`;
 
 function AiHelperCard({
   copied,
