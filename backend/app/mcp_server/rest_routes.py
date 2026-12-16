@@ -54,7 +54,8 @@ USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/mo
                  "/v1/tools", "/v1/endpoints",
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
                  "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
-                 "/v1/admin/metrics", "/v1/me/profile", "/v1/ways", "/v1/attribution", "/v1/latex")
+                 "/v1/admin/metrics", "/v1/me/profile", "/v1/ways", "/v1/attribution", "/v1/latex",
+                 "/v1/discussions", "/v1/ranking")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -71,7 +72,8 @@ def is_user_path(path: str) -> bool:
         return True
     return path.startswith("/v1/rooms/") and (
         "/canvas" in path or "/blobs" in path or "/recommendations" in path
-        or path.endswith("/open") or path.endswith("/children"))
+        or "/agent-" in path or path.endswith("/open") or path.endswith("/children")
+        or path.endswith("/shred") or path.endswith("/retention"))
 
 
 def is_internal_path(path: str) -> bool:
@@ -128,10 +130,12 @@ def _build_user_app() -> FastAPI:
     # /v1/me/profile was only on app.main, so the deployed MCP origin answered 404 (and the browser's
     # preflight looked like a CORS failure). Same router, mounted here.
     app.include_router(profile_api.router)
-    from app.api import attribution, internal_ways
+    from app.api import attribution, discussions, internal_ways, ranking
 
     app.include_router(internal_ways.public_router)
     app.include_router(attribution.router)
+    app.include_router(discussions.router)
+    app.include_router(ranking.router)
     return app
 
 

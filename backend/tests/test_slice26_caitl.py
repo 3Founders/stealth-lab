@@ -54,6 +54,17 @@ def test_authn_exempt_regex_is_strictly_scoped():
     assert authn._is_exempt_path(f"/v1/rooms/01a2-room/blobs/{sha}") is False
     assert authn._is_exempt_path("/v1/rooms/01a2-room/agent-blobs/not-a-sha") is False
 
+    from app.mcp_server import rest_routes
+    for p in (
+        "/v1/rooms/01a2-room/agent-handoff",
+        "/v1/rooms/01a2-room/agent-presence",
+        "/v1/rooms/01a2-room/agent-brief",
+        "/v1/rooms/01a2-room/agent-wait",
+        "/v1/rooms/01a2-room/agent-resume",
+        f"/v1/rooms/01a2-room/agent-blobs/{sha}",
+    ):
+        assert rest_routes.is_user_path(p) is True, f"missing in rest_routes.is_user_path: {p}"
+
 
 def test_assignee_policy_gate():
     assert room_agent_handoff.step_allows_coding_agent({"assignee": "coding_agent"}) is True
