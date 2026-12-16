@@ -1380,6 +1380,12 @@ export default function CreatorStudio() {
                       />
                       <GithubImportDialog defaultMode="publish_way" />
                     </div>
+                    <AiHelperCard
+                      copied={promptCopied}
+                      onCopy={() => void copyAuthorPrompt()}
+                      mcpCopied={mcpPromptCopied}
+                      onCopyMcp={() => void copyMcpAgentPrompt()}
+                    />
                     <div className="st-md-bar">
                       <div
                         className="st-seg"
