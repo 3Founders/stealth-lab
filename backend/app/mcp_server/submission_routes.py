@@ -99,11 +99,19 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
 
     @server.custom_route("/v1/goals/submissions/match-steps", methods=["POST", "OPTIONS"], include_in_schema=False)
     async def submission_match_steps(request: Request) -> Response:
-        """Slice 23 ("Mathlib for Ways"): match uploaded procedure steps against verified public Ways."""
+        """Slice 29: 4-stage hybrid + cross-encoder + Thompson Sampling step-reuse matcher."""
         subject, pool, early = await _begin(request)
         if early is not None:
             return early
         from app.submissions import step_library
+
+        embedder = None
+        try:
+            from app.services.embeddings import Embedder
+
+            embedder = Embedder()
+        except Exception:  # noqa: BLE001 -- graceful degradation when no embedding key configured
+            embedder = None
 
         body = await _body(request)
         title = str(body.get("title") or body.get("goal_name") or "")
@@ -118,8 +126,42 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
                 description=description,
                 steps=steps,
                 exclude_submission_id=str(exclude_id) if exclude_id else None,
+                embedder=embedder,
             ),
         )
+
+    @server.custom_route("/v1/goals/submissions/reuse-events", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def submission_reuse_events(request: Request) -> Response:
+        """Slice 29: record studio_step_reuse bandit telemetry (`shown`, `reused`, `dismissed`)."""
+        subject, pool, early = await _begin(request)
+        if early is not None:
+            return early
+        from app.services import recommendations as rec_svc
+
+        body = await _body(request)
+        event_kind = str(body.get("event_kind") or "").strip().lower()
+        if event_kind not in ("shown", "reused", "dismissed"):
+            return _error(request, "event_kind must be shown, reused, or dismissed", 422)
+        recommended_id = str(body.get("recommended_id") or body.get("procedure_row_id") or "").strip() or None
+        creator_user_id = str(body.get("creator_user_id") or "").strip() or None
+        reason_tag = str(body.get("reason_tag") or "step_reuse")[:60]
+        position = int(body.get("position") or 0)
+        exploration_slot = bool(body.get("exploration_slot"))
+        try:
+            await rec_svc.record_event(
+                pool,
+                event_kind=event_kind,
+                viewer_sub=str(subject or ""),
+                recommended_id=recommended_id,
+                creator_user_id=creator_user_id,
+                reason_tag=reason_tag,
+                position=position,
+                exploration_slot=exploration_slot,
+                surface="studio_step_reuse",
+            )
+        except Exception:  # noqa: BLE001 -- telemetry must never fail authoring
+            pass
+        return _json(request, {"ok": True})
 
     @server.custom_route("/v1/goals/submissions", methods=["GET", "POST", "OPTIONS"], include_in_schema=False)
     async def submissions(request: Request) -> Response:

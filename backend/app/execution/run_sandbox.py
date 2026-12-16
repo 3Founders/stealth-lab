@@ -502,7 +502,7 @@ async def run_script_step(pool: Any, run: dict, step: dict, code: str, name: str
     from app.submissions import artifacts as art
     from app.submissions import sandbox as sb
 
-    cmd = sb.runtime_for(name)
+    cmd = sb.runtime_for_source(name, code, hint=f"{step.get('title') or ''} {step.get('prompt') or ''}")
     if cmd is None:
         raise SandboxError(f"{name} is not a Python, shell or JavaScript file")
     own = a37 is None
@@ -511,7 +511,9 @@ async def run_script_step(pool: Any, run: dict, step: dict, code: str, name: str
         iid = await ensure(pool, run, a37)
         n = int(step["order"])
         p = f"{KELL}/step-{n}"
-        ext = posixpath.splitext(name)[1] or ".txt"
+        ext = posixpath.splitext(name.split("?", 1)[0])[1]
+        if not ext or ext not in sb.RUNTIMES:
+            ext = ".py" if cmd[0].startswith("python") else (".js" if cmd[0].startswith("node") else ".sh")
         await write_file(a37, iid, f"{p}-script{ext}", code.encode("utf-8"))
         await write_file(a37, iid, f"{p}-stdin.txt", stdin.encode("utf-8"))
         argv = " ".join(shlex.quote(c) for c in cmd)

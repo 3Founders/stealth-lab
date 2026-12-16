@@ -289,10 +289,29 @@ export default function CreatorStudio() {
   const [savedDraft, setSavedDraft] = useState<WayDraft | null>(null);
   const dirtyRef = useRef(false);
 
+  const activeUserId = session?.subject || "";
+  const draftStorageKey = activeUserId ? `${DRAFT_KEY}:${activeUserId}` : DRAFT_KEY;
+  const prevUserIdRef = useRef<string>("");
+
+  // Clear per-creator state whenever the signed-in account changes so one creator's Ways/draft
+  // never bleed into another user's Studio view on the same browser.
+  useEffect(() => {
+    if (prevUserIdRef.current && prevUserIdRef.current !== activeUserId) {
+      setWays([]);
+      setWaysState("idle");
+      setWaysError("");
+      setEditingId(undefined);
+      setEditingListingId(undefined);
+      setSavedDraft(null);
+      dirtyRef.current = false;
+    }
+    prevUserIdRef.current = activeUserId;
+  }, [activeUserId]);
+
   // Start fresh on open instead of silently re-hydrating old Markdown; offer an explicit Restore pill if a prior draft exists.
   useEffect(() => {
     try {
-      const saved = JSON.parse(window.localStorage.getItem(DRAFT_KEY) || "null");
+      const saved = JSON.parse(window.localStorage.getItem(draftStorageKey) || "null");
       const hasContent = Boolean(
         saved &&
         typeof saved.goal === "string" &&
@@ -310,14 +329,14 @@ export default function CreatorStudio() {
         });
       }
     } catch { /* storage blocked */ }
-  }, []);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     if (!dirtyRef.current) return;
     try {
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      window.localStorage.setItem(draftStorageKey, JSON.stringify(draft));
     } catch { /* storage blocked */ }
-  }, [draft]);
+  }, [draft, draftStorageKey]);
 
   const resetToBlankDraft = useCallback(() => {
     dirtyRef.current = false;
@@ -331,8 +350,8 @@ export default function CreatorStudio() {
     setDraft(INITIAL_STUDIO_DRAFT);
     setProcedureMd(draftToProcedureMd(INITIAL_STUDIO_DRAFT));
     setGoalMd(draftToGoalMd(INITIAL_STUDIO_DRAFT));
-    try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
-  }, []);
+    try { window.localStorage.removeItem(draftStorageKey); } catch { /* storage blocked */ }
+  }, [draftStorageKey]);
 
   const restoreSavedDraft = useCallback(() => {
     if (!savedDraft) return;
@@ -345,8 +364,8 @@ export default function CreatorStudio() {
 
   const dismissSavedDraft = useCallback(() => {
     setSavedDraft(null);
-    try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }
-  }, []);
+    try { window.localStorage.removeItem(draftStorageKey); } catch { /* storage blocked */ }
+  }, [draftStorageKey]);
 
   const handleFormDraftChange = useCallback((next: WayDraft) => {
     dirtyRef.current = true;

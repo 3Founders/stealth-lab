@@ -102,6 +102,25 @@ CREATE TABLE IF NOT EXISTS step_refutations (
 );
 CREATE INDEX IF NOT EXISTS idx_step_refutations_run ON step_refutations (run_id, at_ms DESC);
 
+-- Slice 27: Observability spans (scalar hot columns + 2 narrow B-Tree indexes, no GIN).
+CREATE TABLE IF NOT EXISTS room_spans (
+    span_id         TEXT PRIMARY KEY,
+    trace_id        TEXT NOT NULL,
+    parent_span_id  TEXT,
+    room_id         TEXT NOT NULL,
+    step_coord      TEXT,
+    executor        TEXT NOT NULL,
+    start_ms        INTEGER NOT NULL,
+    end_ms          INTEGER NOT NULL,
+    cost_inr        REAL NOT NULL DEFAULT 0.0,
+    input_tokens    INTEGER NOT NULL DEFAULT 0,
+    output_tokens   INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'ok',
+    payload_json    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_spans_trace ON room_spans (trace_id, start_ms ASC);
+CREATE INDEX IF NOT EXISTS idx_room_spans_room ON room_spans (room_id, start_ms ASC);
+
 CREATE TABLE IF NOT EXISTS room_acl (
     room_id     TEXT NOT NULL,
     subject     TEXT NOT NULL,
@@ -308,7 +327,18 @@ const ROOM_COLUMNS: &[(&str, &str)] = &[
     ("parent_coord", "TEXT"),
     ("goal_id", "TEXT"),
     ("purchase_id", "TEXT"),
+    ("wrapped_dek", "TEXT"),
+    ("retention_policy", "TEXT NOT NULL DEFAULT 'standard'"),
+    ("shredded_at_ms", "INTEGER"),
 ];
+
+/// Result of cryptographically shredding a run and its descendant child runs (Slice 25).
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ShredReport {
+    pub run_ids: Vec<String>,
+    pub room_keys: Vec<String>,
+    pub shredded_at_ms: i64,
+}
 
 /// A room's status. Stored as text so a SQL query can filter on it.
 pub const QUEUED: &str = "QUEUED";
@@ -2120,6 +2150,31 @@ pub trait RoomStore: Send + Sync {
         digest: &str,
         tenant: &str,
     ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error>;
+
+    /// Cryptographically shred `run_id` and all descendant child runs (Slice 25):
+    /// destroys per-run `wrapped_dek`, overwrites sensitive columns, and deletes side tables.
+    async fn shred_run(&self, run_id: &str, now_ms: i64) -> Result<ShredReport, sqlx::Error>;
+
+    /// True if `run_id` has been cryptographically shredded.
+    async fn is_shredded(&self, run_id: &str) -> Result<bool, sqlx::Error>;
+
+    /// Set `retention_policy` (`standard` | `zero_retention` | `ephemeral_24h`) on a run.
+    async fn set_retention_policy(&self, run_id: &str, policy: &str) -> Result<(), sqlx::Error>;
+
+    /// Persist one scrubbed `RunSpan` (Slice 27). Idempotent on `span_id`.
+    async fn put_span(&self, span: &htn_core::telemetry::RunSpan) -> Result<(), sqlx::Error>;
+
+    /// Flat list of spans for a single room, ordered by `start_ms ASC`.
+    async fn list_spans_by_room(
+        &self,
+        room_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error>;
+
+    /// Flat list of spans across an entire distributed trace (`L1 -> L2 -> L3`), ordered by `start_ms ASC`.
+    async fn list_spans_by_trace(
+        &self,
+        trace_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error>;
 }
 
 /// The SQLite store is the whole trait: its inherent methods *are* the implementation, so this is
@@ -2403,6 +2458,87 @@ impl RoomStore for Db {
         tenant: &str,
     ) -> Result<Option<(Vec<u8>, String)>, sqlx::Error> {
         Db::get_blob_for_tenant(self, digest, tenant).await
+    }
+
+    async fn shred_run(&self, run_id: &str, now_ms: i64) -> Result<ShredReport, sqlx::Error> {
+        Db::shred_run(self, run_id, now_ms).await
+    }
+
+    async fn is_shredded(&self, run_id: &str) -> Result<bool, sqlx::Error> {
+        Db::is_shredded(self, run_id).await
+    }
+
+    async fn set_retention_policy(&self, run_id: &str, policy: &str) -> Result<(), sqlx::Error> {
+        Db::set_retention_policy(self, run_id, policy).await
+    }
+
+    async fn put_span(&self, span: &htn_core::telemetry::RunSpan) -> Result<(), sqlx::Error> {
+        let status_str = match &span.status {
+            htn_core::telemetry::SpanStatus::Ok => "ok",
+            htn_core::telemetry::SpanStatus::Parked => "parked",
+            htn_core::telemetry::SpanStatus::Error { .. } => "error",
+        };
+        let payload = serde_json::to_string(span).unwrap_or_else(|_| "{}".to_string());
+        sqlx::query(
+            "INSERT OR REPLACE INTO room_spans
+             (span_id, trace_id, parent_span_id, room_id, step_coord, executor,
+              start_ms, end_ms, cost_inr, input_tokens, output_tokens, status, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )
+        .bind(&span.span_id)
+        .bind(&span.trace_id)
+        .bind(&span.parent_span_id)
+        .bind(&span.room_id)
+        .bind(&span.step_coord)
+        .bind(&span.executor)
+        .bind(span.start_ms)
+        .bind(span.end_ms)
+        .bind(span.usage.cost_inr)
+        .bind(span.usage.input_tokens as i64)
+        .bind(span.usage.output_tokens as i64)
+        .bind(status_str)
+        .bind(payload)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_spans_by_room(
+        &self,
+        room_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT payload_json FROM room_spans WHERE room_id = ?1 ORDER BY start_ms ASC",
+        )
+        .bind(room_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let raw: String = r.get("payload_json");
+                serde_json::from_str(&raw).ok()
+            })
+            .collect())
+    }
+
+    async fn list_spans_by_trace(
+        &self,
+        trace_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT payload_json FROM room_spans WHERE trace_id = ?1 ORDER BY start_ms ASC",
+        )
+        .bind(trace_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let raw: String = r.get("payload_json");
+                serde_json::from_str(&raw).ok()
+            })
+            .collect())
     }
 }
 
@@ -3006,5 +3142,114 @@ impl Db {
             }
         }
         Ok(deleted)
+    }
+
+    /// Cryptographically shred `run_id` and all descendant child runs in SQLite (Slice 25).
+    pub async fn shred_run(&self, run_id: &str, now_ms: i64) -> Result<ShredReport, sqlx::Error> {
+        let mut run_ids: Vec<String> = Vec::new();
+        let mut room_keys: Vec<String> = Vec::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        if let Some(root) = self.load(run_id).await? {
+            let rk = root.room_id().to_string();
+            seen.insert(root.run_id.clone());
+            run_ids.push(root.run_id.clone());
+            room_keys.push(rk.clone());
+            queue.push_back(rk);
+        } else {
+            run_ids.push(run_id.to_string());
+            room_keys.push(run_id.to_string());
+        }
+
+        while let Some(parent_rk) = queue.pop_front() {
+            let children = self.children(&parent_rk).await?;
+            for child in children {
+                if seen.insert(child.run_id.clone()) {
+                    let child_rk = child.room_id().to_string();
+                    run_ids.push(child.run_id.clone());
+                    room_keys.push(child_rk.clone());
+                    queue.push_back(child_rk);
+                }
+            }
+        }
+
+        let mut tx = self.pool.begin().await?;
+        for (rid, rk) in run_ids.iter().zip(room_keys.iter()) {
+            sqlx::query(
+                "UPDATE runs SET
+                    wrapped_dek = NULL,
+                    shredded_at_ms = ?2,
+                    workspace_html = '',
+                    inputs_json = NULL,
+                    outputs_json = NULL,
+                    last_error = NULL,
+                    lease_owner = NULL,
+                    lease_expires_at_ms = NULL,
+                    next_wake_at_ms = NULL,
+                    updated_at_ms = ?2
+                  WHERE run_id = ?1",
+            )
+            .bind(rid)
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query("DELETE FROM room_callbacks WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM step_refutations WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM room_blobs WHERE room_id = ?1 OR room_id = ?2")
+                .bind(rid)
+                .bind(rk)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM room_state WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM room_revisions WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM room_kernel_events WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM room_step_journal WHERE run_id = ?1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+
+        Ok(ShredReport {
+            run_ids,
+            room_keys,
+            shredded_at_ms: now_ms,
+        })
+    }
+
+    pub async fn is_shredded(&self, run_id: &str) -> Result<bool, sqlx::Error> {
+        let val: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT shredded_at_ms FROM runs WHERE run_id = ?1 OR room_id = ?1 LIMIT 1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(matches!(val, Some(Some(_))))
+    }
+
+    pub async fn set_retention_policy(&self, run_id: &str, policy: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE runs SET retention_policy = ?2 WHERE run_id = ?1 OR room_id = ?1")
+            .bind(run_id)
+            .bind(policy)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }

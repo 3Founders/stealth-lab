@@ -11,15 +11,95 @@ Implements Lean 4 / Mathlib-inspired 3-tier retrieval over verified public Ways:
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import math
+import os
 import re
 from collections import Counter
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 log = logging.getLogger(__name__)
+
+MIN_HEALTH_PASS_RATE = 0.75
+MIN_RERANK_EQUIVALENCE = 0.45
+
+
+def _bm25_scores(
+    query_tokens: Counter[str],
+    doc_tokens_list: Sequence[Counter[str]],
+    *,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[float]:
+    """Corpus-IDF BM25 over tokenized procedure signatures (Slice 29 Component A).
+
+    Avoids the native Postgres `ts_rank` trap (no global IDF) while staying pure-Python
+    and zero-dependency on standard Postgres deployments without `pg_search`.
+    """
+    n_docs = len(doc_tokens_list)
+    if n_docs == 0 or not query_tokens:
+        return [0.0] * n_docs
+    doc_lens = [sum(d.values()) for d in doc_tokens_list]
+    avgdl = max(1.0, sum(doc_lens) / n_docs)
+    df: dict[str, int] = {}
+    for term in query_tokens:
+        df[term] = sum(1 for d in doc_tokens_list if d.get(term, 0) > 0)
+    raw_scores: list[float] = []
+    for doc_toks, dl in zip(doc_tokens_list, doc_lens):
+        sc = 0.0
+        for term in query_tokens:
+            tf = doc_toks.get(term, 0)
+            if tf <= 0:
+                continue
+            n_q = df[term]
+            idf = math.log(((n_docs - n_q + 0.5) / (n_q + 0.5)) + 1.0)
+            denom = tf + k1 * (1.0 - b + b * (dl / avgdl))
+            sc += idf * ((tf * (k1 + 1.0)) / max(1e-9, denom))
+        raw_scores.append(sc)
+    max_sc = max(raw_scores) if raw_scores else 0.0
+    if max_sc <= 0.0:
+        return [0.0] * n_docs
+    # Normalize smoothly into [0, 1] using saturating curve so single-doc corpora don't collapse.
+    return [min(1.0, s / max(1.5, max_sc)) for s in raw_scores]
+
+
+async def _voyage_rerank(
+    query: str,
+    documents: Sequence[str],
+    *,
+    model: str = "rerank-2-lite",
+    timeout_s: float = 0.35,
+) -> Optional[list[float]]:
+    """Stage-3 cross-encoder reranking via Voyage `rerank-2-lite` (Slice 29 Component B).
+
+    Returns a list of relevance scores in [0, 1] aligned to `documents`, or None if unconfigured/timed out.
+    """
+    api_key = (os.environ.get("VOYAGE_API_KEY") or "").strip()
+    if not api_key or not query.strip() or not documents:
+        return None
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=timeout_s) as client:
+            resp = await client.post(
+                "https://api.voyageai.com/v1/rerank",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={"model": model, "query": query[:2000], "documents": [d[:2000] for d in documents]},
+            )
+            if resp.status_code != 200:
+                return None
+            payload = resp.json()
+            scores = [0.0] * len(documents)
+            for item in payload.get("data") or []:
+                idx = int(item.get("index", -1))
+                if 0 <= idx < len(scores):
+                    scores[idx] = float(item.get("relevance_score", 0.0))
+            return scores
+    except Exception:  # noqa: BLE001 -- timeout/network fallback must never block authoring
+        return None
 
 # ---------------------------------------------------------------------------
 # Structural Subtyping Lattice (Hoogle / Loogle)
@@ -399,13 +479,18 @@ def compute_io_bindings(
     return input_bindings, output_bindings
 
 
-async def sync_signature(pool: Any, procedure_row_id: str) -> Optional[dict[str, Any]]:
-    """Compute and upsert the `procedure_signatures` row for one active approved procedure."""
+async def sync_signature(
+    pool: Any,
+    procedure_row_id: str,
+    *,
+    embedder: Optional[Any] = None,
+) -> Optional[dict[str, Any]]:
+    """Compute and upsert the `procedure_signatures` row (plus optional pgvector embedding) for one Way."""
     if pool is None or not procedure_row_id:
         return None
     row = await pool.fetchrow(
         """SELECT p.id::text AS id, p.name, p.goal, p.approval_status, p.availability,
-                  p.t_invalid, p.price_paise,
+                  p.t_invalid, p.price_paise, p.owner_id AS creator_user_id,
                   g.id::text AS submission_id, g.goal_name, g.description, g.status AS sub_status
              FROM procedures p
              LEFT JOIN goal_submissions g ON g.parent_procedure_id = p.id
@@ -450,55 +535,139 @@ async def sync_signature(pool: Any, procedure_row_id: str) -> Optional[dict[str,
         price_paise=row["price_paise"],
     )
 
-    await pool.execute(
-        """INSERT INTO procedure_signatures (
-               procedure_row_id, submission_id, title, normalized_title, approval_status,
-               input_types, output_types, input_keys, output_keys, tool_handles, locator_digests,
-               step_count, pass_rate, verified_runs, p50_latency_ms, price_paise, summary_text,
-               yanked_at, updated_at
-           ) VALUES (
-               $1::uuid, $2::uuid, $3, $4, $5,
-               $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
-               $12, $13, $14, $15, $16, $17,
-               NULL, now()
-           )
-           ON CONFLICT (procedure_row_id) DO UPDATE SET
-               submission_id = EXCLUDED.submission_id,
-               title = EXCLUDED.title,
-               normalized_title = EXCLUDED.normalized_title,
-               approval_status = EXCLUDED.approval_status,
-               input_types = EXCLUDED.input_types,
-               output_types = EXCLUDED.output_types,
-               input_keys = EXCLUDED.input_keys,
-               output_keys = EXCLUDED.output_keys,
-               tool_handles = EXCLUDED.tool_handles,
-               locator_digests = EXCLUDED.locator_digests,
-               step_count = EXCLUDED.step_count,
-               pass_rate = EXCLUDED.pass_rate,
-               verified_runs = EXCLUDED.verified_runs,
-               p50_latency_ms = EXCLUDED.p50_latency_ms,
-               price_paise = EXCLUDED.price_paise,
-               summary_text = EXCLUDED.summary_text,
-               yanked_at = NULL,
-               updated_at = now()""",
-        str(procedure_row_id),
-        row["submission_id"],
-        sig["title"],
-        sig["normalized_title"],
-        sig["approval_status"],
-        sig["input_types"],
-        sig["output_types"],
-        sig["input_keys"],
-        sig["output_keys"],
-        sig["tool_handles"],
-        sig["locator_digests"],
-        sig["step_count"],
-        sig["pass_rate"],
-        sig["verified_runs"],
-        sig["p50_latency_ms"],
-        sig["price_paise"],
-        sig["summary_text"],
-    )
+    embedding_vec_str: Optional[str] = None
+    embedding_model_id: Optional[str] = None
+    if embedder is not None:
+        try:
+            from app.services.embeddings import to_pgvector
+
+            doc_text = f"{sig['title']}\n{sig['summary_text']}\nInputs: {', '.join(sig['input_types'])}\nOutputs: {', '.join(sig['output_types'])}"
+            if hasattr(embedder, "embed_one_with_metadata"):
+                vec, meta = await asyncio.wait_for(
+                    embedder.embed_one_with_metadata(doc_text, input_type="document"),
+                    timeout=2.0,
+                )
+                embedding_vec_str = to_pgvector(vec)
+                embedding_model_id = getattr(meta, "model_id", None) or getattr(meta, "model", None)
+            elif hasattr(embedder, "embed_one"):
+                vec = await asyncio.wait_for(
+                    embedder.embed_one(doc_text, input_type="document"),
+                    timeout=2.0,
+                )
+                embedding_vec_str = to_pgvector(vec)
+                embedding_model_id = str(getattr(embedder, "model", "default"))
+        except Exception:  # noqa: BLE001 -- never fail signature sync on embedding outage
+            log.debug("sync_signature: embedding skipped for %s", str(procedure_row_id)[:8], exc_info=True)
+
+    creator_user_id = str(row.get("creator_user_id") or "") if hasattr(row, "get") else None
+    try:
+        await pool.execute(
+            """INSERT INTO procedure_signatures (
+                   procedure_row_id, submission_id, title, normalized_title, approval_status,
+                   input_types, output_types, input_keys, output_keys, tool_handles, locator_digests,
+                   step_count, pass_rate, verified_runs, p50_latency_ms, price_paise, summary_text,
+                   embedding, embedding_model, creator_user_id,
+                   yanked_at, updated_at
+               ) VALUES (
+                   $1::uuid, $2::uuid, $3, $4, $5,
+                   $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
+                   $12, $13, $14, $15, $16, $17,
+                   $18::vector, $19, $20,
+                   NULL, now()
+               )
+               ON CONFLICT (procedure_row_id) DO UPDATE SET
+                   submission_id = EXCLUDED.submission_id,
+                   title = EXCLUDED.title,
+                   normalized_title = EXCLUDED.normalized_title,
+                   approval_status = EXCLUDED.approval_status,
+                   input_types = EXCLUDED.input_types,
+                   output_types = EXCLUDED.output_types,
+                   input_keys = EXCLUDED.input_keys,
+                   output_keys = EXCLUDED.output_keys,
+                   tool_handles = EXCLUDED.tool_handles,
+                   locator_digests = EXCLUDED.locator_digests,
+                   step_count = EXCLUDED.step_count,
+                   pass_rate = EXCLUDED.pass_rate,
+                   verified_runs = EXCLUDED.verified_runs,
+                   p50_latency_ms = EXCLUDED.p50_latency_ms,
+                   price_paise = EXCLUDED.price_paise,
+                   summary_text = EXCLUDED.summary_text,
+                   embedding = COALESCE(EXCLUDED.embedding, procedure_signatures.embedding),
+                   embedding_model = COALESCE(EXCLUDED.embedding_model, procedure_signatures.embedding_model),
+                   creator_user_id = COALESCE(EXCLUDED.creator_user_id, procedure_signatures.creator_user_id),
+                   yanked_at = NULL,
+                   updated_at = now()""",
+            str(procedure_row_id),
+            row["submission_id"],
+            sig["title"],
+            sig["normalized_title"],
+            sig["approval_status"],
+            sig["input_types"],
+            sig["output_types"],
+            sig["input_keys"],
+            sig["output_keys"],
+            sig["tool_handles"],
+            sig["locator_digests"],
+            sig["step_count"],
+            sig["pass_rate"],
+            sig["verified_runs"],
+            sig["p50_latency_ms"],
+            sig["price_paise"],
+            sig["summary_text"],
+            embedding_vec_str,
+            embedding_model_id,
+            creator_user_id,
+        )
+    except Exception:  # noqa: BLE001 -- fallback when migration 282 has not been applied yet
+        await pool.execute(
+            """INSERT INTO procedure_signatures (
+                   procedure_row_id, submission_id, title, normalized_title, approval_status,
+                   input_types, output_types, input_keys, output_keys, tool_handles, locator_digests,
+                   step_count, pass_rate, verified_runs, p50_latency_ms, price_paise, summary_text,
+                   yanked_at, updated_at
+               ) VALUES (
+                   $1::uuid, $2::uuid, $3, $4, $5,
+                   $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[],
+                   $12, $13, $14, $15, $16, $17,
+                   NULL, now()
+               )
+               ON CONFLICT (procedure_row_id) DO UPDATE SET
+                   submission_id = EXCLUDED.submission_id,
+                   title = EXCLUDED.title,
+                   normalized_title = EXCLUDED.normalized_title,
+                   approval_status = EXCLUDED.approval_status,
+                   input_types = EXCLUDED.input_types,
+                   output_types = EXCLUDED.output_types,
+                   input_keys = EXCLUDED.input_keys,
+                   output_keys = EXCLUDED.output_keys,
+                   tool_handles = EXCLUDED.tool_handles,
+                   locator_digests = EXCLUDED.locator_digests,
+                   step_count = EXCLUDED.step_count,
+                   pass_rate = EXCLUDED.pass_rate,
+                   verified_runs = EXCLUDED.verified_runs,
+                   p50_latency_ms = EXCLUDED.p50_latency_ms,
+                   price_paise = EXCLUDED.price_paise,
+                   summary_text = EXCLUDED.summary_text,
+                   yanked_at = NULL,
+                   updated_at = now()""",
+            str(procedure_row_id),
+            row["submission_id"],
+            sig["title"],
+            sig["normalized_title"],
+            sig["approval_status"],
+            sig["input_types"],
+            sig["output_types"],
+            sig["input_keys"],
+            sig["output_keys"],
+            sig["tool_handles"],
+            sig["locator_digests"],
+            sig["step_count"],
+            sig["pass_rate"],
+            sig["verified_runs"],
+            sig["p50_latency_ms"],
+            sig["price_paise"],
+            sig["summary_text"],
+        )
     return sig
 
 
@@ -561,29 +730,37 @@ def _score_candidate_list(
     q_tool_set = {t.lower() for t in query_tools if t}
     q_loc_set = {d for d in query_locators if d}
 
-    # Filter quality gate first
+    # Filter quality & SkillOps rolling health gate first
     eligible: list[Mapping[str, Any]] = []
     for c in candidates:
         if c.get("yanked_at") is not None:
             continue
         runs = int(c.get("verified_runs") or 0)
         pr = float(c.get("pass_rate") or 0.0)
-        if runs > 0 and pr < MIN_PASS_RATE:
+        health_floor = MIN_HEALTH_PASS_RATE if runs >= 3 else MIN_PASS_RATE
+        if runs > 0 and pr < health_floor:
             continue
         eligible.append(c)
 
     if not eligible:
         return []
 
-    # Stage 1: Compute semantic token cosine + lexical rank (from DB `lex_rank` or token overlap)
+    # Stage 1: Hybrid retrieval — True corpus-IDF BM25 (sparse) + Dense pgvector cosine (or token cosine fallback)
+    cand_toks_list = [
+        _tokenize(f"{c.get('title') or ''} {c.get('summary_text') or ''}")
+        for c in eligible
+    ]
+    bm25_list = _bm25_scores(q_toks, cand_toks_list)
     sem_scored: list[tuple[int, float]] = []
     lex_scored: list[tuple[int, float]] = []
     for idx, c in enumerate(eligible):
-        cand_toks = _tokenize(f"{c.get('title') or ''} {c.get('summary_text') or ''}")
-        sem = _cosine_counter(q_toks, cand_toks)
-        lex = float(c.get("lex_score") or 0.0)
+        dense = c.get("dense_score")
+        if dense is not None and float(dense) > 0.0:
+            sem = max(0.0, min(1.0, float(dense)))
+        else:
+            sem = _cosine_counter(q_toks, cand_toks_list[idx])
+        lex = max(bm25_list[idx], float(c.get("lex_score") or 0.0))
         if lex <= 0.0:
-            # Offline / fallback lexical score: title token Jaccard
             qt = set(norm_q.split())
             ct = set(str(c.get("normalized_title") or "").split())
             lex = (len(qt & ct) / len(qt | ct)) if (qt and ct) else 0.0
@@ -645,7 +822,7 @@ def _score_candidate_list(
 
         sub_id = str(c.get("submission_id") or c.get("procedure_row_id") or "")
         proc_id = str(c.get("procedure_row_id") or "")
-        pinned_ref = f"https://kell.org.in/way/{sub_id}@{proc_id[:8]}" if (sub_id and proc_id) else f"https://kell.org.in/way/{sub_id}"
+        pinned_ref = f"https://kell.org.in/proc/{sub_id}@{proc_id[:8]}" if (sub_id and proc_id) else f"https://kell.org.in/proc/{sub_id}"
         in_bind, out_bind = compute_io_bindings(
             available_inputs,
             step_outputs,
@@ -653,28 +830,100 @@ def _score_candidate_list(
             c.get("output_keys") or [],
         )
         results.append({
+            "id": proc_id,
             "submission_id": sub_id,
             "procedure_row_id": proc_id,
+            "creator_user_id": str(c.get("creator_user_id") or ""),
             "title": str(c.get("title") or ""),
+            "summary_text": str(c.get("summary_text") or ""),
             "confidence": confidence,
             "score": final_score,
+            "base_score": final_score,
             "match_reason": reason,
             "pass_rate": round(pr, 3),
             "verified_runs": runs,
+            "verified": str(c.get("approval_status") or "") in ("approved", "ai_approved"),
             "wilson_score": round(wilson, 3),
             "price_paise": c.get("price_paise"),
+            "p50_latency_ms": c.get("p50_latency_ms"),
+            "shown": int(c.get("shown") or 0),
+            "started": int(c.get("reused") or c.get("started") or 0),
+            "avg_position": float(c.get("avg_position") or 0.0),
             "input_types": list(c.get("input_types") or []),
             "output_types": list(c.get("output_types") or []),
             "input_keys": list(c.get("input_keys") or []),
             "output_keys": list(c.get("output_keys") or []),
             "input_bindings": in_bind,
             "output_bindings": out_bind,
-            "way_url": f"https://kell.org.in/way/{sub_id}" if sub_id else "",
+            "way_url": f"https://kell.org.in/proc/{sub_id}" if sub_id else "",
             "pinned_way_url": pinned_ref,
         })
 
     results.sort(key=lambda r: (r["score"], r["wilson_score"], r["verified_runs"]), reverse=True)
     return results[:limit]
+
+
+async def _rerank_and_bandit_order(
+    query_text: str,
+    hits: list[dict[str, Any]],
+    *,
+    limit: int = 2,
+    use_rerank: bool = True,
+    use_bandit: bool = True,
+    seed: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Stage 3 (Voyage cross-encoder rerank) + Stage 4 (Thompson Sampling + creator diversity)."""
+    if not hits:
+        return []
+    exact_hits = [h for h in hits if h.get("confidence") == "exact"]
+    fuzzy_hits = [h for h in hits if h.get("confidence") != "exact"]
+
+    if use_rerank and fuzzy_hits:
+        docs = [
+            f"{h.get('title', '')}. {h.get('summary_text', '')} "
+            f"Inputs: {', '.join(h.get('input_types') or [])}. Outputs: {', '.join(h.get('output_types') or [])}."
+            for h in fuzzy_hits
+        ]
+        rr_scores = await _voyage_rerank(query_text, docs)
+        if rr_scores is not None:
+            kept: list[dict[str, Any]] = []
+            for h, rr in zip(fuzzy_hits, rr_scores):
+                if rr < MIN_RERANK_EQUIVALENCE:
+                    continue
+                blended = round(0.55 * rr + 0.45 * float(h.get("score") or 0.0), 4)
+                h["score"] = blended
+                h["base_score"] = blended
+                h["rerank_score"] = round(rr, 4)
+                h["confidence"] = "strong" if blended >= 0.72 else "possible"
+                kept.append(h)
+            fuzzy_hits = kept
+
+    combined = exact_hits + fuzzy_hits
+    if not combined:
+        return []
+    if use_bandit and len(combined) > 1:
+        from app.services import recommendations as rec_svc
+
+        ranked = rec_svc.rank(
+            combined,
+            limit=limit,
+            exploration=1 if limit >= 2 else 0,
+            allow_repeat_creators=True,
+            use_thompson=True,
+            seed=seed,
+        )
+    else:
+        combined.sort(key=lambda r: (r["score"], r["wilson_score"], r["verified_runs"]), reverse=True)
+        ranked = combined[:limit]
+
+    for item in ranked:
+        item.pop("summary_text", None)
+        item.pop("base_score", None)
+        item.pop("avg_position", None)
+        item.pop("shown", None)
+        item.pop("started", None)
+        item.pop("verified", None)
+    return ranked
 
 
 async def match_steps(
@@ -684,38 +933,111 @@ async def match_steps(
     description: str = "",
     steps: Sequence[Mapping[str, Any]] = (),
     exclude_submission_id: Optional[str] = None,
+    embedder: Optional[Any] = None,
+    use_rerank: bool = True,
+    seed: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Match an uploaded/drafted procedure's steps against `procedure_signatures`."""
+    """Match an uploaded/drafted procedure's steps via Slice 29 4-stage hybrid + bandit engine."""
     if pool is None or not hasattr(pool, "fetch"):
         return {"whole_way_match": None, "step_matches": {}}
 
-    # Fetch active non-yanked catalog signatures (bounded to top 300 most-recent/verified for <50ms latency)
+    # Fetch active non-yanked catalog signatures + studio_step_reuse bandit telemetry.
+    excl = str(exclude_submission_id).strip() if exclude_submission_id else None
     try:
         rows = await pool.fetch(
-            """SELECT procedure_row_id::text AS procedure_row_id,
-                      submission_id::text AS submission_id,
-                      title, normalized_title, approval_status,
-                      input_types, output_types, input_keys, output_keys,
-                      tool_handles, locator_digests, step_count,
-                      pass_rate, verified_runs, p50_latency_ms, price_paise,
-                      summary_text, yanked_at
-                 FROM procedure_signatures
-                WHERE yanked_at IS NULL
-                  AND ($1::text IS NULL OR submission_id::text <> $1)
-                ORDER BY verified_runs DESC, updated_at DESC
+            """SELECT ps.procedure_row_id::text AS procedure_row_id,
+                      ps.submission_id::text AS submission_id,
+                      ps.title, ps.normalized_title, ps.approval_status,
+                      ps.input_types, ps.output_types, ps.input_keys, ps.output_keys,
+                      ps.tool_handles, ps.locator_digests, ps.step_count,
+                      ps.pass_rate, ps.verified_runs, ps.p50_latency_ms, ps.price_paise,
+                      ps.summary_text, ps.yanked_at,
+                      COALESCE(ps.creator_user_id, '') AS creator_user_id,
+                      COALESCE(e.shown, 0) AS shown,
+                      COALESCE(e.reused, 0) AS reused,
+                      COALESCE(e.avg_pos, 0.0) AS avg_position
+                 FROM procedure_signatures ps
+                 LEFT JOIN (
+                      SELECT recommended_id,
+                             count(*) FILTER (WHERE event_kind = 'shown') AS shown,
+                             count(*) FILTER (WHERE event_kind = 'reused') AS reused,
+                             AVG(COALESCE(position, 0)) FILTER (WHERE event_kind = 'shown') AS avg_pos
+                        FROM way_recommendation_events
+                       WHERE surface = 'studio_step_reuse'
+                       GROUP BY recommended_id
+                 ) e ON e.recommended_id = ps.procedure_row_id
+                WHERE ps.yanked_at IS NULL
+                  AND ($1::text IS NULL OR ps.submission_id::text <> $1)
+                ORDER BY ps.verified_runs DESC, ps.updated_at DESC
                 LIMIT 300""",
-            str(exclude_submission_id).strip() if exclude_submission_id else None,
+            excl,
         )
-    except Exception:  # noqa: BLE001 -- table may not exist in older local test DBs
-        log.debug("match_steps: procedure_signatures unavailable", exc_info=True)
-        return {"whole_way_match": None, "step_matches": {}}
+    except Exception:  # noqa: BLE001 -- fallback if migration 282 columns are not yet present
+        try:
+            rows = await pool.fetch(
+                """SELECT procedure_row_id::text AS procedure_row_id,
+                          submission_id::text AS submission_id,
+                          title, normalized_title, approval_status,
+                          input_types, output_types, input_keys, output_keys,
+                          tool_handles, locator_digests, step_count,
+                          pass_rate, verified_runs, p50_latency_ms, price_paise,
+                          summary_text, yanked_at
+                     FROM procedure_signatures
+                    WHERE yanked_at IS NULL
+                      AND ($1::text IS NULL OR submission_id::text <> $1)
+                    ORDER BY verified_runs DESC, updated_at DESC
+                    LIMIT 300""",
+                excl,
+            )
+        except Exception:  # noqa: BLE001 -- table may not exist in older local test DBs
+            log.debug("match_steps: procedure_signatures unavailable", exc_info=True)
+            return {"whole_way_match": None, "step_matches": {}}
 
     candidates = [dict(r) for r in (rows or [])]
     if not candidates:
         return {"whole_way_match": None, "step_matches": {}}
 
+    async def _attach_dense_scores(query_text: str, base_cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if embedder is None or not query_text.strip():
+            return base_cands
+        try:
+            from app.services.embeddings import to_pgvector
+
+            if hasattr(embedder, "embed_one_with_metadata"):
+                vec, meta = await asyncio.wait_for(
+                    embedder.embed_one_with_metadata(query_text, input_type="query"),
+                    timeout=0.8,
+                )
+                model_id = getattr(meta, "model_id", None) or getattr(meta, "model", None)
+            elif hasattr(embedder, "embed_one"):
+                vec = await asyncio.wait_for(embedder.embed_one(query_text, input_type="query"), timeout=0.8)
+                model_id = str(getattr(embedder, "model", "default"))
+            else:
+                return base_cands
+            vec_rows = await pool.fetch(
+                """SELECT procedure_row_id::text AS procedure_row_id,
+                          1.0 - (embedding <=> $1::vector) AS dense_score
+                     FROM procedure_signatures
+                    WHERE yanked_at IS NULL
+                      AND embedding IS NOT NULL
+                      AND ($2::text IS NULL OR embedding_model = $2)
+                      AND ($3::text IS NULL OR submission_id::text <> $3)
+                    ORDER BY embedding <=> $1::vector
+                    LIMIT 40""",
+                to_pgvector(vec),
+                model_id,
+                excl,
+            )
+            score_map = {str(r["procedure_row_id"]): float(r["dense_score"] or 0.0) for r in (vec_rows or [])}
+            if not score_map:
+                return base_cands
+            return [{**c, "dense_score": score_map.get(str(c.get("procedure_row_id") or ""))} for c in base_cands]
+        except Exception:  # noqa: BLE001 -- graceful degradation to BM25 + token cosine
+            return base_cands
+
     # Whole-procedure duplicate check
     whole_sig = extract_signature(title=title, description=description, steps=steps)
+    whole_cands = await _attach_dense_scores(f"{title}\n{whole_sig['summary_text']}", candidates)
     whole_hits = _score_candidate_list(
         query_title=title,
         query_text=whole_sig["summary_text"],
@@ -725,11 +1047,19 @@ async def match_steps(
         query_locators=whole_sig["locator_digests"],
         available_inputs=whole_sig["input_keys"],
         step_outputs=whole_sig["output_keys"],
-        candidates=candidates,
-        limit=1,
+        candidates=whole_cands,
+        limit=4,
         min_score=MIN_WHOLE_WAY_SCORE,
     )
-    whole_way_match = whole_hits[0] if whole_hits else None
+    whole_ranked = await _rerank_and_bandit_order(
+        f"{title} {whole_sig['summary_text']}",
+        whole_hits,
+        limit=1,
+        use_rerank=use_rerank,
+        use_bandit=False,
+        seed=seed,
+    )
+    whole_way_match = whole_ranked[0] if whole_ranked else None
 
     # Per-step matching (tracking upstream available keys for bipartite binding)
     available_keys: list[str] = []
@@ -746,6 +1076,8 @@ async def match_steps(
         )
         # Skip human intake steps (no library Way replaces a person filling inputs)
         if kind != "human" and st_sig["title"]:
+            step_query = f"{st_sig['title']}\n{st_sig['summary_text']}"
+            st_cands = await _attach_dense_scores(step_query, candidates)
             hits = _score_candidate_list(
                 query_title=st_sig["title"],
                 query_text=st_sig["summary_text"],
@@ -755,17 +1087,77 @@ async def match_steps(
                 query_locators=st_sig["locator_digests"],
                 available_inputs=available_keys or st_sig["input_keys"],
                 step_outputs=st_sig["output_keys"],
-                candidates=candidates,
-                limit=2,
+                candidates=st_cands,
+                limit=8,
                 min_score=MIN_STEP_MATCH_SCORE,
             )
-            if hits:
-                step_matches[coord] = hits
+            ranked_hits = await _rerank_and_bandit_order(
+                step_query,
+                hits,
+                limit=2,
+                use_rerank=use_rerank,
+                use_bandit=True,
+                seed=seed,
+            )
+            if ranked_hits:
+                step_matches[coord] = ranked_hits
         for k in (*st_sig["input_keys"], *st_sig["output_keys"]):
             if k not in available_keys:
                 available_keys.append(k)
 
     return {"whole_way_match": whole_way_match, "step_matches": step_matches}
+
+
+async def audit_duplicates(
+    pool: Any,
+    *,
+    cosine_threshold: float = 0.92,
+    io_threshold: float = 0.85,
+) -> list[dict[str, Any]]:
+    """SkillOps offline near-duplicate clustering (Slice 29 Component E).
+
+    Surfaces candidate near-duplicate public procedures for curator/author review and
+    yank-not-delete consolidation. Never auto-deletes anything.
+    """
+    if pool is None or not hasattr(pool, "fetch"):
+        return []
+    rows = await pool.fetch(
+        """SELECT procedure_row_id::text AS id, submission_id::text AS submission_id,
+                  title, normalized_title, input_types, output_types,
+                  pass_rate, verified_runs, summary_text
+             FROM procedure_signatures
+            WHERE yanked_at IS NULL
+            ORDER BY verified_runs DESC, updated_at DESC
+            LIMIT 500"""
+    )
+    items = [dict(r) for r in (rows or [])]
+    toks = [_tokenize(f"{r.get('title') or ''} {r.get('summary_text') or ''}") for r in items]
+    clusters: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = items[i], items[j]
+            pair_key = (str(a["id"]), str(b["id"]))
+            if pair_key in seen_pairs:
+                continue
+            sim = _cosine_counter(toks[i], toks[j])
+            io_sc = io_compatibility(
+                a.get("input_types") or [],
+                a.get("output_types") or [],
+                b.get("input_types") or [],
+                b.get("output_types") or [],
+            )
+            if sim >= cosine_threshold and io_sc >= io_threshold:
+                seen_pairs.add(pair_key)
+                clusters.append({
+                    "canonical_id": a["id"],
+                    "canonical_title": a["title"],
+                    "duplicate_id": b["id"],
+                    "duplicate_title": b["title"],
+                    "similarity": round(sim, 4),
+                    "io_compatibility": round(io_sc, 4),
+                })
+    return clusters
 
 
 def main() -> None:

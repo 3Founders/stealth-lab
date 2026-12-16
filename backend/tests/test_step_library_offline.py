@@ -65,7 +65,7 @@ def test_exact_locator_and_title_matches():
     assert len(hits) == 1
     assert hits[0]["confidence"] == "exact"
     assert hits[0]["score"] == 1.0
-    assert hits[0]["pinned_way_url"] == "https://kell.org.in/way/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@11111111"
+    assert hits[0]["pinned_way_url"] == "https://kell.org.in/proc/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@11111111"
     assert hits[0]["input_bindings"] == {"source_tex": "$.exam_guide_tex"}
     assert hits[0]["output_bindings"] == {"final_pdf": "exam_guide_pdf"}
 

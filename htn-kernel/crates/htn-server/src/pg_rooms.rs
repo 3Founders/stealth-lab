@@ -34,7 +34,7 @@ use async_trait::async_trait;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use sqlx::Row;
 
-use crate::db::{Lease, RoomResult, RoomRole, RoomRow, RoomStore, RoomStoreError};
+use crate::db::{Lease, RoomResult, RoomRole, RoomRow, RoomStore, RoomStoreError, ShredReport};
 
 pub struct PgRooms {
     pool: PgPool,
@@ -57,21 +57,107 @@ impl PgRooms {
             .acquire_timeout(Duration::from_secs(5))
             .connect_with(options)
             .await?;
+        // Ensure Slice 25 envelope-encryption & crypto-shred columns exist before any query reads them.
+        let _ = sqlx::query(
+            "ALTER TABLE way_runs
+                ADD COLUMN IF NOT EXISTS wrapped_dek TEXT,
+                ADD COLUMN IF NOT EXISTS retention_policy TEXT NOT NULL DEFAULT 'standard',
+                ADD COLUMN IF NOT EXISTS shredded_at TIMESTAMPTZ",
+        )
+        .execute(&pool)
+        .await;
+        // Slice 27: Observability spans (scalar hot columns + 2 narrow B-Tree indexes, no GIN).
+        let _ = sqlx::query(
+            "CREATE TABLE IF NOT EXISTS room_spans (
+                span_id         TEXT PRIMARY KEY,
+                trace_id        TEXT NOT NULL,
+                parent_span_id  TEXT,
+                room_id         TEXT NOT NULL,
+                step_coord      TEXT,
+                executor        TEXT NOT NULL,
+                start_ms        BIGINT NOT NULL,
+                end_ms          BIGINT NOT NULL,
+                cost_inr        DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                input_tokens    BIGINT NOT NULL DEFAULT 0,
+                output_tokens   BIGINT NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'ok',
+                payload_json    JSONB NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_room_spans_trace ON room_spans (trace_id, start_ms ASC)",
+        )
+        .execute(&pool)
+        .await;
+        let _ = sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_room_spans_room ON room_spans (room_id, start_ms ASC)",
+        )
+        .execute(&pool)
+        .await;
         Ok(Self {
             pool,
             workspace_key: None,
         })
     }
 
-    /// Seal `way_runs.room_workspace_html` at rest with XChaCha20-Poly1305 (`ke1:<b64>`).
-    /// Legacy plaintext rows (without the `ke1:` prefix) continue to read transparently.
+    /// Seal per-run data at rest with XChaCha20-Poly1305 envelope encryption (`dek1:` + `ke2:`).
+    /// Legacy `ke1:` and plaintext rows continue to read transparently.
     pub fn with_workspace_key(mut self, key: [u8; 32]) -> Self {
         self.workspace_key = Some(key);
         self
     }
 
-    fn seal_workspace(&self, html: &str) -> String {
-        if html.is_empty() || html.starts_with("ke1:") {
+    /// Mint a fresh random 32-byte per-run DEK and its `dek1:` wrapped form under the KEK.
+    fn mint_dek(&self, run_id: &str) -> (Option<[u8; 32]>, Option<String>) {
+        let Some(kek) = &self.workspace_key else {
+            return (None, None);
+        };
+        let dek = crate::blobs::generate_dek();
+        match crate::blobs::wrap_dek(kek, run_id, &dek) {
+            Ok(wrapped) => (Some(dek), Some(wrapped)),
+            Err(_) => (None, None),
+        }
+    }
+
+    /// Fetch and unwrap the per-run DEK for `run_id`, if present and not shredded.
+    async fn dek_for_run(&self, run_id: &str) -> Option<[u8; 32]> {
+        let kek = self.workspace_key.as_ref()?;
+        let row = sqlx::query(
+            "SELECT wrapped_dek FROM way_runs
+              WHERE (($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $2)
+              LIMIT 1",
+        )
+        .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+        let wrapped: Option<String> = row.try_get("wrapped_dek").ok()?;
+        let wrapped = wrapped?;
+        crate::blobs::unwrap_dek(kek, run_id, &wrapped).ok()
+    }
+
+    fn seal_text_for(&self, dek: Option<&[u8; 32]>, text: &str, mime: &str) -> String {
+        if text.is_empty() {
+            return String::new();
+        }
+        if let Some(d) = dek {
+            return crate::blobs::seal_text_ke2(d, text, mime);
+        }
+        self.seal_workspace_legacy(text)
+    }
+
+    fn seal_json_for(&self, dek: Option<&[u8; 32]>, json_str: &str) -> String {
+        if let Some(d) = dek {
+            return crate::blobs::seal_json_ke2(d, json_str);
+        }
+        json_str.to_string()
+    }
+
+    fn seal_workspace_legacy(&self, html: &str) -> String {
+        if html.is_empty() || html.starts_with("ke1:") || html.starts_with("ke2:") {
             return html.to_string();
         }
         let Some(key) = &self.workspace_key else {
@@ -86,26 +172,28 @@ impl PgRooms {
         }
     }
 
-    fn open_workspace(&self, raw: String) -> String {
-        let Some(b64) = raw.strip_prefix("ke1:") else {
-            return raw;
-        };
-        let Some(key) = &self.workspace_key else {
-            return raw;
-        };
-        use base64::Engine as _;
-        let Ok(ct) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-            return raw;
-        };
-        match crate::blobs::decrypt(key, &ct) {
-            Ok(plain) => String::from_utf8(plain).unwrap_or(raw),
-            Err(_) => raw,
-        }
-    }
-
     fn decode_room(&self, row: &PgRow) -> RoomRow {
         let mut r = room_from(row);
-        r.workspace_html = self.open_workspace(r.workspace_html);
+        let dek = row
+            .try_get::<Option<String>, _>("wrapped_dek")
+            .ok()
+            .flatten()
+            .and_then(|w| {
+                self.workspace_key
+                    .as_ref()
+                    .and_then(|kek| crate::blobs::unwrap_dek(kek, &r.run_id, &w).ok())
+            });
+        r.workspace_html =
+            crate::blobs::open_text_any(dek.as_ref(), self.workspace_key.as_ref(), r.workspace_html);
+        r.inputs_json = r
+            .inputs_json
+            .map(|s| crate::blobs::open_json_any(dek.as_ref(), s));
+        r.outputs_json = r
+            .outputs_json
+            .map(|s| crate::blobs::open_json_any(dek.as_ref(), s));
+        r.last_error = r
+            .last_error
+            .map(|s| crate::blobs::open_text_any(dek.as_ref(), self.workspace_key.as_ref(), s));
         r
     }
 
@@ -148,7 +236,8 @@ const ROOM_COLUMNS: &str = "
     parent_room_key,
     parent_coord,
     goal_id,
-    purchase_id::text                               AS purchase_id";
+    purchase_id::text                               AS purchase_id,
+    wrapped_dek";
 
 fn select_room(where_clause: &str) -> String {
     format!("SELECT {ROOM_COLUMNS} FROM way_runs WHERE {where_clause}")
@@ -266,6 +355,17 @@ impl RoomStore for PgRooms {
     async fn insert(&self, row: &RoomRow) -> Result<bool, sqlx::Error> {
         let id = run_uuid(&row.run_id)?;
         let room_key = row.room_id();
+        let (dek, wrapped_dek) = self.mint_dek(&row.run_id);
+        let sealed_ws = self.seal_text_for(dek.as_ref(), &row.workspace_html, "text/html");
+        let sealed_inputs = self.seal_json_for(dek.as_ref(), row.inputs_json.as_deref().unwrap_or("{}"));
+        let sealed_outputs = row
+            .outputs_json
+            .as_deref()
+            .map(|s| self.seal_json_for(dek.as_ref(), s));
+        let sealed_err = row
+            .last_error
+            .as_deref()
+            .map(|s| self.seal_text_for(dek.as_ref(), s, "text/plain"));
         let result = sqlx::query(
             "INSERT INTO way_runs (
                 id, owner_id, mode, status, started_at, updated_at,
@@ -274,7 +374,8 @@ impl RoomStore for PgRooms {
                 lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
                 last_error, webhook_url,
                 procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
-                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id
+                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id,
+                wrapped_dek
              ) VALUES (
                 $1::uuid, $2, 'headless', $3,
                 to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
@@ -283,7 +384,8 @@ impl RoomStore for PgRooms {
                 $13, $14, $15, $16,
                 $17, $18,
                 $19, $20, $21, $22, $23,
-                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid
+                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid,
+                $30
              )
              ON CONFLICT (purchase_id) WHERE purchase_id IS NOT NULL DO NOTHING",
         )
@@ -293,17 +395,17 @@ impl RoomStore for PgRooms {
         .bind(row.created_at_ms)
         .bind(room_key)
         .bind(uuid_text(room_key))
-        .bind(self.seal_workspace(&row.workspace_html))
+        .bind(sealed_ws)
         .bind(row.current_revision)
-        .bind(row.inputs_json.as_deref().unwrap_or("{}"))
-        .bind(&row.outputs_json)
+        .bind(sealed_inputs)
+        .bind(sealed_outputs)
         .bind(row.escrow_locked_inr.unwrap_or(0.0))
         .bind(row.escrow_spent_inr.unwrap_or(0.0))
         .bind(&row.lease_owner)
         .bind(row.lease_expires_at_ms)
         .bind(row.next_wake_at_ms)
         .bind(row.attempt_count)
-        .bind(&row.last_error)
+        .bind(sealed_err)
         .bind(&row.webhook_url)
         .bind(&row.procedure_text)
         .bind(&row.goal_text)
@@ -316,6 +418,7 @@ impl RoomStore for PgRooms {
         .bind(&row.parent_coord)
         .bind(&row.goal_id)
         .bind(&row.purchase_id)
+        .bind(wrapped_dek)
         .execute(&self.pool)
         .await?;
         // A conflict writes nothing: the purchase already has a room, and the caller answers with it.
@@ -397,6 +500,10 @@ impl RoomStore for PgRooms {
         now_ms: i64,
         lease: &Lease,
     ) -> RoomResult<()> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_ws = self.seal_text_for(dek.as_ref(), html, "text/html");
+        let sealed_out = outputs_json.map(|s| self.seal_json_for(dek.as_ref(), s));
+        let sealed_err = last_error.map(|s| self.seal_text_for(dek.as_ref(), s, "text/plain"));
         let result = sqlx::query(
             "UPDATE way_runs SET
                 room_workspace_html = $2,
@@ -413,13 +520,13 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner = $10 AND lease_epoch = $11",
         )
         .bind(run_uuid(run_id)?)
-        .bind(self.seal_workspace(html))
+        .bind(sealed_ws)
         .bind(status_to_db(status))
         .bind(revision)
-        .bind(outputs_json)
+        .bind(sealed_out)
         .bind(locked_inr)
         .bind(spent_inr)
-        .bind(last_error)
+        .bind(sealed_err)
         .bind(now_ms)
         .bind(&lease.owner)
         .bind(lease.epoch)
@@ -436,6 +543,8 @@ impl RoomStore for PgRooms {
         now_ms: i64,
         lease: &Lease,
     ) -> RoomResult<()> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_ws = self.seal_text_for(dek.as_ref(), html, "text/html");
         let result = sqlx::query(
             "UPDATE way_runs SET
                 room_workspace_html = $2,
@@ -444,7 +553,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner = $5 AND lease_epoch = $6",
         )
         .bind(run_uuid(run_id)?)
-        .bind(self.seal_workspace(html))
+        .bind(sealed_ws)
         .bind(status_to_db(status))
         .bind(now_ms)
         .bind(&lease.owner)
@@ -466,6 +575,10 @@ impl RoomStore for PgRooms {
         last_error: Option<&str>,
         now_ms: i64,
     ) -> Result<bool, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_ws = self.seal_text_for(dek.as_ref(), html, "text/html");
+        let sealed_out = outputs_json.map(|s| self.seal_json_for(dek.as_ref(), s));
+        let sealed_err = last_error.map(|s| self.seal_text_for(dek.as_ref(), s, "text/plain"));
         // `lease_owner IS NULL` is the fence for a non-worker write: a person may edit a room no
         // worker owns, and may not write over a worker that took one between the route's check and
         // this statement.
@@ -482,13 +595,13 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
-        .bind(self.seal_workspace(html))
+        .bind(sealed_ws)
         .bind(status_to_db(status))
         .bind(revision)
-        .bind(outputs_json)
+        .bind(sealed_out)
         .bind(locked_inr)
         .bind(spent_inr)
-        .bind(last_error)
+        .bind(sealed_err)
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
@@ -502,6 +615,8 @@ impl RoomStore for PgRooms {
         status: &str,
         now_ms: i64,
     ) -> Result<bool, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_ws = self.seal_text_for(dek.as_ref(), html, "text/html");
         let result = sqlx::query(
             "UPDATE way_runs SET
                 room_workspace_html = $2,
@@ -510,7 +625,7 @@ impl RoomStore for PgRooms {
               WHERE id = $1::uuid AND lease_owner IS NULL",
         )
         .bind(run_uuid(run_id)?)
-        .bind(self.seal_workspace(html))
+        .bind(sealed_ws)
         .bind(status_to_db(status))
         .bind(now_ms)
         .execute(&self.pool)
@@ -525,6 +640,8 @@ impl RoomStore for PgRooms {
         payload: &str,
         now_ms: i64,
     ) -> Result<bool, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_payload = self.seal_text_for(dek.as_ref(), payload, "application/json");
         let result = sqlx::query(
             "UPDATE way_run_callbacks
                 SET payload = $3, at_ms = $4, answered_at = now()
@@ -533,7 +650,7 @@ impl RoomStore for PgRooms {
         )
         .bind(run_id)
         .bind(coord)
-        .bind(payload)
+        .bind(sealed_payload)
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
@@ -555,6 +672,17 @@ impl RoomStore for PgRooms {
     async fn create_child(&self, row: &RoomRow) -> Result<RoomRow, sqlx::Error> {
         let parent = row.parent_room_id.as_deref().unwrap_or_default();
         let coord = row.parent_coord.as_deref().unwrap_or_default();
+        let (dek, wrapped_dek) = self.mint_dek(&row.run_id);
+        let sealed_ws = self.seal_text_for(dek.as_ref(), &row.workspace_html, "text/html");
+        let sealed_inputs = self.seal_json_for(dek.as_ref(), row.inputs_json.as_deref().unwrap_or("{}"));
+        let sealed_outputs = row
+            .outputs_json
+            .as_deref()
+            .map(|s| self.seal_json_for(dek.as_ref(), s));
+        let sealed_err = row
+            .last_error
+            .as_deref()
+            .map(|s| self.seal_text_for(dek.as_ref(), s, "text/plain"));
         // `ON CONFLICT` on the *child* index, not on the purchase one: a child has no purchase, and
         // a retried spawn must land on the row the first attempt created.
         let sql = format!(
@@ -565,7 +693,8 @@ impl RoomStore for PgRooms {
                 lease_owner, lease_expires_at_ms, next_wake_at_ms, attempt_count,
                 last_error, webhook_url,
                 procedure_text, goal_text, procedure_id, goal_uri, kernel_hybrid,
-                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id
+                tenant_key, tenant_id, parent_room_key, parent_coord, goal_id, purchase_id,
+                wrapped_dek
              ) VALUES (
                 $1::uuid, $2, 'headless', $3,
                 to_timestamp($4::bigint / 1000.0), to_timestamp($4::bigint / 1000.0),
@@ -574,7 +703,8 @@ impl RoomStore for PgRooms {
                 $13, $14, $15, $16,
                 $17, $18,
                 $19, $20, $21, $22, $23,
-                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid
+                $24, $25::uuid, $26, $27, $28::uuid, $29::uuid,
+                $30
              )
              ON CONFLICT (parent_room_key, parent_coord) WHERE parent_room_key IS NOT NULL AND parent_coord IS NOT NULL
              DO NOTHING
@@ -587,17 +717,17 @@ impl RoomStore for PgRooms {
             .bind(row.created_at_ms)
             .bind(row.room_id())
             .bind(uuid_text(row.room_id()))
-            .bind(self.seal_workspace(&row.workspace_html))
+            .bind(sealed_ws)
             .bind(row.current_revision)
-            .bind(row.inputs_json.as_deref().unwrap_or("{}"))
-            .bind(&row.outputs_json)
+            .bind(sealed_inputs)
+            .bind(sealed_outputs)
             .bind(row.escrow_locked_inr.unwrap_or(0.0))
             .bind(row.escrow_spent_inr.unwrap_or(0.0))
             .bind(&row.lease_owner)
             .bind(row.lease_expires_at_ms)
             .bind(row.next_wake_at_ms)
             .bind(row.attempt_count)
-            .bind(&row.last_error)
+            .bind(sealed_err)
             .bind(&row.webhook_url)
             .bind(&row.procedure_text)
             .bind(&row.goal_text)
@@ -610,6 +740,7 @@ impl RoomStore for PgRooms {
             .bind(&row.parent_coord)
             .bind(&row.goal_id)
             .bind(&row.purchase_id)
+            .bind(wrapped_dek)
             .fetch_optional(&self.pool)
             .await?;
         if let Some(row) = inserted {
@@ -890,6 +1021,8 @@ impl RoomStore for PgRooms {
         payload: &str,
         now_ms: i64,
     ) -> Result<bool, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
+        let sealed_payload = self.seal_text_for(dek.as_ref(), payload, "application/json");
         // One answer per step, ever. The guard is `answered_at IS NULL`, so a double submit (or two
         // browser tabs) leaves the first answer intact and the route answers 409 to the second.
         let result = sqlx::query(
@@ -901,7 +1034,7 @@ impl RoomStore for PgRooms {
         .bind(run_id)
         .bind(coord)
         .bind(callback_id)
-        .bind(payload)
+        .bind(sealed_payload)
         .bind(now_ms)
         .execute(&self.pool)
         .await?;
@@ -912,6 +1045,7 @@ impl RoomStore for PgRooms {
         &self,
         run_id: &str,
     ) -> Result<Vec<(String, String, String)>, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
         let rows = sqlx::query(
             "SELECT coord, COALESCE(callback_id, '') AS callback_id, payload
                FROM way_run_callbacks
@@ -923,7 +1057,15 @@ impl RoomStore for PgRooms {
         .await?;
         Ok(rows
             .iter()
-            .map(|row| (row.get("coord"), row.get("callback_id"), row.get("payload")))
+            .map(|row| {
+                let raw_payload: String = row.get("payload");
+                let payload = crate::blobs::open_text_any(
+                    dek.as_ref(),
+                    self.workspace_key.as_ref(),
+                    raw_payload,
+                );
+                (row.get("coord"), row.get("callback_id"), payload)
+            })
             .collect())
     }
 
@@ -975,14 +1117,20 @@ impl RoomStore for PgRooms {
         refutations: &[htn_core::Refutation],
         _now_ms: i64,
     ) -> Result<(), sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
         // `room_id` is a uuid in `258`; a standalone room id like `my-room` is stored as NULL rather
         // than failing the insert, because the run id is the key a refutation is read by.
         let room_uuid = uuid_text(room_id);
         for refutation in refutations {
             let read_set = serde_json::to_value(&refutation.read_set)
                 .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
-            let values = serde_json::to_value(&refutation.values)
+            let raw_values_str =
+                serde_json::to_string(&refutation.values).unwrap_or_else(|_| "{}".to_string());
+            let sealed_values_str = self.seal_json_for(dek.as_ref(), &raw_values_str);
+            let values: serde_json::Value = serde_json::from_str(&sealed_values_str)
                 .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+            let sealed_detail =
+                self.seal_text_for(dek.as_ref(), &refutation.detail, "text/plain");
             sqlx::query(
                 "INSERT INTO step_refutations
                     (run_id, room_id, coord, code, outcome, violated, read_set, \"values\", minimal,
@@ -999,7 +1147,7 @@ impl RoomStore for PgRooms {
             .bind(values)
             .bind(refutation.minimal)
             .bind(refutation.module_digest.as_deref())
-            .bind(&refutation.detail)
+            .bind(&sealed_detail)
             .execute(&self.pool)
             .await?;
         }
@@ -1007,6 +1155,7 @@ impl RoomStore for PgRooms {
     }
 
     async fn refutations(&self, run_id: &str) -> Result<Vec<htn_core::Refutation>, sqlx::Error> {
+        let dek = self.dek_for_run(run_id).await;
         let rows = sqlx::query(
             "SELECT coord, code, outcome, violated, read_set, \"values\", minimal, module_digest, detail
                FROM step_refutations WHERE run_id = $1 ORDER BY id ASC",
@@ -1014,7 +1163,10 @@ impl RoomStore for PgRooms {
         .bind(run_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.iter().map(refutation_from_pg).collect())
+        Ok(rows
+            .iter()
+            .map(|r| refutation_from_pg(r, dek.as_ref(), self.workspace_key.as_ref()))
+            .collect())
     }
 
     async fn clear_callback(&self, run_id: &str, coord: &str) -> Result<(), sqlx::Error> {
@@ -1093,10 +1245,210 @@ impl RoomStore for PgRooms {
         .await?;
         Ok(row.map(|row| (row.get("ciphertext"), row.get("content_type"))))
     }
+
+    async fn shred_run(&self, run_id: &str, now_ms: i64) -> Result<ShredReport, sqlx::Error> {
+        let mut run_ids: Vec<String> = Vec::new();
+        let mut room_keys: Vec<String> = Vec::new();
+        let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        if let Some(root) = self.load(run_id).await? {
+            let rk = root.room_id().to_string();
+            seen.insert(root.run_id.clone());
+            run_ids.push(root.run_id.clone());
+            room_keys.push(rk.clone());
+            queue.push_back(rk);
+        } else {
+            run_ids.push(run_id.to_string());
+            room_keys.push(run_id.to_string());
+        }
+
+        while let Some(parent_rk) = queue.pop_front() {
+            let children = self.children(&parent_rk).await?;
+            for child in children {
+                if seen.insert(child.run_id.clone()) {
+                    let child_rk = child.room_id().to_string();
+                    run_ids.push(child.run_id.clone());
+                    room_keys.push(child_rk.clone());
+                    queue.push_back(child_rk);
+                }
+            }
+        }
+
+        let mut tx = self.pool.begin().await?;
+        for (rid, rk) in run_ids.iter().zip(room_keys.iter()) {
+            if let Ok(uid) = run_uuid(rid) {
+                sqlx::query(
+                    "UPDATE way_runs SET
+                        wrapped_dek = NULL,
+                        shredded_at = now(),
+                        room_workspace_html = '',
+                        inputs_json = '{}'::jsonb,
+                        outputs_json = NULL,
+                        last_error = NULL,
+                        input = NULL,
+                        outputs = NULL,
+                        step_inputs = NULL,
+                        step_records = NULL,
+                        additions = NULL,
+                        waiting = NULL,
+                        lease_owner = NULL,
+                        lease_expires_at_ms = NULL,
+                        next_wake_at_ms = NULL,
+                        updated_at = to_timestamp($2::bigint / 1000.0)
+                      WHERE id = $1::uuid",
+                )
+                .bind(uid)
+                .bind(now_ms)
+                .execute(&mut *tx)
+                .await?;
+            }
+
+            sqlx::query("DELETE FROM way_run_callbacks WHERE run_id = $1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM step_refutations WHERE run_id = $1")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM way_run_blobs WHERE room_key = $1 OR room_key = $2")
+                .bind(rid)
+                .bind(rk)
+                .execute(&mut *tx)
+                .await?;
+
+            // Slice 22 CQRS tables (best-effort if table exists in this deployment).
+            for tbl in [
+                "room_state",
+                "room_revisions",
+                "room_kernel_events",
+                "room_step_journal",
+            ] {
+                let _ = sqlx::query(&format!("DELETE FROM {tbl} WHERE run_id = $1"))
+                    .bind(rid)
+                    .execute(&mut *tx)
+                    .await;
+            }
+        }
+        tx.commit().await?;
+
+        Ok(ShredReport {
+            run_ids,
+            room_keys,
+            shredded_at_ms: now_ms,
+        })
+    }
+
+    async fn is_shredded(&self, run_id: &str) -> Result<bool, sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT shredded_at IS NOT NULL AS shredded FROM way_runs
+              WHERE (($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $2)
+              LIMIT 1",
+        )
+        .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| r.get::<bool, _>("shredded")).unwrap_or(false))
+    }
+
+    async fn set_retention_policy(&self, run_id: &str, policy: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE way_runs SET retention_policy = $3
+              WHERE (($1::uuid IS NOT NULL AND id = $1::uuid) OR room_key = $2)",
+        )
+        .bind(uuid_text(run_id.strip_prefix("run-").unwrap_or(run_id)))
+        .bind(run_id)
+        .bind(policy)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn put_span(&self, span: &htn_core::telemetry::RunSpan) -> Result<(), sqlx::Error> {
+        let status_str = match &span.status {
+            htn_core::telemetry::SpanStatus::Ok => "ok",
+            htn_core::telemetry::SpanStatus::Parked => "parked",
+            htn_core::telemetry::SpanStatus::Error { .. } => "error",
+        };
+        let payload = serde_json::to_value(span).unwrap_or_else(|_| serde_json::json!({}));
+        sqlx::query(
+            "INSERT INTO room_spans
+             (span_id, trace_id, parent_span_id, room_id, step_coord, executor,
+              start_ms, end_ms, cost_inr, input_tokens, output_tokens, status, payload_json)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (span_id) DO UPDATE SET
+               end_ms = EXCLUDED.end_ms,
+               cost_inr = EXCLUDED.cost_inr,
+               input_tokens = EXCLUDED.input_tokens,
+               output_tokens = EXCLUDED.output_tokens,
+               status = EXCLUDED.status,
+               payload_json = EXCLUDED.payload_json",
+        )
+        .bind(&span.span_id)
+        .bind(&span.trace_id)
+        .bind(&span.parent_span_id)
+        .bind(&span.room_id)
+        .bind(&span.step_coord)
+        .bind(&span.executor)
+        .bind(span.start_ms)
+        .bind(span.end_ms)
+        .bind(span.usage.cost_inr)
+        .bind(span.usage.input_tokens as i64)
+        .bind(span.usage.output_tokens as i64)
+        .bind(status_str)
+        .bind(payload)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_spans_by_room(
+        &self,
+        room_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT payload_json FROM room_spans WHERE room_id = $1 ORDER BY start_ms ASC",
+        )
+        .bind(room_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let val: serde_json::Value = r.get("payload_json");
+                serde_json::from_value(val).ok()
+            })
+            .collect())
+    }
+
+    async fn list_spans_by_trace(
+        &self,
+        trace_id: &str,
+    ) -> Result<Vec<htn_core::telemetry::RunSpan>, sqlx::Error> {
+        let rows = sqlx::query(
+            "SELECT payload_json FROM room_spans WHERE trace_id = $1 ORDER BY start_ms ASC",
+        )
+        .bind(trace_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let val: serde_json::Value = r.get("payload_json");
+                serde_json::from_value(val).ok()
+            })
+            .collect())
+    }
 }
 
 /// Decode one `step_refutations` row.
-fn refutation_from_pg(row: &PgRow) -> htn_core::Refutation {
+fn refutation_from_pg(
+    row: &PgRow,
+    dek: Option<&[u8; 32]>,
+    kek: Option<&[u8; 32]>,
+) -> htn_core::Refutation {
     let outcome = match row.get::<String, _>("outcome").as_str() {
         "unknown" => htn_core::RefutationOutcome::Unknown,
         _ => htn_core::RefutationOutcome::Failed,
@@ -1109,8 +1461,13 @@ fn refutation_from_pg(row: &PgRow) -> htn_core::Refutation {
     let values = row
         .try_get::<serde_json::Value, _>("\"values\"")
         .ok()
-        .and_then(|value| serde_json::from_value(value).ok())
+        .and_then(|value| {
+            let opened = crate::blobs::open_json_any(dek, value.to_string());
+            serde_json::from_str(&opened).ok()
+        })
         .unwrap_or_default();
+    let raw_detail: String = row.get("detail");
+    let detail = crate::blobs::open_text_any(dek, kek, raw_detail);
     htn_core::Refutation {
         coord: row.get("coord"),
         code: row.get("code"),
@@ -1119,7 +1476,7 @@ fn refutation_from_pg(row: &PgRow) -> htn_core::Refutation {
         read_set,
         values,
         minimal: row.get("minimal"),
-        detail: row.get("detail"),
+        detail,
         module_digest: row.get("module_digest"),
     }
 }

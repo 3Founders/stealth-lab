@@ -14,6 +14,7 @@ Two anti-popularity-bias rules shape the list:
 from __future__ import annotations
 
 import math
+import random
 from typing import Any, Iterable, Optional
 
 #: How many cards a room shows, and how many of them are reserved for exploration.
@@ -23,6 +24,47 @@ EXPLORATION_SLOTS = 1
 #: A Way below this many impressions is "cold start": it gets the exploration bonus, not a ranking it
 #: has not earned.
 COLD_START_IMPRESSIONS = 20
+
+#: Generic types that match almost everything and shouldn't trigger a "type_chain" badge on their own.
+_GENERIC_CHAIN_TYPES = frozenset({"text", "any", "string", ""})
+
+
+def position_propensity(position: int) -> float:
+    """Examination propensity at slot `position` (0-indexed) for IPS debiasing (Slice 29)."""
+    return 1.0 / math.log2(max(0, int(position)) + 2.0)
+
+
+def thompson_score(
+    shown: int,
+    started: int,
+    *,
+    verified: bool = False,
+    pass_rate: float = 0.0,
+    avg_position: float = 0.0,
+    rng: Optional[random.Random] = None,
+) -> float:
+    """Beta-Bernoulli Thompson Sampling with metadata-informed priors & IPS debiasing (Slice 29).
+
+    Handles delayed feedback far more gracefully than deterministic UCB1: posterior sampling
+    naturally varies exploration across requests even before conversion logs land.
+    """
+    shown_n = max(0, int(shown or 0))
+    started_n = max(0, min(shown_n, int(started or 0))) if shown_n > 0 else max(0, int(started or 0))
+    pr = max(0.0, min(1.0, float(pass_rate or 0.0)))
+    # Informed priors: verified services start with higher optimistic mass than unverified ones.
+    if verified:
+        alpha_0 = 2.0 + 1.5 * pr
+        beta_0 = 4.0
+    else:
+        alpha_0 = 1.0
+        beta_0 = 6.0
+    # Inverse Propensity Scoring (IPS) weight capped at 2.5x to control variance.
+    prop = max(0.4, position_propensity(int(round(avg_position))))
+    ips_weight = min(2.5, 1.0 / prop)
+    alpha = alpha_0 + started_n * ips_weight
+    beta = beta_0 + max(0.0, float(shown_n - started_n))
+    gen = rng if rng is not None else random
+    return float(gen.betavariate(alpha, beta))
 
 
 def quality(shown: int, started: int, *, total_shown: int = 0) -> float:
@@ -37,8 +79,10 @@ def quality(shown: int, started: int, *, total_shown: int = 0) -> float:
 
 def rank(candidates: Iterable[dict[str, Any]], *, limit: int = DEFAULT_LIMIT,
          exploration: int = EXPLORATION_SLOTS,
-         allow_repeat_creators: bool = False) -> list[dict[str, Any]]:
-    """Order the cards: quality first, ONE per creator, then the reserved exploration slot(s).
+         allow_repeat_creators: bool = False,
+         use_thompson: bool = True,
+         seed: Optional[int] = None) -> list[dict[str, Any]]:
+    """Order the cards: quality/Thompson Sampling first, ONE per creator, then reserved exploration slot(s).
 
     The exploration slots are RESERVED, not merely "any leftovers": a cold-start verified Way is picked
     into a marked slot even when an established Way would have out-scored it, which is the only way a
@@ -49,11 +93,27 @@ def rank(candidates: Iterable[dict[str, Any]], *, limit: int = DEFAULT_LIMIT,
     """
     rows = [dict(c) for c in candidates]
     total_shown = sum(int(r.get("shown", 0) or 0) for r in rows)
+    rng = random.Random(seed) if seed is not None else None
 
     def score(row: dict[str, Any]) -> float:
-        return quality(row.get("shown", 0), row.get("started", 0), total_shown=total_shown)
+        base = float(row.get("base_score", 0.0) or 0.0)
+        chain_boost = 0.08 if row.get("chain_reason") else 0.0
+        if use_thompson:
+            ts = thompson_score(
+                row.get("shown", 0),
+                row.get("started", 0),
+                verified=bool(row.get("verified")),
+                pass_rate=float(row.get("pass_rate", 0.0) or 0.0),
+                avg_position=float(row.get("avg_position", 0.0) or 0.0),
+                rng=rng,
+            )
+            return (0.75 * base + 0.25 * ts + chain_boost) if base > 0.0 else (ts + chain_boost)
+        q = quality(row.get("shown", 0), row.get("started", 0), total_shown=total_shown)
+        return (0.75 * base + 0.25 * q + chain_boost) if base > 0.0 else (q + chain_boost)
 
-    rows.sort(key=lambda r: (score(r), bool(r.get("verified"))), reverse=True)
+    scored_rows = [(score(r), bool(r.get("verified")), r) for r in rows]
+    scored_rows.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    rows = [r for _, _, r in scored_rows]
     cold = [r for r in rows if int(r.get("shown", 0) or 0) < COLD_START_IMPRESSIONS and r.get("verified")]
     established = [r for r in rows if r not in cold]
 
@@ -156,6 +216,75 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
                 ORDER BY p.measured_runs DESC NULLS LAST, p.created_at DESC LIMIT 40""")
 
     candidates = [dict(r) for r in rows or []]
+
+    # Slice 29: Type-directed next-service chaining (strictly PUBLIC signals only: reads the
+    # current procedure's declared `output_types` from `procedure_signatures`, never private blobs/fields).
+    try:
+        proc_id_hint = _uuid(room.get("procedure_id") or room.get("procedure_row_id"))
+        if not proc_id_hint and run_id:
+            proc_id_hint = await pool.fetchval(
+                "SELECT procedure_row_id::text FROM way_runs WHERE id = $1::uuid",
+                run_id,
+            )
+        if proc_id_hint:
+            out_types = await pool.fetchval(
+                "SELECT output_types FROM procedure_signatures WHERE procedure_row_id = $1::uuid AND yanked_at IS NULL",
+                proc_id_hint,
+            )
+            specific_outs = [
+                str(t).strip().lower()
+                for t in (out_types or [])
+                if str(t).strip().lower() not in _GENERIC_CHAIN_TYPES
+            ]
+            if specific_outs:
+                chain_rows = await pool.fetch(
+                    """SELECT p.id::text AS id, ps.submission_id::text AS submission_id,
+                              p.name, p.display_name, ps.title AS goal_name, p.goal, p.price_paise,
+                              p.owner_id AS creator_user_id, p.verification_state,
+                              (p.verification_state = 'verified') AS verified,
+                              ps.input_types, ps.pass_rate,
+                              COALESCE(e.shown, 0) AS shown, COALESCE(e.started, 0) AS started,
+                              COALESCE(e.avg_pos, 0.0) AS avg_position
+                         FROM procedure_signatures ps
+                         JOIN procedures p ON p.id = ps.procedure_row_id
+                         LEFT JOIN (
+                              SELECT recommended_id,
+                                     count(*) FILTER (WHERE event_kind = 'shown') AS shown,
+                                     count(*) FILTER (WHERE event_kind = 'started') AS started,
+                                     AVG(COALESCE(position, 0)) FILTER (WHERE event_kind = 'shown') AS avg_pos
+                                FROM way_recommendation_events
+                               GROUP BY recommended_id
+                         ) e ON e.recommended_id = p.id
+                        WHERE ps.yanked_at IS NULL
+                          AND p.id <> $1::uuid
+                          AND p.visibility = 'public'
+                          AND p.approval_status IN ('approved', 'ai_approved')
+                          AND ps.input_types && $2::text[]
+                        ORDER BY ps.verified_runs DESC, ps.updated_at DESC
+                        LIMIT 16""",
+                    proc_id_hint,
+                    specific_outs,
+                )
+                seen_ids = {str(c.get("id")) for c in candidates}
+                for cr in chain_rows or []:
+                    d = dict(cr)
+                    in_t = [str(x).strip().lower() for x in (d.pop("input_types", None) or [])]
+                    overlap = [t for t in specific_outs if t in in_t]
+                    if not overlap:
+                        continue
+                    reason = f"Accepts {overlap[0]} from this run"
+                    if str(d.get("id")) in seen_ids:
+                        for existing in candidates:
+                            if str(existing.get("id")) == str(d.get("id")):
+                                existing["chain_reason"] = reason
+                                break
+                    else:
+                        d["chain_reason"] = reason
+                        candidates.append(d)
+                        seen_ids.add(str(d.get("id")))
+    except Exception:  # noqa: BLE001 -- procedure_signatures may not exist in minimal test fakes
+        pass
+
     # Early catalogue fallback: if strict goal + other-creator filtering returned fewer than `limit` Ways
     # (e.g. a narrow Goal or the founder browsing their own platform), backfill with other approved public Ways.
     if len(candidates) < int(limit):
@@ -199,8 +328,12 @@ async def for_room(pool: Any, *, room: dict[str, Any], viewer_sub: str,
         sub_id = item.pop("submission_id", None)
         item["way_id"] = str(sub_id) if sub_id else str(item.get("id") or "")
         item["title"] = human_title or item.get("name")
-        item["reason_tag"] = "goal_sibling" if goal_id else "popular"
+        if item.get("chain_reason"):
+            item["reason_tag"] = "type_chain"
+        else:
+            item["reason_tag"] = "goal_sibling" if goal_id else "popular"
         item.pop("shown", None), item.pop("started", None), item.pop("verified", None)
+        item.pop("avg_position", None), item.pop("base_score", None)
 
     sponsored = None
     # Two gates, in two layers: this one keeps a PAID room free of ads even if the ad service is
@@ -283,14 +416,24 @@ async def record_event(pool: Any, *, event_kind: str, viewer_sub: str,
                        recommended_id: Optional[str] = None, source_room_id: Optional[str] = None,
                        source_goal_id: Optional[str] = None, creator_user_id: Optional[str] = None,
                        reason_tag: str = "", position: int = 0,
-                       exploration_slot: bool = False) -> None:
-    """Record shown / clicked / started, with the slot, so the ranking can learn from evidence."""
-    if event_kind not in ("shown", "clicked", "started"):
-        raise ValueError("event_kind must be shown, clicked or started")
-    await pool.execute(
-        """INSERT INTO way_recommendation_events
-             (source_room_id, source_goal_id, recommended_id, creator_user_id, reason_tag, position,
-              exploration_slot, viewer_sub, event_kind)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)""",
-        _uuid(source_room_id), source_goal_id, recommended_id, creator_user_id, (reason_tag or "")[:60],
-        max(0, int(position)), bool(exploration_slot), str(viewer_sub or ""), event_kind)
+                       exploration_slot: bool = False, surface: str = "room_rail") -> None:
+    """Record shown / clicked / started / reused / dismissed with slot & surface for Thompson Sampling + IPS."""
+    if event_kind not in ("shown", "clicked", "started", "reused", "dismissed"):
+        raise ValueError("event_kind must be shown, clicked, started, reused, or dismissed")
+    clean_surface = surface if surface in ("room_rail", "studio_step_reuse") else "room_rail"
+    try:
+        await pool.execute(
+            """INSERT INTO way_recommendation_events
+                 (source_room_id, source_goal_id, recommended_id, creator_user_id, reason_tag, position,
+                  exploration_slot, viewer_sub, event_kind, surface)
+               VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10)""",
+            _uuid(source_room_id), source_goal_id, recommended_id, creator_user_id, (reason_tag or "")[:60],
+            max(0, int(position)), bool(exploration_slot), str(viewer_sub or ""), event_kind, clean_surface)
+    except Exception:  # noqa: BLE001 -- fallback when migration 282 has not added `surface` yet
+        await pool.execute(
+            """INSERT INTO way_recommendation_events
+                 (source_room_id, source_goal_id, recommended_id, creator_user_id, reason_tag, position,
+                  exploration_slot, viewer_sub, event_kind)
+               VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)""",
+            _uuid(source_room_id), source_goal_id, recommended_id, creator_user_id, (reason_tag or "")[:60],
+            max(0, int(position)), bool(exploration_slot), str(viewer_sub or ""), event_kind)

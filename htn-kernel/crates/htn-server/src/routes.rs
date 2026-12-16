@@ -3379,7 +3379,7 @@ async fn ingest_otel_traces(
     headers: axum::http::HeaderMap,
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
-    if let Some(expected) = state.admin_token.as_deref() {
+    if let Some(expected) = state.internal_token.as_deref() {
         let provided = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())

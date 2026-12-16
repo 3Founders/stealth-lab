@@ -207,14 +207,18 @@ async def _pricing_for_parent(pool: Any, parent_id: Optional[str]) -> dict:
     )
     if row is None:
         return {"state": "not_approved", "price_paise": None, "measured_runs": 0}
-    if row["price_paise"] is None:
+    price_paise = row["price_paise"]
+    if price_paise is None:
         try:
             from app.services import auto_price
 
+            seeded = await auto_price.price_from_estimate(pool, str(parent_id))
+            if seeded is not None:
+                price_paise = seeded
             auto_price.ensure_soon(pool, str(parent_id))
         except Exception:  # noqa: BLE001
             pass
-    return _pricing_view(row["price_paise"], row["measured_runs"])
+    return _pricing_view(price_paise, row["measured_runs"])
 
 
 # Fields a stranger may see. Everything else in the row is either internal (ids that leak volume), the owner's
@@ -737,7 +741,20 @@ async def _thumb_view(pool: Any, row: dict, *, owner: bool) -> dict:
 async def mine(pool: Any, owner_id: str) -> list[dict]:
     rows = await store.list_for_owner(pool, owner_id)
     for row in rows:
-        row["pricing"] = _pricing_view(row.pop("price_paise", None), row.pop("measured_runs", None))
+        price_paise = row.pop("price_paise", None)
+        measured_runs = row.pop("measured_runs", None)
+        parent_id = row.get("parent_procedure_id")
+        if price_paise is None and parent_id and row.get("status") in ("approved", "ai_approved"):
+            try:
+                from app.services import auto_price
+
+                seeded = await auto_price.price_from_estimate(pool, str(parent_id))
+                if seeded is not None:
+                    price_paise = seeded
+                auto_price.ensure_soon(pool, str(parent_id))
+            except Exception:  # noqa: BLE001
+                pass
+        row["pricing"] = _pricing_view(price_paise, measured_runs)
     return rows
 
 

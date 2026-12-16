@@ -344,7 +344,7 @@ function humanStatusLabel(status?: string | null): string {
 function WorkspaceInspector({
   board, boardLoaded, hasRun, runStatus, files, downloadAllUrl,
   fallbackInputs, fallbackSteps, fallbackOutputs, revision, busy,
-  editing, onEditing, onField, onReload, onOpenFile,
+  editing, onEditing, onField, onReload, onOpenFile, roomId,
 }: {
   board: TrialDocument | null
   boardLoaded: boolean
@@ -369,6 +369,7 @@ function WorkspaceInspector({
   const [showAllRevs, setShowAllRevs] = useState(false)
   const wsRailScroll = useSmoothScroll()
   const wsPageScroll = useSmoothScroll()
+  const wsRailSlide = useSlideHighlight()
 
   // Map step coordinates (e.g. "1", "2a") to their human titles so the commit rail
   // shows meaningful step names instead of raw kernel transition logs ("step 4 done").
@@ -445,6 +446,7 @@ function WorkspaceInspector({
       const coord = doneMatch[1]
       const label = stepLabelByCoord.get(coord)
       return {
+        coord,
         badge: coord,
         title: label || `Step ${coord}`,
         sub: [label ? `Step ${coord}` : null, fileDiffText].filter(Boolean).join(" · "),
@@ -457,6 +459,7 @@ function WorkspaceInspector({
       const coord = waitMatch[1]
       const label = stepLabelByCoord.get(coord)
       return {
+        coord,
         badge: coord,
         title: label ? `Waiting on you · ${label}` : `Waiting on you (Step ${coord})`,
         sub: `Step ${coord} · Needs input`,
@@ -469,6 +472,7 @@ function WorkspaceInspector({
       const coord = failMatch[1]
       const label = stepLabelByCoord.get(coord)
       return {
+        coord,
         badge: "!",
         title: label ? `${label} (failed)` : `Step ${coord} failed`,
         sub: `Step ${coord}`,
@@ -479,6 +483,7 @@ function WorkspaceInspector({
     if (lower.startsWith("run verified")) {
       const treeCount = Object.keys(c.workspace_tree || {}).length
       return {
+        coord: null as string | null,
         badge: "✓",
         title: "Final verified output",
         sub: fileDiffText || (treeCount > 0 ? `${treeCount} workspace file${treeCount === 1 ? "" : "s"}` : "All steps verified"),
@@ -488,6 +493,7 @@ function WorkspaceInspector({
 
     if (lower.startsWith("run ready for commit")) {
       return {
+        coord: null as string | null,
         badge: "…",
         title: "Finalizing outputs",
         sub: fileDiffText || `Rev ${c.revision}`,
@@ -497,6 +503,7 @@ function WorkspaceInspector({
 
     if (lower.includes("human") && lower.includes("edit")) {
       return {
+        coord: null as string | null,
         badge: "✎",
         title: "Manual edit",
         sub: fileDiffText || `Rev ${c.revision}`,
@@ -508,6 +515,7 @@ function WorkspaceInspector({
     if (diffCoord) {
       const label = stepLabelByCoord.get(diffCoord)
       return {
+        coord: diffCoord,
         badge: diffCoord,
         title: label || raw || `Step ${diffCoord}`,
         sub: [label ? `Step ${diffCoord}` : null, fileDiffText].filter(Boolean).join(" · "),
@@ -516,6 +524,7 @@ function WorkspaceInspector({
     }
 
     return {
+      coord: null as string | null,
       badge: String(idx + 1),
       title: raw || `Revision ${c.revision}`,
       sub: fileDiffText || `Rev ${c.revision}`,
@@ -665,11 +674,37 @@ function WorkspaceInspector({
   ]
 
   const activeMeta = activeCommit ? describeCommit(activeCommit, activeIdx) : null
+  const activeStepCoord = activeMeta?.coord ?? null
+  const isFinalOverview = !activeStepCoord
+
+  // Scope files to THIS step commit when inspecting an individual step, so Step 1..7 don't
+  // duplicate the entire run's final deliverables list on every tab.
+  const stepAuthoredFiles = activeStepCoord
+    ? wsEntries.filter(
+        ([path, ref]) =>
+          ref.author_step === `step:${activeStepCoord}` ||
+          ref.author_step === activeStepCoord ||
+          (diff?.added || []).includes(path) ||
+          (diff?.modified || []).includes(path),
+      )
+    : wsEntries
+
+  const jumpToStepCommit = (coord: string) => {
+    const match = commits.find((c, i) => describeCommit(c, i).coord === coord)
+    if (match) setSelectedRev(match.revision)
+  }
 
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
       <div className="wr-body">
-        <nav ref={wsRailScroll.attach} className="wr-rail" aria-label="Revisions">
+        <nav
+          ref={(el) => {
+            wsRailScroll.attach(el)
+            wsRailSlide("button.wr-rail-item")(el)
+          }}
+          className="wr-rail dg-slide"
+          aria-label="Revisions"
+        >
           {commits.map((c, idx) => {
             const selected = idx === activeIdx
             const meta = describeCommit(c, idx)
@@ -694,8 +729,7 @@ function WorkspaceInspector({
           {(hiddenRevCount > 0 || showAllRevs) && (
             <button
               type="button"
-              className="dg-way-swap"
-              style={{ marginTop: 8, width: "100%", fontSize: "0.78rem" }}
+              className="dg-way-swap dg-ws-internal-toggle"
               onClick={() => setShowAllRevs((v) => !v)}
             >
               {showAllRevs
@@ -731,12 +765,17 @@ function WorkspaceInspector({
                 </div>
               </header>
 
-              {/* 1. Deliverables & files — the #1 thing a person looks for */}
-              {(allDeliverables.length > 0 || wsEntries.length > 0) && (
+              {/* 1. Deliverables & files — full list on Final Overview; only files written by THIS step on step commits */}
+              {((isFinalOverview && (allDeliverables.length > 0 || wsEntries.length > 0)) ||
+                (!isFinalOverview && stepAuthoredFiles.length > 0)) && (
                 <section className="dg-way-ws-block" aria-label="Outputs and files">
-                  <h3>Outputs &amp; files ({allDeliverables.length + wsEntries.filter(([p]) => !allDeliverables.some((d) => d.name === p)).length})</h3>
+                  <h3>
+                    {isFinalOverview
+                      ? `Outputs & files (${allDeliverables.length + wsEntries.filter(([p]) => !allDeliverables.some((d) => d.name === p)).length})`
+                      : `Files written in Step ${activeStepCoord} (${stepAuthoredFiles.length})`}
+                  </h3>
                   <ul className="dg-way-ws-files">
-                    {allDeliverables.map((f) => (
+                    {isFinalOverview && allDeliverables.map((f) => (
                       <li key={`del:${f.name}`} className="dg-way-ws-file">
                         <div className="dg-way-ws-file-info">
                           <span className="dg-way-fname">{f.name}</span>
@@ -756,22 +795,23 @@ function WorkspaceInspector({
                         </div>
                       </li>
                     ))}
-                    {wsEntries
-                      .filter(([path]) => !allDeliverables.some((d) => d.name === path || path.endsWith(`/${d.name}`)))
-                      .map(([path, ref]) => (
-                        <li key={`ws:${path}`} className="dg-way-ws-file" data-sensitivity={ref.sensitivity}>
-                          <div className="dg-way-ws-file-info">
-                            <span className="dg-way-fname">{path}</span>
-                            <span className="wr-meta">{formatBytes(ref.size_bytes)} · {ref.author_step}</span>
-                          </div>
-                        </li>
-                      ))}
+                    {(isFinalOverview
+                      ? wsEntries.filter(([path]) => !allDeliverables.some((d) => d.name === path || path.endsWith(`/${d.name}`)))
+                      : stepAuthoredFiles
+                    ).map(([path, ref]) => (
+                      <li key={`ws:${path}`} className="dg-way-ws-file" data-sensitivity={ref.sensitivity}>
+                        <div className="dg-way-ws-file-info">
+                          <span className="dg-way-fname">{path}</span>
+                          <span className="wr-meta">{formatBytes(ref.size_bytes)} · {ref.author_step}</span>
+                        </div>
+                      </li>
+                    ))}
                   </ul>
                 </section>
               )}
 
-              {/* 2. Your inputs — what the person provided (editable on HEAD) */}
-              {buyerInputFields.length > 0 && (
+              {/* 2. Your inputs — shown on Final Overview or Step 1 intake, not repeated on every step */}
+              {buyerInputFields.length > 0 && (isFinalOverview || activeStepCoord === "1") && (
                 <section className="dg-way-ws-block" aria-label="Your inputs">
                   <h3>Your inputs</h3>
                   <dl className="dg-way-ws-inputs">
@@ -829,7 +869,7 @@ function WorkspaceInspector({
                 </section>
               )}
 
-              {/* 4. Two-Level Zoom: Step progress (Level 1 DAG) + Inner Execution Trace (Level 2) */}
+              {/* 4. Scoped Step Trace (on step commits) or Full-Run OTel Waterfall (on Final verified output) */}
               {commitSteps.length > 0 && (
                 <StepTraceInspector
                   board={board}
@@ -838,6 +878,9 @@ function WorkspaceInspector({
                   wsTree={wsTree}
                   fallbackSteps={fallbackSteps}
                   fallbackOutputs={fallbackOutputs}
+                  roomId={roomId}
+                  focusCoord={activeStepCoord}
+                  onSelectStepCoord={jumpToStepCommit}
                 />
               )}
 

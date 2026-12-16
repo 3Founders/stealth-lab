@@ -34,6 +34,7 @@ export interface Recommendation {
   way_id?: string
   title: string
   reason_tag?: string
+  chain_reason?: string | null
   price_paise?: number | null
   price_currency?: string | null
   thumb_url?: string | null
@@ -184,11 +185,16 @@ export default function RoomRail({ wayId, roomId, creator, hidden = false }: { w
                 <span className="dg-creator-name">{open.creator.name || open.creator.username || "Creator"}</span>
               </div>
             )}
+            {open.chain_reason && (
+              <p className="dg-rail-muted" style={{ margin: "4px 0 8px", color: "var(--accent, #0f766e)", fontWeight: 500 }}>
+                {open.chain_reason}
+              </p>
+            )}
             <dl className="dg-rail-meta">
               <div><dt>Price</dt><dd>{rupees(open.price_paise)}</dd></div>
               {open.verification_state === "verified" && <div><dt>Check</dt><dd>Verified</dd></div>}
             </dl>
-            <Link className="dg-rail-cta" href={`/way/${encodeURIComponent(open.way_id || open.id)}`}
+            <Link className="dg-rail-cta" href={`/proc/${encodeURIComponent(open.way_id || open.id)}`}
                   onClick={() => void logEvent({ event_kind: "started", recommended_id: open.id,
                                                  source_room_id: roomId, reason_tag: open.reason_tag || "" })}>
               Open the Way page
@@ -207,6 +213,7 @@ export default function RoomRail({ wayId, roomId, creator, hidden = false }: { w
                         aria-label={`Show ${w.title} here`}>
                   <WayThumb url={w.thumb_url ?? null} title={w.title} className="dg-rail-thumb" />
                   <span className="dg-rail-name">{w.title}</span>
+                  {w.chain_reason && <span className="dg-rail-muted" style={{ color: "var(--accent, #0f766e)" }}>{w.chain_reason}</span>}
                   {(w.creator?.name || w.creator?.username) && <span className="dg-rail-muted">{w.creator.name || w.creator.username}</span>}
                   <span className="dg-rail-price">{rupees(w.price_paise)}</span>
                   {(w.verification_state === "verified" || w.exploration_slot) && (

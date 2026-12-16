@@ -374,6 +374,7 @@ async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict
             {thumbs.ACTIVE_LATERAL}
             WHERE g.owner_id = $1 AND g.status <> 'withdrawn'
             GROUP BY g.id, th.thumb_sha, th.thumb_stored_in, th.thumb_source
+            HAVING count(s.*) > 0 OR g.status = 'reviewing'
             ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
     out = []
     for r in rows:

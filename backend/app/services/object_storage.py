@@ -162,6 +162,10 @@ class ObjectStore:
     async def get(self, locator: str) -> bytes:
         raise NotImplementedError
 
+    async def delete(self, locator: str) -> bool:
+        """Delete an object by locator (used by Slice 25 ref-counted crypto-shred). Returns True if deleted."""
+        return False
+
     async def presign_get(self, locator: str, *, ttl_seconds: int = 300, filename: Optional[str] = None) -> Optional[str]:
         """A short-lived URL that serves this object, or None when this backend cannot sign one.
 
@@ -211,6 +215,9 @@ class MemoryStore(ObjectStore):
         except KeyError as exc:
             raise ObjectStoreCorrupt(f"object {locator} not found") from exc
 
+    async def delete(self, locator: str) -> bool:
+        return self.objects.pop(locator, None) is not None
+
 
 class LocalFileStore(ObjectStore):
     backend = "file"
@@ -254,6 +261,24 @@ class LocalFileStore(ObjectStore):
             raise ObjectStoreCorrupt(f"object {locator} not found") from exc
         except OSError as exc:
             raise ObjectStoreUnavailable(f"file store read failed: {exc}") from exc
+
+    async def delete(self, locator: str) -> bool:
+        import asyncio
+
+        if not locator.startswith("file://"):
+            return False
+        path = locator[len("file://"):]
+        if os.name == "nt" and path.startswith("/") and len(path) > 2 and path[2] == ":":
+            path = path[1:]
+
+        def _rm() -> bool:
+            try:
+                os.remove(path)
+                return True
+            except FileNotFoundError:
+                return False
+
+        return await asyncio.to_thread(_rm)
 
 
 class S3Store(ObjectStore):
@@ -314,6 +339,19 @@ class S3Store(ObjectStore):
             return _open_raw_object(raw)
         except Exception as exc:  # noqa: BLE001
             raise self._classify(exc) from exc
+
+    async def delete(self, locator: str) -> bool:
+        import asyncio
+
+        prefix = f"s3://{self.bucket}/"
+        if not locator.startswith(prefix):
+            return False
+        key = locator[len(prefix):]
+        try:
+            await asyncio.to_thread(lambda: self.client.delete_object(Bucket=self.bucket, Key=key))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     async def presign_get(self, locator, *, ttl_seconds=300, filename=None):
         """A signed GET URL, built by boto3 so it works unchanged on R2, B2, MinIO and AWS.

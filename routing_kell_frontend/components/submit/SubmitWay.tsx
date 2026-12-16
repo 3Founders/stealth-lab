@@ -241,6 +241,8 @@ function NewWay({
   const [libraryMatches, setLibraryMatches] = useState<MatchStepsResponse | null>(null);
   const [matchingLibrary, setMatchingLibrary] = useState(false);
   const [dismissedMatches, setDismissedMatches] = useState<Record<string, boolean>>({});
+  // Default in /studio: keep the person's submitted step; suggestions stay collapsed until explicitly opened.
+  const [expandedMatches, setExpandedMatches] = useState<Record<string, boolean>>({});
   const [reusedUndo, setReusedUndo] = useState<Record<string, StepIn>>({});
   const [wholeDismissed, setWholeDismissed] = useState(false);
   // Improve / specialize / abstract open their own page (RefinePage): the person adds what should change there, runs the
@@ -306,7 +308,25 @@ function NewWay({
       void api
         .matchSteps({ title: goal.trim(), description: description.trim(), steps })
         .then((res) => {
-          if (!cancelled) setLibraryMatches(res);
+          if (cancelled) return;
+          setLibraryMatches(res);
+          // Slice 29: log public `shown` telemetry (position + exploration_slot) for Thompson Sampling + IPS.
+          if (api.recordReuseEvent && res?.step_matches) {
+            Object.values(res.step_matches).forEach((matches) => {
+              const top = matches?.[0];
+              if (!top?.procedure_row_id) return;
+              void api
+                .recordReuseEvent({
+                  event_kind: "shown",
+                  recommended_id: top.procedure_row_id,
+                  creator_user_id: top.creator_user_id || undefined,
+                  reason_tag: top.confidence || "step_reuse",
+                  position: typeof top.position === "number" ? top.position : 0,
+                  exploration_slot: Boolean(top.exploration_slot),
+                })
+                .catch(() => {});
+            });
+          }
         })
         .catch(() => {
           // Non-blocking: never interfere with publishing if library search is unavailable.
@@ -340,6 +360,18 @@ function NewWay({
       sub_goal: targetUrl,
       prompt: prev.prompt?.trim() ? prev.prompt : nextPrompt,
     });
+    if (api.recordReuseEvent && match.procedure_row_id) {
+      void api
+        .recordReuseEvent({
+          event_kind: "reused",
+          recommended_id: match.procedure_row_id,
+          creator_user_id: match.creator_user_id || undefined,
+          reason_tag: match.confidence || "step_reuse",
+          position: typeof match.position === "number" ? match.position : 0,
+          exploration_slot: Boolean(match.exploration_slot),
+        })
+        .catch(() => {});
+    }
   };
 
   const undoLibraryReuse = (stepIndex: number, stepId: string) => {
@@ -590,17 +622,17 @@ function NewWay({
             </span>
           </div>
           <div className="sw-reuse-acts">
+            <button type="button" className="btn-line sw-btn sw-reuse-primary" onClick={() => setWholeDismissed(true)}>
+              Keep &amp; publish mine (default)
+            </button>
             <a
-              href={`/way/${encodeURIComponent(libraryMatches.whole_way_match.submission_id)}`}
+              href={`/proc/${encodeURIComponent(libraryMatches.whole_way_match.submission_id)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="btn-line sw-btn"
             >
-              Inspect Way ↗
+              Inspect existing Way ↗
             </a>
-            <button type="button" className="sw-reuse-dismiss" onClick={() => setWholeDismissed(true)}>
-              Continue publishing mine
-            </button>
           </div>
         </div>
       )}
@@ -611,7 +643,8 @@ function NewWay({
           const stepMatches = libraryMatches?.step_matches?.[coordKey] || [];
           const topMatch = stepMatches[0];
           const isReused = Boolean(reusedUndo[s.id]);
-          const showMatch = Boolean(topMatch && !dismissedMatches[s.id] && !isReused);
+          const hasOptionalMatch = Boolean(topMatch && !dismissedMatches[s.id] && !isReused);
+          const showMatch = Boolean(hasOptionalMatch && expandedMatches[s.id]);
           const bindingsPreview = topMatch
             ? Object.entries(topMatch.input_bindings || {}).map(([k, v]) => `${k} ← ${v}`).join(" · ")
             : "";
@@ -620,17 +653,31 @@ function NewWay({
             <StepEditor step={s} n={i + 1} onChange={(x) => put(i, x)} />
             {isReused && (
               <div className="sw-reuse-card sw-reuse-applied" role="status">
-                <span>Composed with verified library Way (pinned).</span>
+                <span>Replaced with optional library Way (pinned).</span>
                 <button type="button" className="btn-line sw-btn" onClick={() => undoLibraryReuse(i, s.id)}>
-                  Undo
+                  Restore my step
                 </button>
+              </div>
+            )}
+            {hasOptionalMatch && !showMatch && topMatch && (
+              <div className="sw-reuse-card" role="region" aria-label={`Optional library suggestion for step ${i + 1}`}>
+                <div className="sw-reuse-head">
+                  <span className="sw-dim">Keeping your submitted step (default) · 1 optional library suggestion</span>
+                  <button
+                    type="button"
+                    className="btn-line sw-btn"
+                    onClick={() => setExpandedMatches((m) => ({ ...m, [s.id]: true }))}
+                  >
+                    View optional suggestion
+                  </button>
+                </div>
               </div>
             )}
             {showMatch && topMatch && (
               <div className="sw-reuse-card" role="region" aria-label={`Library match for step ${i + 1}`}>
                 <div className="sw-reuse-head">
                   <span className="sw-reuse-badge" data-conf={topMatch.confidence}>
-                    {topMatch.confidence === "exact" ? "Exact match" : "Available in Kell library"}
+                    Optional suggestion
                   </span>
                   <strong className="sw-reuse-title">{topMatch.title}</strong>
                   <span className="sw-dim">
@@ -650,25 +697,40 @@ function NewWay({
                   <button
                     type="button"
                     className="btn-line sw-btn sw-reuse-primary"
+                    onClick={() => {
+                      setExpandedMatches((m) => ({ ...m, [s.id]: false }));
+                      setDismissedMatches((d) => ({ ...d, [s.id]: true }));
+                      if (api.recordReuseEvent && topMatch?.procedure_row_id) {
+                        void api
+                          .recordReuseEvent({
+                            event_kind: "dismissed",
+                            recommended_id: topMatch.procedure_row_id,
+                            creator_user_id: topMatch.creator_user_id || undefined,
+                            reason_tag: topMatch.confidence || "step_reuse",
+                            position: typeof topMatch.position === "number" ? topMatch.position : 0,
+                            exploration_slot: Boolean(topMatch.exploration_slot),
+                          })
+                          .catch(() => {});
+                      }
+                    }}
+                  >
+                    Keep my step (default)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-line sw-btn"
                     onClick={() => applyLibraryReuse(i, s.id, topMatch)}
                   >
-                    Reuse this Way
+                    Replace with this Way
                   </button>
                   <a
-                    href={`/way/${encodeURIComponent(topMatch.submission_id)}`}
+                    href={`/proc/${encodeURIComponent(topMatch.submission_id)}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn-line sw-btn"
                   >
                     Inspect ↗
                   </a>
-                  <button
-                    type="button"
-                    className="sw-reuse-dismiss"
-                    onClick={() => setDismissedMatches((d) => ({ ...d, [s.id]: true }))}
-                  >
-                    Keep mine
-                  </button>
                 </div>
               </div>
             )}

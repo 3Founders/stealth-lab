@@ -130,9 +130,11 @@ async def price_from_estimate(
 ) -> Optional[int]:
     """Fallback initial price from `cost_estimate` when unattended sampling could not run (e.g. needs real file/OAuth).
 
-    Never overwrites an existing price (whether set by a creator or by measured runs). Rounds to clean
-    Rs 5 increments with a Rs 10 (1000 paise) minimum floor so paid Ways are not accidentally listed Free.
+    Never overwrites an existing price (whether set by a creator or by measured runs). Always respects
+    `way_pricing.MIN_PRICE_PAISE` (Rs 29 = 2900 paise) so estimated prices match tier/checkout floors
+    and never produce Rs 10 (1000 paise) mismatches or get stuck at 'Measuring…'.
     """
+    from app.services import way_pricing
     from app.submissions import cost_estimate
 
     row = await pool.fetchrow(
@@ -155,12 +157,17 @@ async def price_from_estimate(
             str(row["sub_id"]),
         )
         steps = [dict(r) for r in step_rows]
-    if not steps:
-        return None
-    est = cost_estimate.estimate_cost(steps)
-    # Use the upper bound of the retry+margin-adjusted price, floored at Rs 10 (1000 paise) and rounded to Rs 5.
-    raw_paise = max(1000, int(est.price_high_paise or 0))
-    rounded_paise = min(1_000_000, ((raw_paise + 499) // 500) * 500)
+    est_paise = 0
+    if steps:
+        try:
+            est = cost_estimate.estimate_cost(steps)
+            est_paise = int(est.price_high_paise or 0)
+        except Exception:  # noqa: BLE001 -- never leave an approved Way stuck at NULL
+            est_paise = 0
+    if est_paise <= way_pricing.MIN_PRICE_PAISE:
+        rounded_paise = way_pricing.MIN_PRICE_PAISE
+    else:
+        rounded_paise = min(1_000_000, ((est_paise + 499) // 500) * 500)
     await pool.execute(
         "UPDATE procedures SET price_paise = $2, price_currency = COALESCE(price_currency, 'INR') "
         "WHERE id = $1::uuid AND price_paise IS NULL AND t_invalid IS NULL",

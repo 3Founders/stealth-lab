@@ -51,14 +51,19 @@ export interface SubmissionIn { goal: string; description?: string; steps: StepI
 export interface StepMatch {
   submission_id: string;
   procedure_row_id: string;
+  creator_user_id?: string;
   title: string;
   confidence: "exact" | "strong" | "possible";
   score: number;
+  rerank_score?: number;
   match_reason: string;
   pass_rate: number;
   verified_runs: number;
   wilson_score: number;
   price_paise: number | null;
+  p50_latency_ms?: number | null;
+  position?: number;
+  exploration_slot?: boolean;
   input_types: string[];
   output_types: string[];
   input_keys: string[];
@@ -255,6 +260,14 @@ export function submissionsApi(deps: SubmissionsDeps) {
         })),
         ...(s.exclude_submission_id ? { exclude_submission_id: s.exclude_submission_id } : {}),
       }),
+    recordReuseEvent: (ev: {
+      event_kind: "shown" | "reused" | "dismissed";
+      recommended_id: string;
+      creator_user_id?: string;
+      reason_tag?: string;
+      position?: number;
+      exploration_slot?: boolean;
+    }) => call<{ ok: boolean }>("POST", "/submissions/reuse-events", ev),
     submit: (s: SubmissionIn) => call<Submission>("POST", "/submissions", body(s)),
     list: () => call<{ submissions: SubmissionRow[] }>("GET", "/submissions").then((r) => r.submissions),
     get: (id: string) => call<Submission>("GET", `/submissions/${encodeURIComponent(id)}`),
