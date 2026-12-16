@@ -3522,6 +3522,113 @@ async def delegate(ctx: Context, task: str, check: bool = True, max_tokens: int 
     return json.dumps(out, default=str)
 
 
+@server.tool()
+@_activity.traced
+async def kell_get_room_question(ctx: Context, room_id: str) -> str:
+    """
+    Slice 26 CAitL — Fetch the current status and any pending project Q&A question in a Kell room.
+    Use this from Claude.ai Web, ChatGPT Web, Cursor, or Antigravity MCP to inspect what a running
+    Kell procedure is asking before answering via `kell_answer_question`.
+    """
+    from fastapi import HTTPException
+    from app.services import room_agent_handoff
+
+    scope = _caller_access_scope()
+    if not scope.viewer_id:
+        return "REFUSED: sign in to inspect Kell room questions"
+    pool = ctx.request_context.lifespan_context["pool"]
+    try:
+        state = await room_agent_handoff.get_pending_question(
+            pool, room_id=str(room_id), owner_id=str(scope.viewer_id)
+        )
+        room_agent_handoff.mark_agent_connected(str(room_id), agent_client="mcp")
+        return json.dumps(state, default=str)
+    except HTTPException as exc:
+        return json.dumps({"error": exc.detail, "status_code": exc.status_code}, default=str)
+
+
+@server.tool()
+@_activity.traced
+async def kell_wait_for_question(
+    ctx: Context,
+    room_id: str,
+    after_rev: int = 0,
+    timeout_s: int = 55,
+    agent_client: str = "mcp",
+) -> str:
+    """
+    Slice 26 CAitL — Zero-polling blocking wait on a Kell room's kernel SSE stream until the next
+    `step_suspended` question arrives or the run reaches a terminal state (max 55s per call).
+    """
+    from fastapi import HTTPException
+    from app.services import room_agent_handoff
+
+    scope = _caller_access_scope()
+    if not scope.viewer_id:
+        return "REFUSED: sign in to wait on Kell room events"
+    pool = ctx.request_context.lifespan_context["pool"]
+    cap = max(5.0, min(float(timeout_s or 55), 55.0))
+    last_payload: Optional[str] = None
+    try:
+        async for chunk in room_agent_handoff.wait_for_question_sse(
+            pool,
+            room_id=str(room_id),
+            owner_id=str(scope.viewer_id),
+            after_rev=int(after_rev or 0),
+            timeout_s=cap,
+            agent_client=agent_client,
+        ):
+            text = chunk.decode("utf-8", errors="replace")
+            for line in text.splitlines():
+                if line.startswith("data:"):
+                    last_payload = line[5:].strip()
+        if last_payload:
+            return last_payload
+        latest = await room_agent_handoff.get_pending_question(
+            pool, room_id=str(room_id), owner_id=str(scope.viewer_id)
+        )
+        return json.dumps({"event": "still_running", **latest}, default=str)
+    except HTTPException as exc:
+        return json.dumps({"error": exc.detail, "status_code": exc.status_code}, default=str)
+
+
+@server.tool()
+@_activity.traced
+async def kell_answer_question(
+    ctx: Context,
+    room_id: str,
+    note: str,
+    expected_revision: Optional[int] = None,
+    agent_client: str = "mcp",
+    model: Optional[str] = None,
+) -> str:
+    """
+    Slice 26 CAitL — Submit a read-only project Q&A answer to resume a `coding_agent` or
+    `human_or_agent` suspended step in a Kell room. Human-only (`buyer`/`reviewer`) steps are
+    refused with 403 HUMAN_APPROVAL_REQUIRED.
+    """
+    from fastapi import HTTPException
+    from app.services import room_agent_handoff
+
+    scope = _caller_access_scope()
+    if not scope.viewer_id:
+        return "REFUSED: sign in to answer Kell room questions"
+    pool = ctx.request_context.lifespan_context["pool"]
+    try:
+        res = await room_agent_handoff.answer_question(
+            pool,
+            room_id=str(room_id),
+            owner_id=str(scope.viewer_id),
+            note=note,
+            expected_revision=expected_revision,
+            agent_client=agent_client,
+            model=model,
+        )
+        return json.dumps(res, default=str)
+    except HTTPException as exc:
+        return json.dumps({"error": exc.detail, "status_code": exc.status_code}, default=str)
+
+
 from app.providers.service import ProviderCandidates as _ProviderCandidates  # noqa: E402
 from app.routing import plan as _routing_plan  # noqa: E402
 

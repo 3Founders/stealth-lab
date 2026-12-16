@@ -366,12 +366,33 @@ function WorkspaceInspector({
 }) {
   const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const [showInternal, setShowInternal] = useState(false)
+  const [showAllRevs, setShowAllRevs] = useState(false)
   const wsRailScroll = useSmoothScroll()
   const wsPageScroll = useSmoothScroll()
 
+  // Map step coordinates (e.g. "1", "2a") to their human titles so the commit rail
+  // shows meaningful step names instead of raw kernel transition logs ("step 4 done").
+  const stepLabelByCoord = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const s of fallbackSteps || []) {
+      if (s.n != null && s.title) map.set(String(s.n), String(s.title))
+    }
+    for (const s of board?.steps || []) {
+      if (s.coord && s.label) map.set(String(s.coord), String(s.label))
+    }
+    for (const rev of board?.revisions || []) {
+      for (const s of rev.steps || []) {
+        if (s.coord && s.label && !map.has(String(s.coord))) {
+          map.set(String(s.coord), String(s.label))
+        }
+      }
+    }
+    return map
+  }, [board, fallbackSteps])
+
   // Build commit list from `board.revisions`, always ensuring HEAD is present as the last tab.
   const headRev = revision ?? board?.revision ?? 1
-  const commits = useMemo(() => {
+  const allCommits = useMemo(() => {
     if (!board) return []
     const list = [...(board.revisions || [])]
     const hasHead = list.some((c) => c.revision === board.revision)
@@ -388,6 +409,119 @@ function WorkspaceInspector({
     }
     return list.sort((a, b) => a.revision - b.revision)
   }, [board])
+
+  const isPlumbingCommit = (reason: string, isLast: boolean): boolean => {
+    if (isLast) return false
+    const r = (reason || "").trim().toLowerCase()
+    return (
+      /^step\s+[a-z0-9._-]+\s+waits for a person\b/.test(r) ||
+      /^run ready for commit\b/.test(r) ||
+      r === "initial state"
+    )
+  }
+
+  const commits = useMemo(() => {
+    if (showAllRevs) return allCommits
+    const filtered = allCommits.filter((c, idx) => !isPlumbingCommit(c.reason, idx === allCommits.length - 1))
+    return filtered.length > 0 ? filtered : allCommits
+  }, [allCommits, showAllRevs])
+
+  const hiddenRevCount = allCommits.length - commits.length
+
+  const describeCommit = (c: (typeof commits)[number], idx: number) => {
+    const raw = (c.reason || "").trim()
+    const lower = raw.toLowerCase()
+    const addN = c.workspace_diff?.added?.length || 0
+    const modN = c.workspace_diff?.modified?.length || 0
+    const delN = c.workspace_diff?.deleted?.length || 0
+    const totalFilesChanged = addN + modN + delN
+    const fileDiffText =
+      totalFilesChanged > 0
+        ? `+${addN}${modN ? ` ~${modN}` : ""}${delN ? ` -${delN}` : ""} file${totalFilesChanged === 1 ? "" : "s"}`
+        : ""
+
+    const doneMatch = /^step\s+([a-z0-9._-]+)\s+done\b/i.exec(raw)
+    if (doneMatch) {
+      const coord = doneMatch[1]
+      const label = stepLabelByCoord.get(coord)
+      return {
+        badge: coord,
+        title: label || `Step ${coord}`,
+        sub: [label ? `Step ${coord}` : null, fileDiffText].filter(Boolean).join(" · "),
+        state: "done" as const,
+      }
+    }
+
+    const waitMatch = /^step\s+([a-z0-9._-]+)\s+waits for a person\b/i.exec(raw)
+    if (waitMatch) {
+      const coord = waitMatch[1]
+      const label = stepLabelByCoord.get(coord)
+      return {
+        badge: coord,
+        title: label ? `Waiting on you · ${label}` : `Waiting on you (Step ${coord})`,
+        sub: `Step ${coord} · Needs input`,
+        state: "waiting" as const,
+      }
+    }
+
+    const failMatch = /^step\s+([a-z0-9._-]+)\s+(?:failed|error)\b/i.exec(raw)
+    if (failMatch) {
+      const coord = failMatch[1]
+      const label = stepLabelByCoord.get(coord)
+      return {
+        badge: "!",
+        title: label ? `${label} (failed)` : `Step ${coord} failed`,
+        sub: `Step ${coord}`,
+        state: "failed" as const,
+      }
+    }
+
+    if (lower.startsWith("run verified")) {
+      const treeCount = Object.keys(c.workspace_tree || {}).length
+      return {
+        badge: "✓",
+        title: "Final verified output",
+        sub: fileDiffText || (treeCount > 0 ? `${treeCount} workspace file${treeCount === 1 ? "" : "s"}` : "All steps verified"),
+        state: "done" as const,
+      }
+    }
+
+    if (lower.startsWith("run ready for commit")) {
+      return {
+        badge: "…",
+        title: "Finalizing outputs",
+        sub: fileDiffText || `Rev ${c.revision}`,
+        state: "waiting" as const,
+      }
+    }
+
+    if (lower.includes("human") && lower.includes("edit")) {
+      return {
+        badge: "✎",
+        title: "Manual edit",
+        sub: fileDiffText || `Rev ${c.revision}`,
+        state: "done" as const,
+      }
+    }
+
+    const diffCoord = c.workspace_diff?.step_coord
+    if (diffCoord) {
+      const label = stepLabelByCoord.get(diffCoord)
+      return {
+        badge: diffCoord,
+        title: label || raw || `Step ${diffCoord}`,
+        sub: [label ? `Step ${diffCoord}` : null, fileDiffText].filter(Boolean).join(" · "),
+        state: "done" as const,
+      }
+    }
+
+    return {
+      badge: String(idx + 1),
+      title: raw || `Revision ${c.revision}`,
+      sub: fileDiffText || `Rev ${c.revision}`,
+      state: "done" as const,
+    }
+  }
 
   const activeIdx = useMemo(() => {
     if (commits.length === 0) return 0
@@ -530,39 +664,50 @@ function WorkspaceInspector({
     ...canvasDeliverables.filter((cd) => !deliverableFiles.some((df) => df.name === cd.name)),
   ]
 
+  const activeMeta = activeCommit ? describeCommit(activeCommit, activeIdx) : null
+
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
       <div className="wr-body">
         <nav ref={wsRailScroll.attach} className="wr-rail" aria-label="Revisions">
           {commits.map((c, idx) => {
             const selected = idx === activeIdx
-            const addN = c.workspace_diff?.added?.length || 0
-            const modN = c.workspace_diff?.modified?.length || 0
-            const delN = c.workspace_diff?.deleted?.length || 0
-            const diffBadge = addN + modN + delN > 0 ? `+${addN} ~${modN}${delN ? ` -${delN}` : ""}` : ""
+            const meta = describeCommit(c, idx)
             return (
               <button
                 key={c.revision}
                 type="button"
                 className="wr-rail-item"
                 data-active={selected || undefined}
-                data-state="done"
+                data-state={meta.state}
                 aria-current={selected ? "step" : undefined}
                 onClick={() => setSelectedRev(c.revision)}
               >
-                <span className="wr-rail-num">{idx + 1}</span>
+                <span className="wr-rail-num">{meta.badge}</span>
                 <span className="wr-rail-text">
-                  <span className="wr-rail-title">{c.reason || `Revision ${c.revision}`}</span>
-                  {diffBadge && <span className="wr-rail-sub">{diffBadge}</span>}
+                  <span className="wr-rail-title">{meta.title}</span>
+                  {meta.sub && <span className="wr-rail-sub">{meta.sub}</span>}
                 </span>
               </button>
             )
           })}
+          {(hiddenRevCount > 0 || showAllRevs) && (
+            <button
+              type="button"
+              className="dg-way-swap"
+              style={{ marginTop: 8, width: "100%", fontSize: "0.78rem" }}
+              onClick={() => setShowAllRevs((v) => !v)}
+            >
+              {showAllRevs
+                ? "Hide internal events"
+                : `Show ${hiddenRevCount} internal event${hiddenRevCount === 1 ? "" : "s"}`}
+            </button>
+          )}
         </nav>
 
         <div ref={wsPageScroll.attach} className="wr-page">
           {activeCommit && (
-            <div className="wr-card" data-state="done">
+            <div className="wr-card" data-state={activeMeta?.state || "done"}>
               <header className="wr-card-head">
                 <div>
                   <div className="dg-way-ws-summary">
@@ -574,7 +719,7 @@ function WorkspaceInspector({
                       {isHead ? `Latest (rev ${activeCommit.revision})` : `Snapshot rev ${activeCommit.revision}`}
                     </p>
                   </div>
-                  <h3 className="wr-card-title">{activeCommit.reason || `Revision ${activeCommit.revision}`}</h3>
+                  <h3 className="wr-card-title">{activeMeta?.title || activeCommit.reason || `Revision ${activeCommit.revision}`}</h3>
                 </div>
                 <div className="dg-way-ws-actions">
                   {downloadAllUrl && (
@@ -1382,6 +1527,39 @@ export default function WayRunPanel({
   const [shredding, setShredding] = useState(false)
   const [shreddedInfo, setShreddedInfo] = useState<{ run_ids?: string[]; objects_deleted?: number } | null>(null)
   const [shredError, setShredError] = useState<string | null>(null)
+  const [handoffBusy, setHandoffBusy] = useState(false)
+  const [handoffCopied, setHandoffCopied] = useState<string | null>(null)
+  const [agentPresence, setAgentPresence] = useState<{ connected: boolean; agent_client?: string | null } | null>(null)
+
+  async function handoffToCodingAgent() {
+    if (!roomId || handoffBusy) return
+    setHandoffBusy(true)
+    setShredError(null)
+    try {
+      const res = await call<{ prompt?: string; brief_url?: string }>(
+        `/v1/rooms/${encodeURIComponent(roomId)}/agent-handoff`,
+        { method: "POST", body: {} },
+      )
+      const promptText = res?.prompt || ""
+      if (promptText && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(promptText)
+      }
+      setHandoffCopied(promptText ? "Copied! Paste in Antigravity, Claude Code, or Cursor" : "Handoff ready")
+      setTimeout(() => setHandoffCopied(null), 5000)
+      try {
+        const pres = await call<{ connected: boolean; agent_client?: string | null }>(
+          `/v1/rooms/${encodeURIComponent(roomId)}/agent-presence`,
+        )
+        setAgentPresence(pres)
+      } catch {
+        // Presence check is best-effort
+      }
+    } catch (e) {
+      setShredError(e instanceof Error ? e.message : "Failed to create coding-agent handoff")
+    } finally {
+      setHandoffBusy(false)
+    }
+  }
 
   async function shredRunData() {
     if (!roomId || shredding) return
@@ -2528,6 +2706,29 @@ export default function WayRunPanel({
         ))}
         {roomId && !shreddedInfo && (
           <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6 }}>
+            {agentPresence?.connected && (
+              <span
+                style={{
+                  fontSize: "0.74rem",
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: "rgba(22, 163, 74, 0.12)",
+                  color: "#15803d",
+                }}
+              >
+                Agent connected{agentPresence.agent_client ? ` · ${agentPresence.agent_client}` : ""}
+              </span>
+            )}
+            <button
+              type="button"
+              className="dg-way-pane-tab"
+              style={{ fontSize: "0.78rem" }}
+              disabled={handoffBusy}
+              title="Copy a 1-line read-only handoff prompt so Antigravity, Claude Code, or Cursor can answer this run's project questions"
+              onClick={handoffToCodingAgent}
+            >
+              {handoffBusy ? "Creating…" : handoffCopied ? "Copied for Agent ✓" : "Hand off to Coding Agent"}
+            </button>
             {!shredConfirm ? (
               <button
                 type="button"

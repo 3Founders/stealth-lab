@@ -107,6 +107,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/children", get(room_children))
+        .route("/api/rooms/{room_id}/trace", get(room_trace))
+        .route(
+            "/api/otel/v1/traces",
+            post(ingest_otel_traces).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route("/api/rooms/{room_id}/shred", post(room_shred))
+        .route("/api/rooms/{room_id}/retention", post(room_set_retention))
         .route("/api/rooms/{room_id}/tool-callback", post(room_tool_callback))
         .route("/api/rooms/{room_id}/fields", patch(room_field))
         .route(
@@ -751,6 +758,18 @@ struct Callback {
     callback_id: String,
     #[serde(default)]
     payload: Value,
+    /// Optional Slice 26 CAitL actor discriminator: `"human"` (default) or `"coding_agent"`.
+    #[serde(default)]
+    actor_type: Option<String>,
+    /// Optional CAS revision check (returns 409 Conflict if the document moved past this revision).
+    #[serde(default)]
+    expected_revision: Option<u32>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    agent_client: Option<String>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    model: Option<String>,
 }
 
 async fn human_callback(
@@ -2264,6 +2283,42 @@ async fn room_callback(
     // so this works after a restart. A wrong token is 401 (an authentication failure); a token that
     // is right but already used is 409 (a replay). The two must not be the same answer.
     let doc = board_for(&row)?;
+    // Slice 26 CAS check: reject stale concurrent writers (e.g. coding agent racing a human).
+    if let Some(exp_rev) = body.expected_revision {
+        if doc.revision != exp_rev {
+            return Err((
+                StatusCode::CONFLICT,
+                format!(
+                    "revision mismatch: expected {exp_rev}, current {}",
+                    doc.revision
+                ),
+            ));
+        }
+    }
+    // Slice 26 policy gate: a coding_agent actor may only answer steps whose assignee explicitly
+    // permits it (`coding_agent` or `human_or_agent`); human-only steps fail closed with 403.
+    if body
+        .actor_type
+        .as_deref()
+        .map(|s| s.trim().eq_ignore_ascii_case("coding_agent"))
+        .unwrap_or(false)
+    {
+        let allows = parse_procedure(&row.procedure_text)
+            .ok()
+            .and_then(|proc| {
+                proc.steps
+                    .into_iter()
+                    .find(|s| s.coord.raw_id == coord)
+                    .map(|s| s.allows_coding_agent())
+            })
+            .unwrap_or(false);
+        if !allows {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "HUMAN_APPROVAL_REQUIRED: step assignee does not permit coding_agent".to_string(),
+            ));
+        }
+    }
     let parsed = StepCoord::parse(&coord).map_err(bad)?;
     let expected = suspended_token(&doc, &parsed).ok_or_else(|| {
         (
@@ -3186,4 +3241,196 @@ async fn problem_attempt(
             "room_url": format!("/rooms/{run_id}"),
         })),
     ))
+}
+
+/// Cryptographically shred a run and all its descendant child runs (Slice 25).
+/// Destroys the per-run wrapped DEK, overwrites sensitive DB columns, deletes side tables,
+/// and drops any live in-memory runner handle.
+async fn room_shred(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let row = state
+        .rooms
+        .load(&room_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found(&room_id))?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let report = state.rooms.shred_run(&row.run_id, now_ms).await.map_err(bad)?;
+    if let Ok(mut live) = state.runners.lock() {
+        for rid in &report.run_ids {
+            live.remove(rid);
+        }
+    }
+    Ok(Json(json!({
+        "shredded": true,
+        "run_ids": report.run_ids,
+        "room_keys": report.room_keys,
+        "shredded_at_ms": report.shredded_at_ms,
+    })))
+}
+
+#[derive(Deserialize)]
+struct RetentionBody {
+    retention_policy: String,
+}
+
+async fn room_set_retention(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RetentionBody>,
+) -> ApiResult<Json<Value>> {
+    let policy = body.retention_policy.trim();
+    if !matches!(policy, "standard" | "zero_retention" | "ephemeral_24h") {
+        return Err(invalid(
+            "retention_policy must be one of: standard, zero_retention, ephemeral_24h",
+        ));
+    }
+    let row = state
+        .rooms
+        .load(&room_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found(&room_id))?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+    state
+        .rooms
+        .set_retention_policy(&row.run_id, policy)
+        .await
+        .map_err(bad)?;
+    Ok(Json(json!({
+        "run_id": row.run_id,
+        "retention_policy": policy,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TraceQuery {
+    #[serde(default = "default_true")]
+    include_children: bool,
+    #[serde(default)]
+    idle_gap_ms: Option<i64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Slice 27: `GET /api/rooms/{room_id}/trace?include_children=true`
+/// Returns the flat `RunSpan` list plus O(N) recursive cost/token/fuel rollup,
+/// critical path, and elastic idle gaps computed in Rust memory.
+async fn room_trace(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<TraceQuery>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<htn_core::telemetry::TraceResponse>> {
+    let row = state
+        .rooms
+        .load(&room_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found(&room_id))?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
+
+    let room_key = row.room_id().to_string();
+    let room_spans = state.rooms.list_spans_by_room(&room_key).await.map_err(bad)?;
+    let trace_id = room_spans
+        .first()
+        .map(|s| s.trace_id.clone())
+        .or_else(|| state.traces.get(&row.run_id).map(|t| t.trace_id))
+        .unwrap_or_else(|| htn_core::telemetry::deterministic_trace_id(&room_key));
+
+    let spans = if q.include_children {
+        let by_trace = state.rooms.list_spans_by_trace(&trace_id).await.map_err(bad)?;
+        if by_trace.is_empty() {
+            room_spans
+        } else {
+            by_trace
+        }
+    } else {
+        room_spans
+    };
+
+    let threshold = q
+        .idle_gap_ms
+        .unwrap_or(htn_core::telemetry::DEFAULT_IDLE_GAP_THRESHOLD_MS);
+    let rollup = htn_core::telemetry::summarize_trace(&spans, threshold);
+    Ok(Json(htn_core::telemetry::TraceResponse {
+        trace_id,
+        room_id: room_key,
+        spans,
+        rollup,
+    }))
+}
+
+/// Slice 27: `POST /api/otel/v1/traces`
+/// Ingests OTLP/JSON spans forwarded by the backend `krt1.*` sandbox proxy, pinning
+/// `trace_id` and root `parent_span_id` to the leased step and running ZDR redaction.
+async fn ingest_otel_traces(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    if let Some(expected) = state.admin_token.as_deref() {
+        let provided = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .or_else(|| headers.get("x-internal-token").and_then(|v| v.to_str().ok()))
+            .unwrap_or("");
+        if !tokens_match(provided, expected) {
+            return Err((StatusCode::UNAUTHORIZED, "unauthorized otel ingest".to_string()));
+        }
+    }
+
+    let hdr = |name: &str| -> Option<String> {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let room_id = hdr("x-kell-room-id")
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing x-kell-room-id".to_string()))?;
+    let trace_id = hdr("x-kell-trace-id")
+        .unwrap_or_else(|| htn_core::telemetry::deterministic_trace_id(&room_id));
+    let parent_span_id = hdr("x-kell-parent-span")
+        .unwrap_or_else(|| htn_core::telemetry::deterministic_span_id(&room_id, "root", 1, "room"));
+    let step_coord = hdr("x-kell-step-coord");
+    let data_class = hdr("x-kell-data-class").unwrap_or_else(|| "standard".to_string());
+    let harness = hdr("x-kell-harness");
+
+    let spans = crate::telemetry::ingest_otlp_json(
+        &body,
+        &room_id,
+        step_coord.as_deref(),
+        &trace_id,
+        &parent_span_id,
+        &data_class,
+        harness.as_deref(),
+    );
+
+    let mut stored = 0usize;
+    for span in &spans {
+        if state.rooms.put_span(span).await.is_ok() {
+            stored += 1;
+        }
+        if let Some(exporter) = state.telemetry.as_ref() {
+            exporter.record_run_span(span);
+        }
+    }
+
+    Ok(Json(json!({
+        "accepted": spans.len(),
+        "stored": stored,
+        "trace_id": trace_id,
+    })))
 }

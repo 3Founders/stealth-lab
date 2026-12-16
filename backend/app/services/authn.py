@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import re
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -574,8 +575,17 @@ EXEMPT_PATH_PREFIXES = (
 )
 
 
+_AGENT_HANDOFF_PATH_RE = re.compile(
+    r"^/v1/rooms/[^/]+/agent-(brief|wait|resume|blobs/[0-9a-fA-F]{64})$"
+)
+
+
 def _is_exempt_path(path: str) -> bool:
-    return path in EXEMPT_PATHS or path.startswith(EXEMPT_PATH_PREFIXES)
+    return (
+        path in EXEMPT_PATHS
+        or path.startswith(EXEMPT_PATH_PREFIXES)
+        or bool(_AGENT_HANDOFF_PATH_RE.match(path))
+    )
 
 
 def extract_bearer(authorization: Optional[str]) -> Optional[str]:

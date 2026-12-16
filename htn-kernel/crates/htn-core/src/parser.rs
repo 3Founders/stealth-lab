@@ -377,7 +377,7 @@ impl Executor {
             "A2A" | "AGENT" => Some(Executor::A2a),
             "LANGSERVE" => Some(Executor::Langserve),
             "WEBMCP" => Some(Executor::Webmcp),
-            "HUMAN" => Some(Executor::Human),
+            "HUMAN" | "CODING_AGENT" | "CODING-AGENT" => Some(Executor::Human),
             "DB" | "DATABASE" => Some(Executor::Db),
             "PROCEDURE" | "PROCE" => Some(Executor::Procedure),
             "GOAL" => Some(Executor::Goal),
@@ -777,6 +777,25 @@ impl Step {
     /// True when this step is a person, not a service.
     pub fn is_human(&self) -> bool {
         self.executor == Executor::Human
+    }
+
+    /// True when this suspended step may be answered by an attached external coding agent
+    /// (Slice 26 CAitL). Human-only steps (`buyer`, `reviewer`, or unset) return `false`.
+    pub fn allows_coding_agent(&self) -> bool {
+        if !self.is_human() {
+            return false;
+        }
+        if let Some(a) = self.assignee.as_deref() {
+            let norm = a.trim().to_ascii_lowercase().replace('-', "_");
+            if matches!(norm.as_str(), "coding_agent" | "human_or_agent") {
+                return true;
+            }
+            return false;
+        }
+        let u = self.url.trim().to_ascii_lowercase();
+        u.starts_with("human:coding_agent")
+            || u.starts_with("htn://human/coding_agent")
+            || u.starts_with("room:agent")
     }
 
     /// True when this step runs another workflow rather than calling a tool.
@@ -1554,8 +1573,18 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
             // A `[model]` step's resource. It is not a URL the kernel dials: it is context for the
             // prompt and a pointer the canvas can render.
             "locator" => step.locator = Some(scalar(value)),
-            // `buyer` parks the step for the person who paid; anything else is an external reviewer.
-            "assignee" => step.assignee = Some(scalar(value)),
+            // `buyer` parks the step for the person who paid; `coding_agent` / `human_or_agent`
+            // allows an attached external coding agent to answer project Q&A (Slice 26).
+            "assignee" => {
+                let raw = scalar(value);
+                let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
+                let normalized = match norm.as_str() {
+                    "coding_agent" => "coding_agent".to_string(),
+                    "human_or_agent" => "human_or_agent".to_string(),
+                    _ => raw,
+                };
+                step.assignee = Some(normalized);
+            }
             "system" => step.system = Some(scalar(value)),
             "model_name" => step.model_name = Some(scalar(value)),
             "context_group" => step.context_group = Some(scalar(value)),

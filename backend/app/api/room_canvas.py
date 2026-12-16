@@ -99,6 +99,21 @@ def _cache_put(key: tuple[str, str, str], body: bytes, content_type: str) -> Non
         _CANVAS_CACHE.popitem(last=False)
 
 
+def _cache_evict(run_ids: list[str]) -> int:
+    """Evict all cached canvas entries for shredded run_ids (both prefixed and bare UUIDs)."""
+    targets = set()
+    for rid in run_ids:
+        if not rid:
+            continue
+        targets.add(str(rid))
+        targets.add(str(rid).removeprefix("run-"))
+        targets.add(f"run-{str(rid).removeprefix('run-')}")
+    dead = [k for k in _CANVAS_CACHE if k[1] in targets]
+    for k in dead:
+        _CANVAS_CACHE.pop(k, None)
+    return len(dead)
+
+
 async def _revision(pool: Any, run_id: str) -> str:
     """The run's current revision, or '' when the row is not readable yet."""
     try:
@@ -833,3 +848,289 @@ async def get_blob(
         "Content-Disposition": f"inline; filename=\"{sha[:16]}\"",
         "X-Content-Type-Options": "nosniff",
     })
+
+
+class RetentionRequest(BaseModel):
+    retention_policy: str = Field(..., pattern="^(standard|zero_retention|ephemeral_24h)$")
+
+
+@router.post("/{room_id}/retention")
+async def set_room_retention(
+    room_id: str,
+    body: RetentionRequest,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Update retention policy (`standard`, `zero_retention`, `ephemeral_24h`) on a room's run."""
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    run_id = _run_id(room)
+    resp = await _kernel_call(
+        "POST",
+        f"/api/rooms/{quote(run_id)}/retention",
+        json_body={"retention_policy": body.retention_policy},
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
+    return _forward(resp)
+
+
+@router.post("/{room_id}/shred")
+async def shred_room(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Cryptographically shred a room's run, all descendant child runs, blobs, and caches (Slice 25).
+
+    1. Calls kernel `POST /api/rooms/{run_id}/shred` to destroy per-run `wrapped_dek` and purge DB state.
+    2. Unlinks `room_blobs` for the room + descendants, and ref-count GCs unreferenced `raw_objects`
+       from object storage (S3/R2/disk) so no other room's deduplicated blob is ever harmed.
+    3. Evicts in-memory `_CANVAS_CACHE` entries for the shredded runs.
+    """
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    run_id = _run_id(room)
+
+    # 1. Kernel crypto-shred (root + all descendant child runs).
+    resp = await _kernel_call(
+        "POST",
+        f"/api/rooms/{quote(run_id)}/shred",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+    )
+    if resp.status_code >= 400:
+        return _forward(resp)
+    try:
+        kernel_data = resp.json()
+    except Exception:  # noqa: BLE001
+        kernel_data = {"run_ids": [run_id], "room_keys": [str(room["id"])]}
+
+    shredded_run_ids = [str(r) for r in (kernel_data.get("run_ids") or [run_id])]
+    shredded_room_keys = list({
+        str(room["id"]),
+        str(room_id),
+        *[str(rk) for rk in (kernel_data.get("room_keys") or []) if rk],
+        *[r.removeprefix("run-") for r in shredded_run_ids],
+    })
+
+    # 2. Unlink room_blobs and ref-count GC unreferenced raw_objects.
+    blobs_unlinked = 0
+    objects_deleted = 0
+    try:
+        unlinked_rows = await pool.fetch(
+            "DELETE FROM room_blobs WHERE room_key = ANY($1::text[]) RETURNING sha256",
+            shredded_room_keys,
+        )
+        candidate_shas = sorted({str(r["sha256"]) for r in unlinked_rows if r.get("sha256")})
+        blobs_unlinked = len(unlinked_rows)
+        store = get_store()
+        for sha in candidate_shas:
+            still_used = await pool.fetchval(
+                "SELECT 1 FROM room_blobs WHERE sha256 = $1 LIMIT 1",
+                sha,
+            )
+            if still_used is not None:
+                continue
+            obj = await pool.fetchrow(
+                "DELETE FROM raw_objects WHERE sha256 = $1 RETURNING locator",
+                sha,
+            )
+            if obj and store is not None and obj.get("locator"):
+                if await store.delete(str(obj["locator"])):
+                    objects_deleted += 1
+    except Exception:  # noqa: BLE001 -- best-effort blob GC must not undo kernel crypto-shred
+        pass
+
+    # 3. Evict in-memory plaintext canvas cache.
+    cache_evicted = _cache_evict(shredded_run_ids)
+
+    return {
+        "shredded": True,
+        "room_id": str(room["id"]),
+        "run_ids": shredded_run_ids,
+        "shredded_at_ms": kernel_data.get("shredded_at_ms"),
+        "blobs_unlinked": blobs_unlinked,
+        "objects_deleted": objects_deleted,
+        "cache_evicted": cache_evicted,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Slice 26 — Coding-Agent-in-the-Loop (CAitL) Project Q&A Handoff Routes
+# ---------------------------------------------------------------------------
+
+
+class AgentHandoffRequest(BaseModel):
+    ttl_sec: int = Field(default=3600, ge=60, le=3600)
+
+
+class AgentResumeRequest(BaseModel):
+    note: str = Field(..., min_length=1, max_length=64000)
+    expected_revision: Optional[int] = None
+    agent_client: Optional[str] = Field(default=None, max_length=64)
+    model: Optional[str] = Field(default=None, max_length=64)
+
+
+@router.post("/{room_id}/agent-handoff")
+async def create_agent_handoff(
+    room_id: str,
+    request: Request,
+    body: Optional[AgentHandoffRequest] = None,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Mint a 1-hour room-scoped `krt1.*` handoff token + 1-line copy-paste prompt (Slice 26)."""
+    from app.services import room_agent_handoff
+
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    ttl = body.ttl_sec if body is not None else 3600
+    return room_agent_handoff.build_handoff_payload(
+        room_id=str(room["id"]),
+        owner_id=principal.subject,
+        ttl_sec=ttl,
+    )
+
+
+@router.get("/{room_id}/agent-presence")
+async def get_agent_presence(
+    room_id: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Return whether an external coding agent is currently attached to this room's `/agent-wait`."""
+    from app.services import room_agent_handoff
+
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, principal.subject)
+    return room_agent_handoff.get_agent_presence(str(room["id"]))
+
+
+@router.get("/{room_id}/agent-brief")
+async def get_agent_brief(room_id: str, request: Request) -> Response:
+    """Return a self-contained, nonce-delimited Markdown Q&A brief for the external coding agent."""
+    from app.services import room_agent_handoff
+
+    auth = request.headers.get("authorization")
+    claims = room_agent_handoff.verify_handoff_token(auth, expected_room_id=room_id)
+    owner_id = str(claims.get("owner_id") or "")
+    token = str(auth or "").strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    state = await room_agent_handoff.get_pending_question(
+        request.app.state.pool, room_id=room_id, owner_id=owner_id
+    )
+    room_agent_handoff.mark_agent_connected(room_id, agent_client=request.query_params.get("agent_client"))
+    md = room_agent_handoff.render_agent_brief(room_id=room_id, state=state, token=token)
+    return Response(
+        content=md,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Cache-Control": "private, no-store"},
+    )
+
+
+@router.get("/{room_id}/agent-wait")
+async def wait_for_agent_question(
+    room_id: str,
+    request: Request,
+    after_rev: int = 0,
+    timeout_s: float = 75.0,
+    agent_client: Optional[str] = None,
+):
+    """Zero-polling SSE wait: emits `: heartbeat` every 15s and closes on `step_suspended` or completion."""
+    from app.services import room_agent_handoff
+
+    claims = room_agent_handoff.verify_handoff_token(
+        request.headers.get("authorization"), expected_room_id=room_id
+    )
+    owner_id = str(claims.get("owner_id") or "")
+    stream = room_agent_handoff.wait_for_question_sse(
+        request.app.state.pool,
+        room_id=room_id,
+        owner_id=owner_id,
+        after_rev=after_rev,
+        last_event_id=request.headers.get("last-event-id"),
+        timeout_s=timeout_s,
+        agent_client=agent_client,
+    )
+    return StreamingResponse(
+        stream,
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@router.get("/{room_id}/agent-blobs/{sha}")
+async def get_agent_blob(room_id: str, sha: str, request: Request):
+    """Read-only artifact download scoped strictly to this room's `coding_agent_handoff` token."""
+    from app.services import room_agent_handoff
+
+    claims = room_agent_handoff.verify_handoff_token(
+        request.headers.get("authorization"), expected_room_id=room_id
+    )
+    owner_id = str(claims.get("owner_id") or "")
+    pool = request.app.state.pool
+    room = await _room_for_caller(pool, room_id, owner_id)
+    store = get_store()
+    if store is None:
+        raise HTTPException(status_code=503, detail="object storage is not configured")
+    row = await pool.fetchrow(
+        "SELECT o.locator, b.display_name, b.content_type "
+        "  FROM room_blobs b JOIN raw_objects o ON o.sha256 = b.sha256 "
+        " WHERE b.room_key = $1 AND b.sha256 = $2",
+        str(room["id"]),
+        sha.lower(),
+    )
+    if row is not None:
+        data = await store.get(row["locator"])
+        if sha256_hex(data) != sha.lower():
+            raise HTTPException(status_code=500, detail="stored blob digest mismatch")
+        return Response(
+            content=data,
+            media_type=row["content_type"] or "application/octet-stream",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+    # Fallback: kernel sealed blob for this room's run.
+    run_id = _run_id(room)
+    resp = await _kernel_call(
+        "GET",
+        f"/api/rooms/{quote(run_id)}/blobs/{quote(sha.lower())}",
+        subject=owner_id,
+        tenant=owner_id,
+    )
+    if resp.status_code == 200:
+        return Response(
+            content=resp.content,
+            media_type=resp.headers.get("content-type") or "application/octet-stream",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+    raise HTTPException(status_code=404, detail="no such blob")
+
+
+@router.post("/{room_id}/agent-resume")
+async def resume_as_coding_agent(
+    room_id: str,
+    body: AgentResumeRequest,
+    request: Request,
+):
+    """Resume a `coding_agent` or `human_or_agent` suspended step (enforces CAS + policy gate)."""
+    from app.services import room_agent_handoff
+
+    claims = room_agent_handoff.verify_handoff_token(
+        request.headers.get("authorization"), expected_room_id=room_id
+    )
+    owner_id = str(claims.get("owner_id") or "")
+    return await room_agent_handoff.answer_question(
+        request.app.state.pool,
+        room_id=room_id,
+        owner_id=owner_id,
+        note=body.note,
+        expected_revision=body.expected_revision,
+        idempotency_key=request.headers.get("idempotency-key"),
+        agent_client=body.agent_client,
+        model=body.model,
+    )
