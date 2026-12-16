@@ -771,7 +771,7 @@ async def run_agent_sweep(
     prompt_template: str,
     items: list[Any],
     shared_inputs: Any = None,
-    max_concurrency: int = 4,
+    max_concurrency: int = 2,
     network: Literal["deny-all", "github", "public_only"] = "public_only",
     provider: Optional[Literal["agent37", "modal", "e2b", "daytona"]] = None,
     data_class: Literal["standard", "strict_zdr"] = "standard",
@@ -784,11 +784,12 @@ async def run_agent_sweep(
     """Run a bounded concurrent `- sweep:` inside ONE warm sandbox (Slice 21 §3 B.3).
 
     All items share the same `(run_id, zone)` warm container via `WARM_POOL` (0 extra VM boots),
-    each isolated in its own `step_coord` output & temp subdir.
+    each isolated in its own `step_coord` output & temp subdir. Bounded to 2 concurrent agents
+    by default to stay safely within a 4 GB RAM VM ceiling.
     """
     if not items:
         return {"items": [], "count": 0, "harness": normalize_harness(harness), "model": model or "auto"}
-    bounded = max(1, min(int(max_concurrency or 4), 8))
+    bounded = max(1, min(int(max_concurrency or 2), 4))
     sem = asyncio.Semaphore(bounded)
     sweep_run_id = (run_id or f"sweep-{int(time.time() * 1000)}").strip()
     own_ephemeral = not bool(run_id and str(run_id).strip())

@@ -163,7 +163,7 @@ class AgentSweepRequest(BaseModel):
     prompt_template: str = Field(min_length=1, max_length=260_000)
     items: list[Any] = Field(default_factory=list, max_length=25)
     stdin: Any = None
-    max_concurrency: int = Field(default=4, ge=1, le=8)
+    max_concurrency: int = Field(default=2, ge=1, le=4)
     max_turns: int = Field(default=10, ge=1, le=25)
     timeout_s: int = Field(default=300, ge=10, le=600)
     network: Literal["deny-all", "github", "public_only"] = "public_only"

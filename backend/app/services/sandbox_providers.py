@@ -144,9 +144,11 @@ _ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
 
 
 # --------------------------------------------------------------------------------------------- warm pool (Slice 21)
-WARM_IDLE_SECONDS = 600
+WARM_IDLE_SECONDS = 300
 WARM_LEASE_TTL_S = 1800
+MAX_CONCURRENT_PER_VM = max(1, min(int(os.environ.get("KELL_SANDBOX_MAX_CONCURRENT_PER_VM") or "2"), 4))
 WORKSPACE_ROOT = "/home/node/work"
+_SANDBOX_MEM_ENV = "NODE_OPTIONS=--max-old-space-size=1024 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1"
 
 
 def _zone_for_network(network: str) -> str:
@@ -172,7 +174,16 @@ class WarmSandboxPool:
     def __init__(self) -> None:
         self._leases: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+        self._exec_sems: dict[str, asyncio.Semaphore] = {}
         self._pool: Any = None
+
+    def exec_slot(self, instance_id: str) -> asyncio.Semaphore:
+        """Per-VM concurrency admission semaphore to prevent >4 GB RAM OOM spikes under parallel waves."""
+        sem = self._exec_sems.get(instance_id)
+        if sem is None:
+            sem = asyncio.Semaphore(MAX_CONCURRENT_PER_VM)
+            self._exec_sems[instance_id] = sem
+        return sem
 
     def attach_pool(self, pool: Any) -> None:
         """Attach Postgres pool for durable `sandbox_leases` persistence across restarts (Slice 24A)."""
@@ -305,10 +316,10 @@ class WarmSandboxPool:
                 "metadata": {"run_id": run_id, "zone": zone, "template": template},
                 "template": template,
                 "type": _env("AGENT37_INSTANCE_TYPE") or "default",
-                "resources": {"cpu": 2, "memory": 4, "disk": 4},
+                "resources": {"cpu": 2, "memory": 4, "disk": 8},
                 "auto_sleep": True,
                 "idle_timeout_seconds": WARM_IDLE_SECONDS,
-                "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
+                "auto_delete_seconds": WARM_LEASE_TTL_S,
                 "network": _agent37_network_spec(network),
             }
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -542,17 +553,18 @@ class Agent37:
                     setup_prefix = (
                         f"{clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
                         f"&& cd {shlex.quote(work_dir)} "
-                        f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)} KELL_WORKSPACE_ROOT={shlex.quote(work_dir)}"
+                        f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)} "
+                        f"KELL_WORKSPACE_ROOT={shlex.quote(work_dir)} {_SANDBOX_MEM_ENV}"
                     )
                 else:
                     reused = False
                     create = {
                         "template": template,
                         "type": _env("AGENT37_INSTANCE_TYPE") or "default",
-                        "resources": {"cpu": 2, "memory": 4, "disk": 4},
+                        "resources": {"cpu": 2, "memory": 4, "disk": 8},
                         "auto_sleep": True,
-                        "idle_timeout_seconds": MIN_IDLE_SECONDS,
-                        "auto_delete_seconds": 3600,
+                        "idle_timeout_seconds": min(MIN_IDLE_SECONDS, WARM_IDLE_SECONDS),
+                        "auto_delete_seconds": WARM_LEASE_TTL_S,
                         "network": _agent37_network_spec(network),
                     }
                     made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -565,64 +577,88 @@ class Agent37:
                     tmp_dir = ""
                     script_path = f"/tmp/htn_step.{ext}"
                     payload_path = "/tmp/htn_payload.json"
-                    setup_prefix = "mkdir -p /out && export KELL_OUTPUT_DIR=/out"
+                    setup_prefix = f"mkdir -p /out && export KELL_OUTPUT_DIR=/out {_SANDBOX_MEM_ENV}"
 
                 exec_url = f"{sandbox}/v1/instances/{iid}/exec"
                 exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
+                oom_evicted = False
                 try:
-                    payload = json.dumps(stdin if stdin is not None else {})
-                    if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
-                        cmd = f"{setup_prefix} && {shell_command(script, interpreter, script_path, payload)}"
-                        ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
-                    else:
-                        mk = await client.post(
-                            exec_url,
-                            headers=exec_headers,
-                            json={"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir or '/tmp')}"},
-                        )
-                        if warm and attempt == 0 and mk.status_code in (404, 410):
-                            WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
-                            continue
-                        await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
-                        await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
-                        ran = await client.post(
-                            exec_url,
-                            headers=exec_headers,
-                            json={"command": f"{setup_prefix} && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
-                        )
-                    if warm and attempt == 0 and ran.status_code in (404, 410):
-                        WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
-                        continue
-                    if ran.status_code >= 400:
-                        raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
-                    out = ran.json()
-                    # Best-effort collection of generated files from this step's isolated KELL_OUTPUT_DIR.
+                    sem = WARM_POOL.exec_slot(iid) if warm else None
+                    if sem is not None:
+                        await sem.acquire()
                     try:
-                        ls = await client.post(exec_url, headers=exec_headers, json={"command": _artifact_ls_cmd(out_dir)})
-                        if ls.status_code < 400:
-                            artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
-                    except Exception:  # noqa: BLE001 -- artifact collection is best-effort
-                        pass
-                    res = _result(self.name, exit_code(out), out.get("stdout"), out.get("stderr"), started)
-                    if artifacts:
-                        res["artifacts"] = artifacts
-                    if warm:
-                        res["sandbox_reused"] = reused
-                        res["sandbox_zone"] = _zone_for_network(network)
-                    return res
-                finally:
-                    if warm:
-                        # Per-step integrity hygiene: scrub this step's isolated tmp/out/branch dirs immediately.
-                        scrub_targets = [tmp_dir, out_dir] + ([branch_dir] if branch_dir else [])
-                        try:
-                            await client.post(
+                        payload = json.dumps(stdin if stdin is not None else {})
+                        if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
+                            cmd = f"{setup_prefix} && {shell_command(script, interpreter, script_path, payload)}"
+                            ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
+                        else:
+                            mk = await client.post(
                                 exec_url,
                                 headers=exec_headers,
-                                json={"command": "rm -rf " + " ".join(shlex.quote(p) for p in scrub_targets)},
+                                json={"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir or '/tmp')}"},
                             )
+                            if warm and attempt == 0 and mk.status_code in (404, 410):
+                                WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                                continue
+                            await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
+                            await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
+                            ran = await client.post(
+                                exec_url,
+                                headers=exec_headers,
+                                json={"command": f"{setup_prefix} && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+                            )
+                        if warm and attempt == 0 and ran.status_code in (404, 410):
+                            WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                            continue
+                        if ran.status_code >= 400:
+                            raise SandboxError(502, f"the sandbox could not run the script ({ran.status_code}): {ran.text[:200]}")
+                        out = ran.json()
+                        code = exit_code(out)
+                        if warm and code == 137:
+                            # Linux OOM killer / SIGKILL: evict & delete the tainted VM so it never crash-loops.
+                            WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
+                            oom_evicted = True
+                            try:
+                                await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
+                            except Exception:  # noqa: BLE001
+                                pass
+                            if attempt == 0:
+                                continue
+                            err_txt = (out.get("stderr") or "").rstrip()
+                            out["stderr"] = (
+                                f"{err_txt}\n[kell-sandbox] OOM/SIGKILL (exit 137): process exceeded 4 GB VM memory limit; lease evicted."
+                            ).lstrip()
+                        # Best-effort collection of generated files from this step's isolated KELL_OUTPUT_DIR.
+                        try:
+                            ls = await client.post(exec_url, headers=exec_headers, json={"command": _artifact_ls_cmd(out_dir)})
+                            if ls.status_code < 400:
+                                artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
+                        except Exception:  # noqa: BLE001 -- artifact collection is best-effort
+                            pass
+                        res = _result(self.name, code, out.get("stdout"), out.get("stderr"), started)
+                        if artifacts:
+                            res["artifacts"] = artifacts
+                        if warm:
+                            res["sandbox_reused"] = reused
+                            res["sandbox_zone"] = _zone_for_network(network)
+                        return res
+                    finally:
+                        if sem is not None:
+                            sem.release()
+                finally:
+                    if warm and not oom_evicted:
+                        # Per-step integrity & RAM hygiene: reap stray processes tied to this step's tmp_dir, then scrub dirs.
+                        scrub_targets = [tmp_dir, out_dir] + ([branch_dir] if branch_dir else [])
+                        reap_cmd = (
+                            f"(pkill -TERM -f {shlex.quote(tmp_dir)} 2>/dev/null || true); "
+                            f"(pkill -KILL -f {shlex.quote(tmp_dir)} 2>/dev/null || true); "
+                            f"rm -rf " + " ".join(shlex.quote(p) for p in scrub_targets)
+                        )
+                        try:
+                            await client.post(exec_url, headers=exec_headers, json={"command": reap_cmd})
                         except Exception:  # noqa: BLE001
                             pass
-                    else:
+                    elif not warm:
                         try:
                             await client.delete(f"{api}/v1/instances/{iid}", headers={"Authorization": f"Bearer {key}"})
                         except Exception:  # noqa: BLE001 -- a leaked instance auto-sleeps; failing the call is worse
