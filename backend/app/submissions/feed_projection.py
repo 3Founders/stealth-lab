@@ -61,17 +61,22 @@ def decode_keyset_cursor(cursor: Optional[str]) -> Optional[tuple[datetime, str]
 def row_to_public_card(row: dict[str, Any]) -> dict[str, Any]:
     """Convert a `public_feed_cards` DB row into the hydrated API projection."""
     from app.services import way_thumbnails as thumbs
-    from app.submissions import api as sub_api
+    from app.submissions import intake
 
     created_at = row.get("created_at")
     if hasattr(created_at, "isoformat"):
         created_at = created_at.isoformat()
     mode = str(row.get("mode") or "publish_way")
-    thumb_url = thumbs.public_url_for(row.get("id"), row.get("thumb_sha"), row.get("thumb_stored_in"))
-    creator = sub_api._creator_public(
-        row.get("creator_name"),
-        row.get("creator_username"),
-        row.get("owner_sub"),
+    thumb_url = thumbs.url_for(row.get("thumb_sha"), row.get("thumb_stored_in"))
+    owner_sub = row.get("owner_sub")
+    creator = (
+        {
+            "sub": str(owner_sub),
+            "display_name": row.get("creator_name"),
+            "username": row.get("creator_username"),
+        }
+        if owner_sub or row.get("creator_name") or row.get("creator_username")
+        else None
     )
     preview = row.get("output_preview_json")
     if isinstance(preview, str):
@@ -87,7 +92,7 @@ def row_to_public_card(row: dict[str, Any]) -> dict[str, Any]:
         "goal_name": str(row.get("goal_name") or ""),
         "description": str(row.get("description") or ""),
         "mode": mode,
-        "mode_label": sub_api.MODE_LABELS.get(mode, mode),
+        "mode_label": intake.MODE_LABEL.get(mode, mode),
         "status": str(row.get("status") or "approved"),
         "created_at": created_at,
         "parent_procedure_id": str(row["parent_procedure_id"]) if row.get("parent_procedure_id") else None,
@@ -179,9 +184,15 @@ async def query_public_feed_cards(
             return None
         logger.warning("public_feed_cards read fallback triggered: %s", exc)
         return None
-    if not rows and not term and not goal_id and offset == 0 and not cursor:
-        # Table exists but has not been backfilled yet; fall back to live hydrated query.
-        return None
+    if not rows:
+        # If `public_feed_cards` has not been backfilled yet (0 rows total), always fall back
+        # to the live hydrated query — even for search, goal_id filters, and page 2+ pagination.
+        try:
+            has_any = await pool.fetchval("SELECT EXISTS(SELECT 1 FROM public_feed_cards LIMIT 1)")
+            if not has_any:
+                return None
+        except Exception:  # noqa: BLE001
+            return None
     return [row_to_public_card(dict(r)) for r in rows]
 
 
@@ -205,6 +216,108 @@ async def delete_public_feed_card(pool: Any, card_id: str) -> None:
         await pool.execute("DELETE FROM public_feed_cards WHERE id = $1", str(card_id))
     except Exception:  # noqa: BLE001
         pass
+
+
+async def sync_for_procedure(pool: Any, procedure_row_id: str) -> int:
+    """Write-through CQRS sync: upsert `public_feed_cards` for approved submission(s) of `procedure_row_id`."""
+    if pool is None or not hasattr(pool, "execute") or not procedure_row_id:
+        return 0
+    try:
+        res = await pool.execute(
+            """INSERT INTO public_feed_cards (
+                   id, source_kind, parent_procedure_id, goal_id, goal_name, description,
+                   mode, status, price_paise, price_currency, step_count,
+                   owner_sub, creator_name, creator_username, created_at, updated_at
+               )
+               SELECT g.id::text, 'submission', g.parent_procedure_id,
+                      COALESCE(g.goal_id, p.achieves_goal_id),
+                      g.goal_name, COALESCE(g.description, ''),
+                      COALESCE(g.mode, 'publish_way'), g.status,
+                      p.price_paise, COALESCE(p.price_currency, 'INR'),
+                      (SELECT count(*) FROM goal_submission_steps s WHERE s.submission_id = g.id),
+                      g.owner_id, cr.display_name, cr.username, g.created_at, now()
+                 FROM goal_submissions g
+                 JOIN procedures p ON p.id = g.parent_procedure_id
+                 LEFT JOIN LATERAL (
+                     SELECT u.display_name, cp.username
+                       FROM users u
+                       LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                      WHERE u.id::text = g.owner_id OR u.external_subject = g.owner_id
+                      LIMIT 1
+                 ) cr ON true
+                WHERE p.id = $1::uuid
+                  AND g.status IN ('approved', 'ai_approved')
+                  AND g.hidden_at IS NULL
+                  AND p.price_paise IS NOT NULL
+               ON CONFLICT (id) DO UPDATE SET
+                   parent_procedure_id = EXCLUDED.parent_procedure_id,
+                   goal_id = EXCLUDED.goal_id,
+                   goal_name = EXCLUDED.goal_name,
+                   description = EXCLUDED.description,
+                   status = EXCLUDED.status,
+                   price_paise = EXCLUDED.price_paise,
+                   price_currency = EXCLUDED.price_currency,
+                   step_count = EXCLUDED.step_count,
+                   creator_name = EXCLUDED.creator_name,
+                   creator_username = EXCLUDED.creator_username,
+                   updated_at = now()""",
+            str(procedure_row_id),
+        )
+        return int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sync_for_procedure skipped for %s: %s", str(procedure_row_id)[:8], exc)
+        return 0
+
+
+async def sync_for_submission(pool: Any, submission_id: str) -> int:
+    """Write-through CQRS sync: upsert `public_feed_cards` for one approved `goal_submissions` row."""
+    if pool is None or not hasattr(pool, "execute") or not submission_id:
+        return 0
+    try:
+        res = await pool.execute(
+            """INSERT INTO public_feed_cards (
+                   id, source_kind, parent_procedure_id, goal_id, goal_name, description,
+                   mode, status, price_paise, price_currency, step_count,
+                   owner_sub, creator_name, creator_username, created_at, updated_at
+               )
+               SELECT g.id::text, 'submission', g.parent_procedure_id,
+                      COALESCE(g.goal_id, p.achieves_goal_id),
+                      g.goal_name, COALESCE(g.description, ''),
+                      COALESCE(g.mode, 'publish_way'), g.status,
+                      p.price_paise, COALESCE(p.price_currency, 'INR'),
+                      (SELECT count(*) FROM goal_submission_steps s WHERE s.submission_id = g.id),
+                      g.owner_id, cr.display_name, cr.username, g.created_at, now()
+                 FROM goal_submissions g
+                 JOIN procedures p ON p.id = g.parent_procedure_id
+                 LEFT JOIN LATERAL (
+                     SELECT u.display_name, cp.username
+                       FROM users u
+                       LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                      WHERE u.id::text = g.owner_id OR u.external_subject = g.owner_id
+                      LIMIT 1
+                 ) cr ON true
+                WHERE g.id = $1::uuid
+                  AND g.status IN ('approved', 'ai_approved')
+                  AND g.hidden_at IS NULL
+                  AND p.price_paise IS NOT NULL
+               ON CONFLICT (id) DO UPDATE SET
+                   parent_procedure_id = EXCLUDED.parent_procedure_id,
+                   goal_id = EXCLUDED.goal_id,
+                   goal_name = EXCLUDED.goal_name,
+                   description = EXCLUDED.description,
+                   status = EXCLUDED.status,
+                   price_paise = EXCLUDED.price_paise,
+                   price_currency = EXCLUDED.price_currency,
+                   step_count = EXCLUDED.step_count,
+                   creator_name = EXCLUDED.creator_name,
+                   creator_username = EXCLUDED.creator_username,
+                   updated_at = now()""",
+            str(submission_id),
+        )
+        return int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sync_for_submission skipped for %s: %s", str(submission_id)[:8], exc)
+        return 0
 
 
 async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:

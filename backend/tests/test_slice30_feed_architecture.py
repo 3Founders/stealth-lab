@@ -110,3 +110,23 @@ def test_mcp_server_boot_import_smoke():
 
     assert rest_routes.is_user_path("/v1/ranking/feed") is True
     assert rest_routes.is_user_path("/v1/adapters/slack/commands") is True
+
+
+@pytest.mark.asyncio
+async def test_empty_projection_table_falls_back_for_goal_and_search():
+    """Regression: an empty (unbackfilled) `public_feed_cards` table must return None for goal_id & search queries."""
+    class EmptyProjectionPool:
+        async def fetch(self, _sql, *_args):
+            return []
+
+        async def fetchval(self, _sql, *_args):
+            return None
+
+    res_goal = await feed_projection.query_public_feed_cards(
+        EmptyProjectionPool(), goal_id="01a1ee8b-b954-7236-aff4-960feec95ecb", limit=20
+    )
+    res_search = await feed_projection.query_public_feed_cards(
+        EmptyProjectionPool(), term="neurips", limit=20
+    )
+    assert res_goal is None
+    assert res_search is None
