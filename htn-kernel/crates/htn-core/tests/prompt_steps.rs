@@ -267,3 +267,88 @@ max_cost_inr: 10
         "expected lossless message, got: {err}"
     );
 }
+
+#[test]
+fn check_alias_and_json_text_assert_evaluate_parsed_fields() {
+    let doc_src = r#"---
+htn_type: procedure
+trust_ceiling: PINNED_DOMAIN
+max_cost_inr: 10
+---
+# Check parsed JSON in model text output
+
+## Inputs
+
+- `repo_link`: text
+
+## Steps
+
+1. [Inspect repo][model][https://api.example/v1/chat/completions]
+   - trust: PinnedDomain
+   - max_cost_inr: 2
+   - prompt: "Inspect {{repo_link}} and emit JSON"
+   - inputs: { repo_link: $.repo_link }
+   - outputs: { step_1: $.text }
+   - check: "$.detected_stack != '' && $.file_count > 0"
+"#;
+    let workflow = parse_procedure(doc_src).expect("check alias parses");
+    assert_eq!(
+        workflow.steps[0].assert.as_deref(),
+        Some("$.detected_stack != '' && $.file_count > 0")
+    );
+
+    // Passing case: fenced JSON inside `text` satisfies `$.detected_stack != '' && $.file_count > 0`
+    let (mut engine, mut doc) = Engine::init(
+        &workflow,
+        None,
+        inputs(&[("repo_link", json!("https://github.com/pallets/itsdangerous"))]),
+        "run-check-pass",
+        1_000,
+    )
+    .expect("init");
+    let coord = match engine.step(&mut doc, 1_100).expect("step") {
+        KernelAction::InvokeStep(inv) => inv.coord,
+        other => panic!("expected InvokeStep, got {other:?}"),
+    };
+    let res = engine
+        .complete_step(
+            &mut doc,
+            &coord,
+            json!({
+                "text": "```json\n{\"detected_stack\": \"python\", \"file_count\": 12}\n```"
+            }),
+            0.1,
+            1_200,
+        )
+        .expect("assertion passes on parsed JSON text");
+    assert!(res.is_none(), "expected normal completion, got {res:?}");
+
+    // Failing case: empty `detected_stack` triggers assertion failure (Refuted)
+    let (mut engine2, mut doc2) = Engine::init(
+        &workflow,
+        None,
+        inputs(&[("repo_link", json!("https://github.com/pallets/itsdangerous"))]),
+        "run-check-fail",
+        1_000,
+    )
+    .expect("init");
+    let coord2 = match engine2.step(&mut doc2, 1_100).expect("step") {
+        KernelAction::InvokeStep(inv) => inv.coord,
+        other => panic!("expected InvokeStep, got {other:?}"),
+    };
+    let fail_res = engine2
+        .complete_step(
+            &mut doc2,
+            &coord2,
+            json!({
+                "text": "{\"detected_stack\": \"\", \"file_count\": 12}"
+            }),
+            0.1,
+            1_200,
+        )
+        .expect("complete_step returns Halt/Refuted action");
+    assert!(
+        matches!(fail_res, Some(KernelAction::RollbackAndFail { .. })),
+        "expected RollbackAndFail on failed assertion, got {fail_res:?}"
+    );
+}

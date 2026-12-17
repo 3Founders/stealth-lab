@@ -886,22 +886,29 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     try:
         steps = await pool.fetch(
-            """SELECT step_order, step_coord, sweep, model_name, harness, check_expr,
+            """SELECT step_order, step_coord, sweep, model_name, harness, check_expr, input_bindings,
                       kind, title, description, prompt, locator, inputs, produces
                  FROM goal_submission_steps
                 WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
-    except Exception:  # noqa: BLE001 -- fallback before migration 284 / 275
+    except Exception:  # noqa: BLE001 -- fallback before migration 285 / 284 / 275
         try:
             steps = await pool.fetch(
-                """SELECT step_order, step_coord, sweep, model_name, harness,
+                """SELECT step_order, step_coord, sweep, model_name, harness, check_expr,
                           kind, title, description, prompt, locator, inputs, produces
                      FROM goal_submission_steps
                     WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
         except Exception:  # noqa: BLE001
-            steps = await pool.fetch(
-                """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
-                     FROM goal_submission_steps
-                    WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+            try:
+                steps = await pool.fetch(
+                    """SELECT step_order, step_coord, sweep, model_name, harness,
+                              kind, title, description, prompt, locator, inputs, produces
+                         FROM goal_submission_steps
+                        WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+            except Exception:  # noqa: BLE001
+                steps = await pool.fetch(
+                    """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
+                         FROM goal_submission_steps
+                        WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
     step_lines: list[str] = []
@@ -1077,32 +1084,62 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             step_lines.append("   - trust: PinnedDomain")
             step_lines.append("   - max_cost_inr: 50")
             total_step_budget += 50
-            # The child room is a fresh document: the only way it can see the buyer's answers is the
-            # inputs this step forwards. Optional ones stay optional (`$.key?`), so a child whose first
-            # step reads `$.seed_doc_text?` still runs when the buyer skipped it.
+            # Explicit `- inputs: { child_key: $.parent_path, key2: "literal" }` bindings take
+            # precedence on `[procedure]` / `[goal]` steps. Otherwise auto-forward the parent's
+            # own inputs + visible prior outputs, and make any unmapped child inputs optional
+            # (`$.key?`) so the kernel never crashes with `no such path` on absent parent keys.
+            raw_bindings = step.get("input_bindings") if "input_bindings" in step else None
+            if isinstance(raw_bindings, str) and raw_bindings.strip().startswith("{"):
+                try:
+                    raw_bindings = json.loads(raw_bindings)
+                except ValueError:
+                    raw_bindings = None
+
+            def _yaml_binding_expr(val: Any) -> str:
+                s = str(val or "").strip()
+                if not s:
+                    return '""'
+                if s.startswith("$") or s in ("true", "false", "null") or re.match(r"^-?\d+(?:\.\d+)?$", s):
+                    return s
+                # Preserve string literals for `htn-core`'s `projection::eval`: YAML strips one
+                # layer of quotes, so `"\"test\""` hands `projection::eval` the quoted literal `"test"`.
+                if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+                    return json.dumps(s)
+                return json.dumps(json.dumps(s))
+
             forwarded: dict[str, str] = {}
-            for k, is_file, req in buyer_inputs:
-                var = f"{k}_text" if is_file else k
-                forwarded[var] = _path(var, req)
-            if is_procedure_step and (way_ref_id or loc_val):
-                child_sub = await _resolve_child_submission_id(pool, way_ref_id or loc_val)
-                if child_sub and child_sub != str(submission_id):
-                    child_inputs = await inputs_needed(pool, submission_id=child_sub)
-                    for ci in child_inputs:
-                        ck = str(ci.get("key") or "").strip()
-                        if not ck:
-                            continue
-                        var = f"{ck}_text" if str(ci.get("kind") or "").lower() == "file" else ck
-                        if var not in forwarded:
-                            forwarded[var] = _path(var, bool(ci.get("required", True)))
-            for out_key, _out_label in visible_prior:
-                forwarded[out_key] = f"$.{out_key}"
+            if isinstance(raw_bindings, Mapping) and len(raw_bindings) > 0:
+                for bk, bv in raw_bindings.items():
+                    k_clean = str(bk or "").strip()
+                    if k_clean and bv is not None and str(bv).strip():
+                        forwarded[k_clean] = _yaml_binding_expr(bv)
+            else:
+                for k, is_file, req in buyer_inputs:
+                    var = f"{k}_text" if is_file else k
+                    forwarded[var] = _path(var, req)
+                for out_key, _out_label in visible_prior:
+                    forwarded[out_key] = f"$.{out_key}"
+                if is_procedure_step and (way_ref_id or loc_val):
+                    child_sub = await _resolve_child_submission_id(pool, way_ref_id or loc_val)
+                    if child_sub and child_sub != str(submission_id):
+                        child_inputs = await inputs_needed(pool, submission_id=child_sub)
+                        for ci in child_inputs:
+                            ck = str(ci.get("key") or "").strip()
+                            if not ck:
+                                continue
+                            var = f"{ck}_text" if str(ci.get("kind") or "").lower() == "file" else ck
+                            if var not in forwarded:
+                                # Safety guard: this child key is NOT declared on the parent's Step 1,
+                                # so never emit a required `$.var` that would crash with `no such path`.
+                                forwarded[var] = f"$.{var}?"
             if forwarded:
                 kv = ", ".join(f"{k}: {v}" for k, v in forwarded.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             # `$` is the child's whole output object (its settled outputs, else its fields). Naming a
             # single key like `$.body` would write null for a child that never had one.
             step_lines.append(f"   - outputs: {{ step_{coord_slug}: $ }}")
+            if raw_check:
+                step_lines.append(f"   - assert: {json.dumps(raw_check)}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", title))
         elif is_tool_step:
             if loc_val.lower().startswith("tool://"):
@@ -1154,7 +1191,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.stdout', is_script=True)}")
             if raw_check:
-                step_lines.append(f"   - check: {raw_check}")
+                step_lines.append(f"   - assert: {json.dumps(raw_check)}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
             for dk in declared_out_keys:
                 declared_outputs.append((stage, coord, dk))
@@ -1237,7 +1274,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
             step_lines.append(f"   - outputs: {_out_clause('$.text')}")
             if raw_check:
-                step_lines.append(f"   - check: {raw_check}")
+                step_lines.append(f"   - assert: {json.dumps(raw_check)}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
             for dk in declared_out_keys:
                 declared_outputs.append((stage, coord, dk))

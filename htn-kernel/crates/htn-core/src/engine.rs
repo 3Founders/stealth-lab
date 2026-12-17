@@ -1222,6 +1222,26 @@ impl Engine {
                 merged.insert(key.clone(), field.value.clone());
             }
             if let Value::Object(map) = &raw_output {
+                // When a model/Pi/script step returns a JSON object serialized inside `text` or `stdout`
+                // (optionally wrapped in markdown code fences), merge its parsed top-level keys into
+                // `merged` so assertions like `$.detected_stack != ''` or `$.harness_errors == 0` work natively.
+                for text_key in ["text", "stdout"] {
+                    if let Some(raw_text) = map.get(text_key).and_then(Value::as_str) {
+                        let unwrapped = projection::unwrap_code_fence(raw_text).trim();
+                        let parsed = serde_json::from_str::<Value>(unwrapped).ok().or_else(|| {
+                            let start = unwrapped.find('{')?;
+                            let end = unwrapped.rfind('}')?;
+                            (end > start)
+                                .then(|| serde_json::from_str::<Value>(&unwrapped[start..=end]).ok())
+                                .flatten()
+                        });
+                        if let Some(Value::Object(parsed_map)) = parsed {
+                            for (pk, pv) in parsed_map {
+                                merged.insert(pk, pv);
+                            }
+                        }
+                    }
+                }
                 for (key, value) in map {
                     merged.insert(key.clone(), value.clone());
                 }

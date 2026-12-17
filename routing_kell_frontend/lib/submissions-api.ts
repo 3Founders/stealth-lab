@@ -34,6 +34,8 @@ export interface StepIn {
   context_group?: string;
   check?: string;
   outputs?: string;
+  /** Explicit `{ child_key: "$.parent_path" | "\"literal\"" }` bindings on `[procedure]` / `[goal]` steps. */
+  input_bindings?: Record<string, string>;
   assignee?: "buyer" | "reviewer";
   ttl?: string;
   sub_goal?: string;
@@ -90,6 +92,7 @@ export interface RefineResult {
 }
 export interface Step {
   order: number; coord?: string | null; sweep?: string | null; model?: string | null; harness?: string | null; check?: string | null;
+  input_bindings?: Record<string, string> | null;
   kind: StepKind; title: string; description: string; prompt: string;
   locator: { type: LocatorType; value: string } | null; status: "reviewing" | "ai_approved" | "approved" | "rejected";
   reason: string; reviewer: string | null; revision: number;
@@ -201,6 +204,15 @@ export function cleanStep(s: StepIn): StepIn {
   if (s.kind === "automated") {
     const loc = typeof s.locator === "string" ? s.locator.trim() : s.locator?.value.trim() ? s.locator : undefined;
     if (loc) out.locator = typeof loc === "string" ? loc : { type: loc.type, value: loc.value.trim() };
+    if (s.input_bindings && Object.keys(s.input_bindings).length) {
+      const cleanBindings: Record<string, string> = {};
+      for (const [bk, bv] of Object.entries(s.input_bindings)) {
+        const k = bk.trim();
+        const v = String(bv ?? "").trim();
+        if (k && v) cleanBindings[k] = v;
+      }
+      if (Object.keys(cleanBindings).length) out.input_bindings = cleanBindings;
+    }
   } else {
     delete out.prompt;
   }

@@ -104,6 +104,65 @@ function parseSandbox(raw: string): StepIn["sandbox"] | undefined {
   return v === "agent37" || v === "modal" || v === "e2b" || v === "daytona" ? v : undefined;
 }
 
+/**
+ * Parse an inline `- inputs: { key: $.parent_path, key2: "literal" }` binding map
+ * (respecting commas inside single- or double-quoted string literals).
+ */
+export function parseInputBindings(raw: string): Record<string, string> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return null;
+  const pairs: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ",") {
+      if (cur.trim()) pairs.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) pairs.push(cur.trim());
+  const out: Record<string, string> = {};
+  for (const pair of pairs) {
+    const idx = pair.indexOf(":");
+    if (idx <= 0) continue;
+    const k = pair.slice(0, idx).trim().replace(/^["']|["']$/g, "");
+    const v = pair.slice(idx + 1).trim();
+    if (/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(k) && v) {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function formatInputBindings(bindings: Record<string, string>): string {
+  return `{ ${Object.entries(bindings)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(", ")} }`;
+}
+
 const KELL_WAY_LOCATOR_RE = /^(?:https?:\/\/(?:www\.)?kell\.org\.in)?\/(?:way|solution|proc)\/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)\/?(?:[?#].*)?$|^db:(?:\/\/)?procedures?\/([^/\s?#]+)/i;
 
 function locatorValue(loc: StepIn["locator"]): string {
@@ -257,9 +316,13 @@ export function draftToProcedureMd(draft: WayDraft): string {
     if (step.check?.trim()) {
       lines.push(`   - check: ${step.check.trim()}`);
     }
-    const stepNeeds = (step.inputs || []).map(formatInputToken).filter(Boolean);
-    if (stepNeeds.length > 0) {
-      lines.push(`   - inputs: ${stepNeeds.join(", ")}`);
+    if (step.input_bindings && Object.keys(step.input_bindings).length > 0) {
+      lines.push(`   - inputs: ${formatInputBindings(step.input_bindings)}`);
+    } else {
+      const stepNeeds = (step.inputs || []).map(formatInputToken).filter(Boolean);
+      if (stepNeeds.length > 0) {
+        lines.push(`   - inputs: ${stepNeeds.join(", ")}`);
+      }
     }
   });
 
@@ -604,9 +667,12 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
           if (!Number.isNaN(n) && n > 0) current.budget_pct = Math.min(100, Math.max(1, Math.round(n)));
           closeActiveField();
         } else if (key === "needs" || key === "inputs" || key === "input") {
-          // Ignore kernel JSONPath binding maps (`{ query: $.topic }`) so they are not turned into
-          // bogus buyer intake form fields like `query_topic`.
-          if (!(val.startsWith("{") && val.includes("$."))) {
+          // Explicit `{ key: $.parent_path, key2: "literal" }` binding map (e.g. on `[procedure]`
+          // child steps): preserve as `input_bindings` instead of turning into buyer intake fields.
+          const bindings = parseInputBindings(val);
+          if (bindings) {
+            current.input_bindings = { ...(current.input_bindings || {}), ...bindings };
+          } else if (!(val.startsWith("{") && val.includes("$."))) {
             current.inputs = parseInputList(val);
           }
           closeActiveField();

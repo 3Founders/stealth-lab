@@ -54,6 +54,7 @@ class Step:
     model: Optional[str] = None                 # optional model handle e.g. "auto", "hinoki/hinoki-1", "custom:<id>", or "https://api.hinoki.ai/v1::model"
     inputs: Optional[list[dict[str, Any]]] = None  # structured step intake fields (Slice 24B)
     check: Optional[str] = None                 # optional `- check:` assertion expression for the HTN kernel
+    input_bindings: Optional[dict[str, str]] = None  # explicit `{ key: "$.path" | "\"literal\"" }` map for [procedure]/[goal] steps
 
     def as_dict(self) -> dict:
         out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
@@ -70,6 +71,8 @@ class Step:
             out["inputs"] = self.inputs
         if self.check:
             out["check"] = self.check
+        if self.input_bindings:
+            out["input_bindings"] = self.input_bindings
         return out
 
 
@@ -251,6 +254,30 @@ def classify_harness(raw: Any, where: str) -> Optional[str]:
     return val
 
 
+def classify_input_bindings(raw: Any, where: str) -> Optional[dict[str, str]]:
+    """Parse explicit `{ key: "$.parent_path" | "\"literal\"" }` bindings on `[procedure]` / `[goal]` steps."""
+    if raw is None or raw == "" or raw == {}:
+        return None
+    if not isinstance(raw, dict):
+        raise SubmissionError(f"{where}: input_bindings must be an object mapping keys to expressions")
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        key = str(k or "").strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$", key):
+            continue
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            out[key] = "true" if v else "false"
+        elif isinstance(v, (int, float)):
+            out[key] = str(v)
+        else:
+            val = str(v).strip()
+            if val:
+                out[key] = val[:500]
+    return out or None
+
+
 def classify_inputs(raw: Any, where: str) -> Optional[list[dict[str, Any]]]:
     """Parse structured step intake fields (list of dicts or comma-separated shorthand) (Slice 24B)."""
     if raw is None or raw == "" or raw == []:
@@ -363,7 +390,13 @@ def parse(payload: Any) -> Submission:
         raw_model = str(raw.get("model") or raw.get("model_name") or "").strip()[:240] or None
         if raw_model and raw_model.lower() == "auto":
             raw_model = None
-        step_inputs = classify_inputs(raw.get("inputs"), f"{where} inputs")
+        raw_inputs_field = raw.get("inputs")
+        raw_bindings = raw.get("input_bindings")
+        if raw_bindings is None and isinstance(raw_inputs_field, dict):
+            raw_bindings = raw_inputs_field
+            raw_inputs_field = None
+        step_inputs = classify_inputs(raw_inputs_field, f"{where} inputs")
+        step_input_bindings = classify_input_bindings(raw_bindings, f"{where} input_bindings")
         raw_produces_val = raw.get("produces")
         raw_outputs_val = raw.get("outputs")
         merged_produces: list[str] = []
@@ -378,7 +411,7 @@ def parse(payload: Any) -> Submission:
         raw_check = str(raw.get("check") or raw.get("check_expr") or "").strip()[:1000] or None
         steps.append(Step(i, kind, title, description_i, prompt, locator, step_produces,
                           coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs,
-                          check=raw_check))
+                          check=raw_check, input_bindings=step_input_bindings))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

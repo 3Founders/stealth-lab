@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { draftToProcedureMd, parseProcedureMd } from "@/lib/studio-markdown";
+import { draftToProcedureMd, parseInputBindings, parseProcedureMd } from "@/lib/studio-markdown";
+import { cleanStep } from "@/lib/submissions-api";
 
 describe("studio-markdown ingestion fixes", () => {
   it("preserves harness: pi on [model][auto][pi] steps with a hosted script - locator:", () => {
@@ -87,5 +88,44 @@ Generates tests under a firewall.
     const rendered = draftToProcedureMd(draft);
     expect(rendered).toContain("2a. [Run via solution URL][procedure][https://www.kell.org.in/solution/71bae3e0-e06d-413e-a0c7-f8878612af28]");
     expect(rendered).toContain("2b. [Run via way URL][procedure][https://www.kell.org.in/way/71bae3e0-e06d-413e-a0c7-f8878612af28]");
+  });
+
+  it("parses, round-trips, and forwards explicit - inputs: bindings on [procedure] steps and - check: via cleanStep", () => {
+    const md = `# Test Suite Generator
+
+## Steps
+1. [Collect Target Repo][human][human:self]
+   - assignee: buyer
+   - do: Provide repo URL.
+   - inputs: Repo Link
+2b. [Reconstruct a Working Execution Environment][procedure][https://www.kell.org.in/way/71bae3e0-e06d-413e-a0c7-f8878612af28]
+   - inputs: { source: $.repo_link, target_mode: "test", host_constraints: "linux/amd64, cpu_only" }
+   - check: $.verdict == 'NOT_GUILTY'
+`;
+    const parsed = parseInputBindings('{ source: $.repo_link, target_mode: "test", host_constraints: "linux/amd64, cpu_only" }');
+    expect(parsed).toEqual({
+      source: "$.repo_link",
+      target_mode: '"test"',
+      host_constraints: '"linux/amd64, cpu_only"',
+    });
+
+    const draft = parseProcedureMd(md);
+    const step2b = draft.steps[1];
+    expect(step2b.input_bindings).toEqual({
+      source: "$.repo_link",
+      target_mode: '"test"',
+      host_constraints: '"linux/amd64, cpu_only"',
+    });
+    expect(step2b.check).toBe("$.verdict == 'NOT_GUILTY'");
+
+    const cleaned = cleanStep(step2b);
+    expect(cleaned.input_bindings).toEqual(step2b.input_bindings);
+    expect(cleaned.check).toBe("$.verdict == 'NOT_GUILTY'");
+
+    const roundTrip = draftToProcedureMd(draft);
+    expect(roundTrip).toContain(
+      '   - inputs: { source: $.repo_link, target_mode: "test", host_constraints: "linux/amd64, cpu_only" }',
+    );
+    expect(roundTrip).toContain("   - check: $.verdict == 'NOT_GUILTY'");
   });
 });

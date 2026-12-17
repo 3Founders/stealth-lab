@@ -1549,7 +1549,7 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
                 step.max_cost_inr = cost;
             }
             "when" => step.when = Some(scalar(value)),
-            "assert" => step.assert = Some(scalar(value)),
+            "assert" | "check" => step.assert = Some(scalar(value)),
             "commit" => step.commit = as_bool(value),
             "on_error" => {
                 step.on_error = match normalize(&scalar(value)).as_str() {

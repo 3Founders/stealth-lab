@@ -255,6 +255,14 @@ fn lex(src: &str) -> Result<Vec<Tok>, KernelError> {
                 out.push(Tok::Op(">="));
                 i += 2;
             }
+            '&' if next == Some('&') => {
+                out.push(Tok::Word("and".to_string()));
+                i += 2;
+            }
+            '|' if next == Some('|') => {
+                out.push(Tok::Word("or".to_string()));
+                i += 2;
+            }
             '<' => {
                 out.push(Tok::Op("<"));
                 i += 1;
