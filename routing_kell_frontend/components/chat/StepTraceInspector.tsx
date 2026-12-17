@@ -1,7 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import type { TrialDocument, TrialField, TrialStep, WorkspaceBlobRef } from "@/lib/trials";
+import { useEffect, useMemo, useState } from "react";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
+import {
+  fetchRoomTrace,
+  type RunSpan,
+  type TraceResponse,
+  type TrialDocument,
+  type TrialField,
+  type TrialStep,
+  type WorkspaceBlobRef,
+} from "@/lib/trials";
 
 export type StepTraceFallbackStep = {
   n: number;
@@ -131,9 +140,158 @@ function formatCompactValue(val: unknown): string {
   return s.length > 220 ? `${s.slice(0, 220)}…` : s;
 }
 
+function formatDurMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return `${m}m ${s}s`;
+}
+
+/** Map a wall-clock timestamp onto a compressed [0, 100]% axis that splices out idle gaps. */
+function mapElasticPct(
+  ts: number,
+  traceStart: number,
+  activeTotal: number,
+  idleGaps: Array<{ start_ms: number; end_ms: number; duration_ms: number }>,
+): number {
+  if (activeTotal <= 0) return 0;
+  let removed = 0;
+  for (const g of idleGaps) {
+    if (ts >= g.end_ms) {
+      removed += g.duration_ms;
+    } else if (ts > g.start_ms) {
+      removed += ts - g.start_ms;
+    }
+  }
+  const effective = Math.max(0, ts - traceStart - removed);
+  return Math.min(100, Math.max(0, (effective / activeTotal) * 100));
+}
+
+function TraceWaterfallPanel({
+  trace,
+  onSelectStepCoord,
+}: {
+  trace: TraceResponse;
+  onSelectStepCoord?: (coord: string) => void;
+}) {
+  const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
+  const slide = useSlideHighlight();
+  const { rollup, spans } = trace;
+  const criticalSet = useMemo(() => new Set(rollup.critical_span_ids || []), [rollup.critical_span_ids]);
+  const idleGaps = rollup.idle_gaps || [];
+  const totalIdleRemoved = idleGaps.reduce((acc, g) => acc + g.duration_ms, 0);
+  const compressedTotalMs = Math.max(1, rollup.wall_duration_ms - totalIdleRemoved);
+  const selectedSpan: RunSpan | undefined = spans.find((s) => s.span_id === selectedSpanId);
+
+  return (
+    <div className="dg-wf" aria-label="Execution timeline waterfall">
+      <div className="dg-wf-meta">
+        <strong>OTel Waterfall</strong>
+        <span className="dg-wf-pill">{rollup.span_count} span{rollup.span_count === 1 ? "" : "s"}</span>
+        <span className="dg-wf-pill">Active {formatDurMs(rollup.active_compute_ms)}</span>
+        <span className="dg-wf-pill" data-tone="critical">Critical {formatDurMs(rollup.critical_path_ms)}</span>
+        {rollup.total_cost_inr > 0 && (
+          <span className="dg-wf-pill">₹{rollup.total_cost_inr.toFixed(2)}</span>
+        )}
+        {(rollup.total_input_tokens + rollup.total_output_tokens) > 0 && (
+          <span className="dg-wf-pill">
+            {(rollup.total_input_tokens + rollup.total_output_tokens).toLocaleString()} tok
+          </span>
+        )}
+        {rollup.total_fuel_consumed > 0 && (
+          <span className="dg-wf-pill">
+            {rollup.total_fuel_consumed.toLocaleString()} fuel
+          </span>
+        )}
+        {idleGaps.length > 0 && (
+          <span className="dg-wf-pill">
+            ⏸ {idleGaps.length} idle gap{idleGaps.length === 1 ? "" : "s"} spliced ({formatDurMs(totalIdleRemoved)})
+          </span>
+        )}
+      </div>
+
+      <div ref={slide("button.dg-wf-row")} className="dg-wf-rows dg-slide">
+        {spans.map((sp) => {
+          const leftPct = mapElasticPct(sp.start_ms, rollup.trace_start_ms, compressedTotalMs, idleGaps);
+          const rightPct = mapElasticPct(sp.end_ms, rollup.trace_start_ms, compressedTotalMs, idleGaps);
+          const widthPct = Math.max(1.5, rightPct - leftPct);
+          const isCritical = criticalSet.has(sp.span_id);
+          const statusKind = sp.status?.kind || "ok";
+          const isSelected = sp.span_id === selectedSpanId;
+
+          return (
+            <button
+              key={sp.span_id}
+              type="button"
+              className="dg-wf-row"
+              data-critical={isCritical ? "true" : undefined}
+              data-status={statusKind}
+              data-active={isSelected ? "true" : undefined}
+              onClick={() => setSelectedSpanId(isSelected ? null : sp.span_id)}
+            >
+              <span
+                className="dg-wf-name"
+                title={`${sp.name} (${sp.executor}${sp.harness ? `/${sp.harness}` : ""})`}
+              >
+                {sp.step_coord ? `[${sp.step_coord}] ` : ""}
+                {sp.name}
+                {sp.security?.redacted ? " 🔒" : ""}
+              </span>
+              <span className="dg-wf-track">
+                <span
+                  className="dg-wf-bar"
+                  data-critical={isCritical ? "true" : undefined}
+                  data-status={statusKind}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                />
+              </span>
+              <span className="dg-wf-dur">{formatDurMs(sp.end_ms - sp.start_ms)}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {selectedSpan && (
+        <div className="dg-wf-detail">
+          {onSelectStepCoord && selectedSpan.step_coord && (
+            <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+              <button
+                type="button"
+                className="dg-way-swap"
+                onClick={() => onSelectStepCoord(selectedSpan.step_coord!)}
+              >
+                Open Step {selectedSpan.step_coord} commit →
+              </button>
+            </div>
+          )}
+          <pre style={{ margin: 0, overflowX: "auto" }}>
+            {JSON.stringify(
+              {
+                span_id: selectedSpan.span_id,
+                parent_span_id: selectedSpan.parent_span_id,
+                executor: selectedSpan.executor,
+                harness: selectedSpan.harness,
+                operation: selectedSpan.operation,
+                status: selectedSpan.status,
+                usage: selectedSpan.usage,
+                security: selectedSpan.security,
+                attrs: selectedSpan.attrs,
+              },
+              null,
+              2,
+            )}
+          </pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * Chrome DevTools-style Two-Level Zoom for Workspace:
- * - Level 1: High-level Procedure DAG (step coord, title, status, quick telemetry pills)
+ * - Level 1: High-level Procedure DAG (step coord, title, status, quick telemetry pills) + Slice 27 OTel Waterfall
  * - Level 2: Per-step expandable Execution Trace (dataflow reads/writes + IFC sensitivity/integrity,
  *            inner sandbox stdout/stderr/tool calls/commands, workspace_tree mutations & oplog).
  */
@@ -144,6 +302,9 @@ export default function StepTraceInspector({
   wsTree,
   fallbackSteps,
   fallbackOutputs,
+  roomId,
+  focusCoord,
+  onSelectStepCoord,
 }: {
   board: TrialDocument;
   commitSteps: Array<{ coord: string; label: string; status: string }>;
@@ -151,9 +312,70 @@ export default function StepTraceInspector({
   wsTree: Record<string, WorkspaceBlobRef>;
   fallbackSteps: StepTraceFallbackStep[];
   fallbackOutputs: StepTraceFallbackOutput[];
+  roomId?: string;
+  focusCoord?: string | null;
+  onSelectStepCoord?: (coord: string) => void;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [copiedCoord, setCopiedCoord] = useState<string | null>(null);
+  const [traceData, setTraceData] = useState<TraceResponse | null>(null);
+  const [showWaterfall, setShowWaterfall] = useState(true);
+
+  useEffect(() => {
+    if (!roomId) return;
+    let cancelled = false;
+    void fetchRoomTrace(roomId, true).then((res) => {
+      if (!cancelled && res.kind === "ok" && res.data.spans.length > 0) {
+        setTraceData(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, board.revision]);
+
+  // Scope steps & OTel spans to the selected commit's step when `focusCoord` is set
+  // so every commit tab shows ONLY its own execution trace instead of duplicating the whole run.
+  const visibleSteps = useMemo(() => {
+    if (!focusCoord) return commitSteps;
+    const match = commitSteps.filter((s) => String(s.coord) === String(focusCoord));
+    return match.length > 0 ? match : commitSteps;
+  }, [commitSteps, focusCoord]);
+
+  const scopedTrace = useMemo<TraceResponse | null>(() => {
+    if (!traceData) return null;
+    if (!focusCoord) return traceData;
+    const directIds = new Set(
+      traceData.spans
+        .filter((sp) => sp.step_coord && String(sp.step_coord) === String(focusCoord))
+        .map((sp) => sp.span_id),
+    );
+    const filtered = traceData.spans.filter(
+      (sp) =>
+        (sp.step_coord && String(sp.step_coord) === String(focusCoord)) ||
+        (sp.parent_span_id && directIds.has(sp.parent_span_id)),
+    );
+    if (filtered.length === 0) return null;
+    const startMs = Math.min(...filtered.map((s) => s.start_ms));
+    const endMs = Math.max(...filtered.map((s) => s.end_ms));
+    return {
+      ...traceData,
+      spans: filtered,
+      rollup: {
+        ...traceData.rollup,
+        span_count: filtered.length,
+        trace_start_ms: startMs,
+        trace_end_ms: endMs,
+        wall_duration_ms: Math.max(0, endMs - startMs),
+        active_compute_ms: filtered.reduce((acc, s) => acc + Math.max(0, s.end_ms - s.start_ms), 0),
+        total_cost_inr: filtered.reduce((acc, s) => acc + (s.usage?.cost_inr || 0), 0),
+        total_input_tokens: filtered.reduce((acc, s) => acc + (s.usage?.input_tokens || 0), 0),
+        total_output_tokens: filtered.reduce((acc, s) => acc + (s.usage?.output_tokens || 0), 0),
+        total_fuel_consumed: filtered.reduce((acc, s) => acc + (s.usage?.fuel_consumed || 0), 0),
+        idle_gaps: [],
+      },
+    };
+  }, [traceData, focusCoord]);
 
   const stepMetaByCoord = useMemo(() => {
     const map = new Map<string, TrialStep>();
@@ -163,7 +385,7 @@ export default function StepTraceInspector({
     return map;
   }, [board.steps]);
 
-  const anyExpanded = commitSteps.some((s) => expanded[s.coord]);
+  const anyExpanded = visibleSteps.some((s) => expanded[s.coord]);
 
   function toggleOne(coord: string) {
     setExpanded((prev) => ({ ...prev, [coord]: !prev[coord] }));
@@ -174,7 +396,7 @@ export default function StepTraceInspector({
       setExpanded({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const s of commitSteps) next[s.coord] = true;
+      for (const s of visibleSteps) next[s.coord] = true;
       setExpanded(next);
     }
   }
@@ -189,23 +411,46 @@ export default function StepTraceInspector({
     }
   }
 
+  const singleStepMode = Boolean(focusCoord && visibleSteps.length === 1);
+
   return (
-    <section className="dg-way-ws-block" aria-label="Step progress and execution traces">
+    <section className="dg-way-ws-block" aria-label="Step execution trace and telemetry">
       <div className="dg-trace-head">
         <div>
-          <h3 style={{ margin: 0 }}>Step progress &amp; execution trace</h3>
+          <h3 style={{ margin: 0 }}>
+            {singleStepMode ? `Step ${focusCoord} telemetry & trace` : "Run telemetry & waterfall"}
+          </h3>
           <p className="wr-meta" style={{ margin: "2px 0 0" }}>
-            Click any step to zoom into its dataflow, sandbox trace, and file commits.
+            {singleStepMode
+              ? "Dataflow reads/writes, OTel spans, sandbox output, and file commits for this step."
+              : "End-to-end OTel timeline across all steps and child rooms. Click any bar to inspect."}
           </p>
         </div>
-        <button type="button" className="dg-way-swap" onClick={toggleAll}>
-          {anyExpanded ? "Collapse all traces" : "Expand all traces"}
-        </button>
+        <div style={{ display: "flex", gap: 8 }}>
+          {scopedTrace && (
+            <button type="button" className="dg-way-swap" onClick={() => setShowWaterfall((v) => !v)}>
+              {showWaterfall ? "Hide waterfall" : "Show waterfall"}
+            </button>
+          )}
+          {!singleStepMode && (
+            <button type="button" className="dg-way-swap" onClick={toggleAll}>
+              {anyExpanded ? "Collapse all traces" : "Expand all traces"}
+            </button>
+          )}
+        </div>
       </div>
 
+      {scopedTrace && showWaterfall && (
+        <TraceWaterfallPanel
+          trace={scopedTrace}
+          onSelectStepCoord={!singleStepMode ? onSelectStepCoord : undefined}
+        />
+      )}
+
+      {(singleStepMode || !scopedTrace) && (
       <ol className="dg-way-dag dg-trace-list">
-        {commitSteps.map((s) => {
-          const isOpen = !!expanded[s.coord];
+        {visibleSteps.map((s) => {
+          const isOpen = singleStepMode ? expanded[s.coord] !== false : !!expanded[s.coord];
           const meta = stepMetaByCoord.get(s.coord);
           const stepAuthor = `step:${s.coord}`;
           const numOrder = Number.parseInt(s.coord, 10);
@@ -442,6 +687,7 @@ export default function StepTraceInspector({
           );
         })}
       </ol>
+      )}
     </section>
   );
 }

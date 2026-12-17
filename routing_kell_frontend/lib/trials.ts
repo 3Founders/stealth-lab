@@ -327,3 +327,104 @@ export const uploadBlob = async (roomId: string, file: File): Promise<TrialState
   if (!response.ok) return { kind: "error", message: (body && body.detail) || `upload answered ${response.status}`, status: response.status };
   return { kind: "ok", data: body };
 };
+
+// ------------------------------------------------------------------ Slice 27: Observability Trace
+
+export type SpanLink = {
+  trace_id: string;
+  span_id: string;
+  kind?: string;
+};
+
+export type SpanStatus =
+  | { kind: "ok" }
+  | { kind: "parked" }
+  | { kind: "error"; code?: string; message: string };
+
+export type SpanUsage = {
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_tokens?: number;
+  fuel_consumed?: number;
+  fuel_limit?: number;
+  cost_inr?: number;
+  cost_usd?: number;
+};
+
+export type SpanSecurity = {
+  data_class: string;
+  network_zone?: string;
+  taint_in?: string;
+  taint_out?: string;
+  redacted?: boolean;
+};
+
+export type RunSpan = {
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string | null;
+  links?: SpanLink[];
+  room_id: string;
+  step_coord?: string | null;
+  attempt: number;
+  executor: string;
+  harness?: string | null;
+  operation: string;
+  name: string;
+  start_ms: number;
+  end_ms: number;
+  status: SpanStatus;
+  usage: SpanUsage;
+  security: SpanSecurity;
+  attrs: Record<string, unknown>;
+};
+
+export type IdleGap = {
+  start_ms: number;
+  end_ms: number;
+  duration_ms: number;
+};
+
+export type ExecutorRollup = {
+  count: number;
+  errors: number;
+  total_duration_ms: number;
+  cost_inr: number;
+  input_tokens: number;
+  output_tokens: number;
+  fuel_consumed: number;
+};
+
+export type TraceRollup = {
+  span_count: number;
+  error_count: number;
+  total_cost_inr: number;
+  total_cost_usd: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_cached_tokens: number;
+  total_fuel_consumed: number;
+  trace_start_ms: number;
+  trace_end_ms: number;
+  wall_duration_ms: number;
+  active_compute_ms: number;
+  critical_path_ms: number;
+  critical_span_ids: string[];
+  idle_gaps: IdleGap[];
+  by_executor: Record<string, ExecutorRollup>;
+};
+
+export type TraceResponse = {
+  trace_id: string;
+  room_id: string;
+  spans: RunSpan[];
+  rollup: TraceRollup;
+};
+
+export const fetchRoomTrace = (
+  roomId: string,
+  includeChildren = true,
+): Promise<TrialState<TraceResponse>> =>
+  call<TraceResponse>(
+    `/v1/rooms/${encodeURIComponent(roomId)}/trace?include_children=${includeChildren ? "true" : "false"}`,
+  );
