@@ -8,6 +8,7 @@ import { usePublicWays } from "@/lib/use-public-ways";
 import { fetchRankedFeed, type RankedFeedResponse } from "@/lib/slice28-client";
 import { springVars } from "@/lib/chat/spring";
 import GoalFeed, { type FeedRankMeta } from "@/components/feed/GoalFeed";
+import { GoalTargetIcon } from "@/components/feed/FeedIcons";
 import "@/components/feed/feed.css";
 import "@/app/task/route.css";
 
@@ -150,42 +151,47 @@ export default function TaskFeedClient({
         {publicWays.state === "loading" && <p className="route-note" role="status" style={{ textAlign: "center" }}>Loading feed…</p>}
         {publicWays.state === "error" && <p className="route-note" style={{ textAlign: "center" }}>The feed could not be reached.</p>}
 
-        {/* Render matching Goals as first-class search answers (never as query-suggestion pills) */}
+        {/* Render matching Goals as full feed cards (identical visual weight to Procedure cards) */}
         {asked && publicWays.goals.filter((g) => g.id !== activeGoal?.id).length > 0 && (
-          <div style={{ maxWidth: 680, width: "100%", margin: "0 auto 18px" }}>
-            <ol className="kf-ranked-list kf-feed-stage" aria-label="Matching Goals">
-              {publicWays.goals
-                .filter((g) => g.id !== activeGoal?.id)
-                .map((goal) => (
-                  <li key={goal.id} className="kf-dir-row">
-                    <span className="kf-rank-num">Goal</span>
+          <div className="kf-stream kf-feed-stage" aria-label="Matching Goals">
+            {publicWays.goals
+              .filter((g) => g.id !== activeGoal?.id)
+              .map((goal) => {
+                const goalHref = `/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`;
+                return (
+                  <article key={goal.id} className="kf-post">
+                    <div className="kf-avatar" aria-hidden="true">
+                      <GoalTargetIcon />
+                    </div>
                     <div style={{ minWidth: 0 }}>
-                      <h2 className="kf-dir-title">
-                        <Link
-                          href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
-                        >
+                      <header className="kf-post-head">
+                        <div className="kf-author-line">
+                          <strong>Goal</strong>
+                          <span>· {goal.procedure_count} procedure{goal.procedure_count === 1 ? "" : "s"}</span>
+                        </div>
+                      </header>
+                      <Link href={goalHref} style={{ textDecoration: "none", color: "inherit", display: "block", marginTop: 4 }}>
+                        <h2 style={{ margin: "0 0 6px", fontSize: "var(--kf-text-title-sm)", lineHeight: 1.28, fontWeight: 500 }}>
                           {goal.canonical_name}
-                        </Link>
-                      </h2>
-                      {goal.aliases && goal.aliases.length > 0 && (
-                        <p className="kf-dir-desc">Also known as {goal.aliases.slice(0, 3).join(", ")}.</p>
-                      )}
-                      <span className="caption">
-                        {goal.procedure_count} procedure{goal.procedure_count === 1 ? "" : "s"}
-                      </span>
-                    </div>
-                    <div className="kf-dir-rels">
-                      <Link
-                        href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
-                        className="kf-nav-pill"
-                        aria-label={`Open Goal ${goal.canonical_name}`}
-                      >
-                        <span>Open Goal →</span>
+                        </h2>
+                        <p style={{ margin: 0, fontSize: "var(--kf-text-body)", color: "var(--grey)", lineHeight: 1.5 }}>
+                          {goal.aliases && goal.aliases.length > 0
+                            ? `Also known as ${goal.aliases.slice(0, 3).join(", ")}.`
+                            : "Canonical Goal with ranked procedures and verified outcomes."}
+                        </p>
                       </Link>
+                      <div className="kf-icon-bar" style={{ marginTop: 12 }}>
+                        <div className="kf-icon-group">
+                          <Link href={goalHref} className="kf-nav-pill" title="Open Goal page">
+                            <GoalTargetIcon />
+                            <span>Open Goal</span>
+                          </Link>
+                        </div>
+                      </div>
                     </div>
-                  </li>
-                ))}
-            </ol>
+                  </article>
+                );
+              })}
           </div>
         )}
 
