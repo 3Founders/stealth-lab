@@ -9,6 +9,7 @@ indexed keyset scan (<5 ms).
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -16,6 +17,56 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
+
+_BACKFILL_DONE = False
+_BACKFILL_LOCK: Optional[asyncio.Lock] = None
+
+
+def _get_backfill_lock() -> asyncio.Lock:
+    global _BACKFILL_LOCK
+    if _BACKFILL_LOCK is None:
+        _BACKFILL_LOCK = asyncio.Lock()
+    return _BACKFILL_LOCK
+
+
+async def _ensure_backfilled(pool: Any) -> bool:
+    """Ensure `public_feed_cards` is never left partially populated (e.g. only 2 write-through rows).
+
+    Runs at most once per process boot: compares `public_feed_cards` count against approved priced
+    `goal_submissions` and idempotently backfills any missing rows before serving reads.
+    Returns False if the table does not exist or cannot be verified.
+    """
+    global _BACKFILL_DONE
+    if _BACKFILL_DONE:
+        return True
+    if not hasattr(pool, "fetchval") or not hasattr(pool, "execute"):
+        return True
+    async with _get_backfill_lock():
+        if _BACKFILL_DONE:
+            return True
+        try:
+            proj_cnt = int(await pool.fetchval("SELECT count(*) FROM public_feed_cards") or 0)
+            live_cnt = int(
+                await pool.fetchval(
+                    """SELECT count(*)
+                         FROM goal_submissions g
+                         JOIN procedures p ON p.id = g.parent_procedure_id
+                        WHERE g.status IN ('approved', 'ai_approved')
+                          AND g.hidden_at IS NULL
+                          AND p.price_paise IS NOT NULL"""
+                )
+                or 0
+            )
+            if proj_cnt < live_cnt:
+                n = await backfill_public_feed_cards(pool, limit=2000)
+                logger.info("public_feed_cards auto-backfilled %d rows (was %d, live=%d)", n, proj_cnt, live_cnt)
+            _BACKFILL_DONE = True
+            return True
+        except Exception as exc:  # noqa: BLE001
+            if "public_feed_cards" in str(exc):
+                return False
+            logger.warning("_ensure_backfilled skipped: %s", exc)
+            return False
 
 CounterField = Literal["likes_count", "reposts_count", "saves_count", "comments_count"]
 _ALLOWED_COUNTER_FIELDS = frozenset({"likes_count", "reposts_count", "saves_count", "comments_count"})
@@ -176,6 +227,9 @@ async def query_public_feed_cards(
     cursor: Optional[str] = None,
 ) -> Optional[list[dict[str, Any]]]:
     """Read from `public_feed_cards`. Returns `None` if the table is not yet migrated or empty."""
+    ready = await _ensure_backfilled(pool)
+    if not ready:
+        return None
     sql, args = build_feed_cards_query(term=term, goal_id=goal_id, limit=limit, offset=offset, cursor=cursor)
     try:
         rows = await pool.fetch(sql, *args)
@@ -322,12 +376,16 @@ async def sync_for_submission(pool: Any, submission_id: str) -> int:
 
 async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
     """Idempotently populate `public_feed_cards` from approved `goal_submissions` and public `procedures`."""
+    from app.services import way_thumbnails as thumbs
+
+    total = 0
     try:
         res1 = await pool.execute(
-            """INSERT INTO public_feed_cards (
+            f"""INSERT INTO public_feed_cards (
                    id, source_kind, parent_procedure_id, goal_id, goal_name, description,
                    mode, status, price_paise, price_currency, step_count,
-                   owner_sub, creator_name, creator_username, created_at, updated_at
+                   owner_sub, creator_name, creator_username, thumb_sha, thumb_stored_in,
+                   created_at, updated_at
                )
                SELECT g.id::text, 'submission', g.parent_procedure_id,
                       COALESCE(g.goal_id, p.achieves_goal_id),
@@ -335,7 +393,9 @@ async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
                       COALESCE(g.mode, 'publish_way'), g.status,
                       p.price_paise, COALESCE(p.price_currency, 'INR'),
                       (SELECT count(*) FROM goal_submission_steps s WHERE s.submission_id = g.id),
-                      g.owner_id, cr.display_name, cr.username, g.created_at, now()
+                      g.owner_id, cr.display_name, cr.username,
+                      th.thumb_sha, th.thumb_stored_in,
+                      g.created_at, now()
                  FROM goal_submissions g
                  JOIN procedures p ON p.id = g.parent_procedure_id
                  LEFT JOIN LATERAL (
@@ -345,6 +405,7 @@ async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
                       WHERE u.id::text = g.owner_id OR u.external_subject = g.owner_id
                       LIMIT 1
                  ) cr ON true
+                 {thumbs.ACTIVE_LATERAL}
                 WHERE g.status IN ('approved', 'ai_approved')
                   AND g.hidden_at IS NULL
                   AND p.price_paise IS NOT NULL
@@ -359,10 +420,53 @@ async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
                    step_count = EXCLUDED.step_count,
                    creator_name = EXCLUDED.creator_name,
                    creator_username = EXCLUDED.creator_username,
+                   thumb_sha = COALESCE(EXCLUDED.thumb_sha, public_feed_cards.thumb_sha),
+                   thumb_stored_in = COALESCE(EXCLUDED.thumb_stored_in, public_feed_cards.thumb_stored_in),
                    updated_at = now()""",
             int(limit),
         )
-        return int(str(res1).split()[-1]) if res1 else 0
+        total += int(str(res1).split()[-1]) if res1 and str(res1).split()[-1].isdigit() else 0
+
+        res2 = await pool.execute(
+            """INSERT INTO public_feed_cards (
+                   id, source_kind, parent_procedure_id, goal_id, goal_name, description,
+                   mode, status, price_paise, price_currency, step_count,
+                   owner_sub, creator_name, creator_username, created_at, updated_at
+               )
+               SELECT 'proc-' || p.id::text, 'procedure', p.id, p.achieves_goal_id,
+                      COALESCE(NULLIF(p.display_name, ''), NULLIF(p.goal, ''), p.name),
+                      COALESCE(p.display_description, p.goal, ''),
+                      'publish_way', 'approved',
+                      p.price_paise, COALESCE(p.price_currency, 'INR'), 0,
+                      p.owner_id, cr.display_name, cr.username, p.created_at, now()
+                 FROM procedures p
+                 LEFT JOIN LATERAL (
+                     SELECT u.display_name, cp.username
+                       FROM users u
+                       LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                      WHERE u.id::text = p.owner_id OR u.external_subject = p.owner_id
+                      LIMIT 1
+                 ) cr ON true
+                WHERE p.approval_status IN ('approved', 'ai_approved')
+                  AND p.visibility = 'public'
+                  AND p.body_md IS NOT NULL
+                  AND p.price_paise IS NOT NULL
+                  AND NOT EXISTS (SELECT 1 FROM goal_submissions g
+                                   WHERE g.parent_procedure_id = p.id AND g.hidden_at IS NULL)
+                ORDER BY p.created_at DESC
+                LIMIT $1
+               ON CONFLICT (id) DO UPDATE SET
+                   goal_id = EXCLUDED.goal_id,
+                   goal_name = EXCLUDED.goal_name,
+                   description = EXCLUDED.description,
+                   price_paise = EXCLUDED.price_paise,
+                   creator_name = EXCLUDED.creator_name,
+                   creator_username = EXCLUDED.creator_username,
+                   updated_at = now()""",
+            int(limit),
+        )
+        total += int(str(res2).split()[-1]) if res2 and str(res2).split()[-1].isdigit() else 0
+        return total
     except Exception as exc:  # noqa: BLE001
         logger.warning("backfill_public_feed_cards skipped: %s", exc)
-        return 0
+        return total
