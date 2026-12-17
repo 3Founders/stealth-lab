@@ -886,15 +886,22 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         "SELECT goal_name FROM goal_submissions WHERE id = $1::uuid", str(submission_id))
     try:
         steps = await pool.fetch(
-            """SELECT step_order, step_coord, sweep, model_name, harness,
+            """SELECT step_order, step_coord, sweep, model_name, harness, check_expr,
                       kind, title, description, prompt, locator, inputs, produces
                  FROM goal_submission_steps
                 WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
-    except Exception:  # noqa: BLE001 -- fallback before migration 275
-        steps = await pool.fetch(
-            """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
-                 FROM goal_submission_steps
-                WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+    except Exception:  # noqa: BLE001 -- fallback before migration 284 / 275
+        try:
+            steps = await pool.fetch(
+                """SELECT step_order, step_coord, sweep, model_name, harness,
+                          kind, title, description, prompt, locator, inputs, produces
+                     FROM goal_submission_steps
+                    WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
+        except Exception:  # noqa: BLE001
+            steps = await pool.fetch(
+                """SELECT step_order, step_coord, sweep, kind, title, description, prompt, locator, inputs, produces
+                     FROM goal_submission_steps
+                    WHERE submission_id = $1::uuid ORDER BY step_order""", str(submission_id))
     model_url = (os.environ.get("HTN_MODEL_ENDPOINT")
                  or "https://mcp.kell.org.in/v1/chat/completions").strip()
     step_lines: list[str] = []
@@ -1012,12 +1019,19 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
         ]
         input_keys = [k for k, _f, _r in parsed_inputs]
 
+        raw_harness = str(step.get("harness") or "").strip().lower() if "harness" in step else ""
+        has_harness = bool(raw_harness and raw_harness != "none")
+        raw_check = str(step.get("check_expr") or step.get("check") or "").strip() if ("check_expr" in step or "check" in step) else ""
+
         is_tool_step = bool(loc_val) and (
             kind == "tool"
             or loc_type == "tool"
             or loc_val.lower().startswith(("tool://", "tool:"))
         )
-        is_script_step = (not is_tool_step) and _is_hosted_script(
+        # Never downgrade an explicitly harnessed step (e.g. `[model][auto][pi]` with a hosted
+        # script `- locator:`) to a bare `[python]` step: the Pi agent needs to invoke the script
+        # with CLI flags and perform bounded repair loops.
+        is_script_step = (not is_tool_step) and (not has_harness) and _is_hosted_script(
             loc_type, loc_val, str(step.get("prompt") or ""), title
         )
         # A nested Way/goal (S10 §3.10): the step runs another document in a child room, so the kernel
@@ -1139,6 +1153,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 kv = ", ".join(f"{k}: {v}" for k, v in script_inputs.items())
                 step_lines.append(f"   - inputs: {{ {kv} }}")
             step_lines.append(f"   - outputs: {_out_clause('$.stdout', is_script=True)}")
+            if raw_check:
+                step_lines.append(f"   - check: {raw_check}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
             for dk in declared_out_keys:
                 declared_outputs.append((stage, coord, dk))
@@ -1220,6 +1236,8 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             if loc_val:
                 step_lines.append(f"   - locator: {json.dumps(loc_val)}")
             step_lines.append(f"   - outputs: {_out_clause('$.text')}")
+            if raw_check:
+                step_lines.append(f"   - check: {raw_check}")
             prior_outputs.append((stage, coord, f"step_{coord_slug}", f"{title} / {declared_out_key}" if declared_out_key else title))
             for dk in declared_out_keys:
                 declared_outputs.append((stage, coord, dk))

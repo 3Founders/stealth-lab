@@ -104,7 +104,7 @@ function parseSandbox(raw: string): StepIn["sandbox"] | undefined {
   return v === "agent37" || v === "modal" || v === "e2b" || v === "daytona" ? v : undefined;
 }
 
-const KELL_WAY_LOCATOR_RE = /^(?:https?:\/\/(?:www\.)?kell\.org\.in)?\/way\/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)\/?(?:[?#].*)?$|^db:\/\/procedures?\/([^/\s?#]+)/i;
+const KELL_WAY_LOCATOR_RE = /^(?:https?:\/\/(?:www\.)?kell\.org\.in)?\/(?:way|solution|proc)\/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)\/?(?:[?#].*)?$|^db:(?:\/\/)?procedures?\/([^/\s?#]+)/i;
 
 function locatorValue(loc: StepIn["locator"]): string {
   if (!loc) return "";
@@ -226,8 +226,14 @@ export function draftToProcedureMd(draft: WayDraft): string {
       }
       const prompt = (step.prompt || "").trim();
       if (prompt) {
-        for (const [li, ln] of prompt.split(/\r?\n/).entries()) {
-          lines.push(li === 0 ? `   - prompt: ${ln}` : `     ${ln}`);
+        const promptLines = prompt.split(/\r?\n/);
+        if (promptLines.length > 1) {
+          lines.push("   - prompt: |");
+          for (const ln of promptLines) {
+            lines.push(ln ? `     ${ln}` : "");
+          }
+        } else {
+          lines.push(`   - prompt: ${promptLines[0]}`);
         }
       }
       const loc = locatorValue(step.locator).trim();
@@ -332,17 +338,60 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
   const examplePairs: Array<{ label: string; value: string }> = [];
   let current: StepIn | null = null;
   let activeField: "prompt" | "description" | null = null;
+  let activeBlock = false;
+  let activeFieldIndent = 0;
+  let activeBlockBaseIndent: number | null = null;
+
+  const closeActiveField = () => {
+    if (current && activeField) {
+      if (activeField === "prompt" && current.prompt) {
+        current.prompt = current.prompt.replace(/\n+$/, "");
+      } else if (activeField === "description" && current.description) {
+        current.description = current.description.replace(/\n+$/, "");
+      }
+    }
+    activeField = null;
+    activeBlock = false;
+    activeBlockBaseIndent = null;
+  };
 
   const pushCurrent = () => {
     if (current) {
+      closeActiveField();
       steps.push(current);
       current = null;
-      activeField = null;
     }
   };
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
+    const leadingSpaces = rawLine.match(/^(\s*)/)?.[1].length ?? 0;
+
+    // Inside a YAML block scalar (`- prompt: |` or `- do: |`): consume all blank lines and
+    // deeper-indented continuation lines (including bullets, numbered lists, and colons) BEFORE
+    // checking step headers or metadata keys.
+    if (current && activeField && activeBlock) {
+      if (!trimmed) {
+        if (activeField === "prompt") {
+          if (current.prompt) current.prompt = `${current.prompt}\n`;
+        } else {
+          if (current.description) current.description = `${current.description}\n`;
+        }
+        continue;
+      }
+      if (leadingSpaces > activeFieldIndent) {
+        if (activeBlockBaseIndent === null) activeBlockBaseIndent = leadingSpaces;
+        const stripN = Math.min(leadingSpaces, activeBlockBaseIndent);
+        const cont = rawLine.slice(stripN);
+        if (activeField === "prompt") {
+          current.prompt = current.prompt ? `${current.prompt}\n${cont}` : cont;
+        } else {
+          current.description = current.description ? `${current.description}\n${cont}` : cont;
+        }
+        continue;
+      }
+      closeActiveField();
+    }
 
     if (/^#\s+/.test(trimmed) && !goal) {
       const h = trimmed.replace(/^#\s+/, "").trim();
@@ -502,57 +551,67 @@ export function parseProcedureMd(md: string, prev?: WayDraft): WayDraft {
         const key = propMatch[1].toLowerCase();
         const val = propMatch[2].trim();
         if (key === "prompt") {
-          current.prompt = val;
+          const isBlock = /^[|>][-+]?$/.test(val);
+          current.prompt = isBlock ? "" : val;
           activeField = "prompt";
+          activeBlock = isBlock;
+          activeFieldIndent = leadingSpaces;
+          activeBlockBaseIndent = null;
         } else if (key === "do" || key === "description") {
-          current.description = val;
+          const isBlock = /^[|>][-+]?$/.test(val);
+          current.description = isBlock ? "" : val;
           activeField = "description";
+          activeBlock = isBlock;
+          activeFieldIndent = leadingSpaces;
+          activeBlockBaseIndent = null;
         } else if (key === "locator") {
           current.locator = val;
-          activeField = null;
+          closeActiveField();
         } else if (key === "network") {
           const net = parseNetwork(val);
           if (net) current.network = net;
-          activeField = null;
+          closeActiveField();
         } else if (key === "sandbox") {
           const sb = parseSandbox(val);
           if (sb) current.sandbox = sb;
-          activeField = null;
+          closeActiveField();
         } else if (key === "harness") {
           const h = val.trim().toLowerCase();
           if (h && h !== "none") current.harness = h;
-          activeField = null;
+          closeActiveField();
         } else if (key === "group" || key === "context_group") {
           current.context_group = val;
-          activeField = null;
+          closeActiveField();
         } else if (key === "sweep" || key === "each" || key === "for_each") {
           current.sweep = val;
-          activeField = null;
+          closeActiveField();
         } else if (key === "check" || key === "assert") {
-          current.check = val;
-          activeField = null;
+          if (val) {
+            current.check = current.check ? `${current.check} and ${val}` : val;
+          }
+          closeActiveField();
         } else if (key === "outputs") {
           current.outputs = val;
-          activeField = null;
+          closeActiveField();
         } else if (key === "assignee") {
           current.assignee = val.toLowerCase() === "reviewer" ? "reviewer" : "buyer";
-          activeField = null;
+          closeActiveField();
         } else if (key === "ttl") {
           current.ttl = val;
-          activeField = null;
+          closeActiveField();
         } else if (key === "budget_pct") {
           const n = Number(val);
           if (!Number.isNaN(n) && n > 0) current.budget_pct = Math.min(100, Math.max(1, Math.round(n)));
-          activeField = null;
+          closeActiveField();
         } else if (key === "needs" || key === "inputs" || key === "input") {
           // Ignore kernel JSONPath binding maps (`{ query: $.topic }`) so they are not turned into
           // bogus buyer intake form fields like `query_topic`.
           if (!(val.startsWith("{") && val.includes("$."))) {
             current.inputs = parseInputList(val);
           }
-          activeField = null;
+          closeActiveField();
         } else {
-          activeField = null;
+          closeActiveField();
         }
         continue;
       }

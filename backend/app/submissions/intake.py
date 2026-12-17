@@ -53,6 +53,7 @@ class Step:
     harness: Optional[str] = None               # optional headless agent harness e.g. "auto", "pi", "opencode", "dsh"
     model: Optional[str] = None                 # optional model handle e.g. "auto", "hinoki/hinoki-1", "custom:<id>", or "https://api.hinoki.ai/v1::model"
     inputs: Optional[list[dict[str, Any]]] = None  # structured step intake fields (Slice 24B)
+    check: Optional[str] = None                 # optional `- check:` assertion expression for the HTN kernel
 
     def as_dict(self) -> dict:
         out = {"order": self.order, "kind": self.kind, "title": self.title, "description": self.description,
@@ -67,6 +68,8 @@ class Step:
             out["model"] = self.model
         if self.inputs:
             out["inputs"] = self.inputs
+        if self.check:
+            out["check"] = self.check
         return out
 
 
@@ -137,7 +140,7 @@ def classify_produces(raw: Any, where: str) -> Optional[list[str]]:
 
 
 _WAY_URL_RE = re.compile(
-    r"^(?:https?://(?:www\.)?kell\.org\.in)?/(?:way|proc)/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
+    r"^(?:https?://(?:www\.)?kell\.org\.in)?/(?:way|solution|proc)/([0-9a-fA-F-]{36}|[A-Za-z0-9_-]+)/?(?:[?#].*)?$",
     re.I,
 )
 _DB_PROC_RE = re.compile(r"^db:(?://)?procedures?/([^/\s?#]+)/?(?:[?#].*)?$", re.I)
@@ -372,8 +375,10 @@ def parse(payload: Any) -> Submission:
             elif isinstance(src, dict) and isinstance(src.get("name"), str) and src["name"].strip():
                 merged_produces.append(src["name"].strip())
         step_produces = classify_produces(merged_produces or None, f"{where} produces")
+        raw_check = str(raw.get("check") or raw.get("check_expr") or "").strip()[:1000] or None
         steps.append(Step(i, kind, title, description_i, prompt, locator, step_produces,
-                          coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs))
+                          coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs,
+                          check=raw_check))
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

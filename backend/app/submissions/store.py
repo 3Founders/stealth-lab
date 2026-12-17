@@ -29,6 +29,20 @@ def _judge_mode() -> str:
     return "none"
 
 
+_CHECK_EXPR_READY = False
+
+
+async def _ensure_check_expr(conn: Any) -> None:
+    global _CHECK_EXPR_READY
+    if _CHECK_EXPR_READY:
+        return
+    try:
+        await conn.execute("ALTER TABLE goal_submission_steps ADD COLUMN IF NOT EXISTS check_expr TEXT")
+        _CHECK_EXPR_READY = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def step_binding(step: Step) -> Optional[dict]:
     """How a step's Way is executed (services/source_locators.py binding)."""
     if step.kind == "human":
@@ -209,21 +223,23 @@ async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
                     submission_id, exists, owner_id)
         except Exception:
             log.warning("FORKED_FROM edge for submission %s -> %s failed", submission_id, sub.forked_from_id, exc_info=True)
+    await _ensure_check_expr(pool)
     steps = []
     for step in sub.steps:
         way = await write_step_way(pool, submission_id, step, owner_id=owner_id)
         await pool.execute(
             """INSERT INTO goal_submission_steps (submission_id, step_order, kind, title, description, prompt, locator,
                                                   goal_id, created_goal, procedure_row_id, goal_match, produces,
-                                                  step_coord, sweep, model_name, harness, inputs)
+                                                  step_coord, sweep, model_name, harness, inputs, check_expr)
                VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::uuid, $9, $10::uuid, $11::jsonb, $12::jsonb,
-                       $13, $14, $15, $16, $17::jsonb)""",
+                       $13, $14, $15, $16, $17::jsonb, $18)""",
             submission_id, step.order, step.kind, step.title, step.description, step.prompt,
             step.locator, way["goal_id"], way["created_goal"],     # the pool's jsonb codec encodes it; None -> NULL
             way["procedure_row_id"], json.dumps(way["goal_match"]),
             json.dumps(step.produces) if step.produces else None,
             step.coord, step.sweep, step.model, step.harness,
-            json.dumps(step.inputs) if step.inputs else None)
+            json.dumps(step.inputs) if step.inputs else None,
+            step.check)
         steps.append({**step.as_dict(), **way, "status": "reviewing"})
     return {"submission_id": submission_id, "goal_id": goal["id"], "goal_match": match, "mode": sub.mode,
             "status": "reviewing",
@@ -246,11 +262,12 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
         if row["procedure_row_id"]:
             await conn.execute("UPDATE procedures SET t_invalid = now(), approval_status = 'rejected' "
                                "WHERE id = $1::uuid AND t_invalid IS NULL", row["procedure_row_id"])
+        await _ensure_check_expr(conn)
         await conn.execute(
             """UPDATE goal_submission_steps SET kind = $2, title = $3, description = $4, prompt = $5, locator = $6::jsonb,
                       goal_id = $7::uuid, created_goal = $8, procedure_row_id = $9::uuid, goal_match = $10::jsonb,
                       produces = $11::jsonb, step_coord = $12, sweep = $13, model_name = $14, harness = $15,
-                      inputs = $16::jsonb,
+                      inputs = $16::jsonb, check_expr = $17,
                       status = 'reviewing',
                       reason = '', checks = '{}', reviewer = '', reviewed_at = NULL, revision = revision + 1,
                       updated_at = now()
@@ -260,7 +277,8 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
             way["procedure_row_id"], way["goal_match"],
             json.dumps(step.produces) if step.produces else None,
             step.coord, step.sweep, step.model, step.harness,
-            json.dumps(step.inputs) if step.inputs else None)
+            json.dumps(step.inputs) if step.inputs else None,
+            step.check)
         if row["goal_id"] and row["goal_id"] != way["goal_id"]:
             await _retire_unused_goal(conn, row["goal_id"], owner_id)
         kinds = [r["kind"] for r in await conn.fetch(
@@ -345,10 +363,12 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
         submission_id, owner_id)
     if sub is None:
         return None
+    await _ensure_check_expr(pool)
     steps = await pool.fetch(
         # `inputs` is selected so an author can READ BACK what they declared. It was written but never returned, so
         # GET /v1/goals/submissions/{id} showed no inputs at all and there was no way to check a save had landed.
         """SELECT step_order AS "order", step_coord AS coord, sweep, model_name AS model, harness,
+                  check_expr AS "check",
                   kind, title, description, prompt, locator, produces, inputs,
                   goal_id::text AS goal_id,
                   procedure_row_id::text AS procedure_row_id, goal_match, status, reason, reviewer, revision, reviewed_at
