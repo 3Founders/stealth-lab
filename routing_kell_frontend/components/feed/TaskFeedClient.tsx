@@ -130,47 +130,77 @@ export default function TaskFeedClient({
         <button className="btn-ink" type="submit">Search</button>
       </form>
 
-      {(asked || activeGoal || publicWays.goals.length > 0) && (
-        <div className="task-goals" aria-label="Active filter and matching Goals">
-          {(activeGoal || asked) && (
-            <span className="task-goal task-goal-active" role="status">
-              <span>{activeGoal ? activeGoal.name || "Goal" : `“${asked}”`}</span>
-              <button
-                type="button"
-                className="task-goal-clear"
-                aria-label="Clear search"
-                onClick={() => { setQuery(""); load(""); }}
-              >
-                ×
-              </button>
-            </span>
-          )}
-          {publicWays.goals.filter((goal) => goal.id !== activeGoal?.id).map((goal) => (
-            <Link
-              key={goal.id}
-              className="task-goal"
-              href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
+      {(asked || activeGoal) && (
+        <div className="task-goals" aria-label="Active search filter">
+          <span className="task-goal task-goal-active" role="status">
+            <span>{activeGoal ? activeGoal.name || "Goal" : `“${asked}”`}</span>
+            <button
+              type="button"
+              className="task-goal-clear"
+              aria-label="Clear search"
+              onClick={() => { setQuery(""); load(""); }}
             >
-              <span>{goal.canonical_name}</span>
-              <small>{goal.procedure_count}</small>
-            </Link>
-          ))}
+              ×
+            </button>
+          </span>
         </div>
       )}
 
-      <section aria-label="Goal feed" style={{ marginTop: 18, gridColumn: "1 / -1" }}>
+      <section aria-label="Goal and Procedure results" style={{ marginTop: 18, gridColumn: "1 / -1" }}>
         {publicWays.state === "loading" && <p className="route-note" role="status" style={{ textAlign: "center" }}>Loading feed…</p>}
         {publicWays.state === "error" && <p className="route-note" style={{ textAlign: "center" }}>The feed could not be reached.</p>}
-        {publicWays.state === "ok" && publicWays.ways.length === 0 && (
-          <div className="route-note" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <span>No published solutions match {asked ? `“${asked}”` : "that"} yet.</span>
-            {asked && (
-              <button type="button" className="btn-line" onClick={() => { setQuery(""); load(""); }}>
-                Show all
-              </button>
-            )}
+
+        {/* Render matching Goals as first-class search answers (never as query-suggestion pills) */}
+        {asked && publicWays.goals.filter((g) => g.id !== activeGoal?.id).length > 0 && (
+          <div style={{ maxWidth: 680, width: "100%", margin: "0 auto 18px" }}>
+            <ol className="kf-ranked-list kf-feed-stage" aria-label="Matching Goals">
+              {publicWays.goals
+                .filter((g) => g.id !== activeGoal?.id)
+                .map((goal) => (
+                  <li key={goal.id} className="kf-dir-row">
+                    <span className="kf-rank-num">Goal</span>
+                    <div style={{ minWidth: 0 }}>
+                      <h2 className="kf-dir-title">
+                        <Link
+                          href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
+                        >
+                          {goal.canonical_name}
+                        </Link>
+                      </h2>
+                      {goal.aliases && goal.aliases.length > 0 && (
+                        <p className="kf-dir-desc">Also known as {goal.aliases.slice(0, 3).join(", ")}.</p>
+                      )}
+                      <span className="caption">
+                        {goal.procedure_count} procedure{goal.procedure_count === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                    <div className="kf-dir-rels">
+                      <Link
+                        href={`/goal/${encodeURIComponent(goal.id)}?name=${encodeURIComponent(goal.canonical_name)}&gid=${encodeURIComponent(goal.id)}`}
+                        className="kf-nav-pill"
+                        aria-label={`Open Goal ${goal.canonical_name}`}
+                      >
+                        <span>Open Goal →</span>
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+            </ol>
           </div>
         )}
+
+        {publicWays.state === "ok" &&
+          orderedWays.length === 0 &&
+          (!asked || publicWays.goals.filter((g) => g.id !== activeGoal?.id).length === 0) && (
+            <div className="route-note" style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <span>No matching Goals or procedures for {asked ? `“${asked}”` : "that"} yet.</span>
+              {asked && (
+                <button type="button" className="btn-line" onClick={() => { setQuery(""); load(""); }}>
+                  Show all
+                </button>
+              )}
+            </div>
+          )}
 
         {orderedWays.length > 0 && (
           <GoalFeed
