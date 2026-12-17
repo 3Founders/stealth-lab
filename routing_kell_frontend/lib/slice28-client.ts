@@ -167,3 +167,82 @@ export async function fetchStudioChildSuggestions(payload: {
   if (!res?.ok) return null;
   return (await res.json().catch(() => null)) as StudioSuggestResponse | null;
 }
+
+export type RankedFeedItem = {
+  id: string;
+  post_kind?: "original" | "repost" | "quote";
+  author_user_id?: string | null;
+  body?: string | null;
+  goal_id?: string | null;
+  goal_name?: string | null;
+  procedure_id?: string | null;
+  linked_procedure_id?: string | null;
+  score: number;
+  reason_codes?: string[];
+  collapsed_repost_count?: number;
+};
+
+export type RankedFeedResponse = {
+  request_id: string;
+  surface: string;
+  policy_version: string;
+  items: RankedFeedItem[];
+  next_cursor: string | null;
+};
+
+export async function fetchRankedFeed(opts: {
+  q?: string;
+  limit?: number;
+  cursor?: string | null;
+} = {}): Promise<RankedFeedResponse | null> {
+  const params = new URLSearchParams();
+  if (opts.q?.trim()) params.set("q", opts.q.trim());
+  if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  const res = await fetch(`${MCP_ORIGIN}/v1/ranking/feed?${params.toString()}`, {
+    headers: await authHeaders(),
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  return (await res.json().catch(() => null)) as RankedFeedResponse | null;
+}
+
+export type RankedDirectoryItem = {
+  goal_id: string;
+  canonical_name: string;
+  short_description?: string | null;
+  qualified_supply: number;
+  independent_demand_30d?: number;
+  unresolved: boolean;
+  score: number;
+  reason_codes?: string[];
+  eligibility?: string;
+  evidence_level?: string;
+};
+
+export type RankedDirectoryResponse = {
+  request_id: string;
+  surface: string;
+  policy_version: string;
+  items: RankedDirectoryItem[];
+  next_cursor: string | null;
+};
+
+export async function fetchRankedDirectory(opts: {
+  q?: string;
+  unresolvedOnly?: boolean;
+  limit?: number;
+  cursor?: string | null;
+} = {}): Promise<RankedDirectoryResponse | null> {
+  const params = new URLSearchParams();
+  if (opts.q?.trim()) params.set("q", opts.q.trim());
+  if (opts.unresolvedOnly) params.set("unresolved_only", "true");
+  if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  const res = await fetch(`${MCP_ORIGIN}/v1/ranking/directory?${params.toString()}`, {
+    headers: await authHeaders(),
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  return (await res.json().catch(() => null)) as RankedDirectoryResponse | null;
+}

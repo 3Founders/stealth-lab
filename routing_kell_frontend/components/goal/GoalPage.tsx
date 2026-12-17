@@ -14,6 +14,7 @@ import {
   FileDocIcon,
   PlayProcedureIcon,
 } from "@/components/feed/FeedIcons";
+import DiscriminatedThreadPanel from "@/components/feed/DiscriminatedThreadPanel";
 import "@/components/feed/feed.css";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -94,6 +95,7 @@ export default function GoalPage({ id }: { id: string }) {
   const [specializes, setSpecializes] = useState<GoalRelationNode[]>([]);
   const [abstracts, setAbstracts] = useState<GoalRelationNode[]>([]);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [discussingProcedureId, setDiscussingProcedureId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -315,6 +317,17 @@ export default function GoalPage({ id }: { id: string }) {
                         {creator} · {w.step_count} step{w.step_count === 1 ? "" : "s"} · {price}
                       </div>
                     </Link>
+                    <button
+                      type="button"
+                      className="kf-nav-pill"
+                      onClick={() =>
+                        setDiscussingProcedureId((cur) => (cur === w.id ? null : w.id))
+                      }
+                      aria-expanded={discussingProcedureId === w.id}
+                      aria-label={`Discuss procedure ${w.goal_name}`}
+                    >
+                      Discuss
+                    </button>
                     <Link
                       href={`/way/${encodeURIComponent(w.id)}`}
                       className="kf-nav-pill"
@@ -324,6 +337,16 @@ export default function GoalPage({ id }: { id: string }) {
                       <PlayProcedureIcon size={12} />
                     </Link>
                   </div>
+                  {discussingProcedureId === w.id && (
+                    <div style={{ paddingLeft: 28, paddingBottom: 12 }}>
+                      <DiscriminatedThreadPanel
+                        subjectType="procedure"
+                        subjectId={w.id}
+                        heading={`Procedure discussion · ${w.goal_name}`}
+                        placeholder="Share version-specific results, reproducible issues, or questions…"
+                      />
+                    </div>
+                  )}
                 </li>
               );
             })}
@@ -338,6 +361,14 @@ export default function GoalPage({ id }: { id: string }) {
             label="more procedures"
           />
         )}
+
+        {/* Goal Directory Discussion — strictly bound to canonical goal_id, never to first ranked procedure */}
+        <DiscriminatedThreadPanel
+          subjectType="goal"
+          subjectId={id}
+          heading="Goal discussion (problem, constraints & benchmarks)"
+          placeholder="Discuss requirements, benchmarks, or compare approaches across procedures…"
+        />
       </div>
 
       {/* Right Column: Live Hover Output Preview */}

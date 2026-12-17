@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import LoadMore from "@/components/LoadMore";
 import { usePublicWays } from "@/lib/use-public-ways";
+import { fetchRankedDirectory, type RankedDirectoryResponse } from "@/lib/slice28-client";
+import { useVisibleImpression } from "@/lib/useVisibleImpression";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
 import { springVars } from "@/lib/chat/spring";
 import { ArrowLeftIcon, ArrowRightIcon } from "@/components/feed/FeedIcons";
@@ -16,7 +18,63 @@ type DirectoryGoal = {
   description: string;
   href: string;
   wayCount: number;
+  unresolved?: boolean;
 };
+
+function DirectoryGoalRow({
+  goal,
+  rankIndex,
+  requestId,
+}: {
+  goal: DirectoryGoal;
+  rankIndex: number;
+  requestId?: string;
+}) {
+  const impressionRef = useVisibleImpression<HTMLLIElement>({
+    requestId: requestId || "",
+    surface: "directory",
+    subjectType: "goal",
+    subjectId: goal.key,
+    position: rankIndex,
+    enabled: Boolean(requestId),
+  });
+  return (
+    <li className="kf-dir-row" ref={impressionRef}>
+      <span className="kf-rank-num">#{rankIndex + 1}</span>
+      <div style={{ minWidth: 0 }}>
+        <h2 className="kf-dir-title">
+          <Link href={goal.href}>{goal.name}</Link>
+        </h2>
+        <p className="kf-dir-desc">{goal.description}</p>
+        <span className="caption">
+          {goal.unresolved
+            ? "Unresolved goal · no qualified procedure yet"
+            : `${goal.wayCount} procedure${goal.wayCount === 1 ? "" : "s"}`}
+        </span>
+      </div>
+      <div className="kf-dir-rels">
+        <Link
+          href={goal.href}
+          className="kf-nav-pill"
+          title={`Specializes of ${goal.name}`}
+          aria-label={`Specializes of ${goal.name}`}
+        >
+          <ArrowLeftIcon size={13} />
+          <span>Specializes</span>
+        </Link>
+        <Link
+          href={goal.href}
+          className="kf-nav-pill"
+          title={`Generalises of ${goal.name}`}
+          aria-label={`Generalises of ${goal.name}`}
+        >
+          <span>Generalises</span>
+          <ArrowRightIcon size={13} />
+        </Link>
+      </div>
+    </li>
+  );
+}
 
 /**
  * Part 5 — Goal Directory (`/goals`):
@@ -26,20 +84,49 @@ type DirectoryGoal = {
  */
 export default function GoalsIndexPage() {
   const [query, setQuery] = useState("");
+  const [unresolvedOnly, setUnresolvedOnly] = useState(false);
+  const [rankedDir, setRankedDir] = useState<RankedDirectoryResponse | null>(null);
   const publicWays = usePublicWays(20);
   const motionVars = useMemo(() => springVars(), []);
 
+  function loadDirectory(q: string, unresolved: boolean) {
+    void publicWays.load(q);
+    void fetchRankedDirectory({ q, unresolvedOnly: unresolved, limit: 20 }).then((res) => {
+      setRankedDir(res && res.items.length > 0 ? res : null);
+    });
+  }
+
   useEffect(() => {
-    void publicWays.load("");
+    loadDirectory("", false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function run(e: React.FormEvent) {
     e.preventDefault();
-    void publicWays.load(query);
+    loadDirectory(query, unresolvedOnly);
+  }
+
+  function toggleUnresolved() {
+    const next = !unresolvedOnly;
+    setUnresolvedOnly(next);
+    loadDirectory(query, next);
   }
 
   const goals = useMemo<DirectoryGoal[]>(() => {
+    if (rankedDir && rankedDir.items.length > 0) {
+      return rankedDir.items.map((item) => ({
+        key: item.goal_id,
+        name: item.canonical_name,
+        description:
+          item.short_description ||
+          (item.unresolved
+            ? "Open canonical Goal awaiting a qualified procedure."
+            : "Canonical Goal with ranked procedures and verified outcomes."),
+        href: `/goal/${encodeURIComponent(item.goal_id)}?name=${encodeURIComponent(item.canonical_name)}&gid=${encodeURIComponent(item.goal_id)}`,
+        wayCount: item.qualified_supply,
+        unresolved: item.unresolved,
+      }));
+    }
     const map = new Map<string, DirectoryGoal>();
     for (const g of publicWays.goals) {
       const k = g.canonical_name.trim().toLowerCase();
@@ -71,8 +158,9 @@ export default function GoalsIndexPage() {
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => b.wayCount - a.wayCount);
-  }, [publicWays.goals, publicWays.ways]);
+    const list = Array.from(map.values()).sort((a, b) => b.wayCount - a.wayCount);
+    return unresolvedOnly ? list.filter((g) => g.wayCount === 0) : list;
+  }, [publicWays.goals, publicWays.ways, rankedDir, unresolvedOnly]);
 
   return (
     <section className="frame grid task-top" style={{ ...motionVars, paddingBottom: 120 }}>
@@ -90,10 +178,19 @@ export default function GoalsIndexPage() {
           autoComplete="off"
         />
         <button className="btn-ink" type="submit">Search</button>
+        <button
+          type="button"
+          className={unresolvedOnly ? "btn-ink" : "btn-line"}
+          aria-pressed={unresolvedOnly}
+          onClick={toggleUnresolved}
+          title="Filter to canonical Goals without a qualified procedure yet"
+        >
+          Unresolved
+        </button>
       </form>
 
       <div style={{ gridColumn: "1 / -1", maxWidth: 820, width: "100%", margin: "24px auto 0" }}>
-        {publicWays.state === "loading" && <p className="route-note" role="status" style={{ textAlign: "center" }}>Loading Goal directory…</p>}
+        {publicWays.state === "loading" && !rankedDir && <p className="route-note" role="status" style={{ textAlign: "center" }}>Loading Goal directory…</p>}
         {publicWays.state === "ok" && goals.length === 0 && (
           <p className="route-note" style={{ textAlign: "center" }}>No Goals match that query yet.</p>
         )}
@@ -101,38 +198,12 @@ export default function GoalsIndexPage() {
         {goals.length > 0 && (
           <ol className="kf-ranked-list kf-feed-stage" aria-label="Ranked Goals">
             {goals.map((g, idx) => (
-              <li key={g.key} className="kf-dir-row">
-                <span className="kf-rank-num">#{idx + 1}</span>
-                <div style={{ minWidth: 0 }}>
-                  <h2 className="kf-dir-title">
-                    <Link href={g.href}>{g.name}</Link>
-                  </h2>
-                  <p className="kf-dir-desc">{g.description}</p>
-                  <span className="caption">
-                    {g.wayCount} procedure{g.wayCount === 1 ? "" : "s"}
-                  </span>
-                </div>
-                <div className="kf-dir-rels">
-                  <Link
-                    href={g.href}
-                    className="kf-nav-pill"
-                    title={`Specializes of ${g.name}`}
-                    aria-label={`Specializes of ${g.name}`}
-                  >
-                    <ArrowLeftIcon size={13} />
-                    <span>Specializes</span>
-                  </Link>
-                  <Link
-                    href={g.href}
-                    className="kf-nav-pill"
-                    title={`Generalises of ${g.name}`}
-                    aria-label={`Generalises of ${g.name}`}
-                  >
-                    <span>Generalises</span>
-                    <ArrowRightIcon size={13} />
-                  </Link>
-                </div>
-              </li>
+              <DirectoryGoalRow
+                key={g.key}
+                goal={g}
+                rankIndex={idx}
+                requestId={rankedDir?.request_id}
+              />
             ))}
           </ol>
         )}

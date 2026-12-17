@@ -193,9 +193,67 @@ async function fetchWayDetailsOnce(wayId: string): Promise<WayFeedDetails> {
   return task;
 }
 
-export function useWayFeedDetails(wayId: string) {
+export async function fetchSocialBatch(wayIds: string[]): Promise<Record<string, SocialViewer>> {
+  if (!wayIds.length) return {};
+  const token = await getAccessToken().catch(() => null);
+  if (!token) return {};
+  const res = await fetch(`${MCP_ORIGIN}/v1/goals/submissions/social-batch`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ way_ids: wayIds.slice(0, 50) }),
+    cache: "no-store",
+  }).catch(() => null);
+  if (!res?.ok) return {};
+  const body = await res.json().catch(() => null);
+  return body && typeof body.viewer_by_id === "object" && body.viewer_by_id
+    ? (body.viewer_by_id as Record<string, SocialViewer>)
+    : {};
+}
+
+function detailsFromHydratedWay(way?: PublicWay): WayFeedDetails {
+  if (!way) return EMPTY_DETAILS;
+  const counts = way.counts ?? EMPTY_SOCIAL.counts;
+  const preview = way.output_preview;
+  const output: FeedOutput | null =
+    preview && preview.url
+      ? {
+          title: preview.title,
+          kind: preview.kind,
+          url: preview.url,
+          page_count: preview.page_count ?? null,
+        }
+      : null;
+  return {
+    loaded: Boolean(way.counts || way.goal_id || way.thumb_url),
+    sample_run: null,
+    output,
+    reviews: [],
+    reviewCount: counts.comments ?? 0,
+    averageRating: null,
+    goalId: way.goal_id ?? null,
+    thumbSource: way.thumb_source ?? null,
+    thumbUrl: way.thumb_url ?? null,
+    social: {
+      counts: {
+        likes: Number(counts.likes || 0),
+        reposts: Number(counts.reposts || 0),
+        saves: Number(counts.saves || 0),
+        comments: Number(counts.comments || 0),
+      },
+      viewer: EMPTY_SOCIAL.viewer,
+      comments: [],
+    },
+  };
+}
+
+export function useWayFeedDetails(wayId: string, opts?: { lazy?: boolean; initialWay?: PublicWay }) {
+  const lazy = Boolean(opts?.lazy);
   const [details, setDetails] = useState<WayFeedDetails>(
-    () => DETAILS_CACHE.get(wayId) ?? EMPTY_DETAILS,
+    () => DETAILS_CACHE.get(wayId) ?? detailsFromHydratedWay(opts?.initialWay),
   );
 
   const refresh = useCallback(async () => {
@@ -211,13 +269,20 @@ export function useWayFeedDetails(wayId: string) {
       setDetails(cached);
       return;
     }
+    if (lazy) {
+      // Slice 30: Zero per-card network requests on homepage mount; seed from hydrated payload.
+      if (opts?.initialWay) {
+        setDetails(detailsFromHydratedWay(opts.initialWay));
+      }
+      return;
+    }
     void fetchWayDetailsOnce(wayId).then((next) => {
       if (live) setDetails(next);
     });
     return () => {
       live = false;
     };
-  }, [wayId]);
+  }, [wayId, lazy, opts?.initialWay]);
 
   return { details, refresh };
 }

@@ -274,6 +274,101 @@ async def _reaction_summary(
     return counts, viewer
 
 
+async def batch_counts(pool: Any, submission_ids: list[str]) -> dict[str, dict[str, int]]:
+    """Slice 30: Fetch aggregate social counts for up to 50 Ways in 2 bulk queries (eliminates N+1)."""
+    valid: list[UUID] = []
+    for raw in submission_ids[:50]:
+        u = _as_uuid(raw)
+        if u is not None:
+            valid.append(u)
+    out: dict[str, dict[str, int]] = {
+        str(u): {"likes": 0, "reposts": 0, "saves": 0, "comments": 0} for u in valid
+    }
+    if not valid:
+        return out
+    try:
+        await ensure_tables(pool)
+        r_rows, c_rows = await asyncio.gather(
+            pool.fetch(
+                """SELECT submission_id::text AS sid, kind, COUNT(*)::int AS cnt
+                     FROM way_reactions
+                    WHERE submission_id = ANY($1::uuid[]) AND kind IN ('like', 'repost', 'save')
+                    GROUP BY submission_id, kind""",
+                valid,
+            ),
+            pool.fetch(
+                """SELECT submission_id::text AS sid, COUNT(*)::int AS cnt
+                     FROM way_comments
+                    WHERE submission_id = ANY($1::uuid[])
+                    GROUP BY submission_id""",
+                valid,
+            ),
+        )
+        for r in r_rows:
+            bucket = out.get(str(r["sid"]))
+            if not bucket:
+                continue
+            k = r["kind"]
+            if k == "like":
+                bucket["likes"] = int(r["cnt"])
+            elif k == "repost":
+                bucket["reposts"] = int(r["cnt"])
+            elif k == "save":
+                bucket["saves"] = int(r["cnt"])
+        for r in c_rows:
+            bucket = out.get(str(r["sid"]))
+            if bucket:
+                bucket["comments"] = int(r["cnt"])
+    except Exception:  # noqa: BLE001 -- never break public feed if social tables unavailable
+        pass
+    return out
+
+
+async def batch_viewer_state(
+    pool: Any,
+    submission_ids: list[str],
+    *,
+    viewer_user_id: Optional[str],
+) -> dict[str, dict[str, bool]]:
+    """Slice 30: Fetch signed-in viewer flags for up to 50 Ways in 1 bulk SQL query."""
+    valid: list[UUID] = []
+    for raw in submission_ids[:50]:
+        u = _as_uuid(raw)
+        if u is not None:
+            valid.append(u)
+    out: dict[str, dict[str, bool]] = {
+        str(u): {"liked": False, "reposted": False, "saved": False, "hidden": False} for u in valid
+    }
+    viewer_uuid = _as_uuid(viewer_user_id) if viewer_user_id else None
+    if not valid or viewer_uuid is None:
+        return out
+    try:
+        await ensure_tables(pool)
+        rows = await pool.fetch(
+            """SELECT submission_id::text AS sid, kind
+                 FROM way_reactions
+                WHERE submission_id = ANY($1::uuid[]) AND user_id = $2::uuid""",
+            valid,
+            viewer_uuid,
+        )
+        for r in rows:
+            bucket = out.get(str(r["sid"]))
+            if not bucket:
+                continue
+            k = r["kind"]
+            if k == "like":
+                bucket["liked"] = True
+            elif k == "repost":
+                bucket["reposted"] = True
+            elif k == "save":
+                bucket["saved"] = True
+            elif k == "hide":
+                bucket["hidden"] = True
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 async def get_social(
     pool: Any,
     submission_id: str,

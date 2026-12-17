@@ -18,6 +18,7 @@ import {
   type SocialReactionKind,
 } from "@/lib/feed-enrichment";
 import CommentThread from "@/components/feed/CommentThread";
+import DiscriminatedThreadPanel from "@/components/feed/DiscriminatedThreadPanel";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -369,14 +370,24 @@ export default function SolutionPage({ id }: { id: string }) {
           </div>
         </section>
 
-        {/* Reddit-style Threaded Discussion */}
-        <CommentThread
-          wayId={sol.id}
-          variant="reddit"
-          comments={reviews}
-          onCommentsChange={setReviews}
-          onRefresh={() => loadSocial(sol.id)}
+        {/* Discriminated Procedure Discussion — identical to Goal row procedure discussion */}
+        <DiscriminatedThreadPanel
+          subjectType="procedure"
+          subjectId={sol.id}
+          heading="Procedure discussion (versioned reports & Q&A)"
+          placeholder="Share reproducible results, version-specific issues, or questions…"
         />
+
+        {/* Legacy Threaded Discussion (quarantined historical Way comments) */}
+        {reviews.length > 0 && (
+          <CommentThread
+            wayId={sol.id}
+            variant="reddit"
+            comments={reviews}
+            onCommentsChange={setReviews}
+            onRefresh={() => loadSocial(sol.id)}
+          />
+        )}
       </article>
 
       {/* Right Side Panel: Ranked List of Other Procedures for the Same Goal */}

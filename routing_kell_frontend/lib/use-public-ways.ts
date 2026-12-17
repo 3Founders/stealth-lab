@@ -14,14 +14,26 @@ import { searchGoals, type PublicGoal } from "./public-goals";
 
 export type WaysState = "idle" | "loading" | "ok" | "error";
 
-export function usePublicWays(pageSize = 12) {
-  const [ways, setWays] = useState<PublicWay[]>([]);
+export function usePublicWays(
+  pageSize = 12,
+  initial?: { ways?: PublicWay[]; hasMore?: boolean; nextCursor?: string | null },
+) {
+  const hasSeed = Boolean(initial?.ways && initial.ways.length > 0);
+  const [ways, setWays] = useState<PublicWay[]>(() => (hasSeed ? initial!.ways! : []));
   const [goals, setGoals] = useState<PublicGoal[]>([]);
-  const [state, setState] = useState<WaysState>("idle");
-  const [hasMore, setHasMore] = useState(false);
+  const [state, setState] = useState<WaysState>(() => (hasSeed ? "ok" : "idle"));
+  const [hasMore, setHasMore] = useState(() => Boolean(initial?.hasMore));
   const [fallback, setFallback] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const cursor = useRef({ query: "", goalId: "", offset: 0, hasMore: false, busy: false, generation: 0 });
+  const cursor = useRef({
+    query: "",
+    goalId: "",
+    offset: hasSeed ? initial!.ways!.length : 0,
+    nextCursor: initial?.nextCursor || "",
+    hasMore: Boolean(initial?.hasMore),
+    busy: false,
+    generation: 0,
+  });
 
   const load = useCallback(async (term: string, goalId = "") => {
     const c = cursor.current;
@@ -29,6 +41,7 @@ export function usePublicWays(pageSize = 12) {
     c.query = term;
     c.goalId = goalId;
     c.offset = 0;
+    c.nextCursor = "";
     c.hasMore = false;
     c.busy = true;
     setWays([]);
@@ -49,6 +62,7 @@ export function usePublicWays(pageSize = 12) {
       return;
     }
     c.offset = page.data.nextOffset;
+    c.nextCursor = page.data.nextCursor || "";
     c.hasMore = page.data.hasMore;
     setWays(page.data.ways);
     setHasMore(page.data.hasMore);
@@ -62,7 +76,7 @@ export function usePublicWays(pageSize = 12) {
     c.busy = true;
     const generation = c.generation;
     setLoadingMore(true);
-    const page = await listPublicWaysPage(c.query, pageSize, c.offset, c.goalId);
+    const page = await listPublicWaysPage(c.query, pageSize, c.offset, c.goalId, c.nextCursor);
     if (generation !== c.generation) {
       c.busy = false;
       setLoadingMore(false);
@@ -72,6 +86,7 @@ export function usePublicWays(pageSize = 12) {
     setLoadingMore(false);
     if (page.kind !== "ok") return;                    // keep what is already on screen
     c.offset = page.data.nextOffset;
+    c.nextCursor = page.data.nextCursor || "";
     c.hasMore = page.data.hasMore;
     setWays((prev) => {
       const seen = new Set(prev.map((w) => w.id));

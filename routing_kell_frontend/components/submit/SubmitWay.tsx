@@ -651,6 +651,11 @@ function NewWay({
           return (
           <li key={s.id} className="sw-step" data-status={s.review_status || undefined}>
             <StepEditor step={s} n={i + 1} onChange={(x) => put(i, x)} />
+            <div className="sw-step-tools">
+              <button type="button" aria-label={`Move step ${i + 1} up`} title="Move step up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+              <button type="button" aria-label={`Move step ${i + 1} down`} title="Move step down" disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
+              <button type="button" aria-label={`Remove step ${i + 1}`} title="Remove step" disabled={steps.length === 1} onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}>−</button>
+            </div>
             {isReused && (
               <div className="sw-reuse-card sw-reuse-applied" role="status">
                 <span>Replaced with optional library Way (pinned).</span>
@@ -734,11 +739,6 @@ function NewWay({
                 </div>
               </div>
             )}
-            <div className="sw-step-tools">
-              <button type="button" aria-label={`Move step ${i + 1} up`} title="Move step up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-              <button type="button" aria-label={`Move step ${i + 1} down`} title="Move step down" disabled={i === steps.length - 1} onClick={() => move(i, 1)}>↓</button>
-              <button type="button" aria-label={`Remove step ${i + 1}`} title="Remove step" disabled={steps.length === 1} onClick={() => setSteps((all) => all.filter((_, j) => j !== i))}>−</button>
-            </div>
           </li>
           );
         })}

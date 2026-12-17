@@ -758,15 +758,25 @@ async def mine(pool: Any, owner_id: str) -> list[dict]:
     return rows
 
 
-async def list_public(pool: Any, *, q: str = "", goal_id: str = "", limit: int = 12, offset: int = 0) -> list[dict]:
+async def list_public(
+    pool: Any,
+    *,
+    q: str = "",
+    goal_id: str = "",
+    limit: int = 12,
+    offset: int = 0,
+    cursor: Optional[str] = None,
+) -> list[dict]:
     """The published-Ways catalogue: the same projection as one Way page, without per-caller licence state."""
-    rows = await public_catalog.list_public(pool, q=q, goal_id=goal_id, limit=limit, offset=offset)
+    rows = await public_catalog.list_public(
+        pool, q=q, goal_id=goal_id, limit=limit, offset=offset, cursor=cursor
+    )
     out: list[dict] = []
     for row in rows:
         row = dict(row)
         row["mode_label"] = intake.MODE_LABEL.get(row.get("mode"), row.get("mode") or "")
         row["price_currency"] = row.get("price_currency") or "INR"
-        row["step_count"] = int(row.get("steps") or 0)
+        row["step_count"] = int(row.get("steps") if row.get("steps") is not None else (row.get("step_count") or 0))
         out.append(row)
     return out
 

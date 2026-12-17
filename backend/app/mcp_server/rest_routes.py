@@ -56,7 +56,7 @@ USER_PREFIXES = ("/v1/import", "/v1/github/claim", "/v1/trials", "/v1/account/mo
                  "/v1/search", "/v1/review", "/v1/admin/reviewers", "/v1/procedures",
                  "/v1/contributors", "/v1/recommendations", "/v1/ads", "/v1/studio",
                  "/v1/admin/metrics", "/v1/me/profile", "/v1/ways", "/v1/attribution", "/v1/latex",
-                 "/v1/discussions", "/v1/ranking")
+                 "/v1/discussions", "/v1/ranking", "/v1/adapters")
 
 #: Service-to-service paths: authenticated by the route itself, never by a user's bearer. The tool bridge is
 #: `/v1/internal/...` because it is versioned beside the surface it serves; the sandbox runner predates that.
@@ -139,12 +139,17 @@ def _build_user_app() -> FastAPI:
     # /v1/me/profile was only on app.main, so the deployed MCP origin answered 404 (and the browser's
     # preflight looked like a CORS failure). Same router, mounted here.
     app.include_router(profile_api.router)
-    from app.api import attribution, discussions, internal_ways, ranking
+    from app.api import attribution, internal_ways
 
     app.include_router(internal_ways.public_router)
     app.include_router(attribution.router)
-    app.include_router(discussions.router)
-    app.include_router(ranking.router)
+    for _mod_name in ("discussions", "ranking", "channel_adapters"):
+        try:
+            _mod = __import__(f"app.api.{_mod_name}", fromlist=["router"])
+            app.include_router(_mod.router)
+        except Exception:  # noqa: BLE001 -- never crash kell-mcp boot on an optional router
+            import logging
+            logging.getLogger(__name__).warning("optional router app.api.%s skipped", _mod_name, exc_info=True)
     return app
 
 

@@ -263,6 +263,10 @@ app.include_router(review.admin)
 # S09: discovery cards and self-serve ads. Mounted here AND on the MCP server (rest_routes), because
 # the deployed service is the MCP one.
 app.include_router(recommendations.router)
+from app.api import channel_adapters as _channel_adapters_api, discussions as _discussions_api, ranking as _ranking_api  # noqa: E402
+app.include_router(_discussions_api.router)
+app.include_router(_ranking_api.router)
+app.include_router(_channel_adapters_api.router)
 app.include_router(ads.router)
 # S07 Studio rollout + S08 metrics. /v1/admin/margins stays where it is (procedure_billing_routes).
 app.include_router(studio.router)

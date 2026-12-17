@@ -9,6 +9,7 @@ import PersonAvatar from "@/components/chat/PersonAvatar";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import {
   fetchHiddenWayIds,
+  fetchSocialBatch,
   formatRelativeTime,
   goalHrefForWay,
   initialsOf,
@@ -17,8 +18,11 @@ import {
   useWayFeedDetails,
   type FeedReview,
   type SocialReactionKind,
+  type SocialViewer,
 } from "@/lib/feed-enrichment";
 import CommentThread from "@/components/feed/CommentThread";
+import DiscriminatedThreadPanel from "@/components/feed/DiscriminatedThreadPanel";
+import { useVisibleImpression } from "@/lib/useVisibleImpression";
 import {
   BookmarkIcon,
   CheckIcon,
@@ -33,20 +37,41 @@ import {
 } from "@/components/feed/FeedIcons";
 import "./feed.css";
 
+export type FeedRankMeta = {
+  postId: string;
+  position: number;
+  reasonCodes?: string[];
+};
+
 function GoalFeedItem({
   way,
   onHide,
+  rankingRequestId,
+  rankMeta,
+  viewerOverlay,
 }: {
   way: PublicWay;
   onHide: (id: string) => void;
+  rankingRequestId?: string;
+  rankMeta?: FeedRankMeta;
+  viewerOverlay?: SocialViewer;
 }) {
-  const { details, refresh } = useWayFeedDetails(way.id);
+  const impressionRef = useVisibleImpression<HTMLElement>({
+    requestId: rankingRequestId || "",
+    surface: "feed",
+    subjectType: "post",
+    subjectId: rankMeta?.postId || way.id,
+    position: rankMeta?.position,
+    enabled: Boolean(rankingRequestId),
+  });
+  // Slice 30: lazy=true eliminates 24+ per-card network requests on homepage mount.
+  const { details, refresh } = useWayFeedDetails(way.id, { lazy: true, initialWay: way });
   const [expandedText, setExpandedText] = useState(false);
-  const [liked, setLiked] = useState(details.social.viewer.liked);
-  const [reposted, setReposted] = useState(details.social.viewer.reposted);
-  const [saved, setSaved] = useState(details.social.viewer.saved);
-  const [likeCount, setLikeCount] = useState(details.social.counts.likes);
-  const [repostCount, setRepostCount] = useState(details.social.counts.reposts);
+  const [liked, setLiked] = useState(viewerOverlay?.liked ?? details.social.viewer.liked);
+  const [reposted, setReposted] = useState(viewerOverlay?.reposted ?? details.social.viewer.reposted);
+  const [saved, setSaved] = useState(viewerOverlay?.saved ?? details.social.viewer.saved);
+  const [likeCount, setLikeCount] = useState(way.counts?.likes ?? details.social.counts.likes);
+  const [repostCount, setRepostCount] = useState(way.counts?.reposts ?? details.social.counts.reposts);
   const [copied, setCopied] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuClosing, setMenuClosing] = useState(false);
@@ -57,14 +82,23 @@ function GoalFeedItem({
   const menuSlide = useSlideHighlight();
 
   useEffect(() => {
+    if (!viewerOverlay) return;
+    setLiked(viewerOverlay.liked);
+    setReposted(viewerOverlay.reposted);
+    setSaved(viewerOverlay.saved);
+  }, [viewerOverlay]);
+
+  useEffect(() => {
     if (!details.loaded) return;
-    setLiked(details.social.viewer.liked);
-    setReposted(details.social.viewer.reposted);
-    setSaved(details.social.viewer.saved);
+    if (!viewerOverlay) {
+      setLiked(details.social.viewer.liked);
+      setReposted(details.social.viewer.reposted);
+      setSaved(details.social.viewer.saved);
+    }
     setLikeCount(details.social.counts.likes);
     setRepostCount(details.social.counts.reposts);
-    setComments(details.reviews);
-  }, [details]);
+    if (details.reviews.length > 0) setComments(details.reviews);
+  }, [details, viewerOverlay]);
 
   async function handleReaction(kind: Exclude<SocialReactionKind, "hide">) {
     const prevLiked = liked;
@@ -177,7 +211,7 @@ function GoalFeedItem({
   }
 
   return (
-    <article className="kf-post">
+    <article className="kf-post" ref={impressionRef}>
       <PersonAvatar
         sub={creatorSub}
         selfSub=""
@@ -332,10 +366,18 @@ function GoalFeedItem({
               aria-label="Replies"
               aria-expanded={repliesOpen}
               title="Replies"
-              onClick={() => setRepliesOpen((v) => !v)}
+              onClick={() => {
+                const next = !repliesOpen;
+                setRepliesOpen(next);
+                if (next && !rankMeta?.postId && comments.length === 0) {
+                  void refresh();
+                }
+              }}
             >
               <CommentIcon />
-              {comments.length > 0 && <span>{comments.length}</span>}
+              {(comments.length || way.counts?.comments || 0) > 0 && (
+                <span>{comments.length || way.counts?.comments || 0}</span>
+              )}
             </button>
 
             <button
@@ -388,50 +430,84 @@ function GoalFeedItem({
           </div>
         </div>
 
-        {/* Instagram-style threaded inline replies */}
-        {(comments.length > 0 || repliesOpen) && (
-          <CommentThread
-            wayId={way.id}
-            variant="instagram"
-            comments={comments}
-            onCommentsChange={setComments}
-            onRefresh={refresh}
-            expanded={repliesOpen}
-            onRequestExpand={() => setRepliesOpen(true)}
-          />
+        {/* Replies: Slice 28 post-scoped thread when postId is available, otherwise legacy CommentThread */}
+        {rankMeta?.postId ? (
+          repliesOpen && (
+            <div style={{ marginTop: 10 }}>
+              <DiscriminatedThreadPanel
+                subjectType="post"
+                subjectId={rankMeta.postId}
+                heading="Post replies"
+                placeholder="Reply to this post…"
+              />
+            </div>
+          )
+        ) : (
+          (comments.length > 0 || repliesOpen) && (
+            <CommentThread
+              wayId={way.id}
+              variant="instagram"
+              comments={comments}
+              onCommentsChange={setComments}
+              onRefresh={refresh}
+              expanded={repliesOpen}
+              onRequestExpand={() => setRepliesOpen(true)}
+            />
+          )
         )}
       </div>
     </article>
   );
 }
 
-export default function GoalFeed({ ways }: { ways: PublicWay[] }) {
+export default function GoalFeed({
+  ways,
+  rankingRequestId,
+  rankMetaByWayId,
+}: {
+  ways: PublicWay[];
+  rankingRequestId?: string;
+  rankMetaByWayId?: Record<string, FeedRankMeta>;
+}) {
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
+  const [viewerById, setViewerById] = useState<Record<string, SocialViewer>>({});
 
   useEffect(() => {
     let live = true;
-    void fetchHiddenWayIds().then((ids) => {
-      if (live && ids.length > 0) {
+    const ids = ways.map((w) => w.id);
+    // Slice 30: 1 batched viewer-state call replaces 12+ per-card /social requests.
+    void Promise.all([fetchHiddenWayIds(), fetchSocialBatch(ids)]).then(([hiddenList, batch]) => {
+      if (!live) return;
+      if (hiddenList.length > 0 || Object.values(batch).some((v) => v.hidden)) {
         setHiddenIds((prev) => {
           const next = new Set(prev);
-          for (const id of ids) next.add(id);
+          for (const id of hiddenList) next.add(id);
+          for (const [id, v] of Object.entries(batch)) {
+            if (v.hidden) next.add(id);
+          }
           return next;
         });
+      }
+      if (Object.keys(batch).length > 0) {
+        setViewerById((prev) => ({ ...prev, ...batch }));
       }
     });
     return () => {
       live = false;
     };
-  }, []);
+  }, [ways]);
 
   const visible = ways.filter((w) => !hiddenIds.has(w.id));
 
   return (
     <div className="kf-stream kf-feed-stage">
-      {visible.map((way) => (
+      {visible.map((way, idx) => (
         <GoalFeedItem
           key={way.id}
           way={way}
+          rankingRequestId={rankingRequestId}
+          rankMeta={rankMetaByWayId?.[way.id] ?? (rankingRequestId ? { postId: way.id, position: idx } : undefined)}
+          viewerOverlay={viewerById[way.id]}
           onHide={(id) => {
             setHiddenIds((prev) => new Set(prev).add(id));
             void toggleWayReaction(id, "hide", true);

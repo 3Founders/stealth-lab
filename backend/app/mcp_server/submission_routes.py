@@ -194,16 +194,47 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
             offset = int(request.query_params.get("offset") or 0)
         except ValueError:
             offset = 0
+        cursor = (request.query_params.get("cursor") or "").strip()[:256] or None
         limit = max(1, min(limit, 50))
         offset = max(0, min(offset, 10_000))
         # Fetch one extra row to answer `has_more` without a second count query; the extra row is
         # never returned. A client can then stop cleanly instead of asking for one empty page.
-        rows = await api.list_public(pool, q=q, goal_id=goal_id, limit=limit + 1, offset=offset)
+        rows = await api.list_public(pool, q=q, goal_id=goal_id, limit=limit + 1, offset=offset, cursor=cursor)
         ways = rows[:limit]
+        from app.submissions.feed_projection import encode_keyset_cursor
+        next_cursor = (
+            encode_keyset_cursor(ways[-1]["created_at"], ways[-1]["id"])
+            if len(rows) > limit and ways and ways[-1].get("created_at")
+            else None
+        )
         resp = _json(request, {"ways": ways, "has_more": len(rows) > limit,
-                               "next_offset": offset + len(ways)})
+                               "next_offset": offset + len(ways),
+                               "next_cursor": next_cursor})
         resp.headers["Cache-Control"] = "public, max-age=15, stale-while-revalidate=60"
         return resp
+
+    @server.custom_route("/v1/goals/submissions/social-batch", methods=["POST", "OPTIONS"], include_in_schema=False)
+    async def submissions_social_batch(request: Request) -> Response:
+        """Slice 30: Batched signed-in viewer overlay (`liked`, `reposted`, `saved`, `hidden`) for <=50 Ways."""
+        from app.services import way_social
+
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers(request))
+        pool = pool_getter()
+        if pool is None:
+            return _error(request, "the server is starting; retry shortly", 503)
+        body = await _body(request)
+        raw_ids = body.get("way_ids")
+        if not isinstance(raw_ids, list):
+            return _error(request, "way_ids must be a list", 400)
+        way_ids = [str(x).strip() for x in raw_ids[:50] if str(x).strip()]
+        viewer_sub = None
+        if request.headers.get("authorization"):
+            subj, refusal = await gate.subject(request)
+            if refusal is None and subj:
+                viewer_sub = subj
+        viewer_by_id = await way_social.batch_viewer_state(pool, way_ids, viewer_user_id=viewer_sub)
+        return _json(request, {"viewer_by_id": viewer_by_id})
 
     @server.custom_route("/v1/goals/public/{goal_id}", methods=["GET", "OPTIONS"], include_in_schema=False)
     async def goal_public_detail(request: Request) -> Response:

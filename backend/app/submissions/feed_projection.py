@@ -1,0 +1,255 @@
+"""Slice 30 — Incremental CQRS read-projection service for `public_feed_cards`.
+
+Why a regular table instead of `REFRESH MATERIALIZED VIEW CONCURRENTLY`:
+On Neon Postgres (copy-on-write storage + autoscaling compute), periodic full-view
+concurrent refreshes churn MVCC dead tuples, bloat indexes, amplify WAL/storage bills,
+and cannot deliver instant read-your-own-writes. Instead, `public_feed_cards` is updated
+incrementally (single-row UPSERT/DELETE/counter bump) on write and read via a single
+indexed keyset scan (<5 ms).
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
+
+logger = logging.getLogger(__name__)
+
+CounterField = Literal["likes_count", "reposts_count", "saves_count", "comments_count"]
+_ALLOWED_COUNTER_FIELDS = frozenset({"likes_count", "reposts_count", "saves_count", "comments_count"})
+
+_GOAL_TREE_SQL = """(WITH RECURSIVE down(goal_id, depth) AS (
+    SELECT {p_gid}::uuid, 0
+    UNION
+    SELECT r.specific_goal_id, down.depth + 1
+      FROM down
+      JOIN goal_relations r ON r.abstract_goal_id = down.goal_id
+       AND r.relation_type = 'SPECIALIZES' AND r.status = 'accepted'
+     WHERE down.depth < 5
+) SELECT goal_id FROM down)"""
+
+
+def encode_keyset_cursor(created_at: Any, card_id: str) -> str:
+    """Encode `(created_at, id)` as an opaque URL-safe base64 keyset cursor."""
+    iso = created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at)
+    raw = json.dumps({"t": iso, "id": str(card_id)}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_keyset_cursor(cursor: Optional[str]) -> Optional[tuple[datetime, str]]:
+    """Decode an opaque keyset cursor into `(datetime, card_id)`, or `None` if invalid."""
+    if not cursor or not str(cursor).strip():
+        return None
+    try:
+        s = str(cursor).strip()
+        pad = "=" * (-len(s) % 4)
+        obj = json.loads(base64.urlsafe_b64decode((s + pad).encode("ascii")).decode("utf-8"))
+        iso = str(obj.get("t") or "").strip()
+        cid = str(obj.get("id") or "").strip()
+        if not iso or not cid:
+            return None
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt, cid
+    except Exception:
+        return None
+
+
+def row_to_public_card(row: dict[str, Any]) -> dict[str, Any]:
+    """Convert a `public_feed_cards` DB row into the hydrated API projection."""
+    from app.services import way_thumbnails as thumbs
+    from app.submissions import api as sub_api
+
+    created_at = row.get("created_at")
+    if hasattr(created_at, "isoformat"):
+        created_at = created_at.isoformat()
+    mode = str(row.get("mode") or "publish_way")
+    thumb_url = thumbs.public_url_for(row.get("id"), row.get("thumb_sha"), row.get("thumb_stored_in"))
+    creator = sub_api._creator_public(
+        row.get("creator_name"),
+        row.get("creator_username"),
+        row.get("owner_sub"),
+    )
+    preview = row.get("output_preview_json")
+    if isinstance(preview, str):
+        try:
+            preview = json.loads(preview)
+        except json.JSONDecodeError:
+            preview = {}
+    if not isinstance(preview, dict):
+        preview = {}
+    return {
+        "id": str(row["id"]),
+        "goal_id": str(row["goal_id"]) if row.get("goal_id") else None,
+        "goal_name": str(row.get("goal_name") or ""),
+        "description": str(row.get("description") or ""),
+        "mode": mode,
+        "mode_label": sub_api.MODE_LABELS.get(mode, mode),
+        "status": str(row.get("status") or "approved"),
+        "created_at": created_at,
+        "parent_procedure_id": str(row["parent_procedure_id"]) if row.get("parent_procedure_id") else None,
+        "price_paise": row.get("price_paise"),
+        "price_currency": str(row.get("price_currency") or "INR"),
+        "step_count": int(row.get("step_count") or 0),
+        "thumb_url": thumb_url,
+        "thumb_source": row.get("thumb_source"),
+        "creator": creator,
+        "output_preview": preview or None,
+        "counts": {
+            "likes": int(row.get("likes_count") or 0),
+            "reposts": int(row.get("reposts_count") or 0),
+            "saves": int(row.get("saves_count") or 0),
+            "comments": int(row.get("comments_count") or 0),
+        },
+    }
+
+
+def build_feed_cards_query(
+    *,
+    term: str = "",
+    goal_id: str = "",
+    limit: int = 12,
+    offset: int = 0,
+    cursor: Optional[str] = None,
+) -> tuple[str, list[Any]]:
+    """Build a parameterized single-table SQL query against `public_feed_cards`."""
+    where: list[str] = []
+    args: list[Any] = []
+
+    decoded = decode_keyset_cursor(cursor)
+    if decoded is not None:
+        dt, cid = decoded
+        args.extend([dt, cid])
+        where.append(f"(created_at, id) < (${len(args) - 1}::timestamptz, ${len(args)}::text)")
+
+    if term:
+        args.append(term)
+        p_term = f"${len(args)}"
+        where.append(
+            f"(search_tsv @@ websearch_to_tsquery('english', {p_term}) "
+            f"OR lower(goal_name) LIKE '%' || lower({p_term}) || '%' "
+            f"OR lower(description) LIKE '%' || lower({p_term}) || '%')"
+        )
+
+    if goal_id:
+        args.append(goal_id)
+        p_gid = f"${len(args)}"
+        where.append(f"goal_id IN {_GOAL_TREE_SQL.format(p_gid=p_gid)}")
+
+    where_sql = f"WHERE {' AND '.join(where)}" if where else ""
+    args.append(max(1, min(int(limit), 51)))
+    p_lim = f"${len(args)}"
+
+    offset_sql = ""
+    if decoded is None and offset > 0:
+        args.append(max(0, int(offset)))
+        offset_sql = f"OFFSET ${len(args)}"
+
+    sql = f"""SELECT id, parent_procedure_id::text AS parent_procedure_id,
+                     goal_id::text AS goal_id, goal_name, description, mode, status,
+                     price_paise, price_currency, step_count, owner_sub,
+                     creator_name, creator_username, thumb_sha, thumb_stored_in, thumb_source,
+                     output_preview_json, likes_count, reposts_count, saves_count, comments_count,
+                     created_at
+                FROM public_feed_cards
+               {where_sql}
+               ORDER BY created_at DESC, id DESC
+               LIMIT {p_lim} {offset_sql}"""
+    return sql, args
+
+
+async def query_public_feed_cards(
+    pool: Any,
+    *,
+    term: str = "",
+    goal_id: str = "",
+    limit: int = 12,
+    offset: int = 0,
+    cursor: Optional[str] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Read from `public_feed_cards`. Returns `None` if the table is not yet migrated or empty."""
+    sql, args = build_feed_cards_query(term=term, goal_id=goal_id, limit=limit, offset=offset, cursor=cursor)
+    try:
+        rows = await pool.fetch(sql, *args)
+    except Exception as exc:  # noqa: BLE001 -- UndefinedTableError before migration 289 runs
+        if "public_feed_cards" in str(exc):
+            return None
+        logger.warning("public_feed_cards read fallback triggered: %s", exc)
+        return None
+    if not rows and not term and not goal_id and offset == 0 and not cursor:
+        # Table exists but has not been backfilled yet; fall back to live hydrated query.
+        return None
+    return [row_to_public_card(dict(r)) for r in rows]
+
+
+async def bump_public_feed_counter(pool: Any, card_id: str, field: CounterField, delta: int) -> None:
+    """Increment/decrement an aggregate counter on `public_feed_cards` (no-op if not migrated)."""
+    if field not in _ALLOWED_COUNTER_FIELDS or delta == 0:
+        return
+    try:
+        await pool.execute(
+            f"UPDATE public_feed_cards SET {field} = GREATEST(0, {field} + $2), updated_at = now() WHERE id = $1",
+            str(card_id),
+            int(delta),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def delete_public_feed_card(pool: Any, card_id: str) -> None:
+    """Remove a hidden/withdrawn card from `public_feed_cards`."""
+    try:
+        await pool.execute("DELETE FROM public_feed_cards WHERE id = $1", str(card_id))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
+    """Idempotently populate `public_feed_cards` from approved `goal_submissions` and public `procedures`."""
+    try:
+        res1 = await pool.execute(
+            """INSERT INTO public_feed_cards (
+                   id, source_kind, parent_procedure_id, goal_id, goal_name, description,
+                   mode, status, price_paise, price_currency, step_count,
+                   owner_sub, creator_name, creator_username, created_at, updated_at
+               )
+               SELECT g.id::text, 'submission', g.parent_procedure_id,
+                      COALESCE(g.goal_id, p.achieves_goal_id),
+                      g.goal_name, COALESCE(g.description, ''),
+                      COALESCE(g.mode, 'publish_way'), g.status,
+                      p.price_paise, COALESCE(p.price_currency, 'INR'),
+                      (SELECT count(*) FROM goal_submission_steps s WHERE s.submission_id = g.id),
+                      g.owner_id, cr.display_name, cr.username, g.created_at, now()
+                 FROM goal_submissions g
+                 JOIN procedures p ON p.id = g.parent_procedure_id
+                 LEFT JOIN LATERAL (
+                     SELECT u.display_name, cp.username
+                       FROM users u
+                       LEFT JOIN contributor_profiles cp ON cp.user_id = u.id
+                      WHERE u.id::text = g.owner_id OR u.external_subject = g.owner_id
+                      LIMIT 1
+                 ) cr ON true
+                WHERE g.status IN ('approved', 'ai_approved')
+                  AND g.hidden_at IS NULL
+                  AND p.price_paise IS NOT NULL
+                ORDER BY g.created_at DESC
+                LIMIT $1
+               ON CONFLICT (id) DO UPDATE SET
+                   goal_id = EXCLUDED.goal_id,
+                   goal_name = EXCLUDED.goal_name,
+                   description = EXCLUDED.description,
+                   status = EXCLUDED.status,
+                   price_paise = EXCLUDED.price_paise,
+                   step_count = EXCLUDED.step_count,
+                   creator_name = EXCLUDED.creator_name,
+                   creator_username = EXCLUDED.creator_username,
+                   updated_at = now()""",
+            int(limit),
+        )
+        return int(str(res1).split()[-1]) if res1 else 0
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("backfill_public_feed_cards skipped: %s", exc)
+        return 0
