@@ -1191,7 +1191,7 @@ impl NativeHal {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Some((_, bytes)) = self.fetch_locator_bytes(loc, run_id).await {
+            if let Ok(Some((_, bytes))) = self.fetch_locator_bytes(loc, run_id, false).await {
                 let raw = String::from_utf8_lossy(&bytes);
                 let clipped: String = raw.chars().take(24_000).collect();
                 if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
@@ -1231,6 +1231,8 @@ impl NativeHal {
         }
         let resolve_ssrf = self.ssrf_guard
             && self.model_endpoint.as_deref() != Some(target_url);
+        let call_started = std::time::Instant::now();
+        let mut attempts: u8 = 1;
         let mut response = http::guarded_post_json_with_timeout(
             &self.guarded,
             target_url,
@@ -1242,12 +1244,27 @@ impl NativeHal {
             http::MODEL_REQUEST_TIMEOUT,
         )
         .await?;
-        for (attempt, delay_ms) in [(1u8, 2_000u64), (2u8, 5_000u64)] {
-            if !matches!(response.status, 429 | 502 | 503 | 504) {
+        for (attempt, base_delay_ms) in [(1u8, 1_000u64), (2u8, 3_000u64), (3u8, 8_000u64)] {
+            let body_unavailable = response.status == 503
+                || response
+                    .body
+                    .to_string()
+                    .contains("MODEL_UNAVAILABLE");
+            let transient = matches!(response.status, 429 | 502 | 503 | 504) || body_unavailable;
+            if !transient {
                 break;
             }
-            self.note(format!("model:retry_{attempt}_status_{}", response.status));
+            let jitter_ms = (call_started.elapsed().subsec_millis() as u64) % 350;
+            let delay_ms = response
+                .retry_after_secs
+                .map(|s| s * 1_000)
+                .unwrap_or(base_delay_ms + jitter_ms);
+            self.note(format!(
+                "model:retry_{attempt}_status_{}_sleep_{delay_ms}ms",
+                response.status
+            ));
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            attempts += 1;
             response = http::guarded_post_json_with_timeout(
                 &self.guarded,
                 target_url,
@@ -1258,6 +1275,11 @@ impl NativeHal {
             )
             .await?;
         }
+        self.note(format!(
+            "model:telemetry provider={target_url} attempts={attempts} status={} latency_ms={}",
+            response.status,
+            call_started.elapsed().as_millis()
+        ));
         if is_context_overflow_response(response.status, &response.body) {
             let current_bytes = serde_json::to_vec(&body).map(|v| v.len()).unwrap_or(0);
             let retry_budget = retry_budget_bytes(current_bytes, &response.body);
@@ -1591,7 +1613,7 @@ impl NativeHal {
                     if let Some((bytes, _)) = self.fetch_blob_bytes(run_id, digest).await {
                         if bytes.len() <= 4 * 1024 * 1024 {
                             blobs_b64.insert(
-                                uri.to_string(),
+                                path.clone(),
                                 Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
                             );
                         }
@@ -1858,14 +1880,24 @@ impl NativeHal {
     }
 
     /// Fetch a step's `- locator:` (`https://...` or `bb:sha256/<hex>`) for mounting or prompt injection.
-    async fn fetch_locator_bytes(&self, locator: &str, run_id: &str) -> Option<(String, Vec<u8>)> {
+    /// Automatically rewrites Google Drive share URLs, follows SSRF-checked redirects & Drive
+    /// confirmation interstitials, extracts real `Content-Disposition` filenames, and fails closed
+    /// on HTML masquerading as code/script/Drive artifacts.
+    async fn fetch_locator_bytes(
+        &self,
+        locator: &str,
+        run_id: &str,
+        require_code: bool,
+    ) -> Result<Option<(String, Vec<u8>)>, HalError> {
         let loc = locator.trim();
         if let Some(digest) = loc
             .strip_prefix("bb:sha256/")
             .or_else(|| loc.strip_prefix("bb://sha256/"))
             .map(str::trim)
         {
-            let (bytes, mime) = self.fetch_blob_bytes(run_id, digest).await?;
+            let Some((bytes, mime)) = self.fetch_blob_bytes(run_id, digest).await else {
+                return Ok(None);
+            };
             let ext = if mime.contains("pdf") {
                 "pdf"
             } else if mime.contains("json") {
@@ -1877,22 +1909,15 @@ impl NativeHal {
             } else {
                 "txt"
             };
-            return Some((format!("locator.{ext}"), bytes));
+            return Ok(Some((format!("locator.{ext}"), bytes)));
         }
         if loc.starts_with("https://") || loc.starts_with("http://") {
-            let text = http::guarded_get_text(&self.guarded, loc, self.ssrf_guard)
-                .await
-                .ok()?;
-            let fname = loc
-                .split('?')
-                .next()
-                .and_then(|p| p.rsplit('/').next())
-                .filter(|s| !s.is_empty() && s.len() <= 100)
-                .unwrap_or("locator.txt")
-                .to_string();
-            return Some((fname, text.into_bytes()));
+            let fetched =
+                http::guarded_fetch_locator(&self.guarded, loc, self.ssrf_guard, require_code)
+                    .await?;
+            return Ok(Some((fetched.filename, fetched.bytes)));
         }
-        None
+        Ok(None)
     }
 
     /// Execute a `[model]` step that declared `- harness: <name>` (e.g. `pi`, `opencode`, `auto`,
@@ -2018,17 +2043,24 @@ impl NativeHal {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if let Some((fname, bytes)) = self.fetch_locator_bytes(loc, run_id).await {
-                if bytes.len() <= 4 * 1024 * 1024 {
-                    use base64::Engine as _;
-                    if let Some(obj) = body.as_object_mut() {
-                        obj.insert("locator_filename".to_string(), Value::String(fname));
-                        obj.insert(
-                            "locator_b64".to_string(),
-                            Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-                        );
+            match self.fetch_locator_bytes(loc, run_id, false).await {
+                Ok(Some((fname, bytes))) => {
+                    if bytes.len() <= 4 * 1024 * 1024 {
+                        use base64::Engine as _;
+                        if let Some(obj) = body.as_object_mut() {
+                            obj.insert("locator_filename".to_string(), Value::String(fname));
+                            obj.insert(
+                                "locator_b64".to_string(),
+                                Value::String(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                            );
+                        }
                     }
                 }
+                Ok(None) => {}
+                Err(HalError::Protocol(msg)) if msg.starts_with("LOCATOR_HTML_PAYLOAD:") => {
+                    return Err(HalError::Protocol(msg));
+                }
+                Err(_) => {}
             }
         }
         let headers: Vec<(String, String)> = self
@@ -2117,7 +2149,8 @@ impl NativeHal {
                 invocation.url
             )));
         };
-        let script = http::guarded_get_text(&self.guarded, &invocation.url, self.ssrf_guard).await?;
+        let fetched = http::guarded_fetch_locator(&self.guarded, &invocation.url, self.ssrf_guard, true).await?;
+        let script = String::from_utf8_lossy(&fetched.bytes).into_owned();
         self.note(format!("python:{}", invocation.url));
         let sandbox_network = invocation
             .inputs
@@ -2264,9 +2297,12 @@ impl NativeHal {
             "run_id": run_id,
             "step_coord": invocation.coord.raw_id,
         });
+        let trace_id = htn_core::telemetry::deterministic_trace_id(run_id);
+        let span_id = htn_core::telemetry::deterministic_span_id(run_id, &invocation.coord.raw_id, 1, "mcp");
         let mut headers = vec![
             ("content-type".to_string(), "application/json".to_string()),
             ("x-idempotency-key".to_string(), format!("{run_id}:{}", invocation.coord.raw_id)),
+            ("traceparent".to_string(), htn_core::telemetry::format_traceparent(&trace_id, &span_id)),
         ];
         if let Some(token) = &self.internal_token {
             headers.push(("x-htn-internal-token".to_string(), token.clone()));

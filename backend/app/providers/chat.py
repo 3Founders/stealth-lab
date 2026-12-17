@@ -27,6 +27,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import random
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional, Sequence
@@ -53,6 +55,39 @@ ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
 # Sampling and format controls that are forwarded as given (type-checked below). Everything not listed is dropped.
 _NUMBERS = ("temperature", "top_p", "presence_penalty", "frequency_penalty")
 _PASSTHROUGH = ("tool_choice", "parallel_tool_calls", "response_format", "seed", "stop")
+_TRANSIENT_RETRY_STATUSES = frozenset({429, 502, 503, 504})
+_DEFAULT_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 3.0, 8.0)
+
+
+def _retry_delays_s() -> tuple[float, ...]:
+    raw = (os.environ.get("KELL_LLM_RETRY_DELAYS_S") or "").strip()
+    if raw:
+        try:
+            vals = tuple(max(0.0, float(x.strip())) for x in raw.split(",") if x.strip())
+            if vals:
+                return vals[:5]
+        except ValueError:
+            pass
+    return _DEFAULT_RETRY_DELAYS_S
+
+
+def _is_transient_provider_failure(exc: ProviderCallFailed) -> bool:
+    """True for transient 429/502/503/504/transport/MODEL_UNAVAILABLE outages; false for hard 4xx."""
+    if exc.status is not None:
+        if exc.status in _TRANSIENT_RETRY_STATUSES:
+            return True
+        if 400 <= exc.status < 500:
+            return False
+    return bool(exc.transport or exc.outage or "MODEL_UNAVAILABLE" in str(exc))
+
+
+def _retry_sleep_s(base_delay: float, exc: ProviderCallFailed) -> float:
+    retry_after = getattr(exc, "retry_after_s", None)
+    if isinstance(retry_after, (int, float)) and retry_after > 0:
+        return min(float(retry_after), 15.0)
+    if base_delay <= 0:
+        return 0.0
+    return base_delay * random.uniform(0.85, 1.15)
 _RESPONSE_TEXT_KEEP = 100_000
 
 
@@ -276,6 +311,11 @@ async def chat(pool: Any, scope: AccessScope, params: ChatParams, *, fallback_mo
             fell_back.append({"unit": unit, "refused": str(exc)})
             continue
         outcome.requested_unit, outcome.fell_back = params.unit, fell_back
+        if fell_back:
+            if outcome.usage is None:
+                outcome.usage = {}
+            outcome.usage["fallback_triggered"] = True
+            outcome.usage["fallback_count"] = len(fell_back)
         return outcome
     raise ProviderCallFailed("no model could answer: " + json.dumps(fell_back))   # unreachable: the loop returns or raises
 
@@ -294,33 +334,66 @@ async def _chat_unit(pool, scope, unit, params, *, actor, tenant_id, org_id, gov
     attempts: list[dict[str, Any]] = []
     first_denial: Optional[ProviderCallDenied] = None
     first_refusal: Optional[ProviderCallFailed] = None
-    for conn, spec in service._rotation(offers):
-        try:
-            outcome = await _start_one(pool, scope, unit, conn, spec, params, actor=actor, tenant_id=tenant_id,
-                                       org_id=org_id, governed=governed, data_class=data_class,
-                                       max_cost_usd=max_cost_usd, tool=tool, on_done=on_done)
-        except ProviderCallDenied as exc:
-            # A refusal that is about the CALLER (their data class, their organisation) is not a model that could not
-            # answer: it stops here, so a pinned request reports the real problem instead of MODEL_UNAVAILABLE.
-            if not _about_the_model(exc):
-                raise
-            first_denial = first_denial or exc
-            attempts.append({"connection_id": conn.connection_id, "refused": str(exc)})
+    delays = _retry_delays_s()
+    total_attempts = 0
+    for offer_idx, (conn, spec) in enumerate(service._rotation(offers)):
+        offer_err: Optional[ProviderCallFailed] = None
+        for retry_idx in range(len(delays) + 1):
+            total_attempts += 1
+            try:
+                outcome = await _start_one(pool, scope, unit, conn, spec, params, actor=actor, tenant_id=tenant_id,
+                                           org_id=org_id, governed=governed, data_class=data_class,
+                                           max_cost_usd=max_cost_usd, tool=tool, on_done=on_done)
+            except ProviderCallDenied as exc:
+                # A refusal that is about the CALLER (their data class, their organisation) is not a model that could not
+                # answer: it stops here, so a pinned request reports the real problem instead of MODEL_UNAVAILABLE.
+                if not _about_the_model(exc):
+                    raise
+                first_denial = first_denial or exc
+                attempts.append({"connection_id": conn.connection_id, "refused": str(exc)})
+                offer_err = None
+                break
+            except ProviderCallFailed as exc:
+                if not exc.outage and not exc.model_refused:
+                    raise
+                if exc.model_refused:
+                    # The account/policy behind this endpoint does not allow the model. Another endpoint offering the
+                    # same model may, and the caller can move to the next model when every endpoint refuses it.
+                    first_refusal = first_refusal or exc
+                    attempts.append({"connection_id": conn.connection_id, "error": str(exc)})
+                    offer_err = None
+                    break
+                offer_err = exc
+                if retry_idx < len(delays) and _is_transient_provider_failure(exc):
+                    wait_s = _retry_sleep_s(delays[retry_idx], exc)
+                    log.warning(
+                        "llm_gateway_retry provider=%s connection=%s model=%s attempt=%d status=%s sleep_s=%.2f",
+                        conn.provider, conn.connection_id, spec.model, retry_idx + 1, exc.status, wait_s,
+                    )
+                    if wait_s > 0:
+                        await asyncio.sleep(wait_s)
+                    continue
+                if exc.outage:
+                    HEALTH.record_failure(conn.connection_id, spec.unit, status=exc.status, transport=exc.transport,
+                                          error=str(exc))
+                attempts.append({"connection_id": conn.connection_id, "error": str(exc), "attempts": retry_idx + 1})
+                break
+            HEALTH.record_success(conn.connection_id, spec.unit)
+            fallback_triggered = offer_idx > 0
+            if outcome.usage is None:
+                outcome.usage = {}
+            outcome.usage.setdefault("attempt_count", total_attempts)
+            outcome.usage.setdefault("fallback_triggered", fallback_triggered)
+            outcome.usage.setdefault("provider", conn.provider)
+            outcome.usage.setdefault("connection_id", conn.connection_id)
+            log.info(
+                "llm_gateway_call provider=%s connection=%s model=%s attempts=%d fallback=%s latency_ms=%s",
+                conn.provider, conn.connection_id, spec.model, total_attempts, fallback_triggered,
+                outcome.usage.get("latency_ms"),
+            )
+            return outcome
+        if offer_err is not None:
             continue
-        except ProviderCallFailed as exc:
-            if not exc.outage and not exc.model_refused:
-                raise
-            if exc.model_refused:
-                # The account/policy behind this endpoint does not allow the model. Another endpoint offering the
-                # same model may, and the caller can move to the next model when every endpoint refuses it.
-                first_refusal = first_refusal or exc
-            if exc.outage:
-                HEALTH.record_failure(conn.connection_id, spec.unit, status=exc.status, transport=exc.transport,
-                                      error=str(exc))
-            attempts.append({"connection_id": conn.connection_id, "error": str(exc)})
-            continue
-        HEALTH.record_success(conn.connection_id, spec.unit)
-        return outcome
     if first_refusal is not None and not any("error" in a for a in attempts):
         raise first_refusal
     if first_denial is not None and not any("error" in a for a in attempts):

@@ -86,6 +86,7 @@ pub struct HttpOutcome {
     pub status: u16,
     pub location: Option<String>,
     pub metered_cost_inr: Option<f64>,
+    pub retry_after_secs: Option<u64>,
     pub body: Value,
 }
 
@@ -382,6 +383,354 @@ pub async fn guarded_get_text(
     get_text(client, url).await
 }
 
+/// Fetched locator artifact with its resolved filename and raw bytes.
+#[derive(Clone, Debug)]
+pub struct LocatorFetch {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+    pub final_url: String,
+}
+
+/// Extract a Google Drive file ID from `/file/d/<ID>/view`, `/open?id=<ID>`, or `/uc?...id=<ID>`.
+pub fn extract_google_drive_file_id(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "drive.google.com" && host != "drive.usercontent.google.com" {
+        return None;
+    }
+    let path = parsed.path();
+    // /file/d/<ID>/...
+    if let Some(rest) = path.strip_prefix("/file/d/") {
+        let id = rest.split('/').next().unwrap_or("").trim();
+        if is_valid_gdrive_id(id) {
+            return Some(id.to_string());
+        }
+    }
+    // /open?id=<ID> or /uc?id=<ID>&export=download or /download?id=<ID>
+    if matches!(path, "/open" | "/uc" | "/download") {
+        for (k, v) in parsed.query_pairs() {
+            if k == "id" && is_valid_gdrive_id(v.trim()) {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_valid_gdrive_id(id: &str) -> bool {
+    (10..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Rewrite Google Drive share URLs (`/file/d/<ID>/view`, `/open?id=<ID>`, `/uc?id=<ID>`) to
+/// direct download `https://drive.google.com/uc?export=download&id=<ID>`.
+pub fn rewrite_google_drive_url(raw_url: &str) -> (String, bool) {
+    if let Some(id) = extract_google_drive_file_id(raw_url) {
+        return (
+            format!("https://drive.google.com/uc?export=download&id={id}"),
+            true,
+        );
+    }
+    (raw_url.trim().to_string(), false)
+}
+
+/// Extract a safe basename from an HTTP `Content-Disposition` header (`filename*=UTF-8''...` or `filename="..."`).
+pub fn extract_content_disposition_filename(header_val: &str) -> Option<String> {
+    let mut candidate: Option<String> = None;
+    for part in header_val.split(';') {
+        let trimmed = part.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("filename*=")
+            .or_else(|| trimmed.strip_prefix("FILENAME*="))
+        {
+            let val = rest.trim().trim_matches('"');
+            let encoded = val
+                .split_once("''")
+                .map(|(_, r)| r)
+                .unwrap_or(val);
+            let decoded = percent_decode_utf8(encoded);
+            if let Some(safe) = sanitize_locator_filename(&decoded) {
+                return Some(safe);
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("filename=")
+            .or_else(|| trimmed.strip_prefix("FILENAME="))
+        {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if let Some(safe) = sanitize_locator_filename(val) {
+                candidate = Some(safe);
+            }
+        }
+    }
+    candidate
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub fn sanitize_locator_filename(raw: &str) -> Option<String> {
+    let base = raw
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        return None;
+    }
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '.' || c == '_') {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// True when `bytes` begins with an HTML document (`<!DOCTYPE html` or `<html`), ignoring BOM/whitespace.
+pub fn is_html_payload(bytes: &[u8]) -> bool {
+    let trimmed = bytes
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(bytes);
+    let prefix = String::from_utf8_lossy(&trimmed[..trimmed.len().min(512)]);
+    let low = prefix.trim_start().to_ascii_lowercase();
+    low.starts_with("<!doctype html") || low.starts_with("<html")
+}
+
+/// Parse Google Drive's virus-scan / large-file confirmation HTML interstitial and return the
+/// direct confirmation download URL, if present.
+pub fn parse_gdrive_confirm_url(html: &str, current_url: &str) -> Option<String> {
+    // 1. Modern Drive confirmation form: <form id="download-form" action="https://drive.usercontent.google.com/download" ...>
+    if let Some(action_pos) = html.find("action=\"") {
+        let rest = &html[action_pos + 8..];
+        if let Some(end_q) = rest.find('"') {
+            let action = rest[..end_q].replace("&amp;", "&");
+            if action.contains("drive.usercontent.google.com") || action.contains("drive.google.com") {
+                if let Ok(mut target) = url::Url::parse(&action) {
+                    let mut pairs: Vec<(String, String)> = Vec::new();
+                    let mut cursor = html;
+                    while let Some(idx) = cursor.find("<input") {
+                        cursor = &cursor[idx + 6..];
+                        let Some(gt) = cursor.find('>') else {
+                            break;
+                        };
+                        let tag = &cursor[..gt];
+                        if let (Some(name), Some(val)) = (
+                            extract_html_attr(tag, "name"),
+                            extract_html_attr(tag, "value"),
+                        ) {
+                            if matches!(name.as_str(), "id" | "export" | "confirm" | "uuid" | "at") {
+                                pairs.push((name, val));
+                            }
+                        }
+                        cursor = &cursor[gt + 1..];
+                    }
+                    if !pairs.is_empty() {
+                        {
+                            let mut qp = target.query_pairs_mut();
+                            for (k, v) in pairs {
+                                qp.append_pair(&k, &v);
+                            }
+                        }
+                        return Some(target.to_string());
+                    }
+                }
+            }
+        }
+    }
+    // 2. Legacy Drive confirm token link: confirm=<token>
+    if let Some(pos) = html.find("confirm=") {
+        let rest = &html[pos + 8..];
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .collect();
+        if !token.is_empty() {
+            if let Ok(mut parsed) = url::Url::parse(current_url) {
+                parsed.query_pairs_mut().append_pair("confirm", &token);
+                return Some(parsed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_html_attr(tag: &str, attr: &str) -> Option<String> {
+    let needle = format!("{attr}=\"");
+    let pos = tag.find(&needle)?;
+    let rest = &tag[pos + needle.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].replace("&amp;", "&"))
+}
+
+fn filename_from_url_fallback(raw_url: &str, content_type: &str) -> String {
+    if let Ok(parsed) = url::Url::parse(raw_url) {
+        if let Some(seg) = parsed.path_segments().and_then(|s| s.last()) {
+            let low = seg.to_ascii_lowercase();
+            if !matches!(low.as_str(), "" | "view" | "edit" | "preview" | "uc" | "open" | "download") {
+                if let Some(safe) = sanitize_locator_filename(seg) {
+                    return safe;
+                }
+            }
+        }
+    }
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("python") {
+        "locator.py".to_string()
+    } else if ct.contains("json") {
+        "locator.json".to_string()
+    } else if ct.contains("javascript") {
+        "locator.js".to_string()
+    } else {
+        "locator.txt".to_string()
+    }
+}
+
+fn expects_non_html_artifact(raw_url: &str, resolved_filename: &str, is_gdrive: bool, require_code: bool) -> bool {
+    let low_fn = resolved_filename.to_ascii_lowercase();
+    if low_fn.ends_with(".html") || low_fn.ends_with(".htm") {
+        return false;
+    }
+    if require_code || is_gdrive {
+        return true;
+    }
+    let path = raw_url.split('?').next().unwrap_or("").to_ascii_lowercase();
+    [".py", ".js", ".ts", ".mjs", ".sh", ".bash", ".json", ".yaml", ".yml", ".toml", ".rs", ".go", ".sql"]
+        .iter()
+        .any(|ext| path.ends_with(ext) || low_fn.ends_with(ext))
+}
+
+/// Fetch a `- locator:` HTTP(S) artifact with Google Drive `/view` rewriting, SSRF-checked
+/// redirects (up to 5 hops), Drive virus-scan interstitial resolution, real `Content-Disposition`
+/// filename extraction, and fail-closed HTML detection for code/script/Drive artifacts.
+pub async fn guarded_fetch_locator(
+    client: &reqwest::Client,
+    raw_url: &str,
+    resolve: bool,
+    require_code: bool,
+) -> Result<LocatorFetch, HalError> {
+    let (mut current_url, is_gdrive) = rewrite_google_drive_url(raw_url);
+    let mut confirmed_once = false;
+
+    for _hop in 0..=5u8 {
+        let host = outbound_host(&current_url, resolve).await?;
+        let _permit = enter(&host).await?;
+        let response = client
+            .get(&current_url)
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| HalError::Transport(format!("GET {current_url}: {e}")))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let loc = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    HalError::Transport(format!("GET {current_url} answered {status} without Location"))
+                })?;
+            let base = url::Url::parse(&current_url)
+                .map_err(|e| HalError::Transport(format!("invalid locator url {current_url}: {e}")))?;
+            let next = base
+                .join(loc)
+                .map_err(|e| HalError::Transport(format!("invalid redirect Location {loc}: {e}")))?;
+            current_url = next.to_string();
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(HalError::Transport(format!(
+                "GET {current_url} answered {status}"
+            )));
+        }
+        let cd_filename = response
+            .headers()
+            .get(reqwest::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(extract_content_disposition_filename);
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|e| HalError::Transport(format!("GET {current_url} body: {e}")))?
+            .to_vec();
+
+        if is_gdrive && !confirmed_once && is_html_payload(&bytes) {
+            let html = String::from_utf8_lossy(&bytes);
+            if let Some(confirm_url) = parse_gdrive_confirm_url(&html, &current_url) {
+                confirmed_once = true;
+                current_url = confirm_url;
+                continue;
+            }
+        }
+
+        let filename = cd_filename
+            .unwrap_or_else(|| filename_from_url_fallback(&current_url, &content_type));
+
+        if expects_non_html_artifact(raw_url, &filename, is_gdrive, require_code)
+            && is_html_payload(&bytes)
+        {
+            return Err(HalError::Protocol(format!(
+                "LOCATOR_HTML_PAYLOAD: locator `{raw_url}` resolved to HTML (`{filename}`) instead of raw source/data \
+                 (check file sharing permissions or use a direct download link)"
+            )));
+        }
+
+        return Ok(LocatorFetch {
+            filename,
+            bytes,
+            content_type,
+            final_url: current_url,
+        });
+    }
+
+    Err(HalError::Transport(format!(
+        "GET {raw_url}: exceeded maximum redirect hops (5)"
+    )))
+}
+
 /// A 3xx from a guarded request is a refusal, not a hop.
 fn refuse_redirect(status: u16, url: &str) -> Result<(), HalError> {
     if (300..400).contains(&status) {
@@ -406,6 +755,12 @@ async fn read(response: reqwest::Response, url: &str) -> Result<HttpOutcome, Hal
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value >= 0.0);
+    let retry_after_secs = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|secs| secs.clamp(1, 15));
     let text = response
         .text()
         .await
@@ -419,6 +774,7 @@ async fn read(response: reqwest::Response, url: &str) -> Result<HttpOutcome, Hal
         status,
         location,
         metered_cost_inr,
+        retry_after_secs,
         body,
     })
 }

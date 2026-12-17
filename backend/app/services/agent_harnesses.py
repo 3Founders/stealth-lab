@@ -166,15 +166,23 @@ async def _build_workspace_hydration_preamble(
     payload_json = json.dumps(hydrated)
     preamble = (
         "import base64 as _ws_b64, hashlib as _ws_hl, json as _ws_json, os as _ws_os\n"
+        "_ws_root = _ws_os.environ.get('KELL_WORKSPACE_ROOT') or '/home/node/work'\n"
+        "_ws_prev = _ws_os.path.join(_ws_root, 'prev_out')\n"
+        "_ws_os.makedirs(_ws_prev, exist_ok=True)\n"
         f"for _ws_p, _ws_sha, _ws_b in _ws_json.loads({payload_json!r}):\n"
-        "    _ws_os.makedirs(_ws_os.path.dirname(_ws_p), exist_ok=True)\n"
-        "    if _ws_os.path.isfile(_ws_p):\n"
-        "        try:\n"
-        "            if _ws_hl.sha256(open(_ws_p, 'rb').read()).hexdigest() == _ws_sha:\n"
-        "                continue\n"
-        "        except Exception:\n"
-        "            pass\n"
-        "    open(_ws_p, 'wb').write(_ws_b64.b64decode(_ws_b))\n"
+        "    _ws_raw = _ws_b64.b64decode(_ws_b)\n"
+        "    _ws_targets = [_ws_p]\n"
+        "    if _ws_p.startswith('/out/'):\n"
+        "        _ws_targets.append(_ws_os.path.join(_ws_prev, _ws_p[5:]))\n"
+        "    for _ws_t in _ws_targets:\n"
+        "        _ws_os.makedirs(_ws_os.path.dirname(_ws_t), exist_ok=True)\n"
+        "        if _ws_os.path.isfile(_ws_t):\n"
+        "            try:\n"
+        "                if _ws_hl.sha256(open(_ws_t, 'rb').read()).hexdigest() == _ws_sha:\n"
+        "                    continue\n"
+        "            except Exception:\n"
+        "                pass\n"
+        "        open(_ws_t, 'wb').write(_ws_raw)\n"
     )
     return preamble, [p for p, _, _ in hydrated]
 
@@ -571,7 +579,16 @@ def build_pi_cli_preamble(
 
         _PRELOADED_STDIN = _pi_sys.stdin.read().strip()
         _PI_CFG = _pi_json.loads({pi_cfg!r})
-        _pi_os.makedirs("/workspace", exist_ok=True)
+        _pi_work_root = _pi_os.environ.get("KELL_WORKSPACE_ROOT") or "/home/node/work"
+        _pi_os.makedirs(_pi_work_root, exist_ok=True)
+        _pi_os.makedirs(_pi_os.path.join(_pi_work_root, "artifacts"), exist_ok=True)
+        _pi_os.makedirs(_pi_os.path.join(_pi_work_root, "prev_out"), exist_ok=True)
+        for _pi_alias in ("/work", "/workspace"):
+            if _pi_alias != _pi_work_root and not _pi_os.path.exists(_pi_alias):
+                try:
+                    _pi_os.symlink(_pi_work_root, _pi_alias)
+                except OSError:
+                    pass
         _pi_os.makedirs("/out", exist_ok=True)
         _pi_bin = (
             _pi_shutil.which("pi")
@@ -601,18 +618,18 @@ def build_pi_cli_preamble(
                 with open(_pi_os.path.join(_pi_dir, "models.json"), "w", encoding="utf-8") as _mf:
                     _pi_json.dump(_models_doc, _mf)
                 if _PI_CFG.get("mcp_cfg"):
-                    with open("/workspace/.mcp.json", "w", encoding="utf-8") as _mcf:
+                    with open(_pi_os.path.join(_pi_work_root, ".mcp.json"), "w", encoding="utf-8") as _mcf:
                         _pi_json.dump(_PI_CFG["mcp_cfg"], _mcf)
                 _pi_prompt = (
-                    "You are running inside a Kell sandbox (/workspace) with full shell and file tools. "
-                    "Be turn-efficient: batch file writes, Python scripts, and LaTeX/pdflatex compilations into as few shell commands as possible. "
-                    "Write final deliverables into /out/ and return your complete final answer.\\n\\n"
+                    f"You are running inside a Kell sandbox (persistent run workspace: /work -> {{_pi_work_root}}, also linked at /workspace) with full shell and file tools. "
+                    "Be turn-efficient: reuse existing files in /work (such as /work/repo_full, /work/artifacts/, and /work/prev_out/) instead of re-cloning or rebuilding. "
+                    "Write final deliverables into /out/ (or $KELL_OUTPUT_DIR) and return your complete final answer.\\n\\n"
                     + _PI_CFG["prompt"]
                     + ("\\n\\nStep inputs (JSON):\\n" + _PRELOADED_STDIN[:24000] if _PRELOADED_STDIN else "")
                 )
                 _pi_proc = _pi_sub.run(
                     [_pi_bin, "--provider", "kell", "--model", _PI_CFG["model"], "--no-session", "-p", _pi_prompt],
-                    cwd="/workspace",
+                    cwd=_pi_work_root,
                     capture_output=True,
                     text=True,
                     timeout=_PI_CFG["timeout_s"],
@@ -704,11 +721,22 @@ async def run_agent(
     workspace_hydration_preamble, hydrated_paths = await _build_workspace_hydration_preamble(
         inputs, run_id=run_id, pool=pool
     )
+    ws_note = (
+        "\n\n<persistent_workspace>\n"
+        "- Persistent run workspace: `/work` (also linked at `/workspace` and `/home/node/work`). "
+        "Files written under `/work/` (e.g. `/work/repo_full`, `/work/artifacts/`) persist across steps in this run; "
+        "check `/work/` before re-cloning or regenerating prior step outputs.\n"
+        "- Prior step `/out/` deliverables are also hydrated into `/work/prev_out/`.\n"
+    )
     if hydrated_paths:
-        effective_prompt = (
-            f"{effective_prompt}\n\n"
-            f"[Hydrated {len(hydrated_paths)} prior workspace file(s) onto disk: {', '.join(hydrated_paths)}]"
+        prev_out_paths = [f"/work/prev_out/{p[5:]}" for p in hydrated_paths if p.startswith("/out/")]
+        ws_note += (
+            f"- Hydrated {len(hydrated_paths)} prior artifact(s): {', '.join(hydrated_paths)}"
+            + (f" (mirrored at {', '.join(prev_out_paths)})" if prev_out_paths else "")
+            + "\n"
         )
+    ws_note += "</persistent_workspace>"
+    effective_prompt = f"{effective_prompt}{ws_note}"
     locator_mount_preamble = ""
     if locator_filename and locator_b64:
         safe_fn = "".join(c if c.isalnum() or c in (".", "_", "-") else "_" for c in locator_filename)[:120] or "locator.dat"

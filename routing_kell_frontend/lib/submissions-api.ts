@@ -48,7 +48,7 @@ export interface StepIn {
   review_status?: "reviewing" | "ai_approved" | "approved" | "rejected";
   review_reason?: string;
 }
-export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string; forked_from_id?: string }
+export interface SubmissionIn { goal: string; description?: string; steps: StepIn[]; specializes?: string; forked_from_id?: string; raw_markdown?: string }
 
 export interface StepMatch {
   submission_id: string;
@@ -250,6 +250,7 @@ export function submissionsApi(deps: SubmissionsDeps) {
     goal: s.goal.trim(), description: (s.description || "").trim(), steps: s.steps.map(cleanStep),
     ...(s.specializes?.trim() ? { specializes: s.specializes.trim() } : {}),
     ...(s.forked_from_id?.trim() ? { forked_from_id: s.forked_from_id.trim() } : {}),
+    ...(s.raw_markdown?.trim() ? { raw_markdown: s.raw_markdown } : {}),
   });
   return {
     preview: (s: SubmissionIn) => call<Preview>("POST", "/submissions/preview", body(s)),

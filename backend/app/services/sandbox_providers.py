@@ -24,9 +24,13 @@ import json
 import logging
 import os
 import shlex
+import shutil
 import struct
+import tarfile
+import tempfile
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
@@ -91,6 +95,50 @@ def _needs_harness(script: str) -> bool:
     return "KellHarness" in low or "harness_run_token" in low or "/harness/tools/" in low
 
 
+_TEMPLATE_DIRECTIVE_ENVS: dict[str, str] = {
+    "kell-latex": "AGENT37_LATEX_TEMPLATE",
+    "kell-sec": "AGENT37_SEC_TEMPLATE",
+    "kell-formal-data": "AGENT37_FORMAL_DATA_TEMPLATE",
+    "kell-db": "AGENT37_DB_TEMPLATE",
+    "kell-harness": "AGENT37_HARNESS_TEMPLATE",
+}
+
+
+def _explicit_template_hint(script: str) -> str:
+    """Optional `# kell-template: <name>` directive inside a script to pin a specialized Agent37 image."""
+    for line in str(script or "").splitlines()[:20]:
+        s = line.strip().lower()
+        if "kell-template:" in s:
+            _, _, rest = s.partition("kell-template:")
+            name = rest.strip().split()[0] if rest.strip() else ""
+            if name in _TEMPLATE_DIRECTIVE_ENVS:
+                return _env(_TEMPLATE_DIRECTIVE_ENVS[name])
+    return ""
+
+
+def _needs_sec(script: str) -> bool:
+    low = str(script or "").lower()
+    return any(tok in low for tok in (
+        "mcpsec", "mcp-security-scanner", "mcpwn", "mcp-safeguard", "agent-scan",
+        "semgrep", "schemathesis", "nuclei", "inspect_ai", "inspect eval",
+        "agentdojo", "garak", "pyrit", "inotifywait", "prompt-injection", "prompt-guard",
+    ))
+
+
+def _needs_db(script: str) -> bool:
+    low = str(script or "").lower()
+    return any(tok in low for tok in ("squawk", "pgroll", "pg_locks", "atlas migrate", "pg_ctlcluster"))
+
+
+def _needs_formal_data(script: str) -> bool:
+    low = str(script or "").lower()
+    return any(tok in low for tok in (
+        "import z3", "from z3 ", "crosshair", "hypothesis-crosshair", "ortools",
+        "docling", "cleanlab", "datatrove", "sloptotal", "infracost", "ast-grep",
+        "presidio_analyzer", "import duckdb", "from grim",
+    ))
+
+
 def _agent37_network_spec(network: str) -> Any:
     if network == "deny-all":
         return "deny-all"
@@ -106,8 +154,23 @@ def _agent37_network_spec(network: str) -> Any:
 
 
 def _agent37_template(script: str) -> str:
+    explicit = _explicit_template_hint(script)
+    if explicit:
+        return explicit
     if _needs_latex(script):
         t = _env("AGENT37_LATEX_TEMPLATE")
+        if t:
+            return t
+    if _needs_sec(script):
+        t = _env("AGENT37_SEC_TEMPLATE")
+        if t:
+            return t
+    if _needs_db(script):
+        t = _env("AGENT37_DB_TEMPLATE")
+        if t:
+            return t
+    if _needs_formal_data(script):
+        t = _env("AGENT37_FORMAL_DATA_TEMPLATE")
         if t:
             return t
     if _needs_harness(script):
@@ -149,7 +212,148 @@ WARM_LEASE_TTL_S = 1800
 MAX_CONCURRENT_PER_VM = max(1, min(int(os.environ.get("KELL_SANDBOX_MAX_CONCURRENT_PER_VM") or "2"), 4))
 MIN_WARM_FREE_DISK_MB = max(128, int(os.environ.get("KELL_SANDBOX_MIN_FREE_DISK_MB") or "512"))
 MAX_WARM_MEM_PSI_AVG10 = float(os.environ.get("KELL_SANDBOX_MAX_MEM_PSI_AVG10") or "40.0")
+MAX_WORK_SNAPSHOT_BYTES = max(1 * 1024 * 1024, int(os.environ.get("KELL_WORK_SNAPSHOT_MAX_BYTES") or str(32 * 1024 * 1024)))
+WORK_SNAPSHOT_TTL_S = max(300, int(os.environ.get("KELL_WORK_SNAPSHOT_TTL_S") or str(WARM_LEASE_TTL_S)))
 WORKSPACE_ROOT = "/home/node/work"
+
+
+def _symlink_work_aliases_cmd(work_dir: str) -> str:
+    """Ensure `/work` and `/workspace` resolve to the run's persistent `work_dir` (`/home/node/work`)."""
+    q = shlex.quote(work_dir)
+    return (
+        f"mkdir -p {q} {q}/artifacts {q}/prev_out && "
+        f"for _alias in /work /workspace; do "
+        f"if [ \"$_alias\" != {q} ]; then "
+        f"if [ -L \"$_alias\" ]; then ln -sfn {q} \"$_alias\"; "
+        f"elif [ ! -e \"$_alias\" ]; then ln -s {q} \"$_alias\" 2>/dev/null || true; "
+        f"elif [ -d \"$_alias\" ] && [ -z \"$(ls -A \"$_alias\" 2>/dev/null)\" ]; then rmdir \"$_alias\" 2>/dev/null && ln -s {q} \"$_alias\" 2>/dev/null || true; "
+        f"fi; fi; done"
+    )
+
+
+class RunWorkspaceStore:
+    """Bounded run-scoped persistent workspace snapshot store keyed by `(run_id, zone)`.
+
+    Backs ephemeral sandboxes (Modal / E2B / Daytona) and recycled Agent37 VMs so files written
+    to `/work` (e.g. `/work/repo_full`, `/work/artifacts/`) survive across steps within a run,
+    stay strictly isolated between concurrent runs, and are reaped on `teardown_run(run_id)` or TTL.
+    """
+
+    def __init__(self, base_dir: Optional[Path] = None) -> None:
+        self._base_dir = base_dir
+
+    def _root(self) -> Path:
+        if self._base_dir is not None:
+            root = self._base_dir
+        else:
+            env_dir = _env("KELL_SANDBOX_WORK_SNAPSHOT_DIR")
+            root = Path(env_dir) if env_dir else (Path(tempfile.gettempdir()) / "kell_run_workspaces")
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    @staticmethod
+    def _safe_id(raw: str) -> str:
+        cleaned = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(raw or "").strip())
+        return cleaned[:96] or "unknown"
+
+    def _snap_path(self, run_id: str, zone: str) -> Path:
+        return self._root() / self._safe_id(run_id) / f"{self._safe_id(zone)}.tar.gz"
+
+    def reap_expired(self) -> int:
+        reaped = 0
+        now = time.time()
+        root = self._root()
+        for run_dir in list(root.iterdir()):
+            if not run_dir.is_dir():
+                continue
+            try:
+                mtime = max((p.stat().st_mtime for p in run_dir.rglob("*") if p.is_file()), default=run_dir.stat().st_mtime)
+                if (now - mtime) > WORK_SNAPSHOT_TTL_S:
+                    shutil.rmtree(run_dir, ignore_errors=True)
+                    reaped += 1
+            except OSError:
+                continue
+        return reaped
+
+    def save(self, run_id: str, network: str, tar_gz_bytes: bytes) -> bool:
+        if not run_id or not tar_gz_bytes:
+            return False
+        if len(tar_gz_bytes) > MAX_WORK_SNAPSHOT_BYTES:
+            logger.warning(
+                "RunWorkspaceStore: snapshot for run=%s zone=%s (%d bytes) exceeded KELL_WORK_SNAPSHOT_MAX_BYTES (%d); skipping persist",
+                run_id,
+                _zone_for_network(network),
+                len(tar_gz_bytes),
+                MAX_WORK_SNAPSHOT_BYTES,
+            )
+            return False
+        self.reap_expired()
+        zone = _zone_for_network(network)
+        path = self._snap_path(run_id, zone)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(tar_gz_bytes)
+        tmp.replace(path)
+        return True
+
+    def load(self, run_id: str, network: str) -> Optional[bytes]:
+        if not run_id:
+            return None
+        zone = _zone_for_network(network)
+        path = self._snap_path(run_id, zone)
+        if not path.is_file():
+            return None
+        try:
+            if (time.time() - path.stat().st_mtime) > WORK_SNAPSHOT_TTL_S:
+                path.unlink(missing_ok=True)
+                return None
+            data = path.read_bytes()
+            return data if 0 < len(data) <= MAX_WORK_SNAPSHOT_BYTES else None
+        except OSError:
+            return None
+
+    def delete(self, run_id: str) -> bool:
+        if not run_id:
+            return False
+        run_dir = self._root() / self._safe_id(run_id)
+        if run_dir.exists():
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return True
+        return False
+
+
+WORK_SNAPSHOTS = RunWorkspaceStore()
+
+_SNAPSHOT_PACK_PY = (
+    "import base64, io, os, sys, tarfile\n"
+    "root = os.path.realpath(os.environ.get('KELL_WORKSPACE_ROOT', '/home/node/work'))\n"
+    "max_b = int(os.environ.get('KELL_WORK_SNAPSHOT_MAX_BYTES', str(32*1024*1024)))\n"
+    "skip = {'.git', '.kell', 'node_modules', '__pycache__', '.venv', 'venv', 'target', '.pytest_cache', '.mypy_cache', '.cache', 'dist', 'build'}\n"
+    "buf = io.BytesIO()\n"
+    "total = 0\n"
+    "skipped_cap = 0\n"
+    "if os.path.isdir(root):\n"
+    " with tarfile.open(fileobj=buf, mode='w:gz', compresslevel=1) as tf:\n"
+    "  for dp, dns, fns in os.walk(root):\n"
+    "   dns[:] = sorted(d for d in dns if d not in skip)\n"
+    "   for fn in sorted(fns):\n"
+    "    fp = os.path.join(dp, fn)\n"
+    "    if os.path.islink(fp) or not os.path.isfile(fp): continue\n"
+    "    sz = os.path.getsize(fp)\n"
+    "    if sz > 8*1024*1024 or total + sz > max_b:\n"
+    "     skipped_cap += 1\n"
+    "     continue\n"
+    "    rel = os.path.relpath(fp, root)\n"
+    "    tf.add(fp, arcname=rel, recursive=False)\n"
+    "    total += sz\n"
+    "raw = buf.getvalue()\n"
+    "if skipped_cap:\n"
+    " sys.stderr.write(f'[kell-workspace] snapshot skipped {skipped_cap} file(s) due to {max_b}-byte cap\\n')\n"
+    "if len(raw) > max_b:\n"
+    " sys.stderr.write(f'[kell-workspace] compressed snapshot ({len(raw)} bytes) exceeded {max_b}-byte cap; not persisted\\n')\n"
+    "elif total > 0:\n"
+    " print(base64.b64encode(raw).decode('ascii'))\n"
+)
 _SANDBOX_MEM_ENV = "NODE_OPTIONS=--max-old-space-size=1024 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1"
 _SANDBOX_ULIMIT_PREFIX = "(ulimit -c 0 2>/dev/null || true); (ulimit -u 256 2>/dev/null || true)"
 _WARM_HEALTH_PROBE_CMD = (
@@ -331,7 +535,7 @@ class WarmSandboxPool:
                 "resources": {"cpu": 2, "memory": 4, "disk": 8},
                 "auto_sleep": True,
                 "idle_timeout_seconds": WARM_IDLE_SECONDS,
-                "auto_delete_seconds": WARM_LEASE_TTL_S,
+                "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
                 "network": _agent37_network_spec(network),
             }
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -351,6 +555,14 @@ class WarmSandboxPool:
             }
             await self._db_upsert_lease(run_id, zone, template, str(iid))
             return str(iid), False
+
+    def active_template(self, *, run_id: str, network: str) -> Optional[str]:
+        """Return the template of an active warm lease for `(run_id, zone)`, if any."""
+        zone = _zone_for_network(network)
+        for (rid, z, tpl), _entry in self._leases.items():
+            if rid == run_id and z == zone:
+                return tpl
+        return None
 
     def get_tree_hash(self, *, run_id: str, network: str, template: Optional[str] = None) -> Optional[str]:
         zone = _zone_for_network(network)
@@ -471,8 +683,10 @@ WARM_POOL = WarmSandboxPool()
 
 
 async def teardown_run(run_id: str) -> dict[str, Any]:
-    """Delete all warm sandbox leases owned by `run_id`."""
-    return await WARM_POOL.teardown_run(run_id)
+    """Delete all warm sandbox leases and persisted workspace snapshots owned by `run_id`."""
+    res = await WARM_POOL.teardown_run(run_id)
+    res["workspace_snapshot_deleted"] = WORK_SNAPSHOTS.delete(run_id)
+    return res
 
 
 async def reconcile_orphan_sandboxes(pool: Any = None) -> dict[str, Any]:
@@ -592,7 +806,11 @@ class Agent37:
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
         sandbox = (_env("AGENT37_SANDBOX_URL") or "https://sandbox.agent37.app").rstrip("/")
         interpreter, ext = LANGUAGE[language]
-        template = _agent37_template(script)
+        template = (
+            WARM_POOL.active_template(run_id=str(run_id).strip(), network=network)
+            if (run_id and str(run_id).strip() and step_coord in ("checkout", "commit"))
+            else None
+        ) or _agent37_template(script)
         started = time.monotonic()
         timeout = httpx.Timeout(connect=15.0, read=float(timeout_s), write=30.0, pool=15.0)
         warm = bool(run_id and str(run_id).strip())
@@ -630,7 +848,9 @@ class Agent37:
                         )
                     else:
                         work_dir = WORKSPACE_ROOT
-                        clone_cmd = f"mkdir -p {shlex.quote(WORKSPACE_ROOT)}"
+                        clone_cmd = _symlink_work_aliases_cmd(work_dir)
+                    if branch_mode:
+                        clone_cmd = f"{clone_cmd} && {_symlink_work_aliases_cmd(work_dir)}"
                     setup_prefix = (
                         f"{_SANDBOX_ULIMIT_PREFIX}; {clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
                         f"&& cd {shlex.quote(work_dir)} "
@@ -645,7 +865,7 @@ class Agent37:
                         "resources": {"cpu": 2, "memory": 4, "disk": 8},
                         "auto_sleep": True,
                         "idle_timeout_seconds": min(MIN_IDLE_SECONDS, WARM_IDLE_SECONDS),
-                        "auto_delete_seconds": WARM_LEASE_TTL_S,
+                        "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
                         "network": _agent37_network_spec(network),
                     }
                     made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -702,25 +922,51 @@ class Agent37:
                                         continue
                             except Exception:  # noqa: BLE001 -- health probe is best-effort
                                 pass
+                        # If this warm VM was newly created or recycled, restore any persisted run workspace snapshot.
+                        if warm and not reused and not branch_mode and step_coord not in ("checkout", "commit"):
+                            snap = WORK_SNAPSHOTS.load(clean_run_id, network)
+                            if snap:
+                                try:
+                                    snap_remote = f"{tmp_dir}/ws_restore.tar.gz"
+                                    await client.post(
+                                        exec_url,
+                                        headers=exec_headers,
+                                        json={"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(tmp_dir)}"},
+                                    )
+                                    await self._write_chunked(client, exec_url, exec_headers, snap_remote, snap)
+                                    await client.post(
+                                        exec_url,
+                                        headers=exec_headers,
+                                        json={"command": f"tar -xzf {shlex.quote(snap_remote)} -C {shlex.quote(WORKSPACE_ROOT)} 2>/dev/null; rm -f {shlex.quote(snap_remote)}"},
+                                    )
+                                except Exception:  # noqa: BLE001 -- snapshot restore is best-effort
+                                    pass
                         payload = json.dumps(stdin if stdin is not None else {})
+
+                        async def _post_exec(body: dict[str, Any]) -> httpx.Response:
+                            resp = await client.post(exec_url, headers=exec_headers, json=body)
+                            deadline = time.monotonic() + min(90.0, float(timeout_s))
+                            delay = 1.5
+                            while resp.status_code in (409, 503) and time.monotonic() < deadline:
+                                await asyncio.sleep(delay)
+                                delay = min(delay * 1.35, 5.0)
+                                resp = await client.post(exec_url, headers=exec_headers, json=body)
+                            return resp
+
                         if len(script.encode("utf-8")) + len(payload.encode("utf-8")) <= 32_000:
                             cmd = f"{setup_prefix} && {shell_command(script, interpreter, script_path, payload)}"
-                            ran = await client.post(exec_url, headers=exec_headers, json={"command": cmd})
+                            ran = await _post_exec({"command": cmd})
                         else:
-                            mk = await client.post(
-                                exec_url,
-                                headers=exec_headers,
-                                json={"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir or '/tmp')}"},
+                            mk = await _post_exec(
+                                {"command": f"mkdir -p {shlex.quote(WORKSPACE_ROOT)} {shlex.quote(out_dir)} {shlex.quote(tmp_dir or '/tmp')}"},
                             )
                             if warm and attempt == 0 and mk.status_code in (404, 410):
                                 WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
                                 continue
                             await self._write_chunked(client, exec_url, exec_headers, script_path, script.encode("utf-8"))
                             await self._write_chunked(client, exec_url, exec_headers, payload_path, payload.encode("utf-8"))
-                            ran = await client.post(
-                                exec_url,
-                                headers=exec_headers,
-                                json={"command": f"{setup_prefix} && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
+                            ran = await _post_exec(
+                                {"command": f"{setup_prefix} && {interpreter} {shlex.quote(script_path)} < {shlex.quote(payload_path)}"},
                             )
                         if warm and attempt == 0 and ran.status_code in (404, 410):
                             WARM_POOL.evict(run_id=clean_run_id, network=network, template=template, instance_id=iid)
@@ -750,6 +996,20 @@ class Agent37:
                                 artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
                         except Exception:  # noqa: BLE001 -- artifact collection is best-effort
                             pass
+                        # Persist a bounded run-scoped `/work` snapshot so recycled VMs / fallback providers keep `/work`.
+                        if warm and code == 0 and not branch_mode and not oom_evicted and step_coord not in ("checkout", "commit"):
+                            try:
+                                pk = await client.post(
+                                    exec_url,
+                                    headers=exec_headers,
+                                    json={"command": f"KELL_WORKSPACE_ROOT={shlex.quote(WORKSPACE_ROOT)} python3 -c {shlex.quote(_SNAPSHOT_PACK_PY)}"},
+                                )
+                                if pk.status_code < 400:
+                                    b64_snap = ((pk.json() or {}).get("stdout") or "").strip()
+                                    if b64_snap:
+                                        WORK_SNAPSHOTS.save(clean_run_id, network, base64.b64decode(b64_snap))
+                            except Exception:  # noqa: BLE001 -- snapshot save is best-effort
+                                pass
                         res = _result(self.name, code, out.get("stdout"), out.get("stderr"), started)
                         if artifacts:
                             res["artifacts"] = artifacts
@@ -808,15 +1068,29 @@ def _artifact_mime(name: str) -> str:
 
 
 _MODAL_RUNNER = (
-    "import json, os, shlex, subprocess, sys\n"
+    "import base64, io, json, os, shlex, subprocess, sys, tarfile\n"
     "os.makedirs('/out', exist_ok=True)\n"
+    "os.makedirs('/home/node/work/artifacts', exist_ok=True)\n"
+    "os.makedirs('/home/node/work/prev_out', exist_ok=True)\n"
+    "for _a in ('/work', '/workspace'):\n"
+    "    if not os.path.exists(_a):\n"
+    "        try: os.symlink('/home/node/work', _a)\n"
+    "        except OSError: pass\n"
     "os.environ['KELL_OUTPUT_DIR'] = '/out'\n"
+    "os.environ['KELL_WORKSPACE_ROOT'] = '/home/node/work'\n"
     "env = json.loads(sys.stdin.read())\n"
+    "snap_b64 = env.get('workspace_snapshot_b64') or ''\n"
+    "if snap_b64:\n"
+    "    try:\n"
+    "        with tarfile.open(fileobj=io.BytesIO(base64.b64decode(snap_b64)), mode='r:gz') as tf:\n"
+    "            tf.extractall('/home/node/work')\n"
+    "    except Exception:\n"
+    "        pass\n"
     "path = env['path']\n"
     "with open(path, 'w', encoding='utf-8') as f:\n"
     "    f.write(env['script'])\n"
     "cmd = shlex.split(env['interpreter']) + [path]\n"
-    "p = subprocess.run(cmd, input=env['payload'].encode('utf-8'))\n"
+    "p = subprocess.run(cmd, input=env['payload'].encode('utf-8'), cwd='/home/node/work')\n"
     "sys.exit(p.returncode)\n"
 )
 
@@ -828,11 +1102,13 @@ class Modal:
     def configured(self) -> bool:
         return bool(_env("MODAL_TOKEN_ID") and _env("MODAL_TOKEN_SECRET"))
 
-    async def exec_script(self, language, script, stdin, timeout_s, network) -> dict:
+    async def exec_script(self, language, script, stdin, timeout_s, network, *, run_id: Optional[str] = None) -> dict:
         import modal                                      # heavy; only when this provider runs
 
         interpreter, ext = LANGUAGE[language]
         started = time.monotonic()
+        clean_run_id = str(run_id or "").strip()
+        snap_bytes = WORK_SNAPSHOTS.load(clean_run_id, network) if clean_run_id else None
         app = await modal.App.lookup.aio("htn-sandbox", create_if_missing=True)
         if _needs_latex(script):
             image = modal.Image.debian_slim(python_version="3.12").apt_install(
@@ -863,6 +1139,7 @@ class Modal:
                 "interpreter": interpreter,
                 "script": script,
                 "payload": payload,
+                "workspace_snapshot_b64": base64.b64encode(snap_bytes).decode("ascii") if snap_bytes else "",
             }).encode("utf-8")
             proc = await sb.exec.aio("python3", "-c", _MODAL_RUNNER, timeout=timeout_s)
             for i in range(0, len(envelope), 32768):
@@ -873,6 +1150,16 @@ class Modal:
             code = await proc.wait.aio()
             out = await proc.stdout.read.aio()
             err = await proc.stderr.read.aio()
+            # Persist `/work` snapshot back to `WORK_SNAPSHOTS` for the next step in this run.
+            if clean_run_id and exit_code({"exit_code": code}) == 0:
+                try:
+                    pk = await sb.exec.aio("python3", "-c", _SNAPSHOT_PACK_PY, timeout=20)
+                    await pk.wait.aio()
+                    b64_snap = (await pk.stdout.read.aio() or "").strip()
+                    if b64_snap:
+                        WORK_SNAPSHOTS.save(clean_run_id, network, base64.b64decode(b64_snap))
+                except Exception:  # noqa: BLE001 -- snapshot capture is best-effort
+                    pass
             # Collect up to 4 generated files from /out (e.g. compiled PDFs) so callers can attach them to Canvas.
             try:
                 ls = await sb.exec.aio(
@@ -1133,6 +1420,8 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
                     language, script, stdin, timeout_s, network,
                     run_id=run_id, step_coord=step_coord, branch_mode=branch_mode,
                 )
+            elif isinstance(adapter, Modal):
+                out = await adapter.exec_script(language, script, stdin, timeout_s, network, run_id=run_id)
             else:
                 out = await adapter.exec_script(language, script, stdin, timeout_s, network)
             out["language"] = language
@@ -1157,42 +1446,36 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
 _WORKSPACE_CHECKOUT_PY = """
 import base64, hashlib, json, os, sys
 root = os.path.realpath(os.environ.get("KELL_WORKSPACE_ROOT", "/home/node/work"))
+prev_out = os.path.join(root, "prev_out")
 os.makedirs(root, exist_ok=True)
+os.makedirs(prev_out, exist_ok=True)
 req = json.loads(sys.stdin.read() or "{}")
-manifest = req.get("manifest") or {}   # {rel_path: sha256_hex}
-blobs = req.get("blobs") or {}         # {rel_path: b64_bytes}
+manifest = req.get("manifest") or {}   # {rel_path: sha256_hex or bb:sha256/<hex>}
+blobs = req.get("blobs") or {}         # {rel_path or uri: b64_bytes}
 written, skipped, deleted = [], [], []
-# Delete files not in manifest (excluding .kell/)
-for dirpath, dirnames, filenames in os.walk(root):
-    dirnames[:] = [d for d in dirnames if d not in (".kell", "node_modules", "__pycache__", ".git")]
-    for fn in filenames:
-        full = os.path.join(dirpath, fn)
-        rel = os.path.relpath(full, root).replace("\\\\", "/")
-        if rel not in manifest and not os.path.islink(full):
-            try:
-                os.remove(full)
-                deleted.append(rel)
-            except OSError:
-                pass
+# Non-destructive sync: NEVER delete existing `/work` files (like `/work/repo_full` or `/work/artifacts/`).
 for rel, expected_sha in manifest.items():
     norm = os.path.normpath(rel).replace("\\\\", "/").lstrip("/")
     if not norm or norm.startswith("..") or "/../" in norm:
         continue
-    full = os.path.realpath(os.path.join(root, norm))
+    sha_hex = str(expected_sha or "").removeprefix("bb:sha256/").removeprefix("bb://sha256/").strip().lower()
+    # Map prior `/out/<name>` artifacts into `/work/prev_out/<name>` (and keep relative paths under `root`).
+    dest_rel = os.path.join("prev_out", norm[4:]) if norm.startswith("out/") else norm
+    full = os.path.realpath(os.path.join(root, dest_rel))
     if not full.startswith(root + os.sep):
         continue
     if os.path.isfile(full):
         cur_sha = hashlib.sha256(open(full, "rb").read()).hexdigest()
-        if cur_sha == expected_sha:
-            skipped.append(norm)
+        if cur_sha == sha_hex:
+            skipped.append(dest_rel)
             continue
-    b64 = blobs.get(rel) or blobs.get(norm)
+    b64 = blobs.get(rel) or blobs.get(norm) or blobs.get(expected_sha) or blobs.get(sha_hex)
     if b64 is None:
         continue
     os.makedirs(os.path.dirname(full), exist_ok=True)
     with open(full, "wb") as fh:
         fh.write(base64.b64decode(b64))
-    written.append(norm)
+    written.append(dest_rel)
 print(json.dumps({"written": written, "skipped": skipped, "deleted": deleted}))
 """
 

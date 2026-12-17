@@ -35,6 +35,7 @@ export default function SubmitWay({
   initial,
   initialView,
   draft,
+  rawMarkdown,
   onDraftChange,
   onSubmitted,
   onBack,
@@ -46,6 +47,7 @@ export default function SubmitWay({
   initial?: string;
   initialView?: "new" | "list";
   draft?: WayDraft;
+  rawMarkdown?: string;
   onDraftChange?: (next: WayDraft) => void;
   onSubmitted?: (id: string) => void;
   onBack?: () => void;
@@ -67,6 +69,7 @@ export default function SubmitWay({
         <NewWay
           api={api}
           draft={draft}
+          rawMarkdown={rawMarkdown}
           onDraftChange={onDraftChange}
           onDone={(id) => {
             if (onSubmitted) onSubmitted(id);
@@ -187,11 +190,13 @@ function NewWay({
   api,
   onDone,
   draft,
+  rawMarkdown,
   onDraftChange,
 }: {
   api: SubmissionsApi;
   onDone: (id: string) => void;
   draft?: WayDraft;
+  rawMarkdown?: string;
   onDraftChange?: (next: WayDraft) => void;
 }) {
   const controlled = draft !== undefined && onDraftChange !== undefined;
@@ -444,6 +449,7 @@ function NewWay({
         steps: usable,
         specializes: controlled ? draft.specializes : undefined,
         forked_from_id: controlled ? draft.forked_from_id : undefined,
+        raw_markdown: rawMarkdown?.trim() || undefined,
       });
       const failed = await saveDeclaredInputs(api, out.id, usable);
       try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* storage blocked */ }

@@ -343,6 +343,34 @@ def _title(text: str) -> str:
     return first[:120] if len(first) <= 120 else first[:117].rstrip() + "..."
 
 
+_TRUNCATED_YAML_SCALAR_RE = re.compile(r"^[|>][+-]?(?:\r?\n|$)")
+_RAW_MD_CHECK_RE = re.compile(r"^\s*-\s*check\s*:\s*\S+", re.I | re.M)
+_RAW_MD_BLOCK_PROMPT_RE = re.compile(r"^\s*-\s*prompt\s*:\s*[|>][+-]?\s*$", re.I | re.M)
+
+
+def _validate_raw_markdown_integrity(raw_markdown: str, steps: list[Step]) -> None:
+    """Reject submissions where a stale frontend parser truncated `- prompt: |` or dropped `- check:`."""
+    md = (raw_markdown or "").strip()
+    if not md:
+        return
+    raw_checks = _RAW_MD_CHECK_RE.findall(md)
+    if raw_checks:
+        compiled_checks = [s.check for s in steps if s.kind == "automated" and s.check]
+        if not compiled_checks:
+            raise SubmissionError(
+                f"procedure.md declares {len(raw_checks)} `- check:` gate(s), but none were preserved in the "
+                "submitted steps (likely a stale Studio browser bundle). Hard-refresh Studio (Ctrl+Shift+R) and resubmit."
+            )
+    if _RAW_MD_BLOCK_PROMPT_RE.search(md):
+        auto_steps = [s for s in steps if s.kind == "automated"]
+        for st in auto_steps:
+            if st.prompt and _TRUNCATED_YAML_SCALAR_RE.match(st.prompt):
+                raise SubmissionError(
+                    f"step {st.order} prompt starts with an unparsed YAML block scalar (`|`); "
+                    "hard-refresh Studio (Ctrl+Shift+R) and resubmit."
+                )
+
+
 def parse(payload: Any) -> Submission:
     """The submission as sent, checked. Raises SubmissionError with a sentence the person can act on."""
     if not isinstance(payload, dict):
@@ -379,6 +407,11 @@ def parse(payload: Any) -> Submission:
         elif not (prompt or locator):
             raise SubmissionError(f"{where} is automated: give kell a prompt, a locator (a script, website, file or "
                                   "tool), or both")
+        if kind == "automated" and prompt and _TRUNCATED_YAML_SCALAR_RE.match(prompt):
+            raise SubmissionError(
+                f"{where} prompt appears truncated at a YAML block scalar (`{prompt.splitlines()[0]}`); "
+                "hard-refresh Studio (Ctrl+Shift+R) or send the full prompt text without a leading `|`."
+            )
         title = _text(raw.get("title"), f"{where} title", MAX_NAME)
         if not title and not (description_i or prompt):
             raise SubmissionError(f"{where} has only a locator: give it a title that says what it achieves "
@@ -412,6 +445,12 @@ def parse(payload: Any) -> Submission:
         steps.append(Step(i, kind, title, description_i, prompt, locator, step_produces,
                           coord=coord, sweep=sweep, harness=harness, model=raw_model, inputs=step_inputs,
                           check=raw_check, input_bindings=step_input_bindings))
+    raw_markdown = _text(
+        payload.get("raw_markdown") or payload.get("procedure_md") or payload.get("source_markdown"),
+        "raw_markdown",
+    )
+    if raw_markdown:
+        _validate_raw_markdown_integrity(raw_markdown, steps)
     forked_from_id = _text(payload.get("forked_from_id"), "forked_from_id", 64)
     return Submission(
         goal,

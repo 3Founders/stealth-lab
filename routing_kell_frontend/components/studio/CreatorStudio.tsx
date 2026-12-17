@@ -769,6 +769,7 @@ export default function CreatorStudio() {
           steps: usableSteps,
           specializes: item.draft.specializes?.trim() || undefined,
           forked_from_id: item.draft.forked_from_id?.trim() || undefined,
+          raw_markdown: item.procedureMd?.trim() || undefined,
         });
         for (let i = 0; i < usableSteps.length; i += 1) {
           const inputs = cleanInputs(usableSteps[i].inputs);
@@ -1306,6 +1307,7 @@ export default function CreatorStudio() {
                         hideTabs
                         initialView="new"
                         draft={draft}
+                        rawMarkdown={procedureMd}
                         onDraftChange={handleFormDraftChange}
                         onSubmitted={openSubmittedWay}
                         key="new-split"
@@ -1382,6 +1384,7 @@ export default function CreatorStudio() {
                       hideTabs
                       initialView="new"
                       draft={draft}
+                      rawMarkdown={procedureMd}
                       onDraftChange={handleFormDraftChange}
                       onSubmitted={openSubmittedWay}
                       key="new-guided"
