@@ -182,6 +182,7 @@ def set_pool(pool: Any) -> None:
     try:
         from app.services import sandbox_providers
         sandbox_providers.WARM_POOL.attach_pool(pool)
+        sandbox_providers.start_orphan_reconciler(pool)
     except Exception:  # noqa: BLE001
         pass
 

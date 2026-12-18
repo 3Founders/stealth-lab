@@ -18,18 +18,22 @@ they are exercised offline against mocked transports, not against the live servi
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
 import shlex
 import shutil
 import struct
+import sys
 import tarfile
 import tempfile
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Optional
 
@@ -37,11 +41,11 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS = ("agent37", "modal", "e2b", "daytona")      # also the fallback order
+PROVIDERS = ("agent37", "fly_sprites", "modal", "e2b", "daytona")      # also the fallback order
 NETWORKS = ("deny-all", "github", "public_only")
 GITHUB_HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com")
 
-MIN_IDLE_SECONDS = 300
+MIN_IDLE_SECONDS = 120
 MAX_STDOUT = 200_000
 MAX_STDERR = 4000
 
@@ -207,14 +211,23 @@ _ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
 
 
 # --------------------------------------------------------------------------------------------- warm pool (Slice 21)
-WARM_IDLE_SECONDS = 300
-WARM_LEASE_TTL_S = 1800
+WARM_IDLE_SECONDS = max(60, int(os.environ.get("KELL_SANDBOX_WARM_IDLE_S") or "120"))
+WARM_LEASE_TTL_S = max(300, int(os.environ.get("KELL_SANDBOX_LEASE_TTL_S") or "900"))
 MAX_CONCURRENT_PER_VM = max(1, min(int(os.environ.get("KELL_SANDBOX_MAX_CONCURRENT_PER_VM") or "2"), 4))
 MIN_WARM_FREE_DISK_MB = max(128, int(os.environ.get("KELL_SANDBOX_MIN_FREE_DISK_MB") or "512"))
 MAX_WARM_MEM_PSI_AVG10 = float(os.environ.get("KELL_SANDBOX_MAX_MEM_PSI_AVG10") or "40.0")
 MAX_WORK_SNAPSHOT_BYTES = max(1 * 1024 * 1024, int(os.environ.get("KELL_WORK_SNAPSHOT_MAX_BYTES") or str(32 * 1024 * 1024)))
 WORK_SNAPSHOT_TTL_S = max(300, int(os.environ.get("KELL_WORK_SNAPSHOT_TTL_S") or str(WARM_LEASE_TTL_S)))
 WORKSPACE_ROOT = "/home/node/work"
+
+
+def _resources_for_template(template: str) -> dict[str, int]:
+    """Right-size VM resources: plain `agent37-base` Python scripts only need 1 vCPU / 2 GB / 4 GB;
+    heavy harness / LaTeX / security / DB images keep 2 vCPU / 4 GB / 8 GB."""
+    base_tpl = (_env("AGENT37_TEMPLATE") or "agent37-base").strip().lower()
+    if (template or "").strip().lower() == base_tpl:
+        return {"cpu": 1, "memory": 2, "disk": 4}
+    return {"cpu": 2, "memory": 4, "disk": 8}
 
 
 def _symlink_work_aliases_cmd(work_dir: str) -> str:
@@ -532,10 +545,10 @@ class WarmSandboxPool:
                 "metadata": {"run_id": run_id, "zone": zone, "template": template},
                 "template": template,
                 "type": _env("AGENT37_INSTANCE_TYPE") or "default",
-                "resources": {"cpu": 2, "memory": 4, "disk": 8},
+                "resources": _resources_for_template(template),
                 "auto_sleep": True,
                 "idle_timeout_seconds": WARM_IDLE_SECONDS,
-                "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
+                "auto_delete_seconds": max(900, WARM_LEASE_TTL_S),
                 "network": _agent37_network_spec(network),
             }
             made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -806,11 +819,19 @@ class Agent37:
         api = (_env("AGENT37_API_URL") or "https://api.agent37.com").rstrip("/")
         sandbox = (_env("AGENT37_SANDBOX_URL") or "https://sandbox.agent37.app").rstrip("/")
         interpreter, ext = LANGUAGE[language]
-        template = (
+        base_tpl = _env("AGENT37_TEMPLATE") or "agent37-base"
+        requested_tpl = _agent37_template(script)
+        active_tpl = (
             WARM_POOL.active_template(run_id=str(run_id).strip(), network=network)
-            if (run_id and str(run_id).strip() and step_coord in ("checkout", "commit"))
+            if (run_id and str(run_id).strip())
             else None
-        ) or _agent37_template(script)
+        )
+        # Reuse an already-warm specialized VM (e.g. kell-harness / kell-latex) for plain Python steps
+        # in the same (run_id, network_zone) instead of booting a second `agent37-base` VM.
+        if active_tpl and (step_coord in ("checkout", "commit") or requested_tpl == base_tpl):
+            template = active_tpl
+        else:
+            template = requested_tpl
         started = time.monotonic()
         timeout = httpx.Timeout(connect=15.0, read=float(timeout_s), write=30.0, pool=15.0)
         warm = bool(run_id and str(run_id).strip())
@@ -863,10 +884,10 @@ class Agent37:
                     create = {
                         "template": template,
                         "type": _env("AGENT37_INSTANCE_TYPE") or "default",
-                        "resources": {"cpu": 2, "memory": 4, "disk": 8},
+                        "resources": _resources_for_template(template),
                         "auto_sleep": True,
                         "idle_timeout_seconds": min(MIN_IDLE_SECONDS, WARM_IDLE_SECONDS),
-                        "auto_delete_seconds": max(3600, WARM_LEASE_TTL_S),
+                        "auto_delete_seconds": max(900, WARM_LEASE_TTL_S),
                         "network": _agent37_network_spec(network),
                     }
                     made = await client.post(f"{api}/v1/instances", headers={"Authorization": f"Bearer {key}"}, json=create)
@@ -1045,7 +1066,14 @@ class Agent37:
             raise SandboxError(502, "warm sandbox instance could not be reached after recreate")
 
 
+def _needs_typst(script: str) -> bool:
+    low = str(script or "").lower()
+    return "typst " in low or "typst.compile" in low or "\"typst\"" in low or "'typst'" in low
+
+
 def _needs_latex(script: str) -> bool:
+    if _needs_typst(script):
+        return False
     low = str(script or "").lower()
     return any(tok in low for tok in ("pdflatex", "tectonic", "xelatex", "lualatex", "latexmk"))
 
@@ -1314,7 +1342,258 @@ class Daytona:
                     pass
 
 
-ADAPTERS: dict[str, Any] = {"agent37": Agent37(), "modal": Modal(), "e2b": E2B(), "daytona": Daytona()}
+_ORPHAN_RECONCILER_TASK: Optional[asyncio.Task[Any]] = None
+
+
+def start_orphan_reconciler(pool: Any) -> None:
+    """Start a background orphan-VM reclamation loop inside `kell-mcp` (replaces legacy run-worker GC)."""
+    global _ORPHAN_RECONCILER_TASK
+    if _ORPHAN_RECONCILER_TASK is not None and not _ORPHAN_RECONCILER_TASK.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    interval_s = max(60.0, float(os.environ.get("KELL_SANDBOX_RECONCILE_SECONDS") or "300"))
+
+    async def _loop() -> None:
+        while True:
+            await asyncio.sleep(interval_s)
+            try:
+                summary = await reconcile_orphan_sandboxes(pool)
+                if summary.get("deleted"):
+                    logger.info("orphan sandbox GC reaped %d VMs: %s", len(summary["deleted"]), summary["deleted"])
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("orphan sandbox GC tick failed: %s", exc)
+
+    _ORPHAN_RECONCILER_TASK = loop.create_task(_loop(), name="kell-orphan-sandbox-gc")
+
+
+class FlySprites:
+    """Scale-to-zero Firecracker microVM adapter (Fly.io Sprites).
+
+    Bills strictly on active CPU cycles while disk state persists across sleeps — ideal for bursty
+    LLM-wait and HITL Kell workflows. Activated via `FLY_API_TOKEN` (+ optional `FLY_SPRITES_API_URL`).
+    """
+    name = "fly_sprites"
+    networks = ("deny-all", "github", "public_only")
+
+    def configured(self) -> bool:
+        return bool(_env("FLY_API_TOKEN"))
+
+    async def exec_script(
+        self,
+        language: str,
+        script: str,
+        stdin: Any,
+        timeout_s: int,
+        network: str,
+        *,
+        run_id: Optional[str] = None,
+    ) -> dict:
+        token = _env("FLY_API_TOKEN")
+        api = (_env("FLY_SPRITES_API_URL") or "https://api.sprites.dev").rstrip("/")
+        interpreter, ext = LANGUAGE[language]
+        started = time.monotonic()
+        sprite_name = f"kell-{str(run_id or uuid.uuid4().hex)[:16]}".lower().replace("_", "-")
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        payload = json.dumps(stdin if stdin is not None else {})
+        cmd = (
+            f"mkdir -p /tmp/kell_out && export KELL_OUTPUT_DIR=/tmp/kell_out && "
+            f"{shell_command(script, interpreter, f'/tmp/htn_step.{ext}', payload)}"
+        )
+        timeout = httpx.Timeout(connect=15.0, read=float(timeout_s) + 15.0, write=30.0, pool=15.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            cr = await client.post(
+                f"{api}/v1/sprites",
+                headers=headers,
+                json={"name": sprite_name, "network_policy": network},
+            )
+            if cr.status_code >= 400 and cr.status_code != 409:
+                raise SandboxError(502, f"fly_sprites create failed ({cr.status_code}): {cr.text[:200]}")
+            try:
+                ex = await client.post(
+                    f"{api}/v1/sprites/{sprite_name}/exec",
+                    headers=headers,
+                    json={"cmd": ["sh", "-c", cmd], "timeout_s": int(timeout_s)},
+                )
+                if ex.status_code >= 400:
+                    raise SandboxError(502, f"fly_sprites exec failed ({ex.status_code}): {ex.text[:200]}")
+                data = ex.json() or {}
+                res = _result(self.name, exit_code(data), data.get("stdout"), data.get("stderr"), started)
+                try:
+                    ls = await client.post(
+                        f"{api}/v1/sprites/{sprite_name}/exec",
+                        headers=headers,
+                        json={"cmd": ["sh", "-c", _artifact_ls_cmd("/tmp/kell_out")], "timeout_s": 15},
+                    )
+                    if ls.status_code < 400:
+                        arts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
+                        if arts:
+                            res["artifacts"] = arts
+                except Exception:  # noqa: BLE001
+                    pass
+                return res
+            finally:
+                if not run_id:
+                    try:
+                        await client.delete(f"{api}/v1/sprites/{sprite_name}", headers=headers)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+
+# --------------------------------------------------------------------------------------------- Tier-0 pure-Python fast path
+_TIER0_ALLOWED_STDLIB = frozenset({
+    "bisect", "calendar", "collections", "copy", "csv", "dataclasses", "datetime", "decimal",
+    "difflib", "enum", "fractions", "functools", "hashlib", "heapq", "html", "io", "itertools",
+    "json", "math", "numbers", "operator", "pathlib", "pprint", "random", "re", "statistics",
+    "string", "sys", "textwrap", "time", "typing", "unicodedata", "urllib", "uuid", "zipfile",
+    "os",
+})
+_TIER0_FORBIDDEN_ATTRS = frozenset({
+    "system", "popen", "execv", "execve", "execl", "spawnv", "fork", "kill", "remove", "unlink",
+    "rmdir", "urlopen", "Request",
+})
+
+
+def _is_tier0_pure_python(script: str, *, language: str, network: str, step_coord: Optional[str]) -> bool:
+    """True when `script` is a deterministic, stdlib-only `deny-all` Python script safe for the
+    Tier-0 local isolated fast path (0 cloud VM boots, <50ms cold start)."""
+    if language != "python" or network != "deny-all":
+        return False
+    if step_coord in ("checkout", "commit") or _needs_harness(script) or _needs_latex(script) or _needs_typst(script):
+        return False
+    if "/work/" in script or "/home/node/work" in script or "git " in script:
+        return False
+    try:
+        tree = ast.parse(script)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                if root_mod not in _TIER0_ALLOWED_STDLIB:
+                    return False
+        elif isinstance(node, ast.ImportFrom):
+            if node.level and node.level > 0:
+                return False
+            root_mod = (node.module or "").split(".")[0]
+            if root_mod not in _TIER0_ALLOWED_STDLIB:
+                return False
+            if root_mod == "urllib" and any("request" in (a.name or "") for a in node.names):
+                return False
+        elif isinstance(node, ast.Attribute) and node.attr in _TIER0_FORBIDDEN_ATTRS:
+            return False
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec", "__import__", "compile"):
+            return False
+    return True
+
+
+async def _exec_tier0_pure_python(script: str, stdin: Any, timeout_s: int) -> dict:
+    """Execute a verified stdlib-only `deny-all` Python script in an isolated temp dir with stripped env."""
+    started = time.monotonic()
+    tmp_root = Path(tempfile.mkdtemp(prefix="kell_tier0_"))
+    out_dir = tmp_root / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    script_file = tmp_root / "step.py"
+    script_file.write_text(script, encoding="utf-8")
+    payload_bytes = json.dumps(stdin if stdin is not None else {}).encode("utf-8")
+    clean_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "KELL_OUTPUT_DIR": str(out_dir),
+        "TMPDIR": str(tmp_root),
+        "TEMP": str(tmp_root),
+        "TMP": str(tmp_root),
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", str(script_file),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(tmp_root),
+            env=clean_env,
+        )
+        try:
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(payload_bytes), timeout=min(float(timeout_s), 60.0))
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            return _result("tier0_pure_python", 124, "", f"tier0 script timed out after {min(int(timeout_s), 60)}s", started)
+        res = _result(
+            "tier0_pure_python",
+            int(proc.returncode or 0),
+            stdout_b.decode("utf-8", errors="replace"),
+            stderr_b.decode("utf-8", errors="replace"),
+            started,
+        )
+        artifacts = []
+        for fp in sorted(out_dir.iterdir())[:12]:
+            if fp.is_file() and not fp.is_symlink() and fp.stat().st_size <= 8 * 1024 * 1024:
+                artifacts.append({
+                    "filename": fp.name,
+                    "b64": base64.b64encode(fp.read_bytes()).decode("ascii"),
+                    "mime": _artifact_mime(fp.name),
+                })
+        if artifacts:
+            res["artifacts"] = artifacts
+        return res
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------------------------- content-addressed step cache
+class StepResultCache:
+    """Content-addressed LRU + TTL memoization cache for deterministic `deny-all` sandbox steps."""
+
+    def __init__(self, max_entries: int = 256, ttl_s: int = 3600) -> None:
+        self._max_entries = max(16, max_entries)
+        self._ttl_s = max(60, ttl_s)
+        self._store: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+
+    @staticmethod
+    def key_for(language: str, script: str, stdin: Any) -> str:
+        canon = json.dumps(
+            {"language": language, "script": script, "stdin": stdin},
+            sort_keys=True, separators=(",", ":"), default=str,
+        )
+        return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+    def get(self, key: str) -> Optional[dict[str, Any]]:
+        item = self._store.get(key)
+        if item is None:
+            return None
+        ts, val = item
+        if time.monotonic() - ts > self._ttl_s:
+            self._store.pop(key, None)
+            return None
+        self._store.move_to_end(key)
+        out = dict(val)
+        out["cache_hit"] = True
+        return out
+
+    def put(self, key: str, value: dict[str, Any]) -> None:
+        self._store[key] = (time.monotonic(), dict(value))
+        self._store.move_to_end(key)
+        while len(self._store) > self._max_entries:
+            self._store.popitem(last=False)
+
+    def clear(self) -> None:
+        self._store.clear()
+
+
+STEP_CACHE = StepResultCache(
+    max_entries=int(os.environ.get("KELL_SANDBOX_CACHE_MAX") or "256"),
+    ttl_s=int(os.environ.get("KELL_SANDBOX_CACHE_TTL_S") or "3600"),
+)
+
+
+ADAPTERS: dict[str, Any] = {"agent37": Agent37(), "fly_sprites": FlySprites(), "modal": Modal(), "e2b": E2B(), "daytona": Daytona()}
 
 
 # --------------------------------------------------------------------------------------------- selection
@@ -1408,6 +1687,34 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
     if language not in LANGUAGE:
         raise SandboxError(400, f"language `{language}` is not one of {', '.join(sorted(LANGUAGE))}")
     check_egress(network, data_class)
+
+    # Content-addressed memoization for deterministic `deny-all` steps (opt-in via KELL_SANDBOX_STEP_CACHE=1).
+    cache_enabled = (os.environ.get("KELL_SANDBOX_STEP_CACHE") or "").strip().lower() in ("1", "true", "on", "yes")
+    cache_key = (
+        StepResultCache.key_for(language, script, stdin)
+        if (cache_enabled and network == "deny-all" and not repo_spec and not branch_mode and step_coord not in ("checkout", "commit"))
+        else None
+    )
+    if cache_key:
+        cached = STEP_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    # Tier-0 pure-Python fast path (0 cloud VM boots, <50ms) when enabled via KELL_SANDBOX_TIER0_ENABLED=1.
+    tier0_enabled = (os.environ.get("KELL_SANDBOX_TIER0_ENABLED") or "").strip().lower() in ("1", "true", "on", "yes")
+    if (
+        tier0_enabled
+        and provider is None
+        and not repo_spec
+        and not branch_mode
+        and _is_tier0_pure_python(script, language=language, network=network, step_coord=step_coord)
+    ):
+        out = await _exec_tier0_pure_python(script, stdin, timeout_s)
+        out["language"] = language
+        if cache_key and out.get("exit_code") == 0:
+            STEP_CACHE.put(cache_key, out)
+        return out
+
     # Prefer Modal for LaTeX ONLY when Agent37 doesn't have a dedicated LaTeX template configured,
     # or when a multi-file repo_spec needs Modal's image builder.
     prefer_modal = (
@@ -1424,7 +1731,7 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
                     language, script, stdin, timeout_s, network,
                     run_id=run_id, step_coord=step_coord, branch_mode=branch_mode,
                 )
-            elif isinstance(adapter, Modal):
+            elif isinstance(adapter, (Modal, FlySprites)):
                 out = await adapter.exec_script(language, script, stdin, timeout_s, network, run_id=run_id)
             else:
                 out = await adapter.exec_script(language, script, stdin, timeout_s, network)
@@ -1433,6 +1740,8 @@ async def run(*, language: str, script: str, stdin: Any, timeout_s: int, network
                 out["repo_spec"] = repo_spec
             if attempted:
                 out["fallback_from"] = [a["provider"] for a in attempted]
+            if cache_key and out.get("exit_code") == 0:
+                STEP_CACHE.put(cache_key, out)
             return out
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
