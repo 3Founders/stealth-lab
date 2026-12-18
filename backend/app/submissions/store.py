@@ -242,7 +242,7 @@ async def submit(pool: Any, owner_id: str, sub: Submission) -> dict:
             step.coord, step.sweep, step.model, step.harness,
             json.dumps(step.inputs) if step.inputs else None,
             step.check,
-            json.dumps(step.input_bindings) if step.input_bindings else None)
+            step.input_bindings or None)
         steps.append({**step.as_dict(), **way, "status": "reviewing"})
     return {"submission_id": submission_id, "goal_id": goal["id"], "goal_match": match, "mode": sub.mode,
             "status": "reviewing",
@@ -282,7 +282,7 @@ async def replace_step(pool: Any, submission_id: str, owner_id: str, order: int,
             step.coord, step.sweep, step.model, step.harness,
             json.dumps(step.inputs) if step.inputs else None,
             step.check,
-            json.dumps(step.input_bindings) if step.input_bindings else None)
+            step.input_bindings or None)
         if row["goal_id"] and row["goal_id"] != way["goal_id"]:
             await _retire_unused_goal(conn, row["goal_id"], owner_id)
         kinds = [r["kind"] for r in await conn.fetch(
@@ -379,7 +379,22 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
            FROM goal_submission_steps WHERE submission_id = $1::uuid ORDER BY step_order""", submission_id)
     out = _plain(dict(sub))
     out["mode_label"] = {"fully_human": "Fully Human", "human_ai": "Human+AI", "fully_ai": "Fully AI"}[out["mode"]]
-    out["steps"] = [_plain(dict(s)) for s in steps]
+    plain_steps = []
+    for s in steps:
+        ps = _plain(dict(s))
+        rb = ps.get("input_bindings")
+        for _ in range(2):
+            if isinstance(rb, str) and rb.strip():
+                try:
+                    rb = json.loads(rb)
+                except ValueError:
+                    break
+            else:
+                break
+        if isinstance(rb, dict):
+            ps["input_bindings"] = rb
+        plain_steps.append(ps)
+    out["steps"] = plain_steps
     return out
 
 

@@ -580,6 +580,11 @@ export default function CreatorStudio() {
           sweep?: string | null;
           model?: string | null;
           harness?: string | null;
+          check?: string | null;
+          check_expr?: string | null;
+          produces?: string[] | string | null;
+          outputs?: string | string[] | null;
+          input_bindings?: Record<string, string> | string | null;
           kind?: string;
           title?: string;
           description?: string;
@@ -598,29 +603,71 @@ export default function CreatorStudio() {
       const publicInputs = Array.isArray(orig.inputs) ? orig.inputs : [];
 
       const mappedSteps = !isCrossUserFork
-        ? orig.steps!.map((s) => ({
-            ...(s.coord ? { coord: s.coord } : {}),
-            ...(s.sweep ? { sweep: s.sweep } : {}),
-            ...(s.model ? { model: s.model } : {}),
-            ...(s.harness ? { harness: s.harness } : {}),
-            kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
-            title: s.title || "",
-            description: s.kind === "human" ? (s.description || "") : undefined,
-            prompt: s.kind === "human" ? undefined : (s.prompt || ""),
-            locator: s.locator ?? "",
-            inputs: (() => {
-              if (Array.isArray(s.inputs)) return s.inputs;
-              if (typeof s.inputs === "string") {
-                try {
-                  const parsed = JSON.parse(s.inputs);
-                  if (Array.isArray(parsed)) return parsed;
-                } catch { /* ignore malformed JSON */ }
+        ? orig.steps!.map((s) => {
+            const checkVal = (s.check || s.check_expr || "").trim();
+            const outputsVal = (() => {
+              const raw = s.outputs ?? s.produces;
+              if (Array.isArray(raw)) return raw.map((x) => String(x || "").trim()).filter(Boolean).join(", ");
+              if (typeof raw === "string") {
+                const t = raw.trim();
+                if (!t) return "";
+                if (t.startsWith("[")) {
+                  try {
+                    const arr = JSON.parse(t);
+                    if (Array.isArray(arr)) return arr.map((x) => String(x || "").trim()).filter(Boolean).join(", ");
+                  } catch { /* keep raw string */ }
+                }
+                return t;
               }
-              return [];
-            })(),
-            review_status: s.status,
-            review_reason: s.reason || "",
-          }))
+              return "";
+            })();
+            const bindingsVal = (() => {
+              let raw: unknown = s.input_bindings;
+              for (let i = 0; i < 2; i += 1) {
+                if (typeof raw === "string" && raw.trim()) {
+                  try { raw = JSON.parse(raw); } catch { break; }
+                } else {
+                  break;
+                }
+              }
+              if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+                const out: Record<string, string> = {};
+                for (const [bk, bv] of Object.entries(raw as Record<string, unknown>)) {
+                  const k = bk.trim();
+                  const v = String(bv ?? "").trim();
+                  if (k && v) out[k] = v;
+                }
+                if (Object.keys(out).length > 0) return out;
+              }
+              return undefined;
+            })();
+            return {
+              ...(s.coord ? { coord: s.coord } : {}),
+              ...(s.sweep ? { sweep: s.sweep } : {}),
+              ...(s.model ? { model: s.model } : {}),
+              ...(s.harness ? { harness: s.harness } : {}),
+              ...(checkVal ? { check: checkVal } : {}),
+              ...(outputsVal ? { outputs: outputsVal } : {}),
+              ...(bindingsVal ? { input_bindings: bindingsVal } : {}),
+              kind: (s.kind === "human" ? "human" : "automated") as "human" | "automated",
+              title: s.title || "",
+              description: s.kind === "human" ? (s.description || "") : undefined,
+              prompt: s.kind === "human" ? undefined : (s.prompt || ""),
+              locator: s.locator ?? "",
+              inputs: (() => {
+                if (Array.isArray(s.inputs)) return s.inputs;
+                if (typeof s.inputs === "string") {
+                  try {
+                    const parsed = JSON.parse(s.inputs);
+                    if (Array.isArray(parsed)) return parsed;
+                  } catch { /* ignore malformed JSON */ }
+                }
+                return [];
+              })(),
+              review_status: s.status,
+              review_reason: s.reason || "",
+            };
+          })
         : [
             {
               kind: "human" as const,

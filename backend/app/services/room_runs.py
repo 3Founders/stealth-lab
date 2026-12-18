@@ -1089,11 +1089,15 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             # own inputs + visible prior outputs, and make any unmapped child inputs optional
             # (`$.key?`) so the kernel never crashes with `no such path` on absent parent keys.
             raw_bindings = step.get("input_bindings") if "input_bindings" in step else None
-            if isinstance(raw_bindings, str) and raw_bindings.strip().startswith("{"):
-                try:
-                    raw_bindings = json.loads(raw_bindings)
-                except ValueError:
-                    raw_bindings = None
+            for _ in range(2):
+                if isinstance(raw_bindings, str) and raw_bindings.strip():
+                    try:
+                        raw_bindings = json.loads(raw_bindings)
+                    except ValueError:
+                        raw_bindings = None
+                        break
+                else:
+                    break
 
             def _yaml_binding_expr(val: Any) -> str:
                 s = str(val or "").strip()

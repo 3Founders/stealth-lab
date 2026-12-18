@@ -181,3 +181,15 @@ async def test_kernel_document_explicit_procedure_input_bindings_and_missing_chi
     assert "source: $.source?" in doc_unmapped
     assert "target_mode: $.target_mode?" in doc_unmapped
     assert "host_constraints: $.host_constraints?" in doc_unmapped
+
+    # Case C: legacy double-encoded JSONB string (e.g. from pre-fix json.dumps + asyncpg codec)
+    import json as _json
+    double_encoded = _json.dumps(_json.dumps(steps_explicit[1]["input_bindings"]))
+    steps_double = [steps_explicit[0], {**steps_explicit[1], "input_bindings": double_encoded}]
+    doc_double = await room_runs._kernel_document(
+        _FakePool(steps_double),
+        submission_id="30851e38-8ed8-4a0d-a3cd-0fa44bc77880",
+        parent="01a2841b-a340-757d-8bd7-39e2ced32d43",
+    )
+    assert 'source: $.repo_link, target_mode: "\\"test\\"", host_constraints: "\\"linux/amd64, cpu_only\\""' in doc_double
+    assert "$.source" not in doc_double
