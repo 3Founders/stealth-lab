@@ -22,6 +22,16 @@ export function PanelCloseIcon({ size = 18 }: { size?: number }) {
   );
 }
 
+/** Standard left-sidebar toggle icon (Lucide PanelLeft geometry on house 1.6 stroke). */
+export function PanelToggleIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" {...base}>
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+      <path d="M7.5 3.5v13" />
+    </svg>
+  );
+}
+
 /** The canvas button: a page with a pencil. */
 export function CanvasIcon({ size = 18 }: { size?: number }) {
   return (

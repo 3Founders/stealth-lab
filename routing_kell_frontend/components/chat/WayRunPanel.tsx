@@ -20,6 +20,7 @@ import { MCP_ORIGIN } from "@/lib/connector"
 import { openRoomStream } from "@/lib/sse"
 import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
+import { PanelToggleIcon } from "@/components/chat/icons"
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner"
 import HumanForm, { hasFields, summarize, type FormSchema } from "@/components/review/HumanForm"
 import { editField, getCanvasHtml, getDocument, newEditKey, replayRoomStep, type TrialDocument } from "@/lib/trials"
@@ -871,11 +872,13 @@ function WorkspaceInspector({
                   <div className="dg-way-ws-summary">
                     <button
                       type="button"
-                      className="dg-way-swap"
+                      className="dg-rail-icon-btn"
                       aria-expanded={wsRailOpen}
+                      aria-label={wsRailOpen ? "Hide steps sidebar" : `Show steps sidebar (${commits.length})`}
+                      title={wsRailOpen ? "Hide steps" : `Show steps (${commits.length})`}
                       onClick={() => setWsRailOpen((v) => !v)}
                     >
-                      {wsRailOpen ? "Hide steps" : `Steps (${commits.length})`}
+                      <PanelToggleIcon size={16} />
                     </button>
                     <span className="dg-way-ws-pill" data-state={String(runStatus || board.status || "done").toLowerCase()}>
                       {humanStatusLabel(runStatus || board.status)}
@@ -4160,11 +4163,13 @@ export default function WayRunPanel({
             <div className="dg-way-ws-actions" style={{ marginBottom: 8 }}>
               <button
                 type="button"
-                className="dg-way-swap"
+                className="dg-rail-icon-btn"
                 aria-expanded={stepsRailOpen}
+                aria-label={stepsRailOpen ? "Hide steps sidebar" : `Show steps sidebar (${pages.length})`}
+                title={stepsRailOpen ? "Hide steps" : `Show steps (${pages.length})`}
                 onClick={() => setStepsRailOpen((v) => !v)}
               >
-                {stepsRailOpen ? "Hide steps" : `Steps (${pages.length})`}
+                <PanelToggleIcon size={16} />
               </button>
             </div>
             <div className="wr-body" style={stepsRailOpen ? undefined : { gridTemplateColumns: "1fr" }}>

@@ -46,7 +46,7 @@ import { groupMessages, initials, routeMessage } from "@/lib/chat/ui";
 import { getAccessToken, signOut } from "@/lib/session";
 import PersonAvatar from "@/components/chat/PersonAvatar";
 import ProfileWidget from "@/components/chat/ProfileWidget";
-import { PanelCloseIcon, RemoveIcon, CanvasIcon, DesktopIcon } from "@/components/chat/icons";
+import { PanelCloseIcon, PanelToggleIcon, RemoveIcon, CanvasIcon, DesktopIcon } from "@/components/chat/icons";
 import { desktopApi } from "@/lib/chat/desktop-api";
 import { looksLikeDesktopCommand } from "@/lib/chat/desktop-intent";
 import { submissionsApi } from "@/lib/submissions-api";
@@ -2531,7 +2531,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
             onOnboard={onboardAgent}
           />
         )}
-        <ProfileWidget subject={subject} status={sync.status === "syncing" ? "Syncing" : sync.status === "offline" ? "Offline" : sync.status === "error" ? "Not syncing" : sync.live ? "Live" : "Synced"} agents={count} onSignOut={() => void signOut().then(() => { window.location.assign("/"); })} />
+        <ProfileWidget
+          subject={subject}
+          status={sync.status === "syncing" ? "Syncing" : sync.status === "offline" ? "Offline" : sync.status === "error" ? "Not syncing" : sync.live ? "Live" : "Synced"}
+          agents={count}
+          onSettings={(section) => setSettings({ open: true, section })}
+          onSignOut={() => void signOut().then(() => { window.location.assign("/"); })}
+        />
       </aside>
 
       {runFile && (
@@ -2625,13 +2631,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
         />
       )}
       <section className="dg-main" aria-label={`Room ${shownName(room)}`}>
-        <header className="dg-head">          <HamburgerMenu onTemporary={newTemporary} onSubmitWay={() => setSubmitOpen(true)} panelOpen={isWide() ? !panelHidden : menuOpen} onTogglePanel={toggleSidebar} paused={paused} onSettings={(section) => setSettings({ open: true, section })} onPause={() => broker.setPaused(!paused)}
+        <header className="dg-head">          <HamburgerMenu hideSettings onTemporary={newTemporary} onSubmitWay={() => setSubmitOpen(true)} panelOpen={isWide() ? !panelHidden : menuOpen} onTogglePanel={toggleSidebar} paused={paused} onSettings={(section) => setSettings({ open: true, section })} onPause={() => broker.setPaused(!paused)}
             alerts={{ notes, prefs, room, onPrefs: setPrefs, onOpen: (r) => openRoomRef.current(r),
               onRead: (id) => setNotes((p) => p.filter((n) => n.id !== id)),
               onClear: () => { closeAllOs(); setNotes([]); } }}
             onSignOut={() => void signOut().then(() => { window.location.assign("/"); })} />
-          <button type="button" className="dg-menu" onClick={openSidebar} aria-expanded={menuOpen} aria-controls="dg-side" aria-label="Open sidebar">
-            <span aria-hidden="true">▤</span> <span>Open sidebar</span>
+          <button type="button" className="dg-menu" onClick={openSidebar} aria-expanded={menuOpen} aria-controls="dg-side" aria-label="Open sidebar" title="Open sidebar">
+            <PanelToggleIcon size={18} />
           </button>
           {/* The run's own name, editable in place (§3.8 #4). `rooms.title` (the `#slug`) is untouched; this is
               `rooms.display_name`, and any member may set it. A temporary room has no server row to name, so it

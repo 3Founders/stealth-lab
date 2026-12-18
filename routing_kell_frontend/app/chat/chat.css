@@ -802,7 +802,25 @@ body:has(.dg-shell) { overscroll-behavior: none; }
 .dg-me-text { display: grid; gap: 1px; min-width: 0; }
 .dg-me-text b { font-weight: 500; font-size: 1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dg-me-text span { font-size: 12px; color: var(--grey); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { .dg-me, .dg-me:hover, .dg-me:active { transition: none; transform: none; } }
+.dg-me-btn { width: 100%; text-align: left; cursor: pointer; border: 0 !important; }
+.dg-me-chev { margin-left: auto; color: var(--grey); display: inline-flex; align-items: center; }
+.dg-me-menu { min-width: 210px; }
+.dg-me-menu-row { display: inline-flex; align-items: center; gap: 8px; }
+.dg-rail-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 999px; border: 0; padding: 0;
+  background: var(--liquid-glass-btn-bg, var(--surface)); color: var(--text-2);
+  box-shadow: var(--liquid-glass-btn-shadow, var(--shadow-btn));
+  cursor: pointer; flex-shrink: 0;
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(.32, .72, 0, 1)),
+              background-color var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+              color var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+              box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+.dg-rail-icon-btn:hover { background: var(--soft); color: var(--ink); transform: translateY(-1px); box-shadow: var(--shadow-btn-hover); }
+.dg-rail-icon-btn:active { transform: scale(.94); box-shadow: var(--shadow-btn-active); }
+.dg-rail-icon-btn[aria-expanded="true"] { background: var(--soft); color: var(--ink); }
+@media (prefers-reduced-motion: reduce) { .dg-me, .dg-me:hover, .dg-me:active, .dg-rail-icon-btn, .dg-rail-icon-btn:hover, .dg-rail-icon-btn:active { transition: none; transform: none; } }
 
 /* Profile photos in the room float with the site's soft drop shadow; the people list leaves room for the photo next to the name. */
 .dg-avatar { box-shadow: 0 5px 14px rgba(0, 0, 0, .2), 0 1px 3px rgba(0, 0, 0, .14); }

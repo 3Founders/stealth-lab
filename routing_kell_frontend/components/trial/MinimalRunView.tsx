@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { BASE_URL, downloadArtifact } from "@/lib/api";
+import { PanelToggleIcon } from "@/components/chat/icons";
 import { roomsApi, type ServerRoom } from "@/lib/chat/rooms-api";
+import { springVars } from "@/lib/chat/spring";
 import { getAccessToken, getSession, onSessionChange, type Session } from "@/lib/session";
 import { getDocument, type TrialDocument } from "@/lib/trials";
 import "./minimal-run.css";
@@ -248,16 +250,18 @@ export default function MinimalRunView() {
   }
 
   return (
-    <div className="tr-shell">
+    <div className="tr-shell" style={springVars()}>
       <header className="tr-topbar">
         <div className="tr-topbar-left">
           <button
             type="button"
-            className="tr-btn"
+            className="tr-icon-btn"
             aria-expanded={roomsOpen}
+            aria-label={roomsOpen ? "Close runs sidebar" : `Open runs sidebar (${rooms.length})`}
+            title={roomsOpen ? "Close runs" : `Previous runs (${rooms.length})`}
             onClick={() => setRoomsOpen((v) => !v)}
           >
-            ☰ Runs ({rooms.length})
+            <PanelToggleIcon size={17} />
           </button>
           <h1 className="tr-title">
             {doc?.title || selectedRoom?.display_name || selectedRoom?.title || "Select a run"}
