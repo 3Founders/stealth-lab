@@ -544,8 +544,15 @@ export default function EndpointVerificationModal({
                       className="st-catalog-search"
                       value={url}
                       onChange={(e) => {
-                        setUrl(e.target.value);
-                        setProviderSlug("");
+                        const nextUrl = e.target.value;
+                        setUrl(nextUrl);
+                        if (kind === "model" && nextUrl.toLowerCase().includes("api.deepinfra.com")) {
+                          setProviderSlug("deepinfra");
+                          setUsePlatformKeys(true);
+                          setPricingModel("platform_keys");
+                        } else {
+                          setProviderSlug("");
+                        }
                       }}
                       placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://inference.hinoki.security/v1"}
                     />
@@ -700,14 +707,18 @@ export default function EndpointVerificationModal({
                 </div>
               ) : (
                 <label className="st-field-label">
-                  <span>Provider API Key (stored AES-256-GCM encrypted in keळ vault, never sent to sandboxes)</span>
+                  <span>
+                    {kind === "model"
+                      ? "Provider API Key (required for non-DeepInfra endpoints — stored AES-256-GCM encrypted in keळ vault)"
+                      : "Provider API Key (stored AES-256-GCM encrypted in keळ vault, never sent to sandboxes)"}
+                  </span>
                   <input
                     className="st-catalog-search"
                     type="password"
                     autoComplete="off"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={probe?.auth_required ? "Paste API key" : "Leave blank if keyless"}
+                    placeholder={kind === "model" || probe?.auth_required ? "Paste your API key" : "Leave blank if keyless"}
                   />
                 </label>
               )}
@@ -719,7 +730,10 @@ export default function EndpointVerificationModal({
                 <button
                   type="button"
                   className="st-btn st-btn-primary"
-                  disabled={registering || (kind === "model" && !modelId.trim())}
+                  disabled={
+                    registering ||
+                    (kind === "model" && (!modelId.trim() || (!usePlatformKeys && pricingModel !== "platform_keys" && !apiKey.trim())))
+                  }
                   onClick={() => void registerEndpoint()}
                 >
                   {registering ? "Registering…" : "Save & Open Passport →"}

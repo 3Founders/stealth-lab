@@ -361,6 +361,17 @@ async def put_model(pool: Any, *, owner_id: str, model: str, display_name: str =
                                     "AND revoked_at IS NULL", str(provider_key), str(owner_id))
         if not owned:
             raise UserModelError("that key is not one of yours", 404)
+    # Case-insensitive upsert: if this owner already registered the same model with different casing,
+    # reuse its stored key so we update in place instead of creating case-duplicate listings.
+    try:
+        existing_model = await pool.fetchval(
+            "SELECT model FROM custom_model_listings WHERE owner_id = $1 AND lower(model) = lower($2) LIMIT 1",
+            str(owner_id), model,
+        )
+        if existing_model:
+            model = str(existing_model)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         row = await pool.fetchrow(
             """INSERT INTO custom_model_listings

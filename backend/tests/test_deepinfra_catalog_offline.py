@@ -110,3 +110,63 @@ async def test_add_deepinfra_model_with_platform_keys_autofills_pricing(monkeypa
     assert captured["context_tokens"] == 262144
     assert captured["input_per_mtok"] == sample["input_per_mtok"]
     assert captured["output_per_mtok"] == sample["output_per_mtok"]
+
+
+@pytest.mark.asyncio
+async def test_deepinfra_url_auto_points_to_platform_and_non_deepinfra_requires_key(monkeypatch):
+    from fastapi import HTTPException
+
+    sample = deepinfra_catalog.normalize_deepinfra_list_model(
+        {
+            "model_name": "zai-org/GLM-5.3-Flash",
+            "type": "text-generation",
+            "description": "GLM 5.3 Flash",
+            "max_tokens": 1048576,
+            "zdr": True,
+            "tags": ["openai", "reasoning"],
+            "pricing": {"cents_per_input_token": 0.000015, "cents_per_output_token": 0.00005},
+        }
+    )
+    assert sample is not None
+
+    async def fake_get_model(mid: str):
+        if mid.lower() in ("zai-org/glm-5.3-flash", "glm-5.3-flash"):
+            return sample
+        return None
+
+    captured: dict[str, object] = {}
+
+    async def fake_put_model(pool, **kwargs):
+        captured.update(kwargs)
+        return {"id": "m-2", **kwargs}
+
+    monkeypatch.setattr(deepinfra_catalog, "get_model", fake_get_model)
+    monkeypatch.setattr(account_models.user_models, "put_model", fake_put_model)
+
+    req = MagicMock()
+    req.app.state.pool = object()
+    principal = MagicMock()
+    principal.subject = "user-123"
+
+    # 1. DeepInfra URL with different casing + caller key -> auto-points to us (provider_key=None)
+    body_di = account_models.ModelIn(
+        model="GLM-5.3-FLASH",
+        base_url="https://API.DEEPINFRA.COM/v1/openai",
+        provider_key="user-key-should-be-ignored",
+        visibility="public",
+    )
+    out = await account_models.add_model(body_di, req, principal)
+    assert out["model"] == "zai-org/GLM-5.3-Flash"
+    assert captured["base_url"] == "https://api.deepinfra.com/v1/openai"
+    assert captured["provider_key"] is None
+
+    # 2. Non-DeepInfra endpoint without their own key -> refused with 422
+    body_ext = account_models.ModelIn(
+        model="my-private-model",
+        base_url="https://inference.example.com/v1",
+        provider_key=None,
+        visibility="private",
+    )
+    with pytest.raises(HTTPException) as exc:
+        await account_models.add_model(body_ext, req, principal)
+    assert exc.value.status_code == 422

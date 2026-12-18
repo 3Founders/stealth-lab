@@ -87,6 +87,7 @@ export type ListingInput = {
   provider_key?: string | null;
   base_url?: string | null;
   visibility?: "private" | "public";
+  use_platform_keys?: boolean;
 };
 
 export class ModelsApiError extends Error {

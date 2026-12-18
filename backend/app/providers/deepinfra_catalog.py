@@ -321,7 +321,7 @@ async def get_models(*, force_refresh: bool = False) -> list[dict[str, Any]]:
 
 
 async def get_model(model_id: str) -> Optional[dict[str, Any]]:
-    """Look up a single DeepInfra model by exact ID (case-insensitive fallback)."""
+    """Look up a single DeepInfra model by ID (case-insensitive exact match, then unique suffix match)."""
     target = str(model_id or "").strip()
     if not target or not enabled():
         return None
@@ -334,4 +334,9 @@ async def get_model(model_id: str) -> Optional[dict[str, Any]]:
     for mid, item in _CACHE_BY_ID.items():
         if mid.lower() == low:
             return dict(item)
+    # Unique case-insensitive suffix match (e.g. "glm-5.3-flash" -> "zai-org/GLM-5.3-Flash")
+    suffix = f"/{low}"
+    suffix_matches = [item for mid, item in _CACHE_BY_ID.items() if mid.lower().endswith(suffix)]
+    if len(suffix_matches) == 1:
+        return dict(suffix_matches[0])
     return None

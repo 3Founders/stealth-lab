@@ -537,27 +537,36 @@ async def check_step(pool: Any, step: dict, *, client: Optional[httpx.AsyncClien
                     if not cached.get("already_in_catalog"):
                         notes.append(f"unverified_endpoint:model:{base_url}")
             else:
-                # 0) Check built-in platform provider connections (deploy/provider_connections.json) first.
+                # 0) Check built-in platform provider connections (deploy/provider_connections.json) and live DeepInfra catalog first.
                 platform_match: Optional[str] = None
-                try:
-                    from app.providers import registry as _prov_reg
+                if "api.deepinfra.com" in norm_base and model_slug:
+                    try:
+                        from app.providers import deepinfra_catalog as _di_cat
+                        di_hit = await _di_cat.get_model(model_slug)
+                        if di_hit is not None:
+                            platform_match = str(di_hit["id"])
+                    except Exception:  # noqa: BLE001
+                        platform_match = None
+                if not platform_match:
+                    try:
+                        from app.providers import registry as _prov_reg
 
-                    for conn in await _prov_reg.visible_connections(
-                        __import__("app.services.access", fromlist=["AccessScope"]).AccessScope.unrestricted()
-                    ):
-                        if (conn.base_url or "").rstrip("/").lower() == norm_base:
-                            unit_models = [u.model for u in conn.units]
-                            if model_slug:
-                                for um in unit_models:
-                                    if um.lower() == model_slug.lower():
-                                        platform_match = um
-                                        break
-                            elif unit_models:
-                                platform_match = unit_models[0]
-                            if platform_match:
-                                break
-                except Exception:  # noqa: BLE001
-                    platform_match = None
+                        for conn in await _prov_reg.visible_connections(
+                            __import__("app.services.access", fromlist=["AccessScope"]).AccessScope.unrestricted()
+                        ):
+                            if (conn.base_url or "").rstrip("/").lower() == norm_base:
+                                unit_models = [u.model for u in conn.units]
+                                if model_slug:
+                                    for um in unit_models:
+                                        if um.lower() == model_slug.lower():
+                                            platform_match = um
+                                            break
+                                elif unit_models:
+                                    platform_match = unit_models[0]
+                                if platform_match:
+                                    break
+                    except Exception:  # noqa: BLE001
+                        platform_match = None
 
                 if platform_match:
                     canonical_model = platform_match

@@ -443,8 +443,8 @@ async def add_model(body: ModelIn, request: Request, principal: AuthContext = De
     base_url = (body.base_url or "").strip() or None
 
     is_deepinfra_url = bool(base_url and "api.deepinfra.com" in base_url.lower())
-    if body.use_platform_keys or (provider_key is None and (is_deepinfra_url or not base_url)):
-        di = await deepinfra_catalog.get_model(model_id)
+    di = await deepinfra_catalog.get_model(model_id)
+    if is_deepinfra_url or body.use_platform_keys or (not base_url and di is not None):
         if di is not None:
             model_id = str(di["id"])
             display_name = display_name or model_id
@@ -456,10 +456,16 @@ async def add_model(body: ModelIn, request: Request, principal: AuthContext = De
                 input_per_mtok = di.get("input_per_mtok")
             if output_per_mtok is None:
                 output_per_mtok = di.get("output_per_mtok")
-        elif body.use_platform_keys:
+        else:
             raise HTTPException(
                 status_code=422,
-                detail=f"Model {model_id!r} was not found in DeepInfra's live catalog. Check the exact DeepInfra model name or provide your own base URL and API key.",
+                detail=f"Model {model_id!r} was not found in DeepInfra's live catalog. Check the model name or provide a custom base URL and your own API key.",
+            )
+    else:
+        if not provider_key:
+            raise HTTPException(
+                status_code=422,
+                detail="Non-DeepInfra model endpoints require your own API key.",
             )
 
     try:

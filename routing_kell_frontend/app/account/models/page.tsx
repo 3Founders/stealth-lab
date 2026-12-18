@@ -327,7 +327,14 @@ function UnifiedAddModelWizard({
     setError(null);
     try {
       let keyId: string | null = existingKeyId || null;
-      if (!keyId && apiKey.trim()) {
+      const isDeepInfra =
+        provider.trim().toLowerCase() === "deepinfra" || baseUrl.trim().toLowerCase().includes("api.deepinfra.com");
+      if (!isDeepInfra && !keyId && !apiKey.trim()) {
+        setError("Non-DeepInfra model endpoints require your own API key.");
+        setBusy(false);
+        return;
+      }
+      if (!isDeepInfra && !keyId && apiKey.trim()) {
         const cleanProv = (provider.trim() || "custom").toLowerCase().replace(/[^a-z0-9_-]+/g, "");
         const savedKey = await modelsApi.addKey({
           provider: cleanProv,
@@ -347,9 +354,10 @@ function UnifiedAddModelWizard({
         context_tokens: num(contextTokens),
         input_per_mtok: num(inputPerMtok),
         output_per_mtok: num(outputPerMtok),
-        provider_key: keyId,
-        base_url: baseUrl.trim() || null,
+        provider_key: isDeepInfra ? null : keyId,
+        base_url: isDeepInfra ? "https://api.deepinfra.com/v1/openai" : baseUrl.trim() || null,
         visibility,
+        use_platform_keys: isDeepInfra,
       });
       setApiKey("");
       setModelId("");
