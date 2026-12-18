@@ -76,3 +76,48 @@ async def write_rollout(
         str(procedure_row_id), way.get("goal_id"), body.stage, int(body.canary_pct),
         __import__("json").dumps(body.shadow_report) if body.shadow_report else None)
     return dict(row)
+
+
+# ---------------------------------------------------------------------------
+# Slice 32 — Built-In `/studio` AI Procedure Assistant (Low-Limit Free Tier)
+# ---------------------------------------------------------------------------
+
+
+class StudioAssistantMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=4096)
+
+
+class StudioAssistantRequest(BaseModel):
+    messages: list[StudioAssistantMessage] = Field(min_length=1, max_length=6)
+    procedure_md: str = Field(default="", max_length=24576)
+    goal_md: Optional[str] = Field(default=None, max_length=8192)
+
+
+@router.get("/assistant/quota")
+async def studio_assistant_quota(
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    """Return the signed-in creator's remaining daily free Studio AI Assistant turns."""
+    from app.services import studio_assistant
+
+    return await studio_assistant.get_user_quota(pool, user_id=str(principal.subject))
+
+
+@router.post("/assistant")
+async def studio_assistant_chat(
+    body: StudioAssistantRequest,
+    pool=Depends(get_pool),
+    principal: AuthenticatedPrincipal = Depends(require_authenticated_user),
+):
+    """Draft or edit `procedure.md` / `goal.md` with compiler-in-the-loop preflight and low free limits."""
+    from app.services import studio_assistant
+
+    return await studio_assistant.run_studio_assistant(
+        pool,
+        user_id=str(principal.subject),
+        messages=[{"role": m.role, "content": m.content} for m in body.messages],
+        procedure_md=body.procedure_md,
+        goal_md=body.goal_md,
+    )

@@ -5,6 +5,7 @@ import SubmitWay from "@/components/submit/SubmitWay";
 import WayListingEditor, { resolveThumbUrl } from "@/components/studio/WayListingEditor";
 import CatalogExplorer from "@/components/studio/CatalogExplorer";
 import ChildSuggestionDrawer from "@/components/studio/ChildSuggestionDrawer";
+import StudioAssistantDrawer from "@/components/studio/StudioAssistantDrawer";
 import EndpointVerificationModal from "@/components/studio/EndpointVerificationModal";
 import FilePick, { type ReadResult } from "@/components/chat/FilePick";
 import GithubImportDialog from "@/components/trial/GithubImportDialog";
@@ -244,6 +245,8 @@ export default function CreatorStudio() {
   } | null>(null);
   const [promptCopied, setPromptCopied] = useState(false);
   const [mcpPromptCopied, setMcpPromptCopied] = useState(false);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantUndoStack, setAssistantUndoStack] = useState<Array<{ procedureMd: string; goalMd: string }>>([]);
   const [mdStatus, setMdStatus] = useState<string | null>(null);
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -966,6 +969,30 @@ export default function CreatorStudio() {
     }
   };
 
+  const applyAssistantDocs = (nextProc?: string | null, nextGoal?: string | null) => {
+    setAssistantUndoStack((prev) => [...prev.slice(-9), { procedureMd, goalMd }]);
+    if (nextProc && nextProc.trim()) {
+      setDocKind("procedure");
+      handleMarkdownChange(nextProc);
+    }
+    if (nextGoal && nextGoal.trim()) {
+      setGoalMd(nextGoal);
+    }
+    setMdStatus("Applied Studio AI Assistant edit — click Undo last apply to revert anytime.");
+  };
+
+  const undoAssistantApply = () => {
+    setAssistantUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setProcedureMd(last.procedureMd);
+      setGoalMd(last.goalMd);
+      setDraft(parseProcedureMd(last.procedureMd));
+      setMdStatus("Reverted last Studio AI Assistant edit.");
+      return prev.slice(0, -1);
+    });
+  };
+
   const copyMarkdown = async () => {
     try {
       await navigator.clipboard.writeText(activeMd);
@@ -1107,6 +1134,15 @@ export default function CreatorStudio() {
                   <div className="st-author-actions">
                     <button
                       type="button"
+                      className={assistantOpen ? "st-btn st-btn-primary" : "st-btn"}
+                      onClick={() => setAssistantOpen((v) => !v)}
+                      title="Open built-in Studio AI Assistant (5 free edits/day)"
+                      style={{ fontSize: 12.5, padding: "5px 12px" }}
+                    >
+                      {assistantOpen ? "Hide AI Assistant" : "AI Assistant"}
+                    </button>
+                    <button
+                      type="button"
                       className="st-icon-btn"
                       onClick={resetToBlankDraft}
                       aria-label="New blank Way"
@@ -1145,6 +1181,16 @@ export default function CreatorStudio() {
                     </Link>
                   </div>
                 </div>
+
+                <StudioAssistantDrawer
+                  open={assistantOpen}
+                  onClose={() => setAssistantOpen(false)}
+                  procedureMd={procedureMd}
+                  goalMd={goalMd}
+                  onApplyDocs={applyAssistantDocs}
+                  onUndoLastApply={undoAssistantApply}
+                  canUndo={assistantUndoStack.length > 0}
+                />
 
                 {savedDraft && !forkSource && (
                   <div className="st-fork-banner" role="status" style={{ marginBottom: 14 }}>
