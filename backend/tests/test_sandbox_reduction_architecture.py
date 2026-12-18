@@ -25,7 +25,7 @@ def test_vm_right_sizing_and_tight_ttls(monkeypatch):
     assert sp._resources_for_template("agent37-base") == {"cpu": 1, "memory": 2, "disk": 4}
     assert sp._resources_for_template("kell-harness") == {"cpu": 2, "memory": 4, "disk": 8}
     assert sp._resources_for_template("kell-latex") == {"cpu": 2, "memory": 4, "disk": 8}
-    assert sp.WARM_IDLE_SECONDS <= 120
+    assert sp.WARM_IDLE_SECONDS == 300  # Agent37 enforces integer in [300, 259200]
     assert sp.WARM_LEASE_TTL_S <= 900
 
 

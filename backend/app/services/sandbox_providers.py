@@ -45,7 +45,7 @@ PROVIDERS = ("agent37", "fly_sprites", "modal", "e2b", "daytona")      # also th
 NETWORKS = ("deny-all", "github", "public_only")
 GITHUB_HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com")
 
-MIN_IDLE_SECONDS = 120
+MIN_IDLE_SECONDS = 300
 MAX_STDOUT = 200_000
 MAX_STDERR = 4000
 
@@ -211,7 +211,7 @@ _ARTIFACT_LS_CMD = _artifact_ls_cmd("/out")
 
 
 # --------------------------------------------------------------------------------------------- warm pool (Slice 21)
-WARM_IDLE_SECONDS = max(60, int(os.environ.get("KELL_SANDBOX_WARM_IDLE_S") or "120"))
+WARM_IDLE_SECONDS = max(300, int(os.environ.get("KELL_SANDBOX_WARM_IDLE_S") or "300"))
 WARM_LEASE_TTL_S = max(300, int(os.environ.get("KELL_SANDBOX_LEASE_TTL_S") or "900"))
 MAX_CONCURRENT_PER_VM = max(1, min(int(os.environ.get("KELL_SANDBOX_MAX_CONCURRENT_PER_VM") or "2"), 4))
 MIN_WARM_FREE_DISK_MB = max(128, int(os.environ.get("KELL_SANDBOX_MIN_FREE_DISK_MB") or "512"))
