@@ -250,6 +250,12 @@ function NewWay({
   const [expandedMatches, setExpandedMatches] = useState<Record<string, boolean>>({});
   const [reusedUndo, setReusedUndo] = useState<Record<string, StepIn>>({});
   const [wholeDismissed, setWholeDismissed] = useState(false);
+  const [acceptedWholeGoal, setAcceptedWholeGoal] = useState<{
+    mode: "goal" | "parent";
+    title: string;
+    prevGoal: string;
+    prevSpecializes?: string;
+  } | null>(null);
   // Improve / specialize / abstract open their own page (RefinePage): the person adds what should change there, runs the
   // rewrite, and brings the result back here (or submits it straight from that page).
   const [refineMode, setRefineMode] = useState<RefineMode | null>(null);
@@ -377,6 +383,44 @@ function NewWay({
         })
         .catch(() => {});
     }
+  };
+
+  const applyWholeGoal = (match: StepMatch, targetMode: "goal" | "parent") => {
+    const prevGoal = goal;
+    const prevSpecializes = controlled ? draft.specializes : undefined;
+    if (targetMode === "goal") {
+      setGoal(match.title);
+    } else if (controlled) {
+      patchDraft({ specializes: match.title });
+    }
+    setAcceptedWholeGoal({
+      mode: targetMode,
+      title: match.title,
+      prevGoal,
+      prevSpecializes,
+    });
+    if (api.recordReuseEvent && match.procedure_row_id) {
+      void api
+        .recordReuseEvent({
+          event_kind: "reused",
+          recommended_id: match.procedure_row_id,
+          creator_user_id: match.creator_user_id || undefined,
+          reason_tag: targetMode === "goal" ? "whole_goal_accept" : "whole_goal_parent",
+          position: typeof match.position === "number" ? match.position : 0,
+          exploration_slot: Boolean(match.exploration_slot),
+        })
+        .catch(() => {});
+    }
+  };
+
+  const undoWholeGoal = () => {
+    if (!acceptedWholeGoal) return;
+    if (acceptedWholeGoal.mode === "goal") {
+      setGoal(acceptedWholeGoal.prevGoal);
+    } else if (controlled) {
+      patchDraft({ specializes: acceptedWholeGoal.prevSpecializes });
+    }
+    setAcceptedWholeGoal(null);
   };
 
   const undoLibraryReuse = (stepIndex: number, stepId: string) => {
@@ -591,7 +635,22 @@ function NewWay({
       {matchingLibrary && (
         <p className="sw-dim sw-reuse-status" aria-live="polite">Checking Kell library for reusable steps…</p>
       )}
-      {libraryMatches?.whole_way_match && !wholeDismissed && (
+      {acceptedWholeGoal && (
+        <div className="sw-reuse-card sw-reuse-banner" role="status" aria-live="polite">
+          <div className="sw-reuse-head">
+            <span className="sw-reuse-badge" data-conf="exact">
+              {acceptedWholeGoal.mode === "goal" ? "Existing goal accepted" : "Parent goal linked"}
+            </span>
+            <strong className="sw-reuse-title">{acceptedWholeGoal.title}</strong>
+          </div>
+          <div className="sw-reuse-acts">
+            <button type="button" className="btn-line sw-btn" onClick={undoWholeGoal}>
+              Undo
+            </button>
+          </div>
+        </div>
+      )}
+      {libraryMatches?.whole_way_match && !wholeDismissed && !acceptedWholeGoal && (
         <div className="sw-reuse-card sw-reuse-banner" role="region" aria-label="Similar verified Way found">
           <div className="sw-reuse-head">
             <span className="sw-reuse-badge" data-conf={libraryMatches.whole_way_match.confidence}>
@@ -608,8 +667,24 @@ function NewWay({
             </span>
           </div>
           <div className="sw-reuse-acts">
-            <button type="button" className="btn-line sw-btn sw-reuse-primary" onClick={() => setWholeDismissed(true)}>
-              Keep &amp; publish mine (default)
+            <button
+              type="button"
+              className="btn-line sw-btn sw-reuse-primary"
+              onClick={() => applyWholeGoal(libraryMatches.whole_way_match!, "goal")}
+            >
+              Use existing goal
+            </button>
+            {controlled && (
+              <button
+                type="button"
+                className="btn-line sw-btn"
+                onClick={() => applyWholeGoal(libraryMatches.whole_way_match!, "parent")}
+              >
+                Set as parent goal
+              </button>
+            )}
+            <button type="button" className="btn-line sw-btn" onClick={() => setWholeDismissed(true)}>
+              Keep &amp; publish mine
             </button>
             <a
               href={`/proc/${encodeURIComponent(libraryMatches.whole_way_match.submission_id)}`}
