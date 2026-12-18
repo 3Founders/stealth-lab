@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { MCP_ORIGIN } from "@/lib/connector";
 
 export interface InspectPayload {
@@ -136,7 +137,7 @@ export default function CatalogInspectDrawer({
 
   const badge = data ? trustLabel(data.passport.source, data.passport.trust_tier) : null;
 
-  return (
+  const drawer = (
     <div
       role="dialog"
       aria-modal="true"
@@ -303,4 +304,6 @@ export default function CatalogInspectDrawer({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(drawer, document.body) : drawer;
 }

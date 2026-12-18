@@ -348,7 +348,7 @@ async def publish_procedure_to_commons(
             return await publish_document(
                 pool, body_md=body.body_md, owner_id=principal.subject,
                 author_source=body.author_source, goal_name=body.goal_name, creative=body.creative,
-                source_row_id=str(procedure_row_id), price_paise=body.price_paise,
+                source_row_id=str(procedure_row_id), price_paise=None,
                 measured_cost_paise=body.measured_cost_paise)
         except DocumentRefused as exc:
             raise HTTPException(422, {"detail": exc.as_json()})

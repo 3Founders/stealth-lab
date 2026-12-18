@@ -32,7 +32,7 @@
   width: 100%;
   max-width: none;
   height: 100dvh;
-  padding: 86px 0 0;
+  padding: 0;
   box-sizing: border-box;
   overflow: hidden;
   background: var(--paper);
@@ -43,7 +43,7 @@
   .st-page {
     height: auto;
     overflow: visible;
-    padding: 82px 0 96px;
+    padding: 0 0 96px;
   }
 }
 
@@ -815,18 +815,27 @@
   border: 0;
   border-radius: 14px;
   background: var(--paper);
-  box-shadow: inset 0 1px 3px rgba(23, 23, 23, .05);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
+  transition: box-shadow var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
 }
 
-.st-md-area-fill {
+.st-split-md:focus-within {
+  box-shadow: var(--shadow-card-hover);
+}
+
+.st-md-area-fill,
+.st-md-area-fill:focus,
+.st-md-area-fill:focus-visible {
   flex: 1 1 auto;
   min-height: 0;
   height: 100%;
   resize: none;
   padding: 6px 4px;
+  border: 0;
+  outline: 0 !important;
   background: transparent;
-  box-shadow: none;
+  box-shadow: none !important;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -950,18 +959,21 @@
   min-height: 360px;
   padding: 16px 18px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper);
-  box-shadow: inset 0 1px 3px rgba(23, 23, 23, .06);
+  box-shadow: var(--shadow-card);
   color: var(--ink);
   font-size: 13.5px;
   line-height: 1.6;
   resize: vertical;
+  outline: 0 !important;
+  transition: box-shadow var(--dg-micro-d, 180ms) var(--dg-micro, cubic-bezier(.22, 1, .36, 1));
 }
 
+.st-md-area:focus,
 .st-md-area:focus-visible {
-  outline: 2px solid var(--cobalt);
-  outline-offset: 2px;
+  outline: 0 !important;
+  box-shadow: var(--shadow-card-hover);
 }
 
 /* Supply & Revenue cards — zero strokes, tonal surface + soft shadow */
@@ -1200,9 +1212,10 @@
   resize: vertical;
 }
 
-.st-listing-textarea:focus {
+.st-listing-textarea:focus,
+.st-listing-textarea:focus-visible {
   outline: 0;
-  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: var(--shadow-btn-hover);
 }
 
 .st-listing-toggle {
@@ -1382,10 +1395,11 @@
 
 .st-page .sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
 .st-page .sw textarea:focus,
+.st-page .sw textarea:focus-visible,
 .st-page .sw select:focus,
 .st-page .thumb-suggest-input:focus {
   outline: 0;
-  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: var(--shadow-btn-hover);
 }
 
 .st-page .sw input::placeholder,
@@ -1552,12 +1566,12 @@
 
 @keyframes st-pane-next {
   from { opacity: 0; transform: translate3d(14px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 1; transform: none; }
 }
 
 @keyframes st-pane-prev {
   from { opacity: 0; transform: translate3d(-14px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 1; transform: none; }
 }
 
 /* CatalogExplorer (page + modal): docs/design.md §§1, 2.1, 4.1, 5 & docs/ios_animation.md §§4.2, 4.5, 5, 6. */
@@ -1583,7 +1597,7 @@
 .st-catalog-scrim {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 200;
   background: color-mix(in srgb, var(--ink) 28%, transparent);
   -webkit-backdrop-filter: blur(8px) saturate(1.15);
   backdrop-filter: blur(8px) saturate(1.15);

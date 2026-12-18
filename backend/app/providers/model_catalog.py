@@ -62,6 +62,10 @@ class ModelEntry:
 
 # Metadata only; see the module docstring for why no offerings are seeded.
 SEED: tuple[ModelEntry, ...] = (
+    ModelEntry("glm-5.3-flash", "glm", "unverified", "CN", tier="light", context_tokens=1_000_000,
+               notes="Fast managed GLM-5.3 Flash (DeepInfra `zai-org/GLM-5.3-Flash`); runs on Kell's keys."),
+    ModelEntry("deepseek-v4.1-flash", "deepseek", "MIT (reported)", "CN", tier="light", context_tokens=1_048_576,
+               notes="Fast managed DeepSeek-V4.1 Flash (DeepInfra `deepseek-ai/DeepSeek-V4.1-Flash`); runs on Kell's keys."),
     ModelEntry("glm-5.3", "glm", "unverified", "CN", tier="flagship", context_tokens=1_000_000,
                notes="GLM-5.2 was MIT; 5.3 reportedly dropped it. Read the Hugging Face model card first."),
     ModelEntry("deepseek-v4-pro", "deepseek", "MIT (reported)", "CN", tier="flagship", context_tokens=1_000_000),
@@ -74,6 +78,31 @@ SEED: tuple[ModelEntry, ...] = (
     ModelEntry("hinoki-offensive", "hinoki", "open-access (reported)", "US", tier="standard",
                context_tokens=1_048_576,
                notes="Hinoki Offensive One security/pentesting model served at https://inference.hinoki.security/v1."),
+    # Specialized domain models (rubric judges, SQL, formal verification, offensive security, PI classifiers).
+    ModelEntry("m-prometheus-14b", "prometheus", "Apache-2.0 (reported)", "OTHER", tier="standard",
+               context_tokens=32_768,
+               notes="Multilingual rubric & pairwise LLM-as-a-Judge for behavioral/alignment evaluation."),
+    ModelEntry("prometheus-2-8x7b", "prometheus", "Apache-2.0 (reported)", "OTHER", tier="standard",
+               context_tokens=32_768,
+               notes="Direct-assessment and pairwise rubric judge (KAIST prometheus-eval)."),
+    ModelEntry("xiyansql-qwencoder-32b", "qwen", "Apache-2.0 (reported)", "CN", tier="standard",
+               context_tokens=32_768,
+               notes="Alibaba XGenerationLab Text-to-SQL and database migration specialist."),
+    ModelEntry("arctic-text2sql-r1-7b", "arctic", "Apache-2.0 (reported)", "US", tier="light",
+               context_tokens=32_768,
+               notes="Snowflake execution-guided CoT Text-to-SQL specialist."),
+    ModelEntry("stepfun-formalizer", "stepfun", "Apache-2.0 (reported)", "CN", tier="standard",
+               context_tokens=32_768,
+               notes="Autoformalization specialist for translating informal specs into formal invariants."),
+    ModelEntry("baronllm-v2", "baronllm", "unverified", "OTHER", tier="standard",
+               context_tokens=32_768,
+               notes="Community offensive security & pentesting fine-tune; verify licence card before commercial offering."),
+    ModelEntry("llama-prompt-guard-2-86m", "llama-guard", "Llama-4-Community (reported)", "US", tier="light",
+               context_tokens=512,
+               notes="Meta 86M prompt-injection and jailbreak classifier (runs on CPU or inference endpoint)."),
+    ModelEntry("deberta-v3-prompt-injection-v2", "deberta", "Apache-2.0 (reported)", "US", tier="light",
+               context_tokens=512,
+               notes="ProtectAI DeBERTa-v3 CPU prompt-injection classifier; also pre-warmed in kell-sec sandbox."),
 )
 
 # Provider-prefixed / vendor aliases that resolve to a canonical platform model name.
@@ -81,6 +110,11 @@ MODEL_ALIASES: dict[str, str] = {
     "hinoki/hinoki-offensive": "hinoki-offensive",
     "hinoki/hinoki-offensive-one": "hinoki-offensive",
     "hinoki-offensive-one": "hinoki-offensive",
+    "meta-llama/llama-prompt-guard-2-86m": "llama-prompt-guard-2-86m",
+    "protectai/deberta-v3-base-prompt-injection-v2": "deberta-v3-prompt-injection-v2",
+    "prometheus-eval/prometheus-bgb-8x7b-v2.0": "prometheus-2-8x7b",
+    "xgenerationlab/xiyansql-qwencoder-32b": "xiyansql-qwencoder-32b",
+    "snowflake/arctic-text2sql-r1-7b": "arctic-text2sql-r1-7b",
 }
 
 

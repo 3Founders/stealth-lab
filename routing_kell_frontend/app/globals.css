@@ -273,7 +273,7 @@ main, footer { position: relative; z-index: 1; }
 @media (max-width: 1240px) { .rail { display: none; } }
 
 /* hero */
-.hero { --hero-pad-top: clamp(104px, 9vw, 132px); padding-top: var(--hero-pad-top); position: relative; }
+.hero { --hero-pad-top: clamp(28px, 3vw, 48px); padding-top: var(--hero-pad-top); position: relative; }
 .hero h1 { grid-column: 1 / span 12; }
 .hero h1 .l2 { color: #5d5d5a; }
 .hero-sub { grid-column: 1 / span 6; margin-top: clamp(28px, 3.5vw, 48px); }
@@ -474,7 +474,7 @@ main, footer { position: relative; z-index: 1; }
 @media (max-width: 520px) { .close-links { grid-template-columns: 1fr; } .close-links.close-links-2 { grid-template-columns: 1fr; } }
 
 /* inner pages */
-.page-hero { padding-top: clamp(130px, 14vw, 200px); padding-bottom: clamp(36px, 5vw, 64px); }
+.page-hero { padding-top: clamp(28px, 3vw, 48px); padding-bottom: clamp(28px, 4vw, 48px); }
 .page-hero h1 { grid-column: 1 / span 10; }
 .page-hero .lead { grid-column: 1 / span 6; margin-top: 28px; }
 @media (max-width: 900px) { .page-hero h1, .page-hero .lead { grid-column: 1 / -1; } }

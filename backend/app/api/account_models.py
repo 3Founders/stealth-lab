@@ -56,6 +56,7 @@ class ModelIn(BaseModel):
     provider_key: Optional[str] = Field(default=None, max_length=64)
     base_url: Optional[str] = Field(default=None, max_length=300)
     visibility: str = Field(default="private", max_length=16)
+    use_platform_keys: bool = Field(default=False)
 
 
 @router.get("")
@@ -115,7 +116,7 @@ async def models_catalog(
 
     Enforces anti-scraping pagination caps (`limit <= 20`, `offset <= 100`). Never exposes OpenRouter.
     """
-    from app.providers import model_catalog, presets
+    from app.providers import deepinfra_catalog, model_catalog, presets
     from app.services.sealed_ways import CATALOG_SCRAPE_GUARD
 
     authed = not isinstance(principal, AnonymousContext)
@@ -130,8 +131,8 @@ async def models_catalog(
 
     query = (q or "").strip().lower()
     trust_filter = (trust or "all").strip().lower()
-    lim = max(1, min(int(limit or 20), 20))
-    off = max(0, min(int(offset or 0), 100))
+    lim = max(1, min(int(limit or 40), 50))
+    off = max(0, min(int(offset or 0), 500))
 
     items: list[dict[str, Any]] = [
         {
@@ -178,6 +179,17 @@ async def models_catalog(
             "handle": f"[model][{entry.model}]",
             "notes": entry.notes,
         })
+
+    # Dynamic live DeepInfra catalog (cached 15m with stale-while-revalidate)
+    try:
+        for dm in await deepinfra_catalog.get_models():
+            mid = str(dm.get("id") or "").strip()
+            if not mid or mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            items.append(dm)
+    except Exception:  # noqa: BLE001 -- live DeepInfra discovery is best-effort
+        pass
 
     pool = getattr(request.app.state, "pool", None) if request is not None else None
     if pool is not None and hasattr(pool, "fetch"):
@@ -243,8 +255,10 @@ async def models_catalog(
             if query in m["id"].lower()
             or query in m["name"].lower()
             or query in m["family"].lower()
+            or query in str(m.get("origin") or "").lower()
             or query in str(m["tier"]).lower()
             or query in str(m["notes"]).lower()
+            or any(query in str(t).lower() for t in (m.get("tags") or []))
         ]
 
     from app.services.agent_harnesses import HARNESS_SPECS
@@ -259,13 +273,21 @@ async def models_catalog(
         for hid, spec in HARNESS_SPECS.items()
     ]
     page = items[off:off + lim]
-    return {"models": page, "providers": providers, "harnesses": harnesses, "total": len(items), "limit": lim, "offset": off}
+    return {
+        "models": page,
+        "providers": providers,
+        "harnesses": harnesses,
+        "total": len(items),
+        "limit": lim,
+        "offset": off,
+        "has_more": (off + len(page)) < len(items),
+    }
 
 
 @probe_router.get("/catalog/{model_id:path}/inspect")
 async def inspect_catalog_model(model_id: str, request: Request):
     """Monid-style Inspect payload for a platform or creator-verified model."""
-    from app.providers import model_catalog
+    from app.providers import deepinfra_catalog, model_catalog
 
     target = str(model_id or "").strip()
     if target == "auto":
@@ -312,6 +334,30 @@ async def inspect_catalog_model(model_id: str, request: Request):
                 "telemetry": {"calls_7d": 0, "success_rate_7d": None, "p50_ms_7d": None},
                 "snippet": f"1. [Run reasoning step][model][{entry.model}]\n   - prompt: Analyse the step inputs and return structured findings.",
             }
+
+    di_model = await deepinfra_catalog.get_model(target)
+    if di_model is not None:
+        mid = str(di_model["id"])
+        return {
+            "id": mid,
+            "kind": "model",
+            "title": str(di_model.get("name") or mid),
+            "description": str(di_model.get("notes") or "DeepInfra serverless model."),
+            "context_tokens": di_model.get("context_tokens"),
+            "input_per_mtok": di_model.get("input_per_mtok"),
+            "output_per_mtok": di_model.get("output_per_mtok"),
+            "passport": {
+                "source": "platform",
+                "trust_tier": "verified",
+                "domain_verified": True,
+                "retention_policy": str(di_model.get("retention_policy") or "zero_data_retention"),
+                "processing_region": str(di_model.get("processing_region") or "US"),
+                "privacy_url": str(di_model.get("privacy_url") or "https://deepinfra.com/privacy"),
+                "docs_url": str(di_model.get("docs_url") or f"https://deepinfra.com/{mid}"),
+            },
+            "telemetry": {"calls_7d": 0, "success_rate_7d": None, "p50_ms_7d": None},
+            "snippet": f"1. [Run model step][model][{mid}]\n   - prompt: Analyse the step inputs and return structured findings.",
+        }
 
     pool = getattr(request.app.state, "pool", None) if request is not None else None
     if pool is not None and hasattr(pool, "fetchrow"):
@@ -386,12 +432,42 @@ async def delete_key(key_id: str, request: Request, principal: AuthContext = Dep
 
 @router.post("/listings")
 async def add_model(body: ModelIn, request: Request, principal: AuthContext = Depends(require_authenticated_user)):
+    from app.providers import deepinfra_catalog
+
+    model_id = body.model.strip()
+    display_name = body.display_name.strip()
+    context_tokens = body.context_tokens
+    input_per_mtok = body.input_per_mtok
+    output_per_mtok = body.output_per_mtok
+    provider_key = body.provider_key
+    base_url = (body.base_url or "").strip() or None
+
+    is_deepinfra_url = bool(base_url and "api.deepinfra.com" in base_url.lower())
+    if body.use_platform_keys or (provider_key is None and (is_deepinfra_url or not base_url)):
+        di = await deepinfra_catalog.get_model(model_id)
+        if di is not None:
+            model_id = str(di["id"])
+            display_name = display_name or model_id
+            base_url = "https://api.deepinfra.com/v1/openai"
+            provider_key = None
+            if context_tokens is None:
+                context_tokens = di.get("context_tokens")
+            if input_per_mtok is None:
+                input_per_mtok = di.get("input_per_mtok")
+            if output_per_mtok is None:
+                output_per_mtok = di.get("output_per_mtok")
+        elif body.use_platform_keys:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Model {model_id!r} was not found in DeepInfra's live catalog. Check the exact DeepInfra model name or provide your own base URL and API key.",
+            )
+
     try:
         return await user_models.put_model(
-            _pool(request), owner_id=principal.subject, model=body.model, display_name=body.display_name,
-            context_tokens=body.context_tokens, input_per_mtok=body.input_per_mtok,
-            output_per_mtok=body.output_per_mtok, provider_key=body.provider_key,
-            base_url=body.base_url, visibility=body.visibility)
+            _pool(request), owner_id=principal.subject, model=model_id, display_name=display_name,
+            context_tokens=context_tokens, input_per_mtok=input_per_mtok,
+            output_per_mtok=output_per_mtok, provider_key=provider_key,
+            base_url=base_url, visibility=body.visibility)
     except user_models.UserModelError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 

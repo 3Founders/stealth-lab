@@ -7,6 +7,7 @@ import { listPublicWaysPage, type PublicWay } from "@/lib/public-ways";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { priceLabel } from "@/lib/way-rate";
 import { springVars } from "@/lib/chat/spring";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { outputSnippetOf, useWayFeedDetails } from "@/lib/feed-enrichment";
 import {
   ArrowLeftIcon,
@@ -90,6 +91,7 @@ function HoveredOutputPreview({ way }: { way: PublicWay }) {
  */
 export default function GoalPage({ id }: { id: string }) {
   const motionVars = useMemo(() => springVars(), []);
+  const slide = useSlideHighlight();
   const [goalName, setGoalName] = useState<string>("");
   const [ways, setWays] = useState<PublicWay[]>([]);
   const [specializes, setSpecializes] = useState<GoalRelationNode[]>([]);
@@ -295,7 +297,11 @@ export default function GoalPage({ id }: { id: string }) {
         )}
 
         {ways.length > 0 && (
-          <ol className="kf-ranked-list" aria-label="Ranked procedures">
+          <ol
+            ref={slide(".kf-ranked-row")}
+            className="kf-ranked-list kell-slide"
+            aria-label="Ranked procedures"
+          >
             {ways.map((w, idx) => {
               const price = w.price_paise && w.price_paise > 0 ? priceLabel(w.price_paise, w.price_currency) : "Free";
               const creator = w.creator?.display_name || w.creator?.username || "kell creator";
@@ -306,7 +312,7 @@ export default function GoalPage({ id }: { id: string }) {
                   onMouseEnter={() => setHoveredId(w.id)}
                   onFocus={() => setHoveredId(w.id)}
                 >
-                  <div className="kf-ranked-row" data-hovered={isHovered ? "true" : "false"}>
+                  <div className="kf-ranked-row" data-hovered={isHovered ? "true" : "false"} data-active={isHovered ? "true" : undefined}>
                     <span className="kf-rank-num">#{idx + 1}</span>
                     <Link
                       href={`/solution/${encodeURIComponent(w.id)}`}
@@ -317,28 +323,30 @@ export default function GoalPage({ id }: { id: string }) {
                         {creator} · {w.step_count} step{w.step_count === 1 ? "" : "s"} · {price}
                       </div>
                     </Link>
-                    <button
-                      type="button"
-                      className="kf-nav-pill"
-                      onClick={() =>
-                        setDiscussingProcedureId((cur) => (cur === w.id ? null : w.id))
-                      }
-                      aria-expanded={discussingProcedureId === w.id}
-                      aria-label={`Discuss procedure ${w.goal_name}`}
-                    >
-                      Discuss
-                    </button>
-                    <Link
-                      href={`/way/${encodeURIComponent(w.id)}`}
-                      className="kf-nav-pill"
-                      title="Open procedure to buy or run"
-                      aria-label={`Open procedure ${w.goal_name}`}
-                    >
-                      <PlayProcedureIcon size={12} />
-                    </Link>
+                    <div className="kf-ranked-actions">
+                      <button
+                        type="button"
+                        className="kf-nav-pill"
+                        onClick={() =>
+                          setDiscussingProcedureId((cur) => (cur === w.id ? null : w.id))
+                        }
+                        aria-expanded={discussingProcedureId === w.id}
+                        aria-label={`Discuss procedure ${w.goal_name}`}
+                      >
+                        Discuss
+                      </button>
+                      <Link
+                        href={`/way/${encodeURIComponent(w.id)}`}
+                        className="kf-nav-pill"
+                        title="Open procedure to buy or run"
+                        aria-label={`Open procedure ${w.goal_name}`}
+                      >
+                        <PlayProcedureIcon size={12} />
+                      </Link>
+                    </div>
                   </div>
                   {discussingProcedureId === w.id && (
-                    <div style={{ paddingLeft: 28, paddingBottom: 12 }}>
+                    <div className="kf-thread-drawer">
                       <DiscriminatedThreadPanel
                         subjectType="procedure"
                         subjectId={w.id}

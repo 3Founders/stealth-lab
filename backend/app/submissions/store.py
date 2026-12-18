@@ -383,7 +383,7 @@ async def get(pool: Any, submission_id: str, *, owner_id: Optional[str] = None) 
     return out
 
 
-async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict]:
+async def list_for_owner(pool: Any, owner_id: str, limit: int = 200) -> list[dict]:
     from app.services import way_thumbnails as thumbs
 
     rows = await pool.fetch(
@@ -396,9 +396,16 @@ async def list_for_owner(pool: Any, owner_id: str, limit: int = 20) -> list[dict
             LEFT JOIN goal_submission_steps s ON s.submission_id = g.id
             LEFT JOIN procedures p ON p.id = g.parent_procedure_id AND p.t_invalid IS NULL
             {thumbs.ACTIVE_LATERAL}
-            WHERE g.owner_id = $1 AND g.status <> 'withdrawn'
+            WHERE (
+                  g.owner_id = $1
+                  OR g.owner_id IN (
+                      SELECT u.external_subject FROM users u WHERE u.id::text = $1 AND u.external_subject IS NOT NULL
+                      UNION
+                      SELECT u.id::text FROM users u WHERE u.external_subject = $1
+                  )
+            ) AND g.status <> 'withdrawn'
             GROUP BY g.id, th.thumb_sha, th.thumb_stored_in, th.thumb_source
-            HAVING count(s.*) > 0 OR g.status = 'reviewing'
+            HAVING count(s.*) > 0 OR g.status IN ('reviewing', 'approved', 'ai_approved')
             ORDER BY g.created_at DESC LIMIT $2""", owner_id, limit)
     out = []
     for r in rows:

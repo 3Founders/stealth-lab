@@ -45,15 +45,17 @@
 .sw textarea { resize: vertical; min-height: 76px; }
 .sw input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
 .sw textarea:focus,
+.sw textarea:focus-visible,
 .sw select:focus {
   outline: 0;
-  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: var(--shadow-btn-hover);
 }
 .sw input::placeholder,
 .sw textarea::placeholder { color: var(--grey); }
 .sw-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .sw-step {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: flex-start;
   padding: 16px 18px;
@@ -71,9 +73,10 @@
 }
 .sw-step input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]):focus,
 .sw-step textarea:focus,
+.sw-step textarea:focus-visible,
 .sw-step select:focus {
   outline: 0;
-  box-shadow: var(--shadow-btn-hover), 0 0 0 3px color-mix(in srgb, var(--ink) 9%, transparent);
+  box-shadow: var(--shadow-btn-hover);
 }
 .sw-step:hover { transform: translateY(-1px); box-shadow: var(--shadow-card-hover); }
 .sw-step[data-status="rejected"] {
@@ -589,6 +592,8 @@ textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   margin-top: 10px;
   padding: 12px 14px;
   border: 0;
@@ -597,7 +602,14 @@ textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
   -webkit-backdrop-filter: var(--liquid-glass-blur, blur(16px) saturate(150%));
   backdrop-filter: var(--liquid-glass-blur, blur(16px) saturate(150%));
   box-shadow: var(--liquid-glass-shadow, var(--shadow-card));
+  box-sizing: border-box;
   animation: dg-pop 200ms var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+.sw-step > .sw-reuse-card {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
 }
 .sw-reuse-banner {
   margin: 0 0 12px;
@@ -633,21 +645,27 @@ textarea.thumb-suggest-input { resize: vertical; min-height: 80px; }
   font-size: 13.5px;
   font-weight: 600;
   color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sw-reuse-reason {
   margin: 0;
   font-size: 12.5px;
   color: var(--text-2);
+  overflow-wrap: anywhere;
 }
 .sw-reuse-diff {
   margin: 0;
   padding: 6px 10px;
   border-radius: 9px;
   background: var(--paper);
-  box-shadow: inset 0 0 0 1px var(--rule);
+  box-shadow: var(--shadow-btn-active);
   font-size: 11.5px;
   color: var(--ink);
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
+  overflow-wrap: anywhere;
 }
 .sw-reuse-acts {
   display: flex;

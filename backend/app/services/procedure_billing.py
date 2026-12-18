@@ -1156,16 +1156,20 @@ async def refund_by_payment(pool: Any, *, payment_id: str) -> Optional[str]:
 
 # ------------------------------------------------------------------ price administration
 
+def _is_platform_pricer(priced_by: str) -> bool:
+    actor = str(priced_by or "").strip().lower()
+    return actor in ("operator", "admin") or actor.startswith("auto:")
+
+
 async def set_price(pool: Any, *, procedure_row_id: str, price_paise: Optional[int],
                     currency: str = "INR", priced_by: str = "operator") -> dict[str, Any]:
-    """Price one exact version. None un-prices it; 0 is a deliberate free listing.
+    """Price one exact version. Only platform auto-pricing (`auto:*`) or an operator/admin may set prices.
 
-    A Way that has never run cannot be priced above free (docs/blinkit/pricing_discussions.md D6). Its cost is
-    unknown, so any positive number is a guess with a currency symbol on it — and since one purchase now buys exactly
-    one run, an unmeasured price can lose money on every sale with nobody able to see it.
-
-    Withdrawing a price (None) and listing free (0) are always allowed: neither has a margin to be wrong about.
+    Creators cannot set or override a Way's price. A Way that has never run cannot be priced above
+    free by measurement (docs/blinkit/pricing_discussions.md D6).
     """
+    if not _is_platform_pricer(priced_by):
+        raise PurchaseError("only platform auto-pricing or an operator may set a Way's price", 403)
     if price_paise is not None:
         price_paise = int(price_paise)
         if not 0 <= price_paise <= MAX_PRICE_PAISE:
@@ -1192,6 +1196,11 @@ async def set_price(pool: Any, *, procedure_row_id: str, price_paise: Optional[i
         str(procedure_row_id), price_paise, currency, str(priced_by))
     if row is None:
         raise PurchaseError("no such Way", 404)
+    try:
+        from app.submissions import feed_projection
+        await feed_projection.sync_for_procedure(pool, str(procedure_row_id))
+    except Exception:  # noqa: BLE001 -- best-effort projection sync
+        pass
     return dict(row)
 
 

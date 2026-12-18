@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { MCP_ORIGIN } from "@/lib/connector";
 import { getAccessToken } from "@/lib/session";
@@ -77,7 +78,9 @@ export default function EndpointVerificationModal({
   const [label, setLabel] = useState(initialLabel);
   const [modelId, setModelId] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [pricingModel, setPricingModel] = useState<"free" | "per_call" | "byo_only">("free");
+  const [usePlatformKeys, setUsePlatformKeys] = useState(false);
+  const [deepinfraMatches, setDeepinfraMatches] = useState<string[]>([]);
+  const [pricingModel, setPricingModel] = useState<"free" | "per_call" | "byo_only" | "platform_keys">("free");
   const [unitPriceRupees, setUnitPriceRupees] = useState("0.25");
   const [inputPerMtok, setInputPerMtok] = useState("10");
   const [outputPerMtok, setOutputPerMtok] = useState("30");
@@ -126,6 +129,32 @@ export default function EndpointVerificationModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open || kind !== "model" || !usePlatformKeys) return;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      const q = modelId.trim();
+      const params = new URLSearchParams({ q: q || "deepinfra", limit: "12" });
+      void fetch(`${MCP_ORIGIN}/v1/models/catalog?${params.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((body: { models?: Array<{ id: string; origin?: string }> } | null) => {
+          if (!live || !body?.models) return;
+          const ids = body.models
+            .filter((m) => m.origin === "DEEPINFRA")
+            .map((m) => m.id)
+            .slice(0, 10);
+          setDeepinfraMatches(ids);
+        })
+        .catch(() => {
+          /* best-effort */
+        });
+    }, 150);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, kind, usePlatformKeys, modelId]);
+
   if (!open) return null;
 
   const authedFetch = async (path: string, init: RequestInit = {}) => {
@@ -145,6 +174,13 @@ export default function EndpointVerificationModal({
     setUrl(preset.base_url);
     setProbe(null);
     setError(null);
+    if (preset.provider === "deepinfra") {
+      setUsePlatformKeys(true);
+      setPricingModel("platform_keys");
+    } else {
+      setUsePlatformKeys(false);
+      if (pricingModel === "platform_keys") setPricingModel("free");
+    }
   };
 
   const runProbe = async () => {
@@ -233,7 +269,8 @@ export default function EndpointVerificationModal({
         setStep(3);
       } else {
         let providerKeyId: string | null = null;
-        if (apiKey.trim()) {
+        const usingKellKeys = usePlatformKeys || pricingModel === "platform_keys";
+        if (!usingKellKeys && apiKey.trim()) {
           const derivedProvider =
             providerSlug || (label.trim() || "custom").toLowerCase().replace(/[^a-z0-9_-]+/g, "") || "custom";
           const keyRes = await authedFetch("/v1/account/models/keys", {
@@ -258,11 +295,14 @@ export default function EndpointVerificationModal({
           body: JSON.stringify({
             model: modelId.trim() || label.trim(),
             display_name: label.trim() || modelId.trim(),
-            input_per_mtok: pricingModel === "per_call" ? Number(inputPerMtok || 0) : null,
-            output_per_mtok: pricingModel === "per_call" ? Number(outputPerMtok || 0) : null,
-            provider_key: providerKeyId,
-            base_url: url.trim().replace(/\/+$/, "") || null,
+            input_per_mtok: !usingKellKeys && pricingModel === "per_call" ? Number(inputPerMtok || 0) : null,
+            output_per_mtok: !usingKellKeys && pricingModel === "per_call" ? Number(outputPerMtok || 0) : null,
+            provider_key: usingKellKeys ? null : providerKeyId,
+            base_url: usingKellKeys
+              ? "https://api.deepinfra.com/v1/openai"
+              : url.trim().replace(/\/+$/, "") || null,
             visibility,
+            use_platform_keys: usingKellKeys,
           }),
         });
         const mBody = (await mRes.json()) as { id?: string; detail?: string };
@@ -380,7 +420,7 @@ export default function EndpointVerificationModal({
     }
   };
 
-  return (
+  const modal = (
     <div
       role="dialog"
       aria-modal="true"
@@ -446,25 +486,77 @@ export default function EndpointVerificationModal({
                 </div>
               )}
 
-              <label className="st-field-label">
-                <span>{kind === "tool" ? "MCP, OpenAPI, or HTTPS Tool URL" : "OpenAI-Compatible Model Base URL"}</span>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <input
-                    className="st-catalog-search"
-                    value={url}
-                    onChange={(e) => {
-                      setUrl(e.target.value);
-                      setProviderSlug("");
-                    }}
-                    placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://inference.hinoki.security/v1"}
-                  />
-                  <button type="button" className="st-btn st-btn-primary" disabled={probing || !url.trim()} onClick={() => void runProbe()}>
-                    {probing ? "Probing…" : "Probe"}
-                  </button>
+              {kind === "model" && (providerSlug === "deepinfra" || url.toLowerCase().includes("api.deepinfra.com")) && (
+                <div className="st-verify-alert" data-tone="ok" style={{ display: "grid", gap: 10 }}>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13.5, fontWeight: 500 }}>
+                    <input
+                      type="checkbox"
+                      checked={usePlatformKeys}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setUsePlatformKeys(checked);
+                        setPricingModel(checked ? "platform_keys" : "free");
+                      }}
+                    />
+                    <span>Use keळ&apos;s DeepInfra keys (billed to users per run — no API key needed)</span>
+                  </label>
+                  {usePlatformKeys && (
+                    <>
+                      <label className="st-field-label">
+                        <span>DeepInfra Model Name (just enter the model ID)</span>
+                        <input
+                          className="st-catalog-search"
+                          value={modelId}
+                          onChange={(e) => {
+                            setModelId(e.target.value);
+                            if (!label || label === "DeepInfra") setLabel(e.target.value);
+                          }}
+                          placeholder="e.g. Qwen/Qwen3.6-27B or deepseek-ai/DeepSeek-V4.1-Flash-1214"
+                        />
+                      </label>
+                      {deepinfraMatches.length > 0 && (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          {deepinfraMatches.map((mid) => (
+                            <button
+                              key={mid}
+                              type="button"
+                              className="sw-tool-chip"
+                              onClick={() => {
+                                setModelId(mid);
+                                setLabel(mid);
+                              }}
+                            >
+                              {modelId === mid ? `✓ ${mid}` : mid}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
-              </label>
+              )}
 
-              {(kind === "model" || probe?.auth_required) && (
+              {!(kind === "model" && usePlatformKeys) && (
+                <label className="st-field-label">
+                  <span>{kind === "tool" ? "MCP, OpenAPI, or HTTPS Tool URL" : "OpenAI-Compatible Model Base URL"}</span>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input
+                      className="st-catalog-search"
+                      value={url}
+                      onChange={(e) => {
+                        setUrl(e.target.value);
+                        setProviderSlug("");
+                      }}
+                      placeholder={kind === "tool" ? "https://mcp.example.com/mcp" : "https://inference.hinoki.security/v1"}
+                    />
+                    <button type="button" className="st-btn st-btn-primary" disabled={probing || !url.trim()} onClick={() => void runProbe()}>
+                      {probing ? "Probing…" : "Probe"}
+                    </button>
+                  </div>
+                </label>
+              )}
+
+              {!(kind === "model" && usePlatformKeys) && (kind === "model" || probe?.auth_required) && (
                 <label className="st-field-label">
                   <span>API Key (optional — pass now to fetch live models from auth-gated endpoints like Hinoki)</span>
                   <input
@@ -512,7 +604,7 @@ export default function EndpointVerificationModal({
                 <button
                   type="button"
                   className="st-btn st-btn-primary"
-                  disabled={!probe?.ok}
+                  disabled={kind === "model" && usePlatformKeys ? !modelId.trim() : !probe?.ok}
                   onClick={() => setStep(2)}
                 >
                   Continue to Access &amp; Pricing →
@@ -556,7 +648,18 @@ export default function EndpointVerificationModal({
               <div className="st-passport-grid">
                 <label className="st-field-label">
                   <span>Who Pays?</span>
-                  <select className="st-catalog-search" value={pricingModel} onChange={(e) => setPricingModel(e.target.value as "free" | "per_call" | "byo_only")}>
+                  <select
+                    className="st-catalog-search"
+                    value={pricingModel}
+                    onChange={(e) => {
+                      const val = e.target.value as "free" | "per_call" | "byo_only" | "platform_keys";
+                      setPricingModel(val);
+                      setUsePlatformKeys(val === "platform_keys");
+                    }}
+                  >
+                    {kind === "model" && (providerSlug === "deepinfra" || url.toLowerCase().includes("api.deepinfra.com")) && (
+                      <option value="platform_keys">Use keळ&apos;s keys (billed to users per run)</option>
+                    )}
                     <option value="free">Free / Creator pays</option>
                     <option value="per_call">{kind === "tool" ? "Pay-per-call (₹)" : "Pay-per-MTok (₹)"}</option>
                     <option value="byo_only">User BYOK / OAuth</option>
@@ -591,17 +694,23 @@ export default function EndpointVerificationModal({
                 </div>
               )}
 
-              <label className="st-field-label">
-                <span>Provider API Key (stored AES-256-GCM encrypted in keळ vault, never sent to sandboxes)</span>
-                <input
-                  className="st-catalog-search"
-                  type="password"
-                  autoComplete="off"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={probe?.auth_required ? "Paste API key" : "Leave blank if keyless"}
-                />
-              </label>
+              {pricingModel === "platform_keys" && kind === "model" ? (
+                <div className="st-verify-alert" data-tone="ok">
+                  Runs via <b>keळ&apos;s DeepInfra keys</b>. Live DeepInfra token pricing and context window are attached automatically, and users pay for usage per run.
+                </div>
+              ) : (
+                <label className="st-field-label">
+                  <span>Provider API Key (stored AES-256-GCM encrypted in keळ vault, never sent to sandboxes)</span>
+                  <input
+                    className="st-catalog-search"
+                    type="password"
+                    autoComplete="off"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder={probe?.auth_required ? "Paste API key" : "Leave blank if keyless"}
+                  />
+                </label>
+              )}
 
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                 <button type="button" className="st-btn" onClick={() => setStep(1)}>
@@ -717,4 +826,6 @@ export default function EndpointVerificationModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }

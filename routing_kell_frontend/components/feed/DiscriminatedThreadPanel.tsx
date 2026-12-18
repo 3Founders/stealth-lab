@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import {
   fetchDiscriminatedRoots,
   postDiscriminatedComment,
@@ -12,7 +13,7 @@ import {
 } from "@/lib/slice28-client";
 
 /**
- * Discriminated discussion panel for Slice 28:
+ * Discriminated discussion panel for Slice 28 (styled per docs/design.md §§1, 2, 4 & docs/ios_animation.md):
  * - `post` threads belong strictly to `post_id`
  * - `procedure` threads belong strictly to stable `procedure_id` (shared by Goal row & Solution page)
  * - `goal` threads belong strictly to canonical `goal_id` (never silently attached to first procedure)
@@ -28,6 +29,7 @@ export default function DiscriminatedThreadPanel({
   heading: string;
   placeholder?: string;
 }) {
+  const slide = useSlideHighlight();
   const [sort, setSort] = useState<DiscussionSortMode>("best");
   const [items, setItems] = useState<DiscriminatedComment[]>([]);
   const [visibleCount, setVisibleCount] = useState(0);
@@ -35,6 +37,7 @@ export default function DiscriminatedThreadPanel({
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [reportedIds, setReportedIds] = useState<Record<string, boolean>>({});
 
   const load = useCallback(
     async (cursor?: string | null) => {
@@ -77,30 +80,44 @@ export default function DiscriminatedThreadPanel({
     );
   }
 
+  async function onReport(commentId: string) {
+    setReportedIds((prev) => ({ ...prev, [commentId]: true }));
+    await reportDiscriminatedComment(commentId, "user_flagged");
+  }
+
   return (
     <section
+      className="kf-thread-panel"
       aria-label={heading}
       data-subject-type={subjectType}
       data-subject-id={subjectId}
-      style={{ marginTop: 24, paddingTop: 16, borderTop: "1px solid var(--border, #e5e7eb)" }}
     >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
+      <div className="kf-thread-head">
+        <h2 className="kf-thread-title">
           {heading} {visibleCount > 0 ? `(${visibleCount})` : ""}
         </h2>
-        <div role="group" aria-label="Sort comments" style={{ display: "flex", gap: 6 }}>
+        <div
+          ref={slide("button")}
+          className="kn-tabs kell-slide"
+          role="tablist"
+          aria-label="Sort comments"
+        >
           <button
             type="button"
-            className="kf-nav-pill"
-            aria-pressed={sort === "best"}
+            role="tab"
+            className="kn-tab"
+            aria-selected={sort === "best"}
+            data-active={sort === "best" ? "true" : undefined}
             onClick={() => setSort("best")}
           >
             Best
           </button>
           <button
             type="button"
-            className="kf-nav-pill"
-            aria-pressed={sort === "newest"}
+            role="tab"
+            className="kn-tab"
+            aria-selected={sort === "newest"}
+            data-active={sort === "newest" ? "true" : undefined}
             onClick={() => setSort("newest")}
           >
             Newest
@@ -108,55 +125,63 @@ export default function DiscriminatedThreadPanel({
         </div>
       </div>
 
-      <form onSubmit={onSubmit} style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+      <form className="kf-thread-form" onSubmit={onSubmit}>
         <input
           type="text"
+          className="kf-thread-input"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder={placeholder || `Add to ${heading.toLowerCase()}…`}
           aria-label={placeholder || `Add to ${heading.toLowerCase()}`}
-          style={{ flex: 1, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--border, #d1d5db)" }}
         />
         <button type="submit" className="kf-btn-primary" disabled={submitting || !draft.trim()}>
           {submitting ? "Posting…" : "Post"}
         </button>
       </form>
 
-      {loading && items.length === 0 && <p className="caption">Loading discussion…</p>}
+      {loading && items.length === 0 && <p className="caption" role="status">Loading discussion…</p>}
       {!loading && items.length === 0 && (
         <p className="caption">No comments yet for this {subjectType}.</p>
       )}
 
-      <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 10 }}>
+      <ul className="kf-thread-list">
         {items.map((c) => (
-          <li
-            key={c.id}
-            style={{ padding: "10px 12px", borderRadius: 8, border: "1px solid var(--border, #e5e7eb)" }}
-          >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12, opacity: 0.75, marginBottom: 4 }}>
+          <li key={c.id} className="kf-thread-card">
+            <div className="kf-thread-meta">
               <span>
-                <strong>{c.moderation_state === "tombstoned" ? "[deleted]" : c.author_name || "kell member"}</strong>
-                {c.verified_run && <span style={{ marginLeft: 6 }}>· Verified run</span>}
-                {c.procedure_version_id && <span style={{ marginLeft: 6 }}>· v:{c.procedure_version_id.slice(0, 8)}</span>}
+                <strong className="kf-thread-author">
+                  {c.moderation_state === "tombstoned" ? "[deleted]" : c.author_name || "kell member"}
+                </strong>
+                {c.verified_run && <span className="kf-thread-badge">· Verified run</span>}
+                {c.procedure_version_id && (
+                  <span className="kf-thread-badge">· v:{c.procedure_version_id.slice(0, 8)}</span>
+                )}
               </span>
-              <div style={{ display: "flex", gap: 8 }}>
+              <div className="kf-thread-actions">
                 {c.moderation_state === "active" && (
                   <>
-                    <button type="button" className="kf-nav-pill" onClick={() => onVote(c.id)}>
+                    <button
+                      type="button"
+                      className="kf-nav-pill"
+                      data-active={c.voted ? "true" : undefined}
+                      aria-pressed={Boolean(c.voted)}
+                      onClick={() => onVote(c.id)}
+                    >
                       Helpful ({c.helpful_votes})
                     </button>
                     <button
                       type="button"
                       className="kf-nav-pill"
-                      onClick={() => void reportDiscriminatedComment(c.id, "user_flagged")}
+                      disabled={Boolean(reportedIds[c.id])}
+                      onClick={() => void onReport(c.id)}
                     >
-                      Report
+                      {reportedIds[c.id] ? "Reported" : "Report"}
                     </button>
                   </>
                 )}
               </div>
             </div>
-            <p style={{ margin: 0, fontSize: 14 }}>
+            <p className="kf-thread-body">
               {c.moderation_state === "tombstoned" ? "[This comment was deleted]" : c.body}
             </p>
           </li>
@@ -164,7 +189,7 @@ export default function DiscriminatedThreadPanel({
       </ul>
 
       {nextCursor && (
-        <div style={{ marginTop: 12 }}>
+        <div>
           <button type="button" className="kf-nav-pill" onClick={() => void load(nextCursor)} disabled={loading}>
             Load more comments
           </button>

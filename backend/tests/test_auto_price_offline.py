@@ -4,8 +4,9 @@ Offline: the database is an AsyncMock with the row the service would see, and th
 (`way_tiers.recompute`, `procedure_billing.set_price`) are replaced so the assertions are about the
 GUARDS, which are the part that protects money:
 
-  * a Way that has never run stays free (pricing_discussions.md D6),
-  * a price a person set is never overwritten,
+  * a Way that has never run stays unpriced by measurement (pricing_discussions.md D6),
+  * an explicit operator/admin positive price is preserved,
+  * a creator-set price or zero price is ALWAYS overwritten by platform pricing,
   * no tier means no price,
   * `AUTO_PRICE=off` does nothing at all.
 """
@@ -54,14 +55,48 @@ async def test_a_way_that_never_ran_stays_free(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_price_a_person_set_is_never_overwritten(monkeypatch):
+async def test_operator_override_is_preserved(monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(way_tiers, "recompute", never_called("recompute", seen))
     monkeypatch.setattr(procedure_billing, "set_price", never_called("set_price", seen))
 
-    p = pool({"id": ROW, "measured_runs": 9, "price_paise": 15000})
+    p = pool({"id": ROW, "measured_runs": 9, "price_paise": 15000, "priced_by": "operator"})
     assert await auto_price.price_from_measurement(p, ROW) is None
     assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_creator_price_does_not_win_and_is_overwritten(monkeypatch):
+    calls: dict[str, object] = {}
+
+    async def recompute(pool_, row_id, **kwargs):
+        calls["recompute"] = row_id
+        return {"tiers": [{"price_paise": 4900}]}
+
+    async def set_price(pool_, *, procedure_row_id, price_paise, priced_by="operator", **kwargs):
+        calls["set_price"] = (procedure_row_id, price_paise, priced_by)
+        return {}
+
+    monkeypatch.setattr(way_tiers, "recompute", recompute)
+    monkeypatch.setattr(procedure_billing, "set_price", set_price)
+
+    # Creator set price_paise=0 (or any creator UUID): platform pricing MUST overwrite it.
+    p = pool({"id": ROW, "measured_runs": 3, "price_paise": 0, "priced_by": "0ab77705-35b4-4886-abba-5088f3ec215e"})
+    assert await auto_price.price_from_measurement(p, ROW) == 4900
+    assert calls["set_price"] == (ROW, 4900, "auto:sample")
+
+
+@pytest.mark.asyncio
+async def test_set_price_rejects_creator_priced_by():
+    p = pool({"id": ROW, "name": "Test Way", "version": 1, "measured_runs": 3, "measured_cost_paise": 100})
+    with pytest.raises(procedure_billing.PurchaseError) as exc:
+        await procedure_billing.set_price(
+            p,
+            procedure_row_id=ROW,
+            price_paise=0,
+            priced_by="0ab77705-35b4-4886-abba-5088f3ec215e",
+        )
+    assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio

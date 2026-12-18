@@ -8,6 +8,7 @@ import { fetchRankedDirectory, type RankedDirectoryResponse } from "@/lib/slice2
 import { useVisibleImpression } from "@/lib/useVisibleImpression";
 import { goalHrefForWay } from "@/lib/feed-enrichment";
 import { springVars } from "@/lib/chat/spring";
+import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { ArrowLeftIcon, ArrowRightIcon } from "@/components/feed/FeedIcons";
 import "@/components/feed/feed.css";
 import "../task/route.css";
@@ -88,6 +89,7 @@ export default function GoalsIndexPage() {
   const [rankedDir, setRankedDir] = useState<RankedDirectoryResponse | null>(null);
   const publicWays = usePublicWays(20);
   const motionVars = useMemo(() => springVars(), []);
+  const slide = useSlideHighlight();
 
   function loadDirectory(q: string, unresolved: boolean) {
     void publicWays.load(q);
@@ -196,7 +198,11 @@ export default function GoalsIndexPage() {
         )}
 
         {goals.length > 0 && (
-          <ol className="kf-ranked-list kf-feed-stage" aria-label="Ranked Goals">
+          <ol
+            ref={slide(".kf-dir-row")}
+            className="kf-ranked-list kf-feed-stage kell-slide"
+            aria-label="Ranked Goals"
+          >
             {goals.map((g, idx) => (
               <DirectoryGoalRow
                 key={g.key}

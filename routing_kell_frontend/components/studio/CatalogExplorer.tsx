@@ -94,7 +94,10 @@ export default function CatalogExplorer({
   const [query, setQuery] = useState("");
   const [tools, setTools] = useState<CatalogToolItem[]>([]);
   const [models, setModels] = useState<CatalogModelItem[]>([]);
+  const [modelsTotal, setModelsTotal] = useState<number>(0);
+  const [modelsHasMore, setModelsHasMore] = useState<boolean>(false);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [inspectTarget, setInspectTarget] = useState<{ kind: "tool" | "model"; id: string; title: string } | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
@@ -115,11 +118,16 @@ export default function CatalogExplorer({
     return () => window.removeEventListener("keydown", onKey);
   }, [embedded, open, onClose, inspectTarget, verifyOpen]);
 
-  const fetchCatalog = useCallback(async () => {
-    setLoading(true);
+  const fetchCatalog = useCallback(async (offset = 0, append = false) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const q = query.trim();
-      const params = new URLSearchParams({ q, trust, limit: "20" });
+      const limit = tab === "models" ? "40" : "20";
+      const params = new URLSearchParams({ q, trust, limit, offset: String(offset) });
       if (tab === "tools") {
         const res = await fetch(`${MCP_ORIGIN}/v1/tools/catalog?${params.toString()}`);
         if (res.ok) {
@@ -129,21 +137,42 @@ export default function CatalogExplorer({
       } else {
         const res = await fetch(`${MCP_ORIGIN}/v1/models/catalog?${params.toString()}`);
         if (res.ok) {
-          const body = (await res.json()) as { models?: CatalogModelItem[] };
-          setModels(Array.isArray(body.models) ? body.models : []);
+          const body = (await res.json()) as {
+            models?: CatalogModelItem[];
+            total?: number;
+            has_more?: boolean;
+          };
+          const incoming = Array.isArray(body.models) ? body.models : [];
+          setModels((prev) => {
+            if (!append) return incoming;
+            const seen = new Set(prev.map((m) => m.id));
+            return [...prev, ...incoming.filter((m) => !seen.has(m.id))];
+          });
+          setModelsTotal(typeof body.total === "number" ? body.total : incoming.length);
+          setModelsHasMore(
+            typeof body.has_more === "boolean"
+              ? body.has_more
+              : typeof body.total === "number"
+                ? offset + incoming.length < body.total
+                : false,
+          );
         }
       }
     } catch {
       /* best-effort */
     } finally {
-      setLoading(false);
+      if (append) {
+        setLoadingMore(false);
+      } else {
+        setLoading(false);
+      }
     }
   }, [tab, trust, query]);
 
   useEffect(() => {
     if (!active) return;
     const timer = window.setTimeout(() => {
-      void fetchCatalog();
+      void fetchCatalog(0, false);
     }, query.trim() ? 180 : 0);
     return () => window.clearTimeout(timer);
   }, [active, fetchCatalog, refreshTick, query]);
@@ -247,6 +276,9 @@ export default function CatalogExplorer({
                     <span className="st-trust-badge" data-tier={badge.key}>
                       {badge.text}
                     </span>
+                    {m.origin === "DEEPINFRA" && (
+                      <span className="st-price-pill">DeepInfra · {m.tier}</span>
+                    )}
                     {m.retention_policy === "zero_data_retention" && (
                       <span className="st-trust-badge" data-tier="zdr">
                         ZDR
@@ -274,6 +306,21 @@ export default function CatalogExplorer({
             </div>
           );
         })}
+      {!loading && tab === "models" && models.length > 0 && modelsHasMore && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 6 }}>
+          <span className="small dim">
+            Showing {models.length} of {modelsTotal} models (includes live DeepInfra catalog)
+          </span>
+          <button
+            type="button"
+            className="st-btn"
+            disabled={loadingMore}
+            onClick={() => void fetchCatalog(models.length, true)}
+          >
+            {loadingMore ? "Loading…" : "Load more models"}
+          </button>
+        </div>
+      )}
     </div>
   );
 

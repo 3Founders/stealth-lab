@@ -8,12 +8,15 @@ symbol on it. The order is therefore fixed:
 
     approved -> sample (bounded) -> measured_runs > 0 -> tiers -> price from the smallest tier
 
-What this does NOT do:
+What this enforces:
 
-* It never overwrites a price a person set. A creator's number wins, always.
-* It never prices a Way with no measured run. That is D6, and the refusal is the feature.
-* It does not price from the estimate alone. The estimate is a ceiling for the *tail* of a measured
-  distribution (`way_tiers.estimate_high`); on its own it would put every Way at the minimum.
+* The platform owns the price floor and margin — creators never set or override a Way's price.
+  Any zero, sub-floor, or non-platform/creator-supplied price is replaced by platform pricing.
+  Only an explicit platform operator override (`priced_by` in `operator`/`admin` with a positive price)
+  is preserved.
+* It never sets a measured-tier price for a Way with no measured run (D6).
+* Until sampling completes, `price_from_estimate` seeds a provisional cost-floor estimate
+  (`>= way_pricing.MIN_PRICE_PAISE`) so approved Ways are never stuck unpriced or free.
 
 A Way with a human step still samples: `sample_runs.person_reply` answers the person with a model,
 so the run completes and records a cost. That cost is the model's approximation of a person, not a
@@ -83,15 +86,58 @@ async def budget_for(pool: Any, procedure_row_id: str) -> float:
     return min(ceiling, max(SAMPLE_FLOOR_RUPEES, per_run * SIZES_PER_WAY))
 
 
+def _is_operator_override(price_paise: Any, priced_by: Any) -> bool:
+    """Only an explicit positive platform operator/admin price is preserved from auto-pricing.
+
+    Creator-set prices, zero prices, and provisional estimates never block platform cost-floor pricing.
+    """
+    if price_paise is None:
+        return False
+    try:
+        if int(price_paise) <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return str(priced_by or "").strip().lower() in ("operator", "admin")
+
+
+def _is_platform_measured(price_paise: Any, priced_by: Any) -> bool:
+    """True when the platform already set a positive measured price (not a provisional estimate)."""
+    if price_paise is None:
+        return False
+    try:
+        if int(price_paise) <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    by = str(priced_by or "").strip().lower()
+    return by.startswith("auto:") and not by.endswith("estimate")
+
+
+def _is_platform_priced(price_paise: Any, priced_by: Any) -> bool:
+    """True when the platform (auto:* or operator/admin) already set a positive price."""
+    if price_paise is None:
+        return False
+    try:
+        if int(price_paise) <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    by = str(priced_by or "").strip().lower()
+    return by in ("operator", "admin") or by.startswith("auto:")
+
+
 async def price_from_measurement(
     pool: Any, procedure_row_id: str, *, priced_by: str = "auto:sample", overwrite_estimate: bool = False
 ) -> Optional[int]:
     """Recompute the Way's tiers and set its price from the smallest tier. `None` means "not priced".
 
-    The guards are the whole point, and they are checked before anything is written:
+    Guards checked before anything is written:
 
     * no row, or a row that has never run -> no price (D6: an unmeasured price loses money silently)
-    * a price already set, by anyone -> left alone (unless `overwrite_estimate=True` right after seeding a provisional estimate)
+    * an explicit positive operator/admin override -> preserved
+    * an existing platform measured price -> left alone unless `overwrite_estimate=True`
+    * creator-set prices, zero prices, and provisional estimates -> overwritten by measured platform pricing
     * no tier, or a tier that prices at zero -> no price
 
     Returns the price in paise when it set one.
@@ -99,17 +145,19 @@ async def price_from_measurement(
     from app.services import procedure_billing, way_tiers
 
     row = await pool.fetchrow(
-        "SELECT id::text AS id, measured_runs, price_paise FROM procedures "
+        "SELECT id::text AS id, measured_runs, price_paise, priced_by FROM procedures "
         "WHERE id::text = $1 AND t_invalid IS NULL",
         str(procedure_row_id),
     )
     if row is None:
         return None
     if int(row["measured_runs"] or 0) <= 0:
-        # D6: a Way that has never run stays free. `set_price` would refuse anyway; refusing here
-        # means no tier computation is spent on a Way that cannot use it.
+        # D6: a Way that has never run cannot take a measured price. `set_price` would refuse anyway;
+        # refusing here means no tier computation is spent on a Way that cannot use it.
         return None
-    if row["price_paise"] is not None and not overwrite_estimate:
+    if _is_operator_override(row["price_paise"], row.get("priced_by")):
+        return None
+    if _is_platform_measured(row["price_paise"], row.get("priced_by")) and not overwrite_estimate:
         return None
 
     priced = await way_tiers.recompute(pool, str(procedure_row_id))
@@ -128,24 +176,24 @@ async def price_from_measurement(
 async def price_from_estimate(
     pool: Any, procedure_row_id: str, *, priced_by: str = "auto:estimate"
 ) -> Optional[int]:
-    """Fallback initial price from `cost_estimate` when unattended sampling could not run (e.g. needs real file/OAuth).
+    """Provisional platform cost-floor price from `cost_estimate` until measured sampling finishes.
 
-    Never overwrites an existing price (whether set by a creator or by measured runs). Always respects
-    `way_pricing.MIN_PRICE_PAISE` (Rs 29 = 2900 paise) so estimated prices match tier/checkout floors
-    and never produce Rs 10 (1000 paise) mismatches or get stuck at 'Measuring…'.
+    Preserves positive prices already set by platform auto-pricing or an operator/admin, while
+    overwriting NULL, zero, or creator-supplied prices. Always respects `way_pricing.MIN_PRICE_PAISE`
+    (Rs 29 = 2900 paise) so estimated prices match tier/checkout floors.
     """
     from app.services import way_pricing
-    from app.submissions import cost_estimate
+    from app.submissions import cost_estimate, feed_projection
 
     row = await pool.fetchrow(
-        """SELECT p.id::text AS id, p.price_paise, g.id::text AS sub_id
+        """SELECT p.id::text AS id, p.price_paise, p.priced_by, g.id::text AS sub_id
              FROM procedures p
              LEFT JOIN goal_submissions g ON g.parent_procedure_id = p.id
             WHERE p.id::text = $1 AND p.t_invalid IS NULL
             LIMIT 1""",
         str(procedure_row_id),
     )
-    if row is None or row["price_paise"] is not None:
+    if row is None or _is_platform_priced(row["price_paise"], row.get("priced_by")):
         return None
     steps: list[dict[str, Any]] = []
     if row.get("sub_id"):
@@ -169,11 +217,15 @@ async def price_from_estimate(
     else:
         rounded_paise = min(1_000_000, ((est_paise + 499) // 500) * 500)
     await pool.execute(
-        "UPDATE procedures SET price_paise = $2, price_currency = COALESCE(price_currency, 'INR') "
-        "WHERE id = $1::uuid AND price_paise IS NULL AND t_invalid IS NULL",
+        "UPDATE procedures "
+        "SET price_paise = $2, price_currency = COALESCE(price_currency, 'INR'), "
+        "    priced_by = $3, priced_at = now() "
+        "WHERE id = $1::uuid AND t_invalid IS NULL",
         str(procedure_row_id),
         int(rounded_paise),
+        str(priced_by),
     )
+    await feed_projection.sync_for_procedure(pool, str(procedure_row_id))
     log.info("auto-price %s: seeded estimated price %d paise (%s)", str(procedure_row_id)[:8], rounded_paise, priced_by)
     return int(rounded_paise)
 
@@ -269,7 +321,14 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
                 WHERE p.t_invalid IS NULL
                   AND p.availability = 'active'
                   AND p.approval_status IN ('approved', 'ai_approved')
-                  AND p.price_paise IS NULL
+                  AND (
+                      p.price_paise IS NULL
+                      OR p.price_paise <= 0
+                      OR (
+                          COALESCE(p.priced_by, '') NOT IN ('operator', 'admin')
+                          AND COALESCE(p.priced_by, '') NOT LIKE 'auto:%'
+                      )
+                  )
                 ORDER BY p.created_at DESC
                 LIMIT 50"""
         )

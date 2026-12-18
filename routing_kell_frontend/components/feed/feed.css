@@ -526,7 +526,7 @@
   grid-template-columns: minmax(0, 1.618fr) minmax(270px, 1fr);
   gap: 36px;
   align-items: start;
-  padding-top: clamp(96px, 9vw, 124px);
+  padding-top: clamp(20px, 3vw, 36px);
   padding-bottom: 110px;
 }
 
@@ -561,12 +561,20 @@
   font-weight: 500;
   text-decoration: none;
   box-shadow: var(--liquid-glass-btn-shadow);
-  transition: transform var(--dg-micro-d, 160ms) ease, background 150ms ease;
+  transition:
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1)),
+    background 150ms ease,
+    box-shadow 160ms ease;
 }
 
 .kf-rel-arrow:hover {
   background: var(--liquid-glass-btn-bg-hover);
+  box-shadow: var(--liquid-glass-btn-shadow-hover);
   transform: translateY(-1px);
+}
+
+.kf-rel-arrow:active {
+  transform: scale(0.96);
 }
 
 .kf-rel-arrow span {
@@ -646,7 +654,7 @@
 /* Sticky Right Sidebar (Continuous Ranked List — No Boxy Cards) */
 .kf-rail-sticky {
   position: sticky;
-  top: 108px;
+  top: 24px;
   padding-left: 24px;
   border-left: 1px solid var(--rule);
   display: flex;
@@ -670,20 +678,167 @@
 }
 
 .kf-ranked-row {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 14px 8px;
+  padding: 14px 10px;
+  border-radius: 12px;
   border-bottom: 1px solid var(--rule);
   text-decoration: none;
   color: inherit;
-  transition: background 140ms ease;
+  transition:
+    background 140ms ease,
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.kf-ranked-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .kf-ranked-row:hover,
 .kf-ranked-row[data-hovered="true"] {
-  background: color-mix(in srgb, var(--ink) 3.5%, transparent);
+  background: color-mix(in srgb, var(--soft) 32%, transparent);
+}
+
+.kf-nav-pill[aria-expanded="true"],
+.kf-nav-pill[data-active="true"] {
+  background: var(--soft);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+}
+
+/* ── Discriminated Thread Panel (docs/design.md §§1, 2, 4 + docs/ios_animation.md) ── */
+.kf-thread-panel {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.kf-thread-drawer {
+  padding: 4px 0 14px 28px;
+  animation: kct-enter 220ms var(--dg-apple, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+.kf-thread-drawer .kf-thread-panel {
+  margin-top: 8px;
+  padding-top: 14px;
+}
+
+.kf-thread-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.kf-thread-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.kf-thread-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.kf-thread-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  box-shadow: var(--shadow-btn), inset 0 0 0 1px var(--rule);
+  transition:
+    box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1)),
+    background 150ms ease;
+}
+
+.kf-thread-input::placeholder {
+  color: var(--grey);
+}
+
+.kf-thread-input:focus {
+  outline: 0;
+  box-shadow: var(--shadow-card), inset 0 0 0 2px var(--ink);
+}
+
+.kf-thread-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kf-thread-card {
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  animation: kct-enter 240ms var(--dg-apple, cubic-bezier(0.32, 0.72, 0, 1)) both;
+  transition: box-shadow var(--dg-micro-d, 160ms) var(--dg-micro, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.kf-thread-card:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
+.kf-thread-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+
+.kf-thread-author {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.kf-thread-badge {
+  margin-left: 6px;
+  color: var(--grey);
+  font-size: 12px;
+}
+
+.kf-thread-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kf-thread-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .kf-rank-num {
@@ -723,11 +878,14 @@
 
 /* ── Part 5: Goal Directory Continuous Ranked Stream ─────────────────────────────── */
 .kf-dir-row {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
   gap: 16px;
-  padding: 18px 8px;
+  padding: 18px 10px;
+  border-radius: 12px;
   border-bottom: 1px solid var(--rule);
   transition: background 140ms ease;
 }
@@ -801,6 +959,16 @@
   }
 }
 
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .kf-more-menu,
+  .kf-hover-preview,
+  .kf-nav-pill,
+  .kf-rel-arrow,
+  .kn-tabs {
+    background: var(--surface);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .kf-feed-stage,
   .kf-more-menu,
@@ -808,7 +976,12 @@
   .kf-ic-btn,
   .kf-nav-pill,
   .kf-btn-primary,
-  .kf-rel-arrow {
+  .kf-rel-arrow,
+  .kf-ranked-row,
+  .kf-dir-row,
+  .kf-thread-drawer,
+  .kf-thread-card,
+  .kf-thread-input {
     animation: none !important;
     transition: none !important;
   }

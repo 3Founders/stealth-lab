@@ -208,7 +208,7 @@ async def _pricing_for_parent(pool: Any, parent_id: Optional[str]) -> dict:
     if row is None:
         return {"state": "not_approved", "price_paise": None, "measured_runs": 0}
     price_paise = row["price_paise"]
-    if price_paise is None:
+    if price_paise is None or int(price_paise) <= 0:
         try:
             from app.services import auto_price
 
@@ -744,7 +744,7 @@ async def mine(pool: Any, owner_id: str) -> list[dict]:
         price_paise = row.pop("price_paise", None)
         measured_runs = row.pop("measured_runs", None)
         parent_id = row.get("parent_procedure_id")
-        if price_paise is None and parent_id and row.get("status") in ("approved", "ai_approved"):
+        if (price_paise is None or int(price_paise) <= 0) and parent_id and row.get("status") in ("approved", "ai_approved"):
             try:
                 from app.services import auto_price
 

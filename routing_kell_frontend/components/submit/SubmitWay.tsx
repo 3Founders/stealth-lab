@@ -5,7 +5,7 @@ import {
   type Run, type StepIn, type StepInput, type StepMatch, type Submission, type SubmissionRow, type SubmissionsApi,
   type Suggestion,
 } from "@/lib/submissions-api";
-import type { WayDataClass, WayDraft, WayPricingMode, WayVisibility } from "@/lib/studio-markdown";
+import type { WayDataClass, WayDraft, WayVisibility } from "@/lib/studio-markdown";
 import LocatorField from "./LocatorField";
 import "./submit.css";
 
@@ -549,26 +549,6 @@ function NewWay({
                       onClick={() => patchDraft({ visibility: v })}
                     >
                       {v[0].toUpperCase() + v.slice(1)}
-                    </button>
-                  ))}
-                </span>
-              </div>
-
-              <div className="sw-meta-group">
-                <span className="sw-meta-label">Pricing</span>
-                <span className="sw-seg" role="radiogroup" aria-label="Way pricing">
-                  {([
-                    { id: "auto_paid", label: "Auto-priced" },
-                    { id: "free", label: "Free" },
-                  ] as { id: WayPricingMode; label: string }[]).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={(draft.pricing || "auto_paid") === p.id}
-                      onClick={() => patchDraft({ pricing: p.id })}
-                    >
-                      {p.label}
                     </button>
                   ))}
                 </span>

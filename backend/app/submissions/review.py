@@ -965,6 +965,9 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         parent = None
     await pool.execute("UPDATE goal_submissions SET status = $2, parent_procedure_id = $3::uuid, updated_at = now() "
                        "WHERE id = $1::uuid", submission_id, status, parent)
+    if status == "needs_changes":
+        from app.submissions import feed_projection
+        await feed_projection.delete_public_feed_card(pool, str(submission_id))
     if status in ("ai_approved", "approved"):
         # Its catalogue picture, drawn in the background from its title and description (app/services/way_thumbnails.py).
         from app.services import way_thumbnails
@@ -972,11 +975,20 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         # Its steps' "done when" rules, drafted in the background (app/execution/step_checks.py).
         from app.execution import step_checks
         step_checks.draft_soon(pool, submission_id)
-        # Its price, measured: sample it, then price what was measured (app/services/auto_price.py).
-        # A Way that has never run stays free (pricing_discussions.md D6), so the order matters.
+        # Platform-owned cost-floor pricing: seed an immediate provisional estimate + sync public_feed_cards,
+        # then sample in the background to upgrade from real measurements (app/services/auto_price.py).
         if parent:
             from app.services import auto_price
+            from app.submissions import feed_projection
+            try:
+                await auto_price.price_from_estimate(pool, str(parent))
+            except Exception:  # noqa: BLE001 -- background ensure_soon will retry
+                log.debug("provisional auto_price skipped on approval for %s", str(parent)[:8], exc_info=True)
             auto_price.ensure_soon(pool, parent)
+            await feed_projection.sync_for_submission(pool, str(submission_id))
+            if sub.get("goal_id"):
+                from app.services import ranking_pg
+                await ranking_pg.sync_goal_directory_for_goal(pool, str(sub["goal_id"]))
             try:
                 from app.submissions import step_library
                 await step_library.sync_signature(pool, str(parent))

@@ -187,3 +187,49 @@ async def upsert_procedure_features_pg(
         feat["lexical_text"],
     )
     return feat
+
+
+async def sync_goal_directory_for_goal(pool: Any, goal_id: str) -> None:
+    """Write-through sync for `goal_directory_stats` when a submission for `goal_id` is approved or removed."""
+    if pool is None or not hasattr(pool, "execute") or not goal_id:
+        return
+    try:
+        await pool.execute(
+            """INSERT INTO goal_directory_stats (
+                   goal_id, canonical_name, short_description,
+                   qualified_supply, independent_demand_30d, unresolved, search_tsv, updated_at
+               )
+               SELECT gl.id,
+                      gl.canonical_name,
+                      COALESCE(NULLIF(gl.description, ''), MAX(COALESCE(g.description, '')), ''),
+                      COUNT(DISTINCT (g.owner_id, lower(trim(g.goal_name))))::integer AS qualified_supply,
+                      0,
+                      (COUNT(DISTINCT (g.owner_id, lower(trim(g.goal_name)))) = 0),
+                      to_tsvector('english', gl.canonical_name || ' ' || COALESCE(gl.description, '')),
+                      now()
+                 FROM goals gl
+                 LEFT JOIN goal_submissions g
+                        ON g.goal_id = gl.id
+                       AND g.status IN ('approved', 'ai_approved')
+                       AND g.hidden_at IS NULL
+                 LEFT JOIN procedures p
+                        ON p.id = g.parent_procedure_id
+                       AND p.t_invalid IS NULL
+                       AND p.availability = 'active'
+                       AND p.price_paise IS NOT NULL
+                WHERE gl.id = $1::uuid
+                  AND gl.visibility = 'public'
+                  AND gl.status = 'active'
+                  AND gl.merged_into_id IS NULL
+                GROUP BY gl.id, gl.canonical_name, gl.description
+               ON CONFLICT (goal_id) DO UPDATE SET
+                   canonical_name = EXCLUDED.canonical_name,
+                   short_description = EXCLUDED.short_description,
+                   qualified_supply = EXCLUDED.qualified_supply,
+                   unresolved = EXCLUDED.unresolved,
+                   search_tsv = EXCLUDED.search_tsv,
+                   updated_at = now()""",
+            str(goal_id),
+        )
+    except Exception:  # noqa: BLE001 -- best-effort projection sync
+        pass

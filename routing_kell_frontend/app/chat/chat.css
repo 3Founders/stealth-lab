@@ -3842,7 +3842,7 @@ span.dg-replyq { cursor: default; }
 .dg-room-row > .dg-room {
   flex: 1 1 auto;
   min-width: 0;
-  padding-right: 28px;
+  padding-right: 10px;
 }
 .dg-rooms[data-selecting="true"] .dg-room-row > .dg-room {
   padding-right: 10px;
@@ -3856,7 +3856,7 @@ span.dg-replyq { cursor: default; }
 }
 .dg-room-more {
   position: absolute;
-  right: 4px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   appearance: none;
@@ -3868,18 +3868,28 @@ span.dg-replyq { cursor: default; }
   align-items: center;
   justify-content: center;
   background: transparent;
+  box-shadow: none !important;
   color: var(--grey);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 140ms var(--dg-apple), background var(--dg-micro-d) var(--dg-micro), color var(--dg-micro-d) var(--dg-micro);
 }
-.dg-rooms li:hover .dg-room-more,
-.dg-rooms li:focus-within .dg-room-more,
-.dg-rooms li[data-menu-open="true"] .dg-room-more {
-  opacity: 1;
+.dg-room-row .dg-room-kind,
+.dg-room-row .dg-room-live {
+  transition: opacity 140ms var(--dg-apple);
 }
-.dg-room-row:has(> .dg-room[aria-current="page"]) .dg-room-more {
-  opacity: 0.65;
+.dg-rooms li:hover .dg-room-more,
+.dg-rooms li[data-menu-open="true"] .dg-room-more,
+.dg-room-more:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.dg-rooms:not([data-selecting="true"]) li:hover .dg-room-row:has(.dg-room-more) .dg-room-kind,
+.dg-rooms:not([data-selecting="true"]) li:hover .dg-room-row:has(.dg-room-more) .dg-room-live,
+.dg-rooms:not([data-selecting="true"]) li[data-menu-open="true"] .dg-room-row:has(.dg-room-more) .dg-room-kind,
+.dg-rooms:not([data-selecting="true"]) li[data-menu-open="true"] .dg-room-row:has(.dg-room-more) .dg-room-live {
+  opacity: 0;
 }
 .dg-room-more:hover,
 .dg-rooms li[data-menu-open="true"] .dg-room-more {
@@ -4163,6 +4173,181 @@ span.dg-replyq { cursor: default; }
   .dg-way-ws-input-row {
     grid-template-columns: 1fr;
     gap: 4px;
+  }
+}
+
+/* ── Slice 27: OTel Timeline Waterfall (docs/design.md no-stroke elevation + ios_animation.md springs) ── */
+.dg-wf {
+  margin: 12px 0 16px;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  animation: dg-glass-in var(--dg-smooth-d, 420ms) var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+
+.dg-wf-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 12.5px;
+  color: var(--grey);
+  margin-bottom: 12px;
+}
+
+.dg-wf-meta strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.dg-wf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-wf-pill[data-tone="critical"] {
+  background: var(--soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.dg-wf-rows {
+  position: relative;
+  display: grid;
+  gap: 4px;
+}
+
+.dg-wf-rows.dg-slide::before {
+  border-radius: 10px;
+  background: var(--paper);
+}
+
+.dg-wf-row {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(140px, 210px) 1fr 62px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.78;
+  transition:
+    opacity var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+    transform var(--dg-micro-d, 160ms) var(--dg-micro, ease),
+    background-color var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+
+.dg-wf-row[data-critical="true"],
+.dg-wf-row[data-status="error"],
+.dg-wf-row[data-active="true"] {
+  opacity: 1;
+}
+
+.dg-wf-row[data-active="true"] {
+  background: var(--soft);
+}
+
+.dg-wf-row:active {
+  transform: scale(0.99);
+}
+
+.dg-wf-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.dg-wf-row[data-critical="true"] .dg-wf-name {
+  font-weight: 600;
+}
+
+.dg-wf-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.dg-wf-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--yellow);
+  transition: transform var(--dg-micro-d, 160ms) var(--dg-micro, ease);
+}
+
+.dg-wf-bar[data-critical="true"] {
+  background: var(--ink);
+}
+
+.dg-wf-bar[data-status="error"] {
+  background: #c62828;
+}
+
+.dg-wf-bar[data-status="parked"] {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--yellow),
+    var(--yellow) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+}
+
+.dg-wf-dur {
+  text-align: right;
+  color: var(--grey);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-wf-detail {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  overflow-x: auto;
+  max-height: 220px;
+  animation: dg-rise var(--dg-smooth-d, 320ms) var(--dg-apple, cubic-bezier(.32, .72, 0, 1)) both;
+}
+
+.dg-ws-internal-toggle {
+  margin-top: 8px;
+  width: 100%;
+  font-size: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dg-wf,
+  .dg-wf-row,
+  .dg-wf-bar,
+  .dg-wf-detail {
+    animation: none !important;
+    transition: none !important;
   }
 }
 

@@ -1,0 +1,112 @@
+"""Offline unit tests for dynamic DeepInfra model catalog and /v1/models/catalog integration."""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.api import account_models
+from app.providers import deepinfra_catalog
+
+
+def test_normalize_deepinfra_model_maps_pricing_context_and_tags():
+    raw = {
+        "id": "Qwen/Qwen3.6-27B",
+        "object": "model",
+        "owned_by": "deepinfra",
+        "metadata": {
+            "description": "Fast reasoning vision-language model.",
+            "context_length": 262144,
+            "pricing": {"input_tokens": 0.32, "output_tokens": 3.2},
+            "tags": ["chat", "vlm", "vision", "reasoning"],
+        },
+    }
+    item = deepinfra_catalog.normalize_deepinfra_model(raw)
+    assert item is not None
+    assert item["id"] == "Qwen/Qwen3.6-27B"
+    assert item["family"] == "qwen"
+    assert item["tier"] == "reasoning"
+    assert item["origin"] == "DEEPINFRA"
+    assert item["source"] == "platform"
+    assert item["trust_tier"] == "verified"
+    assert item["retention_policy"] == "zero_data_retention"
+    assert item["context_tokens"] == 262144
+    assert item["handle"] == "[model][Qwen/Qwen3.6-27B]"
+    assert item["input_per_mtok"] == round(0.32 * deepinfra_catalog.USD_TO_INR, 2)
+    assert item["output_per_mtok"] == round(3.2 * deepinfra_catalog.USD_TO_INR, 2)
+
+
+@pytest.mark.asyncio
+async def test_models_catalog_includes_dynamic_deepinfra_and_inspect(monkeypatch):
+    deepinfra_catalog.clear_cache()
+    sample = deepinfra_catalog.normalize_deepinfra_model(
+        {
+            "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "metadata": {
+                "description": "Upgraded DeepSeek-V4.1-Flash with parallel tool calling.",
+                "context_length": 1048576,
+                "pricing": {"input_tokens": 0.2, "output_tokens": 0.6},
+                "tags": ["chat", "reasoning"],
+            },
+        }
+    )
+    assert sample is not None
+
+    monkeypatch.setattr(deepinfra_catalog, "get_models", AsyncMock(return_value=[sample]))
+    monkeypatch.setattr(deepinfra_catalog, "get_model", AsyncMock(return_value=sample))
+
+    req = MagicMock()
+    req.app.state.pool = None
+    req.client.host = "127.0.0.1"
+
+    res = await account_models.models_catalog(
+        request=req, q="DeepSeek-V4.1-Flash-1214", trust="all", limit=40, offset=0, principal=account_models.AnonymousContext()
+    )
+    ids = [m["id"] for m in res["models"]]
+    assert "deepseek-ai/DeepSeek-V4.1-Flash-1214" in ids
+    assert res["total"] >= 1
+    assert res["has_more"] is False
+
+    inspected = await account_models.inspect_catalog_model("deepseek-ai/DeepSeek-V4.1-Flash-1214", req)
+    assert inspected["id"] == "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    assert inspected["passport"]["source"] == "platform"
+    assert inspected["passport"]["docs_url"] == "https://deepinfra.com/deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    assert "[model][deepseek-ai/DeepSeek-V4.1-Flash-1214]" in inspected["snippet"]
+
+
+@pytest.mark.asyncio
+async def test_add_deepinfra_model_with_platform_keys_autofills_pricing(monkeypatch):
+    sample = deepinfra_catalog.normalize_deepinfra_list_model(
+        {
+            "model_name": "Qwen/Qwen3.6-27B",
+            "type": "text-generation",
+            "description": "Fast Qwen reasoning model.",
+            "max_tokens": 262144,
+            "zdr": True,
+            "tags": ["openai", "reasoning"],
+            "pricing": {"cents_per_input_token": 0.000032, "cents_per_output_token": 0.00032},
+        }
+    )
+    assert sample is not None
+    captured: dict[str, object] = {}
+
+    async def fake_put_model(pool, **kwargs):
+        captured.update(kwargs)
+        return {"id": "m-1", **kwargs}
+
+    monkeypatch.setattr(deepinfra_catalog, "get_model", AsyncMock(return_value=sample))
+    monkeypatch.setattr(account_models.user_models, "put_model", fake_put_model)
+
+    req = MagicMock()
+    req.app.state.pool = object()
+    principal = MagicMock()
+    principal.subject = "user-123"
+
+    body = account_models.ModelIn(model="qwen/qwen3.6-27b", visibility="public", use_platform_keys=True)
+    out = await account_models.add_model(body, req, principal)
+    assert out["model"] == "Qwen/Qwen3.6-27B"
+    assert captured["base_url"] == "https://api.deepinfra.com/v1/openai"
+    assert captured["provider_key"] is None
+    assert captured["context_tokens"] == 262144
+    assert captured["input_per_mtok"] == sample["input_per_mtok"]
+    assert captured["output_per_mtok"] == sample["output_per_mtok"]

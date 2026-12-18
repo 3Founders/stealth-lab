@@ -10,7 +10,7 @@ const SYNTAX_MD = `# keळ \`procedure.md\` Syntax & Runtime Contract
 1–2 sentence description.
 Specializes: <Single Domain>
 Visibility: public | unlisted | private
-Pricing: auto_paid | free
+Pricing: auto_paid
 Data-Class: standard | strict_zdr
 Inputs: <comma-separated Step 1 input labels>
 \`\`\`

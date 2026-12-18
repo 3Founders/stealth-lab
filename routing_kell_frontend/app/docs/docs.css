@@ -424,7 +424,7 @@
 /* Right contextual rail */
 .dk-docs-aside {
   position: sticky;
-  top: 84px;
+  top: 68px;
   display: flex;
   flex-direction: column;
   gap: 14px;

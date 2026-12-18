@@ -2,7 +2,7 @@
    look (tokens, .frame, .grid, .display, .marker, buttons) comes from globals.css. Only tokens defined in BOTH
    the light and dark theme blocks are used here, so a theme switch cannot leave an unreadable element. */
 
-.kwm { padding-top: clamp(96px, 11vw, 150px); padding-bottom: 96px; display: grid; gap: 20px; }
+.kwm { padding-top: 28px; padding-bottom: 96px; display: grid; gap: 20px; }
 
 /* 1. Identity ---------------------------------------------------------------- */
 .kwm-id { grid-column: 1 / -1; }
@@ -62,7 +62,7 @@
    drops below the page on a narrow screen rather than squeezing the text. */
 .kwm-cols { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: clamp(24px, 3vw, 44px); align-items: start; }
 .kwm-main { display: grid; gap: 20px; min-width: 0; }
-.kwm-rail { display: grid; gap: 18px; position: sticky; top: 96px; align-content: start; }
+.kwm-rail { display: grid; gap: 18px; position: sticky; top: 24px; align-content: start; }
 .kwm-rail-card { max-width: none; }
 .kwm-rail-list { list-style: none; display: grid; gap: 22px; margin: 0; padding: 0; }
 .kwm-rail-link { display: grid; grid-template-columns: 96px 1fr; gap: 10px; text-decoration: none; color: var(--ink); align-items: start; }
@@ -147,7 +147,7 @@
 .kwm-notice a { text-decoration: underline; }
 
 @media (max-width: 700px) {
-  .kwm { padding-top: 92px; padding-bottom: 64px; }
+  .kwm { padding-top: 20px; padding-bottom: 64px; }
   .kwm-evidence { padding: 16px; }
 }
 
@@ -156,7 +156,7 @@
 .kwm-rail-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 14.5px; line-height: 1.5; color: var(--text-2); }
 
 /* The page after payment: two choices, nothing else competing with them. */
-.kwm-paid { padding-top: clamp(120px, 14vw, 180px); }
+.kwm-paid { padding-top: 36px; }
 .kwm-paid-options { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 28px; max-width: 62em; }
 .kwm-paid-card { border: 1px solid var(--rule-strong); border-radius: 10px; padding: 26px; display: grid; gap: 12px; align-content: start; background: var(--surface); }
 .kwm-paid-card h2 { font-size: clamp(20px, 2vw, 26px); font-weight: 500; }
@@ -167,7 +167,7 @@
    Run / Buy box, left-aligned Title + Creator details, and About sit in the right-hand sticky sidebar.
    Strictly follows docs/design.md (zero hairline borders, Liquid Glass pills, tonal inset inputs) and
    docs/ios_animation.md (GPU-only transform/opacity, --dg-micro / --dg-apple curves, reduced-motion/transparency). */
-.wp { gap: 28px; padding-top: clamp(88px, 9vw, 120px); }
+.wp { gap: 28px; padding-top: 28px; }
 .wp-top {
   grid-column: 1 / -1;
   display: grid;
@@ -216,7 +216,7 @@
 .wp-sidebar {
   grid-area: sidebar;
   position: sticky;
-  top: 96px;
+  top: 24px;
   display: grid;
   gap: 18px;
   align-content: start;
@@ -480,7 +480,7 @@
   .wp-sidebar { position: static; }
 }
 @media (max-width: 760px) {
-  .wp { padding-top: 112px; }
+  .wp { padding-top: 20px; }
   .wp-top { gap: 16px; }
   .wp-pricebox, .wp-free, .wp-output-card { padding: 16px; }
   .wp-buy-controls { flex-direction: column; align-items: stretch; }
