@@ -45,11 +45,9 @@ WORK = f"{HOME}/work"                       # the run's workspace: every step's 
 KELL = f"{WORK}/.kell"                      # kell's own files for the run (prompts, logs); not the person's output
 ENGINE_DIR = f"{HOME}/.kell-engine"
 ENGINE_BIN = f"{ENGINE_DIR}/bin/opencode"
-# DeepInfra's DeepSeek-V4.1-Flash-1017 intermittently emits raw `<tool_call>` XML in message.content instead of
-# structured OpenAI tool_calls, causing OpenCode to exit early without running tools. Default the sandbox agent to
-# glm-5.3-flash, with deepseek-v4-pro as the primary fallback / retry step-up.
+# Flash-only policy: never escalate to deepseek-v4-pro or other flagship/pro models.
 DEFAULT_MODEL = os.environ.get("KELL_RUN_AGENT_MODEL") or "glm-5.3-flash"
-FALLBACK_MODELS = [m for m in (os.environ.get("KELL_RUN_AGENT_FALLBACKS") or "deepseek-v4-pro,deepseek-v4.1-flash").split(",") if m.strip()]
+FALLBACK_MODELS = [m for m in (os.environ.get("KELL_RUN_AGENT_FALLBACKS") or "deepseek-v4.1-flash").split(",") if m.strip()]
 STEP_TIMEOUT_S = int(os.environ.get("KELL_RUN_STEP_TIMEOUT_S") or "1500")
 POLL_S = float(os.environ.get("KELL_RUN_POLL_S") or "4")
 WRITE_CHUNK = 600_000                       # base64 characters per exec, well under the 1 MB request cap

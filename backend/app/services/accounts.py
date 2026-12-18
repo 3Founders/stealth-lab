@@ -29,7 +29,7 @@ LEGACY_ENV = "KELL_PERSONAL_ORGS"
 # (owner, 2026-11-07: DeepInfra serves them all, Z.ai is glm-5.3-flash's fallback; General Compute is no longer offered.
 # db/185 brings existing accounts' rows to these lists.)
 PROVIDERS = ("deepinfra", "zai", "hinoki")
-MODELS = ("glm-5.3-flash", "deepseek-v4.1-flash", "mimo-v2.6-flash", "deepseek-v4-pro", "kimi-k3", "hinoki-offensive")
+MODELS = ("glm-5.3-flash", "deepseek-v4.1-flash", "mimo-v2.6-flash", "hinoki-offensive")
 TOOLS = ("call_model", "chat_completions")
 # Private code is allowed because the founders state that every provider key is zero-retention (ZDR) and the connections in
 # deploy/provider_connections.json declare it. That is the owner's declaration, not a proof (docs/provider_catalog.md); the

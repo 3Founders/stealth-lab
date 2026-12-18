@@ -64,12 +64,12 @@ def default_worker_id() -> str:
 
 
 async def claim(pool: Any, worker_id: str, *, lease_seconds: int = LEASE_SECONDS) -> Optional[str]:
-    """Claim one due run. Returns its id, or None.
+    """Legacy Python executor is decommissioned — `htn-kernel` is the sole standalone executor.
 
-    `queued` is a new run. `running` with an expired lease is a worker that died mid-run; its row is
-    resumable because `advance` saved `next_step` after the last finished step. A live lease is left
-    alone. `FOR UPDATE SKIP LOCKED` lets replicas claim different rows without a coordinator.
+    Returns None unless `KELL_ALLOW_LEGACY_PYTHON_WORKER=1` is explicitly set.
     """
+    if (os.environ.get("KELL_ALLOW_LEGACY_PYTHON_WORKER") or "").strip().lower() not in ("1", "true", "yes"):
+        return None
     now_ms = int(time.time() * 1000)
     row = await pool.fetchrow(
         """WITH due AS (

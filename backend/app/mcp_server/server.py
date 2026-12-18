@@ -1222,7 +1222,7 @@ async def _post_retry(client: Any, url: str, headers: dict, payload: dict) -> An
 # The models on kell's credits in the order they are used (owner, 2026-11-07): DeepSeek V4.1 Flash for nearly everything, the others only
 # when the one before cannot answer, cheapest first. glm-5.3-flash itself moves from DeepInfra to Z.ai before the ladder moves on
 # (deploy/provider_connections.json).
-MODEL_LADDER = ("deepseek-v4.1-flash", "glm-5.3-flash", "mimo-v2.6-flash", "deepseek-v4-pro", "kimi-k3")
+MODEL_LADDER = ("deepseek-v4.1-flash", "glm-5.3-flash", "mimo-v2.6-flash")
 
 
 def _mark_dead(model: str, exc: Exception) -> None:
