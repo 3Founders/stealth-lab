@@ -286,6 +286,7 @@ impl Engine {
 
         for (key, decl) in &procedure.inputs {
             let value = inputs.get(key).cloned().unwrap_or(Value::Null);
+            let oh = BlackboardDoc::value_sha256(&value);
             doc.fields.insert(
                 key.clone(),
                 FieldEntry {
@@ -296,11 +297,16 @@ impl Engine {
                     integrity: crate::parser::Integrity::Trusted,
                     author: "input".to_string(),
                     pinned: false,
+                    media_type: Some("text/plain".to_string()),
+                    origin: Some("kell:input".to_string()),
+                    partial: false,
+                    output_hash: Some(oh),
                 },
             );
         }
         for (key, value) in &inputs {
             if !doc.fields.contains_key(key) {
+                let oh = BlackboardDoc::value_sha256(value);
                 doc.fields.insert(
                     key.clone(),
                     FieldEntry {
@@ -311,6 +317,10 @@ impl Engine {
                         integrity: crate::parser::Integrity::Trusted,
                         author: "input".to_string(),
                         pinned: false,
+                        media_type: Some("text/plain".to_string()),
+                        origin: Some("kell:input".to_string()),
+                        partial: false,
+                        output_hash: Some(oh),
                     },
                 );
             }
@@ -1227,15 +1237,22 @@ impl Engine {
                 // `merged` so assertions like `$.detected_stack != ''` or `$.harness_errors == 0` work natively.
                 for text_key in ["text", "stdout"] {
                     if let Some(raw_text) = map.get(text_key).and_then(Value::as_str) {
-                        let unwrapped = projection::unwrap_code_fence(raw_text).trim();
-                        let parsed = serde_json::from_str::<Value>(unwrapped).ok().or_else(|| {
-                            let start = unwrapped.find('{')?;
-                            let end = unwrapped.rfind('}')?;
-                            (end > start)
-                                .then(|| serde_json::from_str::<Value>(&unwrapped[start..=end]).ok())
-                                .flatten()
-                        });
-                        if let Some(Value::Object(parsed_map)) = parsed {
+                        if let Some(parsed_map) = extract_json_object(raw_text) {
+                            // Promote nested summary/stats keys first (lowest precedence), then top-level keys
+                            // so assertions like `$.gap_count >= 0` work whether emitted flat or under
+                            // `{"contracts_summary": {"stats": {"gap_count": 60}}}`.
+                            for (_pk, pv) in &parsed_map {
+                                if let Value::Object(sub) = pv {
+                                    for (sk, sv) in sub {
+                                        if let Value::Object(sub2) = sv {
+                                            for (s2k, s2v) in sub2 {
+                                                merged.entry(s2k.clone()).or_insert_with(|| s2v.clone());
+                                            }
+                                        }
+                                        merged.entry(sk.clone()).or_insert_with(|| sv.clone());
+                                    }
+                                }
+                            }
                             for (pk, pv) in parsed_map {
                                 merged.insert(pk, pv);
                             }
@@ -1283,6 +1300,12 @@ impl Engine {
             if pinned {
                 continue;
             }
+            let inferred_mt = match value {
+                Value::Object(_) | Value::Array(_) => "application/json".to_string(),
+                Value::String(s) => crate::normalize::sniff_media_type_bytes(s.as_bytes()).to_string(),
+                _ => "text/plain".to_string(),
+            };
+            let oh = BlackboardDoc::value_sha256(value);
             doc.fields.insert(
                 key.clone(),
                 FieldEntry {
@@ -1293,6 +1316,10 @@ impl Engine {
                     integrity,
                     author: format!("step:{}", coord.raw_id),
                     pinned: false,
+                    media_type: Some(inferred_mt),
+                    origin: Some(step.origin.clone()),
+                    partial: false,
+                    output_hash: Some(oh),
                 },
             );
         }
@@ -1954,23 +1981,7 @@ fn resolve_sweep_from_step_outputs(doc: &BlackboardDoc, sweep_expr: &str) -> Opt
     }
 
     fn parse_json_object(raw: &str) -> Option<Value> {
-        let unwrapped = projection::unwrap_code_fence(raw).trim();
-        if let Ok(v) = serde_json::from_str::<Value>(unwrapped) {
-            if v.is_object() {
-                return Some(v);
-            }
-        }
-        // Extract first balanced `{...}` object if wrapped in prose.
-        let start = unwrapped.find('{')?;
-        let end = unwrapped.rfind('}')?;
-        if end > start {
-            if let Ok(v) = serde_json::from_str::<Value>(&unwrapped[start..=end]) {
-                if v.is_object() {
-                    return Some(v);
-                }
-            }
-        }
-        None
+        extract_json_object(raw).map(Value::Object)
     }
 
     // Check most recently written fields first (reverse insertion order in IndexMap).
@@ -2010,4 +2021,99 @@ fn resolve_sweep_from_step_outputs(doc: &BlackboardDoc, sweep_expr: &str) -> Opt
         }
     }
     None
+}
+
+/// Extract the final JSON object from a model/Pi/script text output.
+///
+/// Order of preference:
+/// 1. The entire unwrapped string parses as a JSON object.
+/// 2. The last fenced markdown block (```` ```json ... ``` ```` or ```` ``` ... ``` ````) parses as a JSON object.
+/// 3. The last balanced `{...}` object found via a quote-aware brace scanner.
+fn extract_json_object(raw: &str) -> Option<serde_json::Map<String, Value>> {
+    let unwrapped = projection::unwrap_code_fence(raw).trim();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(unwrapped) {
+        return Some(map);
+    }
+
+    // Scan fenced code blocks (prefer the last valid JSON object block).
+    let mut fenced_blocks: Vec<&str> = Vec::new();
+    let mut rest = raw;
+    while let Some(open) = rest.find("```") {
+        let after_open = &rest[open + 3..];
+        let body_start = after_open.find('\n').map(|i| i + 1).unwrap_or(0);
+        let after_hdr = &after_open[body_start..];
+        if let Some(close) = after_hdr.find("```") {
+            fenced_blocks.push(after_hdr[..close].trim());
+            rest = &after_hdr[close + 3..];
+        } else {
+            break;
+        }
+    }
+    for block in fenced_blocks.into_iter().rev() {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(block) {
+            return Some(map);
+        }
+    }
+
+    // Quote-aware balanced `{...}` scanner: take the last valid top-level JSON object.
+    let bytes = raw.as_bytes();
+    let mut depth: i32 = 0;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut obj_start: Option<usize> = None;
+    let mut last_valid: Option<serde_json::Map<String, Value>> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' => {
+                if depth == 0 {
+                    obj_start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Some(start) = obj_start.take() {
+                            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw[start..=i]) {
+                                last_valid = Some(map);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    last_valid
+}
+
+#[cfg(test)]
+mod extract_json_tests {
+    use super::extract_json_object;
+
+    #[test]
+    fn extracts_last_fenced_json_even_when_prose_has_braces() {
+        let raw = "Notes: ran {step} cleanly.\n```json\n{\"contracts_summary\": {\"fidelity_tier\": \"native_ast\", \"stats\": {\"gap_count\": 60, \"route_count\": 42}}}\n```\nDone.";
+        let map = extract_json_object(raw).expect("should parse fenced JSON");
+        assert!(map.contains_key("contracts_summary"));
+    }
+
+    #[test]
+    fn extracts_last_balanced_json_without_fences() {
+        let raw = "Ignored {not: json} prefix. Result: {\"node_count\": 894, \"detected_stack\": \"python\"}";
+        let map = extract_json_object(raw).expect("should parse balanced JSON");
+        assert_eq!(map.get("node_count").and_then(|v| v.as_i64()), Some(894));
+    }
 }

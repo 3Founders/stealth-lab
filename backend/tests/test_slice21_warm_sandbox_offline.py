@@ -77,11 +77,12 @@ def test_warm_pool_reuses_single_instance_per_zone_and_separates_ifc_zones(monke
     assert len(created) == 2
     assert created[1]["body"]["network"] == "deny-all"
 
-    # Per-step hygiene: each step used isolated /out/<coord>_... and cleaned it up
+    # Per-step hygiene: each step used isolated writable /tmp/kell_out/<coord>_... (never failing on root-owned /out)
     run_cmds = [e["cmd"] for e in execs if "htn_step.py" in e["cmd"]]
     assert len(run_cmds) == 3
-    assert all("/out/" in c and "TMPDIR=/tmp/kell_step_" in c for c in run_cmds)
-    rm_cmds = [e["cmd"] for e in execs if e["cmd"].startswith("rm -rf ")]
+    assert all("/tmp/kell_out/" in c and "TMPDIR=/tmp/kell_step_" in c for c in run_cmds)
+    assert all("mkdir -p /out 2>/dev/null || true" in c for c in run_cmds)
+    rm_cmds = [e["cmd"] for e in execs if "rm -rf " in e["cmd"]]
     assert len(rm_cmds) == 3
 
     # Teardown deletes both instances for run-s21

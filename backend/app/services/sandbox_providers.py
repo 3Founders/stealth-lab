@@ -830,7 +830,7 @@ class Agent37:
                         key=key,
                     )
                     slug = _step_slug(step_coord)
-                    out_dir = f"/out/{slug}"
+                    out_dir = f"/tmp/kell_out/{slug}"
                     tmp_dir = f"/tmp/kell_step_{slug}"
                     script_path = f"{tmp_dir}/htn_step.{ext}"
                     payload_path = f"{tmp_dir}/htn_payload.json"
@@ -852,7 +852,8 @@ class Agent37:
                     if branch_mode:
                         clone_cmd = f"{clone_cmd} && {_symlink_work_aliases_cmd(work_dir)}"
                     setup_prefix = (
-                        f"{_SANDBOX_ULIMIT_PREFIX}; {clone_cmd} && mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
+                        f"{_SANDBOX_ULIMIT_PREFIX}; {clone_cmd} && (mkdir -p /out 2>/dev/null || true) "
+                        f"&& mkdir -p {shlex.quote(out_dir)} {shlex.quote(tmp_dir)} "
                         f"&& cd {shlex.quote(work_dir)} "
                         f"&& export KELL_OUTPUT_DIR={shlex.quote(out_dir)} TMPDIR={shlex.quote(tmp_dir)} "
                         f"KELL_WORKSPACE_ROOT={shlex.quote(work_dir)} {_SANDBOX_MEM_ENV}"
@@ -874,11 +875,14 @@ class Agent37:
                     iid = (made.json() or {}).get("id")
                     if not iid:
                         raise SandboxError(502, "the sandbox answered without an id")
-                    out_dir = "/out"
+                    out_dir = "/tmp/kell_out"
                     tmp_dir = ""
                     script_path = f"/tmp/htn_step.{ext}"
                     payload_path = "/tmp/htn_payload.json"
-                    setup_prefix = f"{_SANDBOX_ULIMIT_PREFIX}; mkdir -p /out && export KELL_OUTPUT_DIR=/out {_SANDBOX_MEM_ENV}"
+                    setup_prefix = (
+                        f"{_SANDBOX_ULIMIT_PREFIX}; (mkdir -p /out 2>/dev/null || true) "
+                        f"&& mkdir -p /tmp/kell_out && export KELL_OUTPUT_DIR=/tmp/kell_out {_SANDBOX_MEM_ENV}"
+                    )
 
                 exec_url = f"{sandbox}/v1/instances/{iid}/exec"
                 exec_headers = {"X-Agent37-Key": key, "Content-Type": "application/json"}
