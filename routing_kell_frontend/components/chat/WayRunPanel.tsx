@@ -22,7 +22,7 @@ import { getAccessToken } from "@/lib/session"
 import { downloadArtifact } from "@/lib/api"
 import TierLimitBanner, { tierLimitFrom, type TierLimit } from "@/components/way/TierLimitBanner"
 import HumanForm, { hasFields, summarize, type FormSchema } from "@/components/review/HumanForm"
-import { editField, getCanvasHtml, getDocument, newEditKey, type TrialDocument } from "@/lib/trials"
+import { editField, getCanvasHtml, getDocument, newEditKey, replayRoomStep, type TrialDocument } from "@/lib/trials"
 import {
   choicesOf, clearDraft, countSize, diffLines, intakeComplete, intakeKind, meterLabel, overLimit,
   readDraft, validateIntake, writeDraft,
@@ -233,9 +233,75 @@ function Attach({ id, files, onChange, label = "Attach files" }: {
   )
 }
 
+type BlobClaim = {
+  sha: string
+  uri: string
+  bytes?: number
+  mime?: string
+  preview?: string
+}
+
+function extractBlobSha(uri: unknown): string | null {
+  if (typeof uri !== "string") return null
+  const m = /^bb:(?:\/\/)?sha256\/([0-9a-f]{64})$/i.exec(uri.trim())
+  return m ? m[1].toLowerCase() : null
+}
+
+function parseBlobClaim(value: unknown): BlobClaim | null {
+  let obj: Record<string, unknown> | null = null
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    obj = value as Record<string, unknown>
+  } else if (typeof value === "string" && value.trim().startsWith("{") && value.includes("$bb_claim")) {
+    try {
+      const parsed = JSON.parse(value)
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>
+      }
+    } catch {
+      return null
+    }
+  }
+  if (!obj || typeof obj.$bb_claim !== "string") return null
+  const sha = extractBlobSha(obj.$bb_claim)
+  if (!sha) return null
+  return {
+    sha,
+    uri: obj.$bb_claim,
+    bytes: typeof obj.bytes === "number" ? obj.bytes : undefined,
+    mime: typeof obj.mime === "string" ? obj.mime : undefined,
+    preview: typeof obj.preview === "string" ? obj.preview : undefined,
+  }
+}
+
+function blobClaimToFileOut(key: string, claim: BlobClaim, roomId?: string, label?: string): FileOut {
+  const mime = (claim.mime || "text/plain").toLowerCase()
+  const prev = (claim.preview || "").trim()
+  const base = (label || key).trim().replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || key
+  let ext = ""
+  if (!/\.[a-z0-9]{2,5}$/i.test(base)) {
+    if (mime.includes("html") || /^<!doctype html|<html\b/i.test(prev)) ext = ".html"
+    else if (mime.includes("latex") || mime.includes("tex") || /^\\documentclass\b/.test(prev)) ext = ".tex"
+    else if (mime.includes("json") || prev.startsWith("{") || prev.startsWith("[")) ext = ".json"
+    else if (mime.includes("markdown")) ext = ".md"
+    else ext = ".txt"
+  }
+  return {
+    name: `${base}${ext}`,
+    size_bytes: claim.bytes,
+    media_type: claim.mime || "text/plain",
+    text: true,
+    url: roomId ? `/v1/rooms/${encodeURIComponent(roomId)}/blobs/${claim.sha}` : "",
+  }
+}
+
 /** One value as a cell shows it: a scalar as itself, a structure as compact JSON. */
 function renderValue(value: unknown): string {
   if (value === null || value === undefined) return "—"
+  const claim = parseBlobClaim(value)
+  if (claim) {
+    const size = claim.bytes ? ` (${formatBytes(claim.bytes)})` : ""
+    return claim.preview ? `${claim.preview.slice(0, 240)}…${size}` : `Artifact ${claim.sha.slice(0, 12)}${size}`
+  }
   if (typeof value === "string") return value
   try { return JSON.stringify(value) } catch { return String(value) }
 }
@@ -367,6 +433,7 @@ function WorkspaceInspector({
   const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const [showInternal, setShowInternal] = useState(false)
   const [showAllRevs, setShowAllRevs] = useState(false)
+  const [wsRailOpen, setWsRailOpen] = useState(false)
   const wsRailScroll = useSmoothScroll()
   const wsPageScroll = useSmoothScroll()
   const wsRailSlide = useSlideHighlight()
@@ -390,6 +457,36 @@ function WorkspaceInspector({
     }
     return map
   }, [board, fallbackSteps])
+
+  // Track which step numbers actually have parallel siblings (e.g. 9a + 9b).
+  // Non-parallel steps always render as clean plain numbers (1, 2, 3...).
+  const parallelBases = useMemo(() => {
+    const byBase = new Map<string, Set<string>>()
+    const coords = new Set<string>(stepLabelByCoord.keys())
+    for (const s of board?.steps || []) {
+      if (s.coord) coords.add(String(s.coord))
+    }
+    for (const c of coords) {
+      const m = /^(\d+)([a-z]+)$/i.exec(c.trim())
+      if (m) {
+        const set = byBase.get(m[1]) || new Set<string>()
+        set.add(c.trim().toLowerCase())
+        byBase.set(m[1], set)
+      }
+    }
+    const multi = new Set<string>()
+    for (const [base, set] of byBase) {
+      if (set.size > 1) multi.add(base)
+    }
+    return multi
+  }, [board, stepLabelByCoord])
+
+  const displayCoord = (coord: string): string => {
+    const trimmed = coord.trim()
+    const m = /^(\d+)([a-z]+)$/i.exec(trimmed)
+    if (m && !parallelBases.has(m[1])) return m[1]
+    return trimmed
+  }
 
   // Build commit list from `board.revisions`, always ensuring HEAD is present as the last tab.
   const headRev = revision ?? board?.revision ?? 1
@@ -444,12 +541,13 @@ function WorkspaceInspector({
     const doneMatch = /^step\s+([a-z0-9._-]+)\s+done\b/i.exec(raw)
     if (doneMatch) {
       const coord = doneMatch[1]
+      const shownCoord = displayCoord(coord)
       const label = stepLabelByCoord.get(coord)
       return {
         coord,
-        badge: coord,
-        title: label || `Step ${coord}`,
-        sub: [label ? `Step ${coord}` : null, fileDiffText].filter(Boolean).join(" · "),
+        badge: shownCoord,
+        title: label || `Step ${shownCoord}`,
+        sub: fileDiffText,
         state: "done" as const,
       }
     }
@@ -457,12 +555,13 @@ function WorkspaceInspector({
     const waitMatch = /^step\s+([a-z0-9._-]+)\s+waits for a person\b/i.exec(raw)
     if (waitMatch) {
       const coord = waitMatch[1]
+      const shownCoord = displayCoord(coord)
       const label = stepLabelByCoord.get(coord)
       return {
         coord,
-        badge: coord,
-        title: label ? `Waiting on you · ${label}` : `Waiting on you (Step ${coord})`,
-        sub: `Step ${coord} · Needs input`,
+        badge: shownCoord,
+        title: label ? `Waiting on you · ${label}` : `Waiting on you (${shownCoord})`,
+        sub: "Needs input",
         state: "waiting" as const,
       }
     }
@@ -470,12 +569,13 @@ function WorkspaceInspector({
     const failMatch = /^step\s+([a-z0-9._-]+)\s+(?:failed|error)\b/i.exec(raw)
     if (failMatch) {
       const coord = failMatch[1]
+      const shownCoord = displayCoord(coord)
       const label = stepLabelByCoord.get(coord)
       return {
         coord,
         badge: "!",
-        title: label ? `${label} (failed)` : `Step ${coord} failed`,
-        sub: `Step ${coord}`,
+        title: label ? `${label} (failed)` : `Step ${shownCoord} failed`,
+        sub: shownCoord,
         state: "failed" as const,
       }
     }
@@ -513,12 +613,13 @@ function WorkspaceInspector({
 
     const diffCoord = c.workspace_diff?.step_coord
     if (diffCoord) {
+      const shownCoord = displayCoord(diffCoord)
       const label = stepLabelByCoord.get(diffCoord)
       return {
         coord: diffCoord,
-        badge: diffCoord,
-        title: label || raw || `Step ${diffCoord}`,
-        sub: [label ? `Step ${diffCoord}` : null, fileDiffText].filter(Boolean).join(" · "),
+        badge: shownCoord,
+        title: label || raw || `Step ${shownCoord}`,
+        sub: fileDiffText,
         state: "done" as const,
       }
     }
@@ -623,7 +724,9 @@ function WorkspaceInspector({
     return value !== null && value !== undefined && !(typeof value === "string" && value.trim() === "")
   }
   const allFields = Object.entries(rawFields).filter(isPresentField)
-  const isBlobRef = (val: unknown) => typeof val === "string" && (val.startsWith("bb:sha256/") || val.startsWith("bb://sha256/"))
+  const isBlobRef = (val: unknown) =>
+    (typeof val === "string" && (val.startsWith("bb:sha256/") || val.startsWith("bb://sha256/"))) ||
+    parseBlobClaim(val) !== null
   const isInternalField = (key: string): boolean => {
     const stepPrefixed = /^\d+\.(.+)$/.exec(key)
     if (stepPrefixed && stepPrefixed[1] in rawFields) return true
@@ -663,6 +766,8 @@ function WorkspaceInspector({
   const canvasDeliverables = primaryFields
     .filter(([key, f]) => !buyerInputFields.some(([bk]) => bk === key))
     .map(([key, f], fi) => {
+      const claim = parseBlobClaim(f.value)
+      if (claim) return blobClaimToFileOut(key, claim, roomId, f.label || key)
       const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
       return extractCanvasDoc(rawText, f.label || key, fi + 1)
     })
@@ -673,9 +778,26 @@ function WorkspaceInspector({
     ...canvasDeliverables.filter((cd) => !deliverableFiles.some((df) => df.name === cd.name)),
   ]
 
+  const [replayingCoord, setReplayingCoord] = useState<string | null>(null)
+  const [replayNote, setReplayNote] = useState<string | null>(null)
   const activeMeta = activeCommit ? describeCommit(activeCommit, activeIdx) : null
   const activeStepCoord = activeMeta?.coord ?? null
   const isFinalOverview = !activeStepCoord
+
+  async function handleReplayStep(coord: string) {
+    if (!roomId || replayingCoord) return
+    setReplayingCoord(coord)
+    setReplayNote(null)
+    const res = await replayRoomStep(roomId, coord)
+    setReplayingCoord(null)
+    if (res.kind === "ok") {
+      setReplayNote(`Replaying from step ${coord} (${res.data.invalidated_steps.length} step${res.data.invalidated_steps.length === 1 ? "" : "s"} queued)`)
+      onReload()
+    } else {
+      const msg = "message" in res ? res.message : "Sign in to replay this step."
+      setReplayNote(msg || "Could not replay this step right now.")
+    }
+  }
 
   // Scope files to THIS step commit when inspecting an individual step, so Step 1..7 don't
   // duplicate the entire run's final deliverables list on every tab.
@@ -696,48 +818,50 @@ function WorkspaceInspector({
 
   return (
     <section className="dg-way-workspace" aria-label="Workspace">
-      <div className="wr-body">
-        <nav
-          ref={(el) => {
-            wsRailScroll.attach(el)
-            wsRailSlide("button.wr-rail-item")(el)
-          }}
-          className="wr-rail dg-slide"
-          aria-label="Revisions"
-        >
-          {commits.map((c, idx) => {
-            const selected = idx === activeIdx
-            const meta = describeCommit(c, idx)
-            return (
+      <div className="wr-body" style={wsRailOpen ? undefined : { gridTemplateColumns: "1fr" }}>
+        {wsRailOpen && (
+          <nav
+            ref={(el) => {
+              wsRailScroll.attach(el)
+              wsRailSlide("button.wr-rail-item")(el)
+            }}
+            className="wr-rail dg-slide"
+            aria-label="Revisions"
+          >
+            {commits.map((c, idx) => {
+              const selected = idx === activeIdx
+              const meta = describeCommit(c, idx)
+              return (
+                <button
+                  key={c.revision}
+                  type="button"
+                  className="wr-rail-item"
+                  data-active={selected || undefined}
+                  data-state={meta.state}
+                  aria-current={selected ? "step" : undefined}
+                  onClick={() => setSelectedRev(c.revision)}
+                >
+                  <span className="wr-rail-num">{meta.badge}</span>
+                  <span className="wr-rail-text">
+                    <span className="wr-rail-title">{meta.title}</span>
+                    {meta.sub && <span className="wr-rail-sub">{meta.sub}</span>}
+                  </span>
+                </button>
+              )
+            })}
+            {(hiddenRevCount > 0 || showAllRevs) && (
               <button
-                key={c.revision}
                 type="button"
-                className="wr-rail-item"
-                data-active={selected || undefined}
-                data-state={meta.state}
-                aria-current={selected ? "step" : undefined}
-                onClick={() => setSelectedRev(c.revision)}
+                className="dg-way-swap dg-ws-internal-toggle"
+                onClick={() => setShowAllRevs((v) => !v)}
               >
-                <span className="wr-rail-num">{meta.badge}</span>
-                <span className="wr-rail-text">
-                  <span className="wr-rail-title">{meta.title}</span>
-                  {meta.sub && <span className="wr-rail-sub">{meta.sub}</span>}
-                </span>
+                {showAllRevs
+                  ? "Hide internal events"
+                  : `Show ${hiddenRevCount} internal event${hiddenRevCount === 1 ? "" : "s"}`}
               </button>
-            )
-          })}
-          {(hiddenRevCount > 0 || showAllRevs) && (
-            <button
-              type="button"
-              className="dg-way-swap dg-ws-internal-toggle"
-              onClick={() => setShowAllRevs((v) => !v)}
-            >
-              {showAllRevs
-                ? "Hide internal events"
-                : `Show ${hiddenRevCount} internal event${hiddenRevCount === 1 ? "" : "s"}`}
-            </button>
-          )}
-        </nav>
+            )}
+          </nav>
+        )}
 
         <div ref={wsPageScroll.attach} className="wr-page">
           {activeCommit && (
@@ -745,6 +869,14 @@ function WorkspaceInspector({
               <header className="wr-card-head">
                 <div>
                   <div className="dg-way-ws-summary">
+                    <button
+                      type="button"
+                      className="dg-way-swap"
+                      aria-expanded={wsRailOpen}
+                      onClick={() => setWsRailOpen((v) => !v)}
+                    >
+                      {wsRailOpen ? "Hide steps" : `Steps (${commits.length})`}
+                    </button>
                     <span className="dg-way-ws-pill" data-state={String(runStatus || board.status || "done").toLowerCase()}>
                       {humanStatusLabel(runStatus || board.status)}
                     </span>
@@ -756,6 +888,17 @@ function WorkspaceInspector({
                   <h3 className="wr-card-title">{activeMeta?.title || activeCommit.reason || `Revision ${activeCommit.revision}`}</h3>
                 </div>
                 <div className="dg-way-ws-actions">
+                  {activeStepCoord && (
+                    <button
+                      type="button"
+                      className="dg-way-swap"
+                      disabled={replayingCoord !== null}
+                      onClick={() => void handleReplayStep(activeStepCoord)}
+                      title={`Invalidate step ${activeStepCoord} and downstream steps and replay`}
+                    >
+                      {replayingCoord === activeStepCoord ? "Replaying…" : `Replay from step ${activeStepCoord}`}
+                    </button>
+                  )}
                   {downloadAllUrl && (
                     <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(downloadAllUrl, "outputs.zip")}>
                       Download all (.zip)
@@ -764,6 +907,7 @@ function WorkspaceInspector({
                   <button type="button" className="dg-way-swap" onClick={onReload}>Reload</button>
                 </div>
               </header>
+              {replayNote && <p className="dg-way-note" role="status">{replayNote}</p>}
 
               {/* 1. Deliverables & files — full list on Final Overview; only files written by THIS step on step commits */}
               {((isFinalOverview && (allDeliverables.length > 0 || wsEntries.length > 0)) ||
@@ -798,14 +942,26 @@ function WorkspaceInspector({
                     {(isFinalOverview
                       ? wsEntries.filter(([path]) => !allDeliverables.some((d) => d.name === path || path.endsWith(`/${d.name}`)))
                       : stepAuthoredFiles
-                    ).map(([path, ref]) => (
-                      <li key={`ws:${path}`} className="dg-way-ws-file" data-sensitivity={ref.sensitivity}>
-                        <div className="dg-way-ws-file-info">
-                          <span className="dg-way-fname">{path}</span>
-                          <span className="wr-meta">{formatBytes(ref.size_bytes)} · {ref.author_step}</span>
-                        </div>
-                      </li>
-                    ))}
+                    ).map(([path, ref]) => {
+                      const sha = extractBlobSha(ref.uri)
+                      const wsUrl = sha && roomId ? `/v1/rooms/${encodeURIComponent(roomId)}/blobs/${sha}` : undefined
+                      const wsName = path.split("/").pop() || path
+                      return (
+                        <li key={`ws:${path}`} className="dg-way-ws-file" data-sensitivity={ref.sensitivity}>
+                          <div className="dg-way-ws-file-info">
+                            <span className="dg-way-fname">{path}</span>
+                            <span className="wr-meta">{formatBytes(ref.size_bytes)} · {ref.author_step}</span>
+                          </div>
+                          {wsUrl && (
+                            <div className="dg-way-ws-file-acts">
+                              <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(wsUrl, wsName)}>
+                                Download
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 </section>
               )}
@@ -912,7 +1068,9 @@ function WorkspaceInspector({
                         const shown = displayFieldValue(key, f.value)
                         const rawText = typeof f.value === "string" ? f.value : renderValue(f.value)
                         const isBuyerInput = buyerInputFields.some(([bk]) => bk === key)
-                        const wsCanvasDoc = onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null
+                        const claim = !isBuyerInput ? parseBlobClaim(f.value) : null
+                        const claimFile = claim ? blobClaimToFileOut(key, claim, roomId, f.label || key) : null
+                        const wsCanvasDoc = claimFile || (onOpenFile && !isBuyerInput ? extractCanvasDoc(rawText, f.label || key, fi + 1) : null)
                         return (
                           <tr key={key} data-field-key={key} data-pinned={f.pinned ? "true" : undefined} data-sensitivity={f.sensitivity}>
                             <th scope="row">
@@ -937,12 +1095,22 @@ function WorkspaceInspector({
                                     onClick={() => void onField(key, parseValue(editing.text))}>Save &amp; pin</button>
                                   <button type="button" className="dg-way-swap" onClick={() => onEditing(null)}>Cancel</button>
                                 </div>
-                              ) : wsCanvasDoc && onOpenFile ? (
+                              ) : wsCanvasDoc && (onOpenFile || wsCanvasDoc.url) ? (
                                 <div className="dg-way-filerow">
-                                  <span className="dg-way-fname">{wsCanvasDoc.name}</span>
-                                  <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
-                                    Open in Canvas
-                                  </button>
+                                  <span className="dg-way-fname">
+                                    {wsCanvasDoc.name}
+                                    {wsCanvasDoc.size_bytes ? ` (${formatBytes(wsCanvasDoc.size_bytes)})` : ""}
+                                  </span>
+                                  {onOpenFile && (
+                                    <button type="button" className="dg-way-swap" onClick={() => onOpenFile(wsCanvasDoc)}>
+                                      Open in Canvas
+                                    </button>
+                                  )}
+                                  {wsCanvasDoc.url && (
+                                    <button type="button" className="dg-way-swap" onClick={() => void downloadArtifact(wsCanvasDoc.url!, wsCanvasDoc.name)}>
+                                      Download
+                                    </button>
+                                  )}
                                 </div>
                               ) : (
                                 <span className="dg-way-ws-value" title={renderValue(f.value)}
@@ -1490,6 +1658,7 @@ export default function WayRunPanel({
   const [agentMessages, setAgentMessages] = useState<{ id: string; from: string; role: string; text: string; at: string }[]>([])
   const [agentReply, setAgentReply] = useState("")
   const [collapsedSubways, setCollapsedSubways] = useState<Record<string, boolean>>({})
+  const [stepsRailOpen, setStepsRailOpen] = useState(false)
   const [humanIdx, setHumanIdx] = useState(0)
   const [humanDriven, setHumanDriven] = useState(false)
   const [nestedNote, setNestedNote] = useState("")
@@ -3988,8 +4157,19 @@ export default function WayRunPanel({
                 Step {waitingOrder} is waiting for your answer. Go to it
               </button>
             )}
-            <div className="wr-body">
-              <nav className="wr-rail" aria-label="Steps">
+            <div className="dg-way-ws-actions" style={{ marginBottom: 8 }}>
+              <button
+                type="button"
+                className="dg-way-swap"
+                aria-expanded={stepsRailOpen}
+                onClick={() => setStepsRailOpen((v) => !v)}
+              >
+                {stepsRailOpen ? "Hide steps" : `Steps (${pages.length})`}
+              </button>
+            </div>
+            <div className="wr-body" style={stepsRailOpen ? undefined : { gridTemplateColumns: "1fr" }}>
+              {stepsRailOpen && (
+                <nav className="wr-rail" aria-label="Steps">
                 <ol ref={railRef}>
                   {pages.map((p, pi) => {
                     const st = p.step ? stateOf(p.step.order) : undefined
@@ -4110,6 +4290,7 @@ export default function WayRunPanel({
                   })}
                 </ol>
               </nav>
+              )}
               <div className="wr-pane">
                 <div className="wr-scroll" ref={paneScroll.attach}>
                   {body}

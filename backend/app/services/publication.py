@@ -449,6 +449,8 @@ def normalize_simple_markdown(text: str) -> str:
     """
     if not text:
         return ""
+    from app.submissions.canonicalizer import canonicalize_procedure_md
+    text, _ = canonicalize_procedure_md(text)
     lines = text.replace("\r\n", "\n").split("\n")
     out: list[str] = []
     needs: list[str] = []

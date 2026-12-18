@@ -244,6 +244,18 @@ def _refusal(out: str) -> Optional[dict]:
 
 
 async def _run_tool(step: dict, run: dict) -> str:
+    global TOOL_CALL, TOOL_LIST
+    if TOOL_CALL is None or TOOL_LIST is None:
+        # Lazy-bind the MCP server's tool gateway when invoked from a non-MCP process (e.g. FastAPI / sample_runs CLI).
+        try:
+            from app.mcp_server import server as _mcp_srv
+
+            if TOOL_CALL is None and hasattr(_mcp_srv, "_room_agent_use"):
+                TOOL_CALL = _mcp_srv._room_agent_use
+            if TOOL_LIST is None and hasattr(_mcp_srv, "_room_agent_tools_of"):
+                TOOL_LIST = _mcp_srv._room_agent_tools_of
+        except Exception:  # noqa: BLE001
+            pass
     if TOOL_CALL is None or TOOL_LIST is None:
         raise RunError("tools run through the kell server; this process has no tool gateway")
     owner = run["owner_id"]

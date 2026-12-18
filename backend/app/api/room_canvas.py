@@ -553,6 +553,30 @@ async def room_trace(
     return _forward(resp)
 
 
+@router.post("/{room_id}/steps/{coord}/replay")
+async def replay_room_step(
+    room_id: str,
+    coord: str,
+    request: Request,
+    principal: AuthContext = Depends(require_authenticated_user),
+):
+    """Slice 31 #7: Step-Level Replay DevTools — invalidate `coord` and downstream dependents and re-run."""
+    room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
+    run_id = _run_id(room)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    resp = await _kernel_call(
+        "POST",
+        f"/api/rooms/{quote(run_id)}/steps/{quote(coord)}/replay",
+        subject=principal.subject,
+        tenant=principal.tenant_id or principal.subject,
+        body=body if isinstance(body, dict) else {},
+    )
+    return _forward(resp)
+
+
 @router.get("/{room_id}/canvas")
 async def canvas(
     room_id: str,
@@ -845,27 +869,33 @@ async def get_blob(
 ):
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     store = get_store()
-    if store is None:
-        raise HTTPException(status_code=503, detail="object storage is not configured")
     pool = request.app.state.pool
-    # Two checks, one query: `room_blobs` is the permission (a room that never uploaded this digest may not read it,
-    # even though `raw_objects` has it) and `raw_objects` is the address. They were three round trips — the permission,
-    # the locator, then the media type again — which is three times the client↔database latency for every frame of a
-    # video seek. One INNER JOIN answers all three, and its emptiness is the same 404 for "not yours" and "not there",
-    # so a digest is still not an oracle.
-    row = await pool.fetchrow(
-        "SELECT o.locator, b.display_name, b.content_type "
-        "  FROM room_blobs b JOIN raw_objects o ON o.sha256 = b.sha256 "
-        " WHERE b.room_key = $1 AND b.sha256 = $2",
-        str(room["id"]), sha)
-    if row is None:
-        raise HTTPException(status_code=404, detail="no such blob")
-    data = await store.get(row["locator"])
-    if sha256_hex(data) != sha:
-        raise HTTPException(status_code=500, detail="the stored bytes do not match their digest")
-    # The name and type this room uploaded it with, so a video plays and a PDF opens instead of both arriving as
-    # opaque bytes.
-    media_type = row["content_type"] or "application/octet-stream"
+    row = None
+    if store is not None:
+        # Two checks, one query: `room_blobs` is the permission and `raw_objects` is the address.
+        row = await pool.fetchrow(
+            "SELECT o.locator, b.display_name, b.content_type "
+            "  FROM room_blobs b JOIN raw_objects o ON o.sha256 = b.sha256 "
+            " WHERE b.room_key = $1 AND b.sha256 = $2",
+            str(room["id"]), sha.lower())
+    if row is not None and store is not None:
+        data = await store.get(row["locator"])
+        if sha256_hex(data) != sha.lower():
+            raise HTTPException(status_code=500, detail="the stored bytes do not match their digest")
+        media_type = row["content_type"] or "application/octet-stream"
+    else:
+        # Fallback: kernel-sealed `$bb_claim` / `workspace_tree` blob for this room's run.
+        run_id = _run_id(room)
+        resp = await _kernel_call(
+            "GET",
+            f"/api/rooms/{quote(run_id)}/blobs/{quote(sha.lower())}",
+            subject=principal.subject,
+            tenant=getattr(principal, "tenant_id", None) or principal.subject,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=404, detail="no such blob")
+        data = resp.content
+        media_type = resp.headers.get("content-type") or "application/octet-stream"
     # A blob is read as itself, so a browser may seek it (a video's Range request). Permission was checked above.
     return ranged_response(data, header=request.headers.get("range"), media_type=media_type, headers={
         "Cache-Control": "private, no-store",

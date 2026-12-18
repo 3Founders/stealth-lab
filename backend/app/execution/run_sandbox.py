@@ -227,13 +227,25 @@ class Agent37:
             try:
                 r = await (await self._client()).post(f"{self.host}/v1/instances/{iid}/exec",
                                                       headers={"X-Agent37-Key": self.key}, json=body)
+            except RuntimeError as exc:
+                # Shared pooled httpx client closed underneath a background sample run: recreate a fresh client.
+                if "closed" not in str(exc).lower():
+                    raise
+                self._http = None
+                self._pooled = False
+                last = f"{type(exc).__name__}: {exc}"
+                await asyncio.sleep(min(2 * (attempt + 1), 10))
+                continue
             except httpx.HTTPError as exc:       # a wake that rebuilds the instance can drop the first request
                 last = f"{type(exc).__name__}: {exc}"
                 await asyncio.sleep(min(3 * (attempt + 1), 20))
                 continue
-            if r.status_code in (502, 503, 504):    # try_again: busy, waking, or the wait window ended
+            if r.status_code in (429, 502, 503, 504) or (
+                r.status_code == 409
+                and any(tok in (r.text or "").lower() for tok in ("try_again", "not running", "waking", "starting"))
+            ):
                 last = f"{r.status_code}: {r.text[:160]}"
-                wait = min(3 * (attempt + 1), 20)
+                wait = min(4 * (attempt + 1), 25)
                 log.warning("sandbox %s: exec answered %s, retrying in %ss", iid, r.status_code, wait)
                 await asyncio.sleep(wait)
                 continue

@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 SAMPLE_OWNER = "kell-sample-runs"
 DEFAULT_BUDGET_RUPEES = 300.0          # §10.6: cap sample spend per Way
 SAMPLE_TIMEOUT_S = 15 * 60             # minimum timeout per sample (short Ways); longer Ways scale up to 35m
-MAX_SAMPLE_TIMEOUT_S = 35 * 60         # hard cap so a stalled multi-step sample still stops
+MAX_SAMPLE_TIMEOUT_S = 45 * 60         # hard cap so 30-40 step Ways can finish while still bounding stalls
 SECONDS_PER_STEP = 150
 
 
@@ -126,7 +126,7 @@ async def _drive(pool: Any, way: dict, result: dict, task: str, *, complete: Any
             result = await get(pool, rid, owner_id=SAMPLE_OWNER)
             continue
         if status == "waiting_human" and turns < MAX_PERSON_TURNS:
-            waiting = result.get("waiting_on") or {}
+            waiting = result.get("waiting_on") or result.get("waiting") or {}
             if str(waiting.get("kind") or "").lower() == "signin":
                 return result
             turns += 1

@@ -169,7 +169,8 @@ def test_author_example_does_not_poison_optional_inputs_or_attach_fake_csv():
 
 def test_sample_timeout_scales_with_step_count():
     assert sr._sample_timeout_s({"steps": [{}] * 3}) == sr.SAMPLE_TIMEOUT_S
-    assert sr._sample_timeout_s({"steps": [{}] * 16}) == sr.MAX_SAMPLE_TIMEOUT_S
+    assert sr._sample_timeout_s({"steps": [{}] * 16}) == 16 * sr.SECONDS_PER_STEP
+    assert sr._sample_timeout_s({"steps": [{}] * 20}) == sr.MAX_SAMPLE_TIMEOUT_S
     assert sr._sample_timeout_s({"steps": [{}] * 10}) == 1500
 
 

@@ -251,6 +251,14 @@ export default function CreatorStudio() {
   const [dir, setDir] = useState<"next" | "prev">("next");
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
   const [editingListingId, setEditingListingId] = useState<string | undefined>(undefined);
+  const [reviewMode, setReviewMode] = useState<AuthorMode>("split");
+  const [reviewDocKind, setReviewDocKind] = useState<DocKind>("procedure");
+  const [reviewMd, setReviewMd] = useState<string>("");
+  const [reviewGoalMd, setReviewGoalMd] = useState<string>("");
+  const [reviewStepCount, setReviewStepCount] = useState<number>(0);
+  const [reviewBusy, setReviewBusy] = useState<boolean>(false);
+  const [reviewMsg, setReviewMsg] = useState<string | null>(null);
+  const [reviewRev, setReviewRev] = useState<number>(0);
   const [ways, setWays] = useState<SubmissionRow[]>([]);
   const [waysState, setWaysState] = useState<"idle" | "loading" | "ok" | "error">("idle");
   const [waysError, setWaysError] = useState<string>("");
@@ -939,9 +947,80 @@ export default function CreatorStudio() {
 
   const openSubmittedWay = (id: string) => {
     setEditingId(id);
+    setReviewMsg(null);
     void loadWays();
     switchTab("ways");
   };
+
+  useEffect(() => {
+    if (!editingId) {
+      setReviewMd("");
+      setReviewGoalMd("");
+      setReviewStepCount(0);
+      setReviewMsg(null);
+      return;
+    }
+    let cancelled = false;
+    void api.get(editingId).then((sub) => {
+      if (cancelled) return;
+      const mappedDraft: WayDraft = {
+        ...INITIAL_STUDIO_DRAFT,
+        goal: sub.goal_name || "",
+        description: sub.description || "",
+        steps: (sub.steps || []).map((s) => ({
+          kind: s.kind === "human" ? "human" : "automated",
+          title: s.title || "",
+          description: s.kind === "human" ? (s.description || "") : undefined,
+          prompt: s.kind === "human" ? undefined : (s.prompt || ""),
+          locator: s.locator ?? "",
+          inputs: Array.isArray((s as { inputs?: unknown }).inputs) ? ((s as { inputs?: WayDraft["steps"][number]["inputs"] }).inputs ?? []) : [],
+          review_status: s.status,
+          review_reason: s.reason || "",
+        })),
+      };
+      setReviewStepCount(mappedDraft.steps.length);
+      setReviewMd(draftToProcedureMd(mappedDraft));
+      setReviewGoalMd(draftToGoalMd(mappedDraft));
+    }).catch(() => {
+      if (!cancelled) setReviewMsg("Could not load Markdown for this Way.");
+    });
+    return () => { cancelled = true; };
+  }, [api, editingId, reviewRev]);
+
+  const applyReviewMarkdown = useCallback(async () => {
+    if (!editingId || reviewBusy) return;
+    setReviewBusy(true);
+    setReviewMsg(null);
+    try {
+      const parsed = reviewDocKind === "goal" ? parseGoalMd(reviewGoalMd, parseProcedureMd(reviewMd)) : parseProcedureMd(reviewMd);
+      if (!parsed.steps.length) {
+        setReviewMsg("Add at least one step before applying Markdown changes.");
+        return;
+      }
+      if (parsed.steps.length === reviewStepCount) {
+        const updates = parsed.steps.map((s, idx) => ({ ...s, order: idx + 1 }));
+        await api.fixSteps(editingId, updates);
+        setReviewRev((n) => n + 1);
+        void loadWays();
+        setReviewMsg("Applied Markdown updates and re-queued review.");
+      } else {
+        const created = await api.submit({
+          goal: parsed.goal,
+          description: parsed.description,
+          steps: parsed.steps,
+          raw_markdown: reviewDocKind === "procedure" ? reviewMd : undefined,
+        });
+        setEditingId(created.id);
+        setReviewRev((n) => n + 1);
+        void loadWays();
+        setReviewMsg("Step count changed — submitted updated Markdown as a new Way.");
+      }
+    } catch (err) {
+      setReviewMsg((err as Error).message || "Could not apply Markdown changes.");
+    } finally {
+      setReviewBusy(false);
+    }
+  }, [api, editingId, loadWays, reviewBusy, reviewDocKind, reviewGoalMd, reviewMd, reviewStepCount]);
 
   const activeMd = docKind === "procedure" ? procedureMd : goalMd;
   const activeFilename = docKind === "procedure" ? "procedure.md" : "goal.md";
@@ -1569,7 +1648,23 @@ export default function CreatorStudio() {
               <div key="ways" className="st-pane" data-dir={dir}>
                 <div className="st-section-head">
                   <h2>My Ways</h2>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                    {editingId && !editingListingId && (
+                      <div className="st-seg" role="tablist" aria-label="Review authoring mode">
+                        {(["split", "guided", "markdown"] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            role="tab"
+                            className="st-seg-btn"
+                            aria-selected={reviewMode === m}
+                            onClick={() => setReviewMode(m)}
+                          >
+                            {m === "split" ? "Split" : m === "guided" ? "Guided" : "Markdown"}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                     {(editingId || editingListingId) && (
                       <button
                         type="button"
@@ -1603,14 +1698,112 @@ export default function CreatorStudio() {
                     );
                   })()
                 ) : editingId ? (
-                  <SubmitWay
-                    api={api}
-                    hideTabs
-                    initial={editingId}
-                    onBack={() => setEditingId(undefined)}
-                    onRunInRoom={openWayInRoom}
-                    key={`one-${editingId}`}
-                  />
+                  (() => {
+                    const activeReviewMd = reviewDocKind === "goal" ? reviewGoalMd : reviewMd;
+                    const activeReviewFile = reviewDocKind === "goal" ? "goal.md" : "procedure.md";
+                    const mdPane = (
+                      <div className="st-split-pane st-split-md" data-lenis-prevent>
+                        <div className="st-md-bar">
+                          <div className="st-seg" role="tablist" aria-label="Reviewed document file">
+                            <button
+                              type="button"
+                              role="tab"
+                              className="st-seg-btn st-doc-btn mono"
+                              aria-selected={reviewDocKind === "procedure"}
+                              onClick={() => { setReviewDocKind("procedure"); setReviewMsg(null); }}
+                            >
+                              procedure.md
+                            </button>
+                            <button
+                              type="button"
+                              role="tab"
+                              className="st-seg-btn st-doc-btn mono"
+                              aria-selected={reviewDocKind === "goal"}
+                              onClick={() => { setReviewDocKind("goal"); setReviewMsg(null); }}
+                            >
+                              goal.md
+                            </button>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="st-btn"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(activeReviewMd);
+                                setReviewMsg(`Copied ${activeReviewFile}.`);
+                              }}
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              className="st-btn"
+                              onClick={() => {
+                                const blob = new Blob([activeReviewMd], { type: "text/markdown;charset=utf-8" });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement("a");
+                                a.href = url;
+                                a.download = activeReviewFile;
+                                a.click();
+                                URL.revokeObjectURL(url);
+                              }}
+                            >
+                              Download
+                            </button>
+                            <button
+                              type="button"
+                              className="st-btn st-btn-primary"
+                              disabled={reviewBusy}
+                              onClick={() => void applyReviewMarkdown()}
+                            >
+                              {reviewBusy ? "Applying…" : "Apply Markdown fixes"}
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          className="st-md-area st-md-area-fill mono"
+                          aria-label={`Reviewed ${activeReviewFile} editor`}
+                          value={activeReviewMd}
+                          onChange={(e) => {
+                            if (reviewDocKind === "goal") setReviewGoalMd(e.target.value);
+                            else setReviewMd(e.target.value);
+                          }}
+                          spellCheck={false}
+                        />
+                        {reviewMsg && <p className="small dim" role="status">{reviewMsg}</p>}
+                      </div>
+                    );
+                    if (reviewMode === "markdown") {
+                      return <div className="st-md-wrap">{mdPane}</div>;
+                    }
+                    if (reviewMode === "guided") {
+                      return (
+                        <SubmitWay
+                          api={api}
+                          hideTabs
+                          initial={editingId}
+                          onBack={() => setEditingId(undefined)}
+                          onRunInRoom={openWayInRoom}
+                          key={`one-${editingId}-${reviewRev}`}
+                        />
+                      );
+                    }
+                    return (
+                      <div className="st-split">
+                        <div className="st-split-pane" data-lenis-prevent>
+                          <SubmitWay
+                            api={api}
+                            hideTabs
+                            initial={editingId}
+                            onBack={() => setEditingId(undefined)}
+                            onRunInRoom={openWayInRoom}
+                            key={`one-${editingId}-${reviewRev}`}
+                          />
+                        </div>
+                        {mdPane}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <>
                     {waysState === "loading" && <p className="small dim" role="status">Loading your Ways…</p>}

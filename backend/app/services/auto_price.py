@@ -225,6 +225,14 @@ async def price_from_estimate(
         int(rounded_paise),
         str(priced_by),
     )
+    try:
+        await pool.execute(
+            "UPDATE procedure_signatures SET price_paise = $2 WHERE procedure_row_id = $1::uuid",
+            str(procedure_row_id),
+            int(rounded_paise),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     await feed_projection.sync_for_procedure(pool, str(procedure_row_id))
     log.info("auto-price %s: seeded estimated price %d paise (%s)", str(procedure_row_id)[:8], rounded_paise, priced_by)
     return int(rounded_paise)

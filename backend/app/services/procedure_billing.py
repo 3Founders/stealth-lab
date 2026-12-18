@@ -1197,6 +1197,13 @@ async def set_price(pool: Any, *, procedure_row_id: str, price_paise: Optional[i
     if row is None:
         raise PurchaseError("no such Way", 404)
     try:
+        await pool.execute(
+            "UPDATE procedure_signatures SET price_paise = $2 WHERE procedure_row_id = $1::uuid",
+            str(procedure_row_id), price_paise,
+        )
+    except Exception:  # noqa: BLE001 -- best-effort step_library sync
+        pass
+    try:
         from app.submissions import feed_projection
         await feed_projection.sync_for_procedure(pool, str(procedure_row_id))
     except Exception:  # noqa: BLE001 -- best-effort projection sync

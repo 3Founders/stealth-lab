@@ -440,3 +440,97 @@ async def harness_chat_completions(
                 if idx + 1 < len(candidates):
                     continue
     return JSONResponse(content=last_body, status_code=last_status)
+
+
+@router.post("/v1/otel/v1/traces")
+async def harness_otel_traces(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> JSONResponse:
+    """Slice 27: krt1.*-authenticated sandbox OTLP trace ingest proxy.
+
+    Accepts OTLP/JSON (Codex CLI, pi, custom harnesses) and optional gzip encoding,
+    enforces a 2 MB body cap, and forwards to the kernel's `/api/otel/v1/traces`
+    with tenant/room/trace pinning derived strictly from the signed `krt1.*` lease.
+    """
+    claims = verify_run_token(authorization)
+    raw = await request.body()
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail={"code": "OTEL_PAYLOAD_TOO_LARGE", "message": "OTLP trace batch exceeds 2 MB"},
+        )
+    if (request.headers.get("content-encoding") or "").lower().strip() == "gzip":
+        import gzip as _gzip
+        try:
+            raw = _gzip.decompress(raw)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "OTEL_BAD_GZIP", "message": "invalid gzip OTLP body"},
+            ) from exc
+
+    ctype = (request.headers.get("content-type") or "application/json").lower()
+    if "protobuf" in ctype:
+        try:
+            from google.protobuf.json_format import MessageToDict  # type: ignore
+            from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (  # type: ignore
+                ExportTraceServiceRequest,
+            )
+
+            msg = ExportTraceServiceRequest()
+            msg.ParseFromString(raw)
+            payload = MessageToDict(msg, preserving_proto_field_name=False)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=415,
+                detail={"code": "OTEL_PROTOBUF_UNSUPPORTED", "message": f"protobuf decode failed: {exc}"},
+            ) from exc
+    else:
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "OTEL_BAD_JSON", "message": "invalid JSON OTLP body"},
+            ) from exc
+
+    kernel_base = (os.getenv("HTN_KERNEL_URL") or "").strip().rstrip("/")
+    if not kernel_base:
+        return JSONResponse(content={"accepted": 0, "stored": 0, "note": "kernel unconfigured"})
+
+    room_id = str(claims.get("room_id") or claims.get("run_id") or "").strip()
+    step_coord = str(claims.get("step_coord") or request.headers.get("x-kell-step-coord") or "").strip()
+    trace_id = str(request.headers.get("x-kell-trace-id") or "").strip()
+    parent_span = str(request.headers.get("x-kell-parent-span") or "").strip()
+    data_class = str(claims.get("data_class") or request.headers.get("x-kell-data-class") or "standard").strip()
+    harness = str(claims.get("harness") or request.headers.get("x-kell-harness") or "").strip()
+
+    fwd_headers: dict[str, str] = {
+        "content-type": "application/json",
+        "x-kell-room-id": room_id,
+        "x-kell-data-class": data_class,
+    }
+    if step_coord:
+        fwd_headers["x-kell-step-coord"] = step_coord
+    if trace_id:
+        fwd_headers["x-kell-trace-id"] = trace_id
+    if parent_span:
+        fwd_headers["x-kell-parent-span"] = parent_span
+    if harness:
+        fwd_headers["x-kell-harness"] = harness
+    internal_tok = (os.getenv("HTN_KERNEL_ADMIN_TOKEN") or os.getenv("HTN_INTERNAL_TOKEN") or "").strip()
+    if internal_tok:
+        fwd_headers["x-internal-token"] = internal_tok
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.post(
+            f"{kernel_base}/api/otel/v1/traces",
+            json=payload,
+            headers=fwd_headers,
+        )
+    try:
+        body = resp.json()
+    except Exception:  # noqa: BLE001
+        body = {"status": resp.status_code}
+    return JSONResponse(content=body, status_code=resp.status_code)

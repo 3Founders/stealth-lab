@@ -370,6 +370,10 @@ mod tests {
                 integrity: Integrity::Trusted,
                 author: "user".into(),
                 pinned: false,
+                media_type: None,
+                origin: Some("kell:input".into()),
+                partial: false,
+                output_hash: None,
             },
         );
         doc.fields.insert(
@@ -382,6 +386,10 @@ mod tests {
                 integrity: Integrity::Trusted,
                 author: "user".into(),
                 pinned: false,
+                media_type: Some("text/csv".into()),
+                origin: Some("kell:input".into()),
+                partial: false,
+                output_hash: None,
             },
         );
         assert_eq!(step_sandbox_zone(&doc, &["public_topic".into()]), SandboxZone::PublicOnly);
@@ -490,6 +498,10 @@ mod tests {
                 integrity: Integrity::Untrusted,
                 author: "step:1".into(),
                 pinned: false,
+                media_type: Some("text/markdown".into()),
+                origin: Some("tool:web".into()),
+                partial: false,
+                output_hash: None,
             },
         );
         let html = rt_doc.to_html();

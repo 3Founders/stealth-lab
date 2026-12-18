@@ -108,6 +108,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/children", get(room_children))
         .route("/api/rooms/{room_id}/trace", get(room_trace))
+        .route("/api/rooms/{room_id}/steps/{coord}/replay", post(replay_from_step))
         .route(
             "/api/otel/v1/traces",
             post(ingest_otel_traces).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -1364,6 +1365,10 @@ fn seed_initial_fields(doc: &mut htn_core::BlackboardDoc, initial: &IndexMap<Str
                         integrity: htn_core::Integrity::Trusted,
                         author: "input".to_string(),
                         pinned: false,
+                        media_type: Some("text/plain".to_string()),
+                        origin: Some("kell:input".to_string()),
+                        partial: false,
+                        output_hash: Some(htn_core::BlackboardDoc::value_sha256(value)),
                     },
                 );
             }
@@ -3369,6 +3374,102 @@ async fn room_trace(
         spans,
         rollup,
     }))
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct ReplayStepBody {
+    #[serde(default)]
+    field_overrides: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// Slice 31 #7: `POST /api/rooms/{room_id}/steps/{coord}/replay`
+/// Step-Level Replay DevTools: optionally pins edited blackboard fields, invalidates `coord`
+/// and its transitive downstream subgraph (`StepStatus::Stale`), and wakes the worker.
+async fn replay_from_step(
+    State(state): State<Arc<AppState>>,
+    Path((room_id, coord)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    body: Option<Json<ReplayStepBody>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let row = state
+        .rooms
+        .load(&room_id)
+        .await
+        .map_err(bad)?
+        .ok_or_else(|| not_found(&room_id))?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+
+    let mut doc = htn_core::BlackboardDoc::from_html(&row.workspace_html).map_err(bad)?;
+    let now_u64 = state.now();
+    let now = now_u64 as i64;
+    if let Some(Json(payload)) = body {
+        for (k, v) in payload.field_overrides {
+            let oh = htn_core::BlackboardDoc::value_sha256(&v);
+            if let Some(existing) = doc.fields.get_mut(&k) {
+                existing.value = v;
+                existing.pinned = true;
+                existing.output_hash = Some(oh);
+            } else {
+                doc.fields.insert(
+                    k.clone(),
+                    htn_core::FieldEntry {
+                        value: v,
+                        label: k,
+                        section: "overrides".to_string(),
+                        sensitivity: htn_core::Sensitivity::Internal,
+                        integrity: htn_core::Integrity::Trusted,
+                        author: "human:replay".to_string(),
+                        pinned: true,
+                        media_type: Some("text/plain".to_string()),
+                        origin: Some("kell:human".to_string()),
+                        partial: false,
+                        output_hash: Some(oh),
+                    },
+                );
+            }
+        }
+    }
+
+    let invalidated = doc.invalidate_from_step(&coord, now_u64);
+    if invalidated.is_empty() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("no step `{coord}` in room `{room_id}`"),
+        ));
+    }
+    doc.status = "RUNNING".to_string();
+    state.hal.invalidate_sandbox_lease(&row.run_id, None).await;
+
+    let written = state
+        .rooms
+        .save_room_state_unleased(
+            &row.run_id,
+            &doc.to_html(),
+            crate::db::QUEUED,
+            doc.revision as i64,
+            None,
+            htn_core::escrow::locked_inr(&doc),
+            htn_core::escrow::settled_inr(&doc),
+            None,
+            now,
+        )
+        .await
+        .map_err(bad)?;
+    if !written {
+        return Err((
+            StatusCode::CONFLICT,
+            "a worker claimed this room while replay was being queued; retry".to_string(),
+        ));
+    }
+    state.wake_room(&row.run_id).await.map_err(bad)?;
+
+    Ok(Json(json!({
+        "revision": doc.revision,
+        "status": crate::db::QUEUED,
+        "replayed_from": coord,
+        "invalidated_steps": invalidated,
+        "document": doc.snapshot_json(),
+    })))
 }
 
 /// Slice 27: `POST /api/otel/v1/traces`

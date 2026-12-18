@@ -1346,6 +1346,13 @@ export default function RoomView({ brand, back, subject }: { brand?: React.React
   useEffect(() => { if (desktopOpen) { setCanvasOpen(false); setSubmitOpen(false); setRunFile(null); } }, [desktopOpen]);
   useEffect(() => { if (submitOpen) { setCanvasOpen(false); setDesktopOpen(false); setRunFile(null); } }, [submitOpen]);
   useEffect(() => { if (runFile) { setCanvasOpen(false); setDesktopOpen(false); setSubmitOpen(false); } }, [runFile]);
+  // Opening Canvas (or a Way output file in Canvas) collapses the left rooms sidebar by default for maximum focus.
+  useEffect(() => {
+    if (canvasOpen || runFile) {
+      setPanelHidden(true);
+      setMenuOpen(false);
+    }
+  }, [canvasOpen, runFile]);
   // A file belongs to the run it came from; leaving the room closes it rather than showing another room's output.
   useEffect(() => { setRunFile(null); setRunFiles([]); }, [room]);
   useEffect(() => {

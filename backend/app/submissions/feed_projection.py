@@ -13,10 +13,63 @@ import asyncio
 import base64
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _trigger_edge_revalidate(tag: str = "public-feed") -> None:
+    """Best-effort async invalidation of Vercel's Edge CDN `/api/revalidate-feed` (non-blocking)."""
+    secret = (os.environ.get("REVALIDATE_SECRET") or "").strip()
+    if not secret:
+        return
+    origin = (os.environ.get("KELL_FRONTEND_ORIGIN") or "https://www.kell.org.in").strip().rstrip("/")
+
+    async def _post() -> None:
+        try:
+            import httpx
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                await client.post(
+                    f"{origin}/api/revalidate-feed",
+                    headers={"x-revalidate-secret": secret, "Content-Type": "application/json"},
+                    json={"tag": tag},
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_post())
+    except RuntimeError:
+        pass
+
+
+async def refresh_output_previews(pool: Any, procedure_row_id: Optional[str] = None) -> int:
+    """Populate `public_feed_cards.output_preview_json` from the latest completed sample run."""
+    if pool is None or not hasattr(pool, "execute"):
+        return 0
+    try:
+        where_proc = "AND c.parent_procedure_id = $1::uuid" if procedure_row_id else ""
+        sql = f"""UPDATE public_feed_cards c
+                     SET output_preview_json = jsonb_build_object(
+                             'title', c.goal_name,
+                             'kind', 'sample_run',
+                             'url', '/way/' || c.id
+                         ),
+                         updated_at = now()
+                   WHERE EXISTS (
+                       SELECT 1 FROM way_runs wr
+                        WHERE wr.procedure_row_id = c.parent_procedure_id
+                          AND wr.status IN ('done', 'verified')
+                          AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample')
+                   )
+                   {where_proc}"""
+        res = await (pool.execute(sql, str(procedure_row_id)) if procedure_row_id else pool.execute(sql))
+        return int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+    except Exception:  # noqa: BLE001
+        return 0
 
 _BACKFILL_DONE = False
 _BACKFILL_LOCK: Optional[asyncio.Lock] = None
@@ -268,6 +321,7 @@ async def delete_public_feed_card(pool: Any, card_id: str) -> None:
     """Remove a hidden/withdrawn card from `public_feed_cards`."""
     try:
         await pool.execute("DELETE FROM public_feed_cards WHERE id = $1", str(card_id))
+        _trigger_edge_revalidate("public-feed")
     except Exception:  # noqa: BLE001
         pass
 
@@ -317,7 +371,10 @@ async def sync_for_procedure(pool: Any, procedure_row_id: str) -> int:
                    updated_at = now()""",
             str(procedure_row_id),
         )
-        return int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+        count = int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+        await refresh_output_previews(pool, str(procedure_row_id))
+        _trigger_edge_revalidate("public-feed")
+        return count
     except Exception as exc:  # noqa: BLE001
         logger.debug("sync_for_procedure skipped for %s: %s", str(procedure_row_id)[:8], exc)
         return 0
@@ -368,7 +425,10 @@ async def sync_for_submission(pool: Any, submission_id: str) -> int:
                    updated_at = now()""",
             str(submission_id),
         )
-        return int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+        count = int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
+        await refresh_output_previews(pool)
+        _trigger_edge_revalidate("public-feed")
+        return count
     except Exception as exc:  # noqa: BLE001
         logger.debug("sync_for_submission skipped for %s: %s", str(submission_id)[:8], exc)
         return 0
@@ -466,6 +526,8 @@ async def backfill_public_feed_cards(pool: Any, limit: int = 1000) -> int:
             int(limit),
         )
         total += int(str(res2).split()[-1]) if res2 and str(res2).split()[-1].isdigit() else 0
+        await refresh_output_previews(pool)
+        _trigger_edge_revalidate("public-feed")
         return total
     except Exception as exc:  # noqa: BLE001
         logger.warning("backfill_public_feed_cards skipped: %s", exc)

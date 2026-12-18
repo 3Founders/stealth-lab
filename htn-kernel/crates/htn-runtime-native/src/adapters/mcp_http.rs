@@ -34,11 +34,23 @@ pub fn parse(url: &str) -> Result<(String, String), HalError> {
 }
 
 pub fn call_body(tool: &str, arguments: &Value) -> Value {
+    call_body_with_trace(tool, arguments, None)
+}
+
+/// Build an MCP `tools/call` JSON-RPC body with optional W3C `traceparent` in `params._meta`
+/// (Slice 27: works across Streamable HTTP, SSE, and stdio transports).
+pub fn call_body_with_trace(tool: &str, arguments: &Value, traceparent: Option<&str>) -> Value {
+    let mut params = serde_json::Map::new();
+    params.insert("name".to_string(), json!(tool));
+    params.insert("arguments".to_string(), arguments.clone());
+    if let Some(tp) = traceparent.filter(|s| !s.trim().is_empty()) {
+        params.insert("_meta".to_string(), json!({ "traceparent": tp.trim() }));
+    }
     json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
-        "params": { "name": tool, "arguments": arguments },
+        "params": Value::Object(params),
     })
 }
 
@@ -61,6 +73,20 @@ pub fn unwrap(body: &Value) -> Result<Value, HalError> {
     let result = body
         .get("result")
         .ok_or_else(|| HalError::Protocol(format!("an MCP response has no `result`: {body}")))?;
+
+    // Slice 27: MCP servers often return HTTP 200 OK with `result.isError = true` inside the JSON-RPC
+    // payload. Surface it as a real HalError so step status and OTel spans mark Error, not Ok.
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        let msg = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|block| block.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| result.to_string());
+        return Err(HalError::Protocol(format!("MCP tool error (isError=true): {msg}")));
+    }
 
     if let Some(structured) = result.get("structuredContent") {
         if !structured.is_null() {

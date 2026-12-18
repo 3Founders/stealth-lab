@@ -428,3 +428,25 @@ export const fetchRoomTrace = (
   call<TraceResponse>(
     `/v1/rooms/${encodeURIComponent(roomId)}/trace?include_children=${includeChildren ? "true" : "false"}`,
   );
+
+export type ReplayStepResponse = {
+  revision: number;
+  status: string;
+  replayed_from: string;
+  invalidated_steps: string[];
+};
+
+/** Slice 31 #7: Step-Level Replay DevTools — invalidate `coord` + downstream subgraph and re-run. */
+export const replayRoomStep = (
+  roomId: string,
+  coord: string,
+  fieldOverrides?: Record<string, unknown>,
+): Promise<TrialState<ReplayStepResponse>> =>
+  call<ReplayStepResponse>(
+    `/v1/rooms/${encodeURIComponent(roomId)}/steps/${encodeURIComponent(coord)}/replay`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ field_overrides: fieldOverrides ?? {} }),
+    },
+  );

@@ -1702,8 +1702,22 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
     from app.services import procedure_billing
     if run.get("status") == "done" and (bad := quality_failures(run)):
         # Used up only on a pass (docs/blinkit/marketplace_pricing_and_quality.md §4 step 8): the buyer keeps what the
-        # run made, the purchase comes back for one more try, and a second fail refunds it. Not a measurement either:
-        # the cost of output nobody would pay for must not set the price.
+        # run made, the purchase comes back for one more try, and a second fail refunds it.
+        # For `purpose == "sample"`, still record factual spend (`measure_run`) so completed sample runs graduate
+        # Ways from provisional `auto:estimate` to measured cost floors instead of leaving `measured_runs = 0`.
+        if run.get("purpose") == "sample":
+            try:
+                await measure_run(pool, run)
+                way_row = str(run.get("procedure_row_id") or run.get("way_id") or "")
+                if way_row:
+                    from app.services import auto_price, way_tiers
+                    await way_tiers.recompute(pool, way_row)
+                    await auto_price.price_from_measurement(
+                        pool, way_row, priced_by="auto:sample", overwrite_estimate=True
+                    )
+            except Exception:  # noqa: BLE001
+                log.warning("sample run %s: cost/price update skipped after quality note", run.get("id"), exc_info=True)
+            return
         reason = "the quality review failed it: " + " | ".join(bad)
         counted = await procedure_billing.fail_run(pool, run["id"], reason=reason[:500])
         if counted:
@@ -1725,18 +1739,27 @@ async def _settle_purchase(pool: Any, run: dict) -> None:
             await procedure_billing.settle_run(pool, run["id"])
         except Exception:  # noqa: BLE001
             log.warning("run %s: settlement failed; it will be retried", run.get("id"), exc_info=True)
-        from app.execution import step_checks
-
-        await step_checks.record(pool, run)     # drafted rules learn from a good run (shadow -> active / retired)
-        # A successful run is the measurement (docs/blinkit/measurement.md). A failed one still cost money, but it
-        # must not set the price of a Way that has never *succeeded* — one flaky run would otherwise price it.
+        try:
+            from app.execution import step_checks
+            await step_checks.record(pool, run)     # drafted rules learn from a good run (shadow -> active / retired)
+        except Exception:  # noqa: BLE001 -- never let step_checks block cost measurement & pricing
+            log.warning("run %s: step_checks.record failed", run.get("id"), exc_info=True)
+        # A successful run is the measurement (docs/blinkit/measurement.md).
         await measure_run(pool, run)
         try:
-            from app.services import way_tiers
+            from app.services import auto_price, way_tiers
 
-            await way_tiers.recompute(pool, str(run.get("procedure_row_id") or run.get("way_id")))
+            way_row = str(run.get("procedure_row_id") or run.get("way_id") or "")
+            if way_row:
+                await way_tiers.recompute(pool, way_row)
+                await auto_price.price_from_measurement(
+                    pool,
+                    way_row,
+                    priced_by="auto:sample" if run.get("purpose") == "sample" else "auto:run",
+                    overwrite_estimate=True,
+                )
         except Exception:  # noqa: BLE001 -- a stale tier is better than a failed settle
-            log.warning("run %s: tier recompute failed", run.get("id"), exc_info=True)
+            log.warning("run %s: tier/price recompute failed", run.get("id"), exc_info=True)
     elif run.get("status") == "failed":
         # Each failure is counted on the purchase; the second stops retrying and the payment is owed back
         # (db/232, docs/blinkit/marketplace_pricing_and_quality.md §1.1).

@@ -218,6 +218,10 @@ mod tests {
             integrity: htn_core::Integrity::Trusted,
             author: author.to_string(),
             pinned: false,
+            media_type: None,
+            origin: None,
+            partial: false,
+            output_hash: None,
         }
     }
 

@@ -674,7 +674,15 @@ async fn drive(
                             vec![
                                 ("coord", invocation.coord.raw_id.clone()),
                                 ("executor", invocation.executor.label().to_string()),
-                                ("cost_inr", format!("{:.2}", meter.cost_inr)),
+                                ("cost_inr", format!("{:.4}", meter.cost_inr)),
+                                ("fuel_consumed", meter.fuel.to_string()),
+                                (
+                                    "label",
+                                    engine
+                                        .step_def(&invocation.coord)
+                                        .map(|s| s.label.clone())
+                                        .unwrap_or_else(|| format!("Step {}", invocation.coord.raw_id)),
+                                ),
                             ],
                             step_started,
                             state.now(),
@@ -1572,8 +1580,9 @@ pub(crate) async fn flush_commits(
     None
 }
 
-/// Emit one span if a collector is configured and the run has a trace. Attributes are ids and
-/// numbers only: a trace backend is not a place a field value may land.
+/// Emit one span (Slice 27): always persists a scrubbed `RunSpan` into `room_spans`
+/// (fire-and-forget) so the Workspace waterfall works out of the box, and also forwards
+/// to the configured OTLP collector when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 fn emit_span(
     state: &AppState,
     run_id: &str,
@@ -1581,18 +1590,109 @@ fn emit_span(
     attributes: Vec<(&str, String)>,
     start_ms: u64,
     end_ms: u64,
-) {
-    let Some(telemetry) = state.telemetry.as_ref() else {
-        return;
-    };
-    let Some(trace) = state.traces.get(run_id) else {
-        return;
-    };
-    let mut span = crate::telemetry::Span::new(&trace, name, start_ms).attr("run_id", run_id);
-    for (key, value) in attributes {
-        span = span.attr(key, value);
+) -> String {
+    let trace = state.traces.get(run_id).unwrap_or_else(|| {
+        let tid = htn_core::telemetry::deterministic_trace_id(run_id);
+        let root_sid = htn_core::telemetry::deterministic_span_id(run_id, "root", 1, "room");
+        crate::telemetry::TraceContext {
+            trace_id: tid,
+            parent_span_id: root_sid,
+            request_id: None,
+        }
+    });
+
+    let mut coord: Option<String> = None;
+    let mut executor = "kernel".to_string();
+    let mut harness: Option<String> = None;
+    let mut label: Option<String> = None;
+    let mut cost_inr = 0.0f64;
+    let mut fuel_consumed = 0u64;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut status = htn_core::telemetry::SpanStatus::Ok;
+    let mut attrs = serde_json::Map::new();
+
+    for (key, value) in &attributes {
+        match *key {
+            "coord" => coord = Some(value.clone()),
+            "executor" => executor = value.clone(),
+            "harness" if !value.is_empty() => harness = Some(value.clone()),
+            "label" if !value.is_empty() => label = Some(value.clone()),
+            "cost_inr" | "slice_inr" => cost_inr = value.parse::<f64>().unwrap_or(0.0),
+            "fuel_consumed" => fuel_consumed = value.parse::<u64>().unwrap_or(0),
+            "input_tokens" => input_tokens = value.parse::<u64>().unwrap_or(0),
+            "output_tokens" => output_tokens = value.parse::<u64>().unwrap_or(0),
+            "status" if value == "parked" || value == "suspended" || value == "waiting_human" => {
+                status = htn_core::telemetry::SpanStatus::Parked;
+            }
+            "status" if value == "failed" || value == "error" || value == "rolled_back" => {
+                status = htn_core::telemetry::SpanStatus::Error {
+                    code: Some(value.to_ascii_uppercase()),
+                    message: format!("{name}: {value}"),
+                };
+            }
+            _ => {
+                attrs.insert((*key).to_string(), serde_json::Value::String(value.clone()));
+            }
+        }
     }
-    telemetry.record(span.finish(end_ms));
+
+    let span_id = htn_core::telemetry::deterministic_span_id(
+        run_id,
+        coord.as_deref().unwrap_or(name),
+        1,
+        &format!("{name}:{start_ms}:{end_ms}"),
+    );
+
+    let operation = if name == "room.claim" {
+        "way.run".to_string()
+    } else if name == "child_room.spawn" {
+        "way.sub_procedure".to_string()
+    } else if name == "verify.gate" {
+        "way.verify".to_string()
+    } else {
+        htn_core::telemetry::RunSpan::default_operation_for(&executor, harness.as_deref()).to_string()
+    };
+
+    let mut run_span = htn_core::telemetry::RunSpan {
+        trace_id: trace.trace_id.clone(),
+        span_id: span_id.clone(),
+        parent_span_id: Some(trace.parent_span_id.clone()),
+        links: Vec::new(),
+        room_id: run_id.to_string(),
+        step_coord: coord,
+        attempt: 1,
+        executor,
+        harness,
+        operation,
+        name: label.unwrap_or_else(|| name.to_string()),
+        start_ms: start_ms as i64,
+        end_ms: end_ms.max(start_ms) as i64,
+        status,
+        usage: htn_core::telemetry::SpanUsage {
+            input_tokens,
+            output_tokens,
+            fuel_consumed,
+            cost_inr,
+            ..htn_core::telemetry::SpanUsage::default()
+        },
+        security: htn_core::telemetry::SpanSecurity::default(),
+        attrs,
+    };
+    htn_core::telemetry::scrub_span(&mut run_span);
+
+    if let Some(telemetry) = state.telemetry.as_ref() {
+        telemetry.record_run_span(&run_span);
+    }
+
+    let rooms = state.rooms.clone();
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(async move {
+            let _ = rooms.put_span(&run_span).await;
+        });
+    }
+
+    span_id
 }
 
 /// What a finished tool job produced: its `output`, with the render's `artifacts` folded in so they
@@ -2014,18 +2114,34 @@ async fn spawn_child_room(
     if child.status == db::QUEUED {
         state.wake.notify_waiters();
     }
-    emit_span(
+    let spawn_span_id = emit_span(
         state,
         &row.run_id,
         "child_room.spawn",
         vec![
             ("coord", coord.raw_id.clone()),
+            ("executor", "procedure".to_string()),
             ("depth", depth.to_string()),
             ("child_room_id", child.room_id().to_string()),
             ("slice_inr", format!("{amount:.2}")),
         ],
         now,
         state.now(),
+    );
+    // Slice 27: propagate parent's `trace_id` and `spawn_span_id` into the child room so
+    // `L1 -> L2 -> L3` recursive runs stitch into one unified distributed trace.
+    let parent_trace_id = state
+        .traces
+        .get(&row.run_id)
+        .map(|t| t.trace_id)
+        .unwrap_or_else(|| htn_core::telemetry::deterministic_trace_id(&row.run_id));
+    state.traces.insert(
+        &child.run_id,
+        crate::telemetry::TraceContext {
+            trace_id: parent_trace_id,
+            parent_span_id: spawn_span_id,
+            request_id: state.traces.get(&row.run_id).and_then(|t| t.request_id),
+        },
     );
 
     Ok(Some(RoomOutcome::Parked {

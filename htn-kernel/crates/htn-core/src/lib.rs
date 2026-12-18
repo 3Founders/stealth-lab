@@ -40,11 +40,13 @@ pub mod escrow;
 pub mod hal;
 pub mod ifc;
 pub mod merge;
+pub mod normalize;
 pub mod parser;
 pub mod preflight;
 pub mod pricing;
 pub mod projection;
 pub mod refutation;
+pub mod telemetry;
 pub mod urn;
 
 pub use blackboard::{
@@ -56,6 +58,12 @@ pub use engine::{Engine, KernelAction, ParentLink, StepInvocation};
 pub use escrow::{EscrowEvent, RoyaltySplit};
 pub use hal::{MockHal, PlatformHal};
 pub use ifc::validate_workflow;
+pub use normalize::{
+    accepts_media_type, canonicalize_procedure_md, compute_step_cache_key, escape_latex_texttt,
+    media_type_from_filename, normalize_step_output, repair_json_str, sniff_media_type_bytes,
+    step_idempotency_key, stitch_continuation, strip_think_tags, CachePolicy, CanonicalizeResult,
+    CircuitBreakerRegistry, NormalizedOutput,
+};
 pub use refutation::{Refutation, RefutationOutcome};
 pub use parser::{
     classify_path, parse_document, parse_for_path, parse_goal, parse_procedure, CoordSegment,

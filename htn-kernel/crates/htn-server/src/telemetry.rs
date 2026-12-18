@@ -184,6 +184,225 @@ impl Telemetry {
             });
         }
     }
+
+    /// Export a scrubbed `RunSpan` as OTLP/JSON (Slice 27).
+    /// Respects `strict_zdr`: never exports `strict_zdr` spans externally unless
+    /// `KELL_OTEL_ALLOW_ZDR=1` is explicitly configured by the operator.
+    pub fn record_run_span(&self, span: &htn_core::telemetry::RunSpan) {
+        if span.security.data_class.eq_ignore_ascii_case("strict_zdr")
+            && std::env::var("KELL_OTEL_ALLOW_ZDR").ok().as_deref() != Some("1")
+        {
+            return;
+        }
+        let body = serde_json::json!({
+            "resourceSpans": [{
+                "resource": { "attributes": [
+                    { "key": "service.name", "value": { "stringValue": self.service } },
+                ]},
+                "scopeSpans": [{
+                    "scope": { "name": "kell-kernel" },
+                    "spans": [ span.to_otlp_json() ],
+                }],
+            }],
+        });
+        let url = format!("{}/v1/traces", self.endpoint);
+        let client = self.client.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async move {
+                let _ = client
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .json(&body)
+                    .send()
+                    .await;
+            });
+        }
+    }
+}
+
+/// Maximum number of OTLP spans accepted per single sandbox proxy request.
+pub const MAX_OTLP_SPANS_PER_REQUEST: usize = 500;
+
+/// Decode an OTLP/JSON `ExportTraceServiceRequest` from a sandbox coding harness
+/// (Claude Code, Codex CLI, `pi`, etc.), pin every span's `trace_id` and root `parent_span_id`
+/// to the leased step (preventing cross-tenant span spoofing), normalize `gen_ai.*` /
+/// `claude_code.*` usage fields, and run the ZDR edge scrubber.
+pub fn ingest_otlp_json(
+    payload: &serde_json::Value,
+    room_id: &str,
+    step_coord: Option<&str>,
+    leased_trace_id: &str,
+    leased_parent_span_id: &str,
+    data_class: &str,
+    harness: Option<&str>,
+) -> Vec<htn_core::telemetry::RunSpan> {
+    use htn_core::telemetry::{scrub_span, RunSpan, SpanSecurity, SpanStatus, SpanUsage};
+
+    // Collect all local span_ids first so internal sandbox parent-child edges are preserved,
+    // while sandbox root spans get pinned under `leased_parent_span_id`.
+    let mut raw_spans: Vec<&serde_json::Value> = Vec::new();
+    if let Some(res_spans) = payload.get("resourceSpans").and_then(|v| v.as_array()) {
+        for rs in res_spans {
+            if let Some(scope_spans) = rs.get("scopeSpans").and_then(|v| v.as_array()) {
+                for ss in scope_spans {
+                    if let Some(spans) = ss.get("spans").and_then(|v| v.as_array()) {
+                        for sp in spans {
+                            if raw_spans.len() >= MAX_OTLP_SPANS_PER_REQUEST {
+                                break;
+                            }
+                            raw_spans.push(sp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let local_ids: std::collections::HashSet<String> = raw_spans
+        .iter()
+        .filter_map(|sp| sp.get("spanId").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase()))
+        .collect();
+
+    let mut out = Vec::with_capacity(raw_spans.len());
+    for (idx, sp) in raw_spans.into_iter().enumerate() {
+        let span_id = sp
+            .get("spanId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_else(|| {
+                htn_core::telemetry::deterministic_span_id(
+                    room_id,
+                    step_coord.unwrap_or("sandbox"),
+                    idx as u32,
+                    "otlp",
+                )
+            });
+
+        let raw_parent = sp
+            .get("parentSpanId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0'));
+
+        let parent_span_id = match raw_parent {
+            Some(ref p) if local_ids.contains(p) => Some(p.clone()),
+            _ => Some(leased_parent_span_id.to_string()),
+        };
+
+        let start_ms = parse_unix_nano_to_ms(sp.get("startTimeUnixNano"));
+        let end_ms = parse_unix_nano_to_ms(sp.get("endTimeUnixNano")).max(start_ms);
+        let name = sp
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("sandbox.span")
+            .to_string();
+
+        let mut attrs = serde_json::Map::new();
+        let mut usage = SpanUsage::default();
+        let mut operation = "invoke_agent".to_string();
+
+        if let Some(attr_arr) = sp.get("attributes").and_then(|v| v.as_array()) {
+            for kv in attr_arr {
+                let Some(key) = kv.get("key").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let val = extract_otlp_any_value(kv.get("value"));
+                match key {
+                    "gen_ai.operation.name" => {
+                        if let Some(s) = val.as_str() {
+                            operation = s.to_string();
+                        }
+                    }
+                    "gen_ai.usage.input_tokens" | "gen_ai.usage.prompt_tokens" | "claude_code.token.usage.input" => {
+                        usage.input_tokens += val.as_u64().unwrap_or(0);
+                    }
+                    "gen_ai.usage.output_tokens" | "gen_ai.usage.completion_tokens" | "claude_code.token.usage.output" => {
+                        usage.output_tokens += val.as_u64().unwrap_or(0);
+                    }
+                    "gen_ai.usage.cached_tokens" | "claude_code.token.usage.cacheRead" => {
+                        usage.cached_tokens += val.as_u64().unwrap_or(0);
+                    }
+                    "gen_ai.cost.usd" | "claude_code.cost.usage" => {
+                        usage.cost_usd += val.as_f64().unwrap_or(0.0);
+                    }
+                    _ => {}
+                }
+                attrs.insert(key.to_string(), val);
+            }
+        }
+
+        let status = match sp.get("status").and_then(|s| s.get("code")).and_then(|c| c.as_i64()) {
+            Some(2) => SpanStatus::Error {
+                code: Some("OTLP_ERROR".to_string()),
+                message: sp
+                    .get("status")
+                    .and_then(|s| s.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("span error")
+                    .to_string(),
+            },
+            _ => SpanStatus::Ok,
+        };
+
+        let mut run_span = RunSpan {
+            trace_id: leased_trace_id.to_string(),
+            span_id,
+            parent_span_id,
+            links: Vec::new(),
+            room_id: room_id.to_string(),
+            step_coord: step_coord.map(String::from),
+            attempt: 1,
+            executor: "model".to_string(),
+            harness: harness.map(String::from),
+            operation,
+            name,
+            start_ms,
+            end_ms,
+            status,
+            usage,
+            security: SpanSecurity {
+                data_class: data_class.to_string(),
+                ..SpanSecurity::default()
+            },
+            attrs,
+        };
+        scrub_span(&mut run_span);
+        out.push(run_span);
+    }
+    out
+}
+
+fn parse_unix_nano_to_ms(val: Option<&serde_json::Value>) -> i64 {
+    match val {
+        Some(serde_json::Value::String(s)) => s.parse::<u128>().map(|n| (n / 1_000_000) as i64).unwrap_or(0),
+        Some(serde_json::Value::Number(n)) => n.as_u64().map(|v| (v / 1_000_000) as i64).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn extract_otlp_any_value(val: Option<&serde_json::Value>) -> serde_json::Value {
+    let Some(obj) = val.and_then(|v| v.as_object()) else {
+        return serde_json::Value::Null;
+    };
+    if let Some(s) = obj.get("stringValue").and_then(|v| v.as_str()) {
+        return serde_json::Value::String(s.to_string());
+    }
+    if let Some(b) = obj.get("boolValue").and_then(|v| v.as_bool()) {
+        return serde_json::Value::Bool(b);
+    }
+    if let Some(i) = obj.get("intValue") {
+        if let Some(n) = i.as_i64() {
+            return serde_json::Value::from(n);
+        }
+        if let Some(s) = i.as_str().and_then(|s| s.parse::<i64>().ok()) {
+            return serde_json::Value::from(s);
+        }
+    }
+    if let Some(d) = obj.get("doubleValue").and_then(|v| v.as_f64()) {
+        return serde_json::Value::from(d);
+    }
+    serde_json::Value::Object(obj.clone())
 }
 
 /// Where each room's trace lives until the room finishes.
@@ -297,5 +516,62 @@ mod tests {
         // reachable through it. This is the "zero blast radius" contract.
         std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
         assert!(Telemetry::from_env().is_none());
+    }
+
+    #[test]
+    fn otlp_ingest_pins_trace_and_parent_and_scrubs_zdr() {
+        let payload = serde_json::json!({
+            "resourceSpans": [{
+                "scopeSpans": [{
+                    "spans": [
+                        {
+                            "traceId": "ffffffffffffffffffffffffffffffff",
+                            "spanId": "1111111111111111",
+                            "parentSpanId": "",
+                            "name": "claude.turn",
+                            "startTimeUnixNano": "1000000000",
+                            "endTimeUnixNano": "2000000000",
+                            "attributes": [
+                                { "key": "gen_ai.operation.name", "value": { "stringValue": "chat" } },
+                                { "key": "gen_ai.usage.input_tokens", "value": { "intValue": "420" } },
+                                { "key": "gen_ai.prompt", "value": { "stringValue": "private repo code" } }
+                            ]
+                        },
+                        {
+                            "traceId": "ffffffffffffffffffffffffffffffff",
+                            "spanId": "2222222222222222",
+                            "parentSpanId": "1111111111111111",
+                            "name": "bash.exec",
+                            "startTimeUnixNano": "1200000000",
+                            "endTimeUnixNano": "1500000000",
+                            "attributes": [
+                                { "key": "gen_ai.operation.name", "value": { "stringValue": "execute_tool" } }
+                            ]
+                        }
+                    ]
+                }]
+            }]
+        });
+
+        let spans = ingest_otlp_json(
+            &payload,
+            "room-99",
+            Some("4"),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbb",
+            "strict_zdr",
+            Some("claude-code"),
+        );
+        assert_eq!(spans.len(), 2);
+        // Both spans pinned to leased trace_id (spoofed fff... ignored).
+        assert_eq!(spans[0].trace_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(spans[1].trace_id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        // Root sandbox span pinned under leased parent_span_id; internal child keeps its local parent!
+        assert_eq!(spans[0].parent_span_id.as_deref(), Some("bbbbbbbbbbbbbbbb"));
+        assert_eq!(spans[1].parent_span_id.as_deref(), Some("1111111111111111"));
+        assert_eq!(spans[0].usage.input_tokens, 420);
+        // ZDR dropped raw prompt and kept sha256/bytes.
+        assert!(!spans[0].attrs.contains_key("gen_ai.prompt"));
+        assert!(spans[0].attrs.contains_key("gen_ai.prompt_sha256"));
     }
 }

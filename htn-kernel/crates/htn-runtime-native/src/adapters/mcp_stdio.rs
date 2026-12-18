@@ -122,5 +122,17 @@ pub async fn call(
             return Err(HalError::Protocol(format!("stdio tool error: {error}")));
         }
     }
-    Ok(body.get("result").cloned().unwrap_or(Value::Null))
+    let result = body.get("result").cloned().unwrap_or(Value::Null);
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        let msg = result
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|block| block.get("text"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| result.to_string());
+        return Err(HalError::Protocol(format!("stdio MCP tool error (isError=true): {msg}")));
+    }
+    Ok(result)
 }

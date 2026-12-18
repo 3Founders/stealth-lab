@@ -124,7 +124,11 @@ function extractSandboxTrace(
     const firstText =
       fallbackOutput?.output?.trim() ||
       writtenFields
-        .map(([, f]) => (typeof f.value === "string" ? f.value.trim() : JSON.stringify(f.value, null, 2)))
+        .map(([, f]) => {
+          const claimed = unwrapClaimPreview(f.value);
+          if (claimed !== null) return claimed;
+          return typeof f.value === "string" ? f.value.trim() : JSON.stringify(f.value, null, 2);
+        })
         .find((s) => s && s.length > 0);
     if (firstText) {
       trace.rawFallback = firstText.slice(0, 4000);
@@ -133,8 +137,22 @@ function extractSandboxTrace(
   return trace;
 }
 
+function unwrapClaimPreview(val: unknown): string | null {
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    const o = val as Record<string, unknown>;
+    if (typeof o.$bb_claim === "string") {
+      const sz = typeof o.bytes === "number" ? ` (${Math.round(o.bytes / 1024)} KB artifact)` : "";
+      const prev = typeof o.preview === "string" ? o.preview.trim() : "";
+      return prev ? `${prev}${sz}` : `Stored artifact ${o.$bb_claim.slice(0, 24)}${sz}`;
+    }
+  }
+  return null;
+}
+
 function formatCompactValue(val: unknown): string {
   if (val === null || val === undefined) return "—";
+  const claimed = unwrapClaimPreview(val);
+  if (claimed !== null) return claimed.length > 220 ? `${claimed.slice(0, 220)}…` : claimed;
   if (typeof val === "string") return val.length > 220 ? `${val.slice(0, 220)}…` : val;
   const s = JSON.stringify(val);
   return s.length > 220 ? `${s.slice(0, 220)}…` : s;

@@ -734,6 +734,16 @@ pub struct Step {
     pub context_mode: Option<String>,
     /// Slice 16: Optional per-step wire byte cap in KiB (`1..=4096`) for a `model` step.
     pub max_input_kb: Option<usize>,
+    /// Slice 31 #3: Declarative fallback target chain (`[model][A | B]` or `[tool][A | B]`).
+    pub fallback_urls: Vec<String>,
+    /// Slice 31 #5: Content-addressed Action Cache policy (`- cache: 24h | immutable | no-store`).
+    pub cache_policy: crate::normalize::CachePolicy,
+    /// Slice 31 #4: Optional RFC 9110 `Accept` media-type range declared by downstream step.
+    pub accepts: Option<String>,
+    /// Slice 31 #1: First-class sandbox environment template (promoted from `# kell-template:`).
+    pub env: Option<String>,
+    /// Slice 31 #8: Structured origin (`kell:local`, `tool:<reg>`, `model:<host>`, `procedure:<id>`).
+    pub origin: String,
     /// The author's explicit override of the derived edges.
     pub after: Vec<StepCoord>,
     /// Derived by [`build_dag`] (or taken from `after`).
@@ -768,6 +778,11 @@ impl Step {
             harness: None,
             context_mode: None,
             max_input_kb: None,
+            fallback_urls: Vec::new(),
+            cache_policy: crate::normalize::CachePolicy::NoStore,
+            accepts: None,
+            env: None,
+            origin: "kell:local".to_string(),
             after: Vec::new(),
             depends_on: Vec::new(),
             description: String::new(),
@@ -777,6 +792,29 @@ impl Step {
     /// True when this step is a person, not a service.
     pub fn is_human(&self) -> bool {
         self.executor == Executor::Human
+    }
+
+    /// Compute a canonical origin string for cross-origin isolation (Slice 31 #8).
+    pub fn compute_origin(executor: Executor, url: &str) -> String {
+        let u = url.trim();
+        if matches!(executor, Executor::Human | Executor::Python | Executor::Wasm) {
+            return "kell:local".to_string();
+        }
+        if let Some(after_scheme) = u.split("://").nth(1) {
+            let host = after_scheme
+                .split(['/', '?', '#', ':'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !host.is_empty() {
+                return format!("{}:{host}", executor.label());
+            }
+        }
+        if let Some(prefix) = u.split('/').next().map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("{}:{prefix}", executor.label());
+        }
+        format!("{}:local", executor.label())
     }
 
     /// True when this suspended step may be answered by an attached external coding agent
@@ -1455,7 +1493,19 @@ fn build_step(
             coord.raw_id
         )));
     }
-    let mut step = Step::new(coord, label, url);
+    // Slice 31 #3: Support declarative pipe-separated fallback chains (`A | B | C`).
+    let mut target_chain: Vec<String> = url
+        .split('|')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let primary_url = if target_chain.is_empty() {
+        url.clone()
+    } else {
+        target_chain.remove(0)
+    };
+    let mut step = Step::new(coord, label, primary_url);
+    step.fallback_urls = target_chain;
     step.executor = match executor {
         Some(declared) => {
             check_executor(&step.coord, declared, &step.url)?;
@@ -1463,6 +1513,7 @@ fn build_step(
         }
         None => Executor::infer(&step.url),
     };
+    step.origin = Step::compute_origin(step.executor, &step.url);
     let block = dedent(body);
     if block.trim().is_empty() {
         return Ok(step);
@@ -1628,6 +1679,21 @@ fn apply_attributes(step: &mut Step, map: &serde_yaml::Mapping) -> Result<()> {
                     )));
                 }
                 step.max_input_kb = Some(kb);
+            }
+            "cache" | "cache_policy" => {
+                step.cache_policy = crate::normalize::CachePolicy::parse(&scalar(value));
+            }
+            "accepts" | "accept" => {
+                let val = scalar(value);
+                if !val.trim().is_empty() {
+                    step.accepts = Some(val.trim().to_string());
+                }
+            }
+            "env" | "template" => {
+                let val = scalar(value);
+                if !val.trim().is_empty() {
+                    step.env = Some(val.trim().to_string());
+                }
             }
             // Unknown attributes are ignored so a newer document still parses here.
             _ => {}

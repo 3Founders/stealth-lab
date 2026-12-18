@@ -118,6 +118,10 @@ impl StepStatus {
 
 // -------------------------------------------------------------------- records
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One value on the blackboard, with everything a reviewer needs to judge it.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct FieldEntry {
@@ -132,6 +136,18 @@ pub struct FieldEntry {
     pub author: String,
     /// A pinned field is never overwritten by an automated step write.
     pub pinned: bool,
+    /// Slice 31 #4: First-class RFC 9110 MIME media type (`text/markdown`, `application/json`, `application/pdf`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    /// Slice 31 #8: Structured origin (`kell:local`, `tool:<reg>`, `model:<host>`, `procedure:<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    /// Slice 31 #9: True when output was truncated/repaired or harvested from a timed-out step.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+    /// Slice 31 #5/#7: Content hash of `value` for Action Cache keys, `If-Range` ETag checks, and Salsa short-circuiting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_hash: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
@@ -441,6 +457,142 @@ impl BlackboardDoc {
             (Some(run), Some(frame)) => Some((run.as_str(), frame.as_str())),
             _ => None,
         }
+    }
+
+    /// Deterministic SHA-256 hex digest of a JSON value (Slice 31 #5/#7/#9).
+    pub fn value_sha256(value: &Value) -> String {
+        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        format!("{:x}", h.finalize())
+    }
+
+    /// Return `{ key -> output_hash }` for all `read_keys` currently present on the blackboard.
+    /// Used for Action Cache keys (Slice 31 #5) and HTTP `If-Range`-style precondition checks (Slice 31 #9 Layer 2).
+    pub fn input_commit_hashes(&self, read_keys: &[String]) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for k in read_keys {
+            if let Some(entry) = self.fields.get(k) {
+                let hash = entry
+                    .output_hash
+                    .clone()
+                    .unwrap_or_else(|| Self::value_sha256(&entry.value));
+                out.insert(k.clone(), hash);
+            }
+        }
+        out
+    }
+
+    /// Slice 31 #7 (Step-Level Replay DevTools): snapshot the current blackboard, reset `target_coord`
+    /// to `Pending`, and mark every transitive downstream dependent (via `depends_on` or `reads`/`writes`)
+    /// as `StepStatus::Stale { invalidated_by_revision }`. Returns all invalidated step coords.
+    pub fn invalidate_from_step(&mut self, target_coord: &str, at_ms: u64) -> Vec<String> {
+        let target = target_coord.trim();
+        let Some(target_key) = self
+            .steps
+            .keys()
+            .find(|k| k.raw_id == target)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        self.push_snapshot(format!("replay from step {target}"), at_ms);
+        self.revision = self.revision.saturating_add(1);
+        let rev = self.revision;
+
+        let mut affected: HashSet<String> = HashSet::new();
+        affected.insert(target_key.raw_id.clone());
+        let mut dirty_fields: HashSet<String> = self
+            .steps
+            .get(&target_key)
+            .map(|s| s.writes.iter().cloned().collect())
+            .unwrap_or_default();
+
+        // Fixed-point transitive closure over both `depends_on` and `reads`/`writes` lineage.
+        loop {
+            let mut added = false;
+            let keys: Vec<StepCoord> = self.steps.keys().cloned().collect();
+            for k in keys {
+                if affected.contains(&k.raw_id) {
+                    continue;
+                }
+                if let Some(rec) = self.steps.get(&k) {
+                    let dep_hit = rec.depends_on.iter().any(|d| affected.contains(&d.raw_id));
+                    let read_hit = rec.reads.iter().any(|r| dirty_fields.contains(r));
+                    if dep_hit || read_hit {
+                        affected.insert(k.raw_id.clone());
+                        for w in &rec.writes {
+                            dirty_fields.insert(w.clone());
+                        }
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        let mut invalidated = Vec::new();
+        for (coord_key, rec) in &mut self.steps {
+            if coord_key.raw_id == target {
+                rec.status = StepStatus::Pending;
+                rec.fallback_used = false;
+                invalidated.push(coord_key.raw_id.clone());
+            } else if affected.contains(&coord_key.raw_id) {
+                rec.status = StepStatus::Stale {
+                    invalidated_by_revision: rev,
+                };
+                rec.fallback_used = false;
+                invalidated.push(coord_key.raw_id.clone());
+            }
+        }
+        invalidated
+    }
+
+    /// Slice 31 #7 (Salsa Short-Circuiting): if re-running `coord` produced identical `output_hash`
+    /// values compared to `prior_hashes`, restore downstream `Stale` steps back to their prior `Done`
+    /// statuses from the snapshot taken before replay. Returns the number of restored steps.
+    pub fn short_circuit_if_unchanged(
+        &mut self,
+        coord: &str,
+        prior_hashes: &BTreeMap<String, String>,
+    ) -> usize {
+        let Some(rec) = self.steps.values().find(|s| s.coord.raw_id == coord) else {
+            return 0;
+        };
+        if rec.writes.is_empty() || prior_hashes.is_empty() {
+            return 0;
+        }
+        let unchanged = rec.writes.iter().all(|w| {
+            let cur = self
+                .fields
+                .get(w)
+                .and_then(|e| e.output_hash.as_deref());
+            let prev = prior_hashes.get(w).map(String::as_str);
+            cur.is_some() && cur == prev
+        });
+        if !unchanged {
+            return 0;
+        }
+        let Some(snap) = self.revisions.last() else {
+            return 0;
+        };
+        let prior_status: BTreeMap<String, StepStatus> = snap
+            .steps
+            .iter()
+            .map(|s| (s.coord.raw_id.clone(), s.status.clone()))
+            .collect();
+        let mut restored = 0usize;
+        for (k, step_rec) in &mut self.steps {
+            if matches!(step_rec.status, StepStatus::Stale { .. }) {
+                if let Some(st @ StepStatus::Done { .. }) = prior_status.get(&k.raw_id) {
+                    step_rec.status = st.clone();
+                    restored += 1;
+                }
+            }
+        }
+        restored
     }
 
     pub fn push_snapshot(&mut self, reason: impl Into<String>, at_ms: u64) {
@@ -1322,8 +1474,21 @@ fn render_field(key: &str, field: &FieldEntry) -> String {
         Integrity::Trusted => "TRUSTED",
         Integrity::Untrusted => "UNTRUSTED",
     };
+    let mut extra = String::new();
+    if let Some(mt) = &field.media_type {
+        extra.push_str(&format!(" data-media-type=\"{}\"", escape(mt)));
+    }
+    if let Some(orig) = &field.origin {
+        extra.push_str(&format!(" data-origin=\"{}\"", escape(orig)));
+    }
+    if field.partial {
+        extra.push_str(" data-partial=\"true\"");
+    }
+    if let Some(oh) = &field.output_hash {
+        extra.push_str(&format!(" data-output-hash=\"{}\"", escape(oh)));
+    }
     format!(
-        "<data value=\"{}\" data-key=\"{}\" data-label=\"{}\" data-section=\"{}\" data-type=\"{}\" data-sensitivity=\"{}\" data-integrity=\"{}\" data-author=\"{}\" data-pinned=\"{}\">{}</data>\n",
+        "<data value=\"{}\" data-key=\"{}\" data-label=\"{}\" data-section=\"{}\" data-type=\"{}\" data-sensitivity=\"{}\" data-integrity=\"{}\" data-author=\"{}\" data-pinned=\"{}\"{}>{}</data>\n",
         escape(&raw),
         escape(key),
         escape(&field.label),
@@ -1333,6 +1498,7 @@ fn render_field(key: &str, field: &FieldEntry) -> String {
         integrity,
         escape(&field.author),
         if field.pinned { "true" } else { "false" },
+        extra,
         escape(&display_value(&field.value))
     )
 }
@@ -1536,6 +1702,10 @@ fn field_from_attrs(attrs: &[(String, String)]) -> Result<(String, FieldEntry)> 
         integrity,
         author: attr(attrs, "data-author").unwrap_or_default(),
         pinned: attr(attrs, "data-pinned").as_deref() == Some("true"),
+        media_type: attr(attrs, "data-media-type"),
+        origin: attr(attrs, "data-origin"),
+        partial: attr(attrs, "data-partial").as_deref() == Some("true"),
+        output_hash: attr(attrs, "data-output-hash"),
     };
     Ok((key, field))
 }
