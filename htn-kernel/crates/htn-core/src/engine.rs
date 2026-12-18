@@ -810,6 +810,20 @@ impl Engine {
                 "__htn_revision".to_string(),
                 Value::Number(serde_json::Number::from(doc.revision)),
             );
+            // Slice 31 #3: forward declarative fallback chain (`[model][A | B]` / `[tool][A | B]`)
+            // so NativeHal can fail over immediately across circuit-broken endpoints.
+            if !step.fallback_urls.is_empty() {
+                obj.insert(
+                    "__htn_fallback_urls".to_string(),
+                    Value::Array(
+                        step.fallback_urls
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                );
+            }
             // Slice 21 §3 A: first-class `- locator:` forwarding across all executors.
             // Also forward a dynamic intake `locator` field from the blackboard (or a `bb:sha256/<64hex>`
             // URI embedded in `step_1` human/agent intake) when the step has no static `- locator:`.
@@ -1133,7 +1147,18 @@ impl Engine {
             )?;
         }
 
+        let is_partial = raw_output
+            .get("partial")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || raw_output
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
         let mut outputs: IndexMap<String, Value> = IndexMap::new();
+        let mut output_media_types: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         for (key, expr) in &step.outputs {
             let ctx = EvalCtx::from_doc(doc, Some(&raw_output));
             let outcome = projection::eval(expr, &ctx)?;
@@ -1144,15 +1169,39 @@ impl Engine {
             if projection::is_optional(expr) && absent(&outcome.value) {
                 continue;
             }
-            // Slice 24B ("Parse, Don't Validate"): materialize typed outputs once at step completion.
+            // Slice 24B + Slice 31 #2 (Kernel Wire Normalizer): strip `<think>` blocks, unwrap
+            // code fences, repair truncated JSON/HTML/LaTeX, and materialize typed outputs once.
+            let target_mt: Option<&str> = if key.ends_with("_json") || key.ends_with(".json") {
+                Some("application/json")
+            } else if key.ends_with("_html") || key.ends_with(".html") || key.ends_with(".htm") {
+                Some("text/html")
+            } else if key.ends_with("_tex") || key.ends_with(".tex") || key.ends_with("_latex") {
+                Some("application/x-tex")
+            } else if key.ends_with("_md") || key.ends_with(".md") {
+                Some("text/markdown")
+            } else if key.ends_with("_csv") || key.ends_with(".csv") {
+                Some("text/csv")
+            } else {
+                None
+            };
             let mut bound_value = outcome.value;
-            if key.ends_with("_json") || key.ends_with(".json") {
-                if let Value::String(ref raw_s) = bound_value {
-                    let unwrapped = projection::unwrap_code_fence(raw_s).trim();
-                    if let Ok(parsed) = serde_json::from_str::<Value>(unwrapped) {
-                        if parsed.is_object() || parsed.is_array() {
-                            bound_value = parsed;
+            if let Value::String(ref raw_s) = bound_value {
+                if step.executor == Executor::Model || target_mt.is_some() {
+                    let norm =
+                        crate::normalize::normalize_step_output(raw_s, target_mt, is_partial);
+                    output_media_types.insert(key.clone(), norm.media_type.clone());
+                    if key.ends_with("_json") || key.ends_with(".json") {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&norm.content) {
+                            if parsed.is_object() || parsed.is_array() {
+                                bound_value = parsed;
+                            } else {
+                                bound_value = Value::String(norm.content);
+                            }
+                        } else {
+                            bound_value = Value::String(norm.content);
                         }
+                    } else {
+                        bound_value = Value::String(norm.content);
                     }
                 }
             } else if key.ends_with("_pdf") || key.ends_with(".pdf") {
@@ -1300,11 +1349,16 @@ impl Engine {
             if pinned {
                 continue;
             }
-            let inferred_mt = match value {
-                Value::Object(_) | Value::Array(_) => "application/json".to_string(),
-                Value::String(s) => crate::normalize::sniff_media_type_bytes(s.as_bytes()).to_string(),
-                _ => "text/plain".to_string(),
-            };
+            let inferred_mt = output_media_types
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| match value {
+                    Value::Object(_) | Value::Array(_) => "application/json".to_string(),
+                    Value::String(s) => {
+                        crate::normalize::sniff_media_type_bytes(s.as_bytes()).to_string()
+                    }
+                    _ => "text/plain".to_string(),
+                });
             let oh = BlackboardDoc::value_sha256(value);
             doc.fields.insert(
                 key.clone(),
@@ -1318,7 +1372,7 @@ impl Engine {
                     pinned: false,
                     media_type: Some(inferred_mt),
                     origin: Some(step.origin.clone()),
-                    partial: false,
+                    partial: is_partial,
                     output_hash: Some(oh),
                 },
             );
@@ -1370,6 +1424,60 @@ impl Engine {
             self.invalidate_downstream(doc, coord, revision);
         }
         Ok(None)
+    }
+
+    /// Compute the deterministic Action Cache key + policy for `coord` (Slice 31 #5), or `None`
+    /// when caching is forbidden (`NoStore`, `strict_zdr`, any `Private`/`Untrusted` input,
+    /// `[human]`, or `commit: true`).
+    pub fn step_cache_key(
+        &self,
+        doc: &BlackboardDoc,
+        coord: &StepCoord,
+        inputs: &Value,
+        strict_zdr: bool,
+    ) -> Option<(String, crate::normalize::CachePolicy)> {
+        let step = self.step_def(coord)?;
+        if matches!(step.cache_policy, crate::normalize::CachePolicy::NoStore) {
+            return None;
+        }
+        let read_keys = step.read_keys().unwrap_or_default();
+        let has_private_or_untrusted = read_keys.iter().any(|k| {
+            doc.fields.get(k).is_some_and(|f| {
+                f.sensitivity == crate::parser::Sensitivity::Private
+                    || f.integrity == crate::parser::Integrity::Untrusted
+            })
+        });
+        let mut input_hashes = std::collections::BTreeMap::new();
+        if let Value::Object(map) = inputs {
+            for (k, v) in map {
+                // Exclude volatile runtime metadata keys from cache key hashing.
+                if k.starts_with("__htn_") {
+                    continue;
+                }
+                input_hashes.insert(k.clone(), BlackboardDoc::value_sha256(v));
+            }
+        }
+        let canonical_step_spec = format!(
+            "{:?}|{}|{:?}|{:?}|{:?}",
+            step.executor,
+            step.url,
+            step.outputs,
+            step.assert,
+            step.prompt
+        );
+        let env_digest = step.env.as_deref().unwrap_or("default");
+        let key = crate::normalize::compute_step_cache_key(
+            step.cache_policy,
+            strict_zdr,
+            has_private_or_untrusted,
+            step.is_human(),
+            step.commit,
+            &canonical_step_spec,
+            &input_hashes,
+            &step.url,
+            env_digest,
+        )?;
+        Some((key, step.cache_policy))
     }
 
     /// Record several branches at once. Fails before applying anything if two of them write the
@@ -2115,5 +2223,66 @@ mod extract_json_tests {
         let raw = "Ignored {not: json} prefix. Result: {\"node_count\": 894, \"detected_stack\": \"python\"}";
         let map = extract_json_object(raw).expect("should parse balanced JSON");
         assert_eq!(map.get("node_count").and_then(|v| v.as_i64()), Some(894));
+    }
+
+    #[test]
+    fn slice31_complete_step_normalizes_wire_output_and_propagates_partial() {
+        let md = r#"# Wire Norm Test
+
+## Steps
+1. [Draft report][model][gemini-2.5-flash | claude-sonnet-4]
+   - prompt: Write JSON report
+   - cache: 1h
+   - outputs:
+       report_json: $.text
+"#;
+        let wf = crate::parser::parse_procedure(md).expect("valid procedure");
+        let (mut engine, mut doc) = super::Engine::init(
+            &wf,
+            None,
+            indexmap::IndexMap::new(),
+            "run-norm",
+            1_000,
+        )
+        .expect("engine init");
+
+        let action = engine.step(&mut doc, 1_001).expect("step");
+        let inv = match action {
+            super::KernelAction::InvokeStep(inv) => inv,
+            other => panic!("expected InvokeStep, got {other:?}"),
+        };
+        // Verify declarative fallback chain forwarded to NativeHal.
+        let fallbacks = inv
+            .inputs
+            .get("__htn_fallback_urls")
+            .and_then(|v| v.as_array())
+            .expect("fallback chain must be forwarded");
+        assert_eq!(fallbacks.len(), 1);
+        assert!(fallbacks[0].as_str().unwrap().contains("claude-sonnet-4"));
+
+        // Verify Action Cache key is computed for public `- cache: 1h` step,
+        // and forbidden under `strict_zdr = true`.
+        assert!(engine
+            .step_cache_key(&doc, &inv.coord, &inv.inputs, false)
+            .is_some());
+        assert!(engine
+            .step_cache_key(&doc, &inv.coord, &inv.inputs, true)
+            .is_none());
+
+        // Complete with <think> block, fenced truncated JSON, and partial: true.
+        let raw_out = serde_json::json!({
+            "text": "<think>internal chain of thought</think>\n```json\n{\"status\": \"ok\", \"items\": [1, 2,\n```",
+            "partial": true,
+            "truncated": true
+        });
+        engine
+            .complete_step(&mut doc, &inv.coord, raw_out, 0.0, 1_002)
+            .expect("complete_step");
+
+        let field = doc.fields.get("report_json").expect("report_json field");
+        assert!(field.partial, "partial flag must propagate honestly");
+        assert_eq!(field.media_type.as_deref(), Some("application/json"));
+        assert_eq!(field.value["status"], serde_json::json!("ok"));
+        assert_eq!(field.value["items"], serde_json::json!([1, 2]));
     }
 }

@@ -195,6 +195,8 @@ pub struct AppState {
     pub traces: crate::telemetry::TraceTable,
     /// The OTLP exporter. `None` when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset.
     pub telemetry: Option<crate::telemetry::Telemetry>,
+    /// Slice 31 #5: Bounded, content-addressed Step Action Cache (`- cache: <ttl> | immutable`).
+    pub action_cache: Arc<htn_core::StepActionCache>,
 }
 
 impl AppState {
@@ -543,6 +545,7 @@ impl Server {
             bank,
             traces: crate::telemetry::TraceTable::default(),
             telemetry: crate::telemetry::Telemetry::from_env(),
+            action_cache: Arc::new(htn_core::StepActionCache::default()),
         });
 
         // An inline run (created by `POST /api/runs`) has no `room_id`; those are the rows the

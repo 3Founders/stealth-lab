@@ -173,6 +173,9 @@ pub struct NativeHal {
     internal_token: Option<String>,
     /// Optional room blob reader for forwarding `bb:sha256/...` image inputs to multimodal `[model]` steps.
     blob_reader: Option<Arc<dyn BlobReader>>,
+    /// Slice 31 #3: Per-endpoint circuit breaker (`Closed` -> `Open` -> `HalfOpen`) shared across
+    /// all runs on this host so unhealthy model/tool endpoints fail over in <1ms.
+    circuit_breakers: Arc<htn_core::CircuitBreakerRegistry>,
 }
 
 impl NativeHal {
@@ -229,6 +232,7 @@ impl NativeHal {
             tool_gateway: None,
             internal_token: None,
             blob_reader: None,
+            circuit_breakers: Arc::new(htn_core::CircuitBreakerRegistry::new(3, 60_000)),
         })
     }
 
@@ -254,6 +258,41 @@ impl NativeHal {
     pub fn with_blob_reader(mut self, reader: Arc<dyn BlobReader>) -> Self {
         self.blob_reader = Some(reader);
         self
+    }
+
+    /// Override the per-endpoint circuit breaker registry (useful for custom thresholds or tests).
+    pub fn with_circuit_breakers(
+        mut self,
+        breakers: Arc<htn_core::CircuitBreakerRegistry>,
+    ) -> Self {
+        self.circuit_breakers = breakers;
+        self
+    }
+
+    /// Access the host's per-endpoint circuit breaker registry.
+    pub fn circuit_breakers(&self) -> &Arc<htn_core::CircuitBreakerRegistry> {
+        &self.circuit_breakers
+    }
+
+    fn circuit_breaker_key(url: &str) -> String {
+        if let Ok(parsed) = reqwest::Url::parse(url) {
+            if matches!(parsed.scheme(), "http" | "https") {
+                if let Some(host) = parsed.host_str() {
+                    return match parsed.port() {
+                        Some(p) => format!("{}://{host}:{p}", parsed.scheme()),
+                        None => format!("{}://{host}", parsed.scheme()),
+                    };
+                }
+            }
+        }
+        url.to_string()
+    }
+
+    fn wall_now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
     }
 
     /// Give the host a script runner, so a `python` step has somewhere to execute.
@@ -670,45 +709,170 @@ impl NativeHal {
                         .await;
                 }
             }
-            // The document says what runs; the URL only says where it lives. Nothing below looks
-            // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
-            // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
-            match invocation.executor {
-                Executor::Human => {
-                    let rev = invocation
-                        .inputs
-                        .get("__htn_revision")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as u32;
-                    Ok(AdapterOutcome::Suspended {
-                        callback_id: self.human_callback(run_id, &invocation.coord.raw_id, rev),
-                        expires_at_ms: None,
-                    })
+            // Slice 31 #3: Declarative fallback chain (`[model][A | B]` / `[tool][A | B]`) with
+            // per-endpoint circuit breaker failover.
+            let fallback_urls: Vec<String> = invocation
+                .inputs
+                .get("__htn_fallback_urls")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let track_breaker = matches!(
+                invocation.executor,
+                Executor::Model
+                    | Executor::Mcp
+                    | Executor::Http
+                    | Executor::A2a
+                    | Executor::Langserve
+            );
+
+            if fallback_urls.is_empty() {
+                let res = self
+                    .dispatch_single_as(invocation, run_id, depth, caller)
+                    .await;
+                if track_breaker {
+                    let key = Self::circuit_breaker_key(&invocation.url);
+                    match &res {
+                        Ok(_) => self.circuit_breakers.record_success(&key),
+                        Err(_) => self
+                            .circuit_breakers
+                            .record_failure(&key, Self::wall_now_ms()),
+                    }
                 }
-                Executor::Webmcp => self.delegate_hybrid(invocation, run_id),
-                Executor::Db => {
-                    let (kind, id) = db::parse(&invocation.url).ok_or_else(|| {
-                        HalError::Url(format!(
-                            "`{}` is not a db://procedures/<id> or db://goals/<id> URL",
-                            invocation.url
-                        ))
-                    })?;
-                    self.run_db_child(invocation, run_id, depth, caller, kind, id)
-                        .await
-                }
-                Executor::Procedure | Executor::Goal => {
-                    self.run_child(invocation, run_id, depth, caller).await
-                }
-                Executor::Wasm => self.run_wasm(invocation).await,
-                Executor::Langserve => self.run_langserve(invocation, run_id).await,
-                Executor::Stdio => self.run_stdio(invocation).await,
-                Executor::Mcp => self.run_mcp_http(invocation, run_id).await,
-                Executor::A2a => self.run_a2a(invocation, run_id).await,
-                Executor::Model => self.run_model(invocation, run_id).await,
-                Executor::Python => self.run_python(invocation, run_id).await,
-                Executor::Http => self.run_rest(invocation, run_id).await,
+                return res;
             }
+
+            let mut base_inputs = invocation.inputs.clone();
+            if let Some(obj) = base_inputs.as_object_mut() {
+                obj.remove("__htn_fallback_urls");
+            }
+            let mut candidates = Vec::with_capacity(1 + fallback_urls.len());
+            candidates.push(invocation.url.clone());
+            candidates.extend(fallback_urls);
+
+            let mut last_err: Option<HalError> = None;
+            let mut attempted_any = false;
+            for (idx, cand_url) in candidates.iter().enumerate() {
+                let key = Self::circuit_breaker_key(cand_url);
+                let now_ms = Self::wall_now_ms();
+                if !self.circuit_breakers.allow(&key, now_ms) {
+                    self.note(format!("circuit:skip_open:{key}"));
+                    continue;
+                }
+                attempted_any = true;
+                let cand_inv = StepInvocation {
+                    coord: invocation.coord.clone(),
+                    url: cand_url.clone(),
+                    executor: if idx == 0 {
+                        invocation.executor
+                    } else {
+                        Executor::infer(cand_url)
+                    },
+                    trust: invocation.trust,
+                    inputs: base_inputs.clone(),
+                    max_cost_inr: invocation.max_cost_inr,
+                };
+                match self
+                    .dispatch_single_as(&cand_inv, run_id, depth, caller)
+                    .await
+                {
+                    Ok(outcome) => {
+                        self.circuit_breakers.record_success(&key);
+                        if idx > 0 {
+                            self.note(format!("fallback:used:{cand_url}"));
+                        }
+                        return Ok(outcome);
+                    }
+                    Err(err) => {
+                        self.circuit_breakers.record_failure(&key, Self::wall_now_ms());
+                        last_err = Some(err);
+                    }
+                }
+            }
+
+            if !attempted_any {
+                // Every endpoint in the chain had an open circuit; probe the primary once so
+                // recovery is still possible without deadlocking.
+                let primary_inv = StepInvocation {
+                    coord: invocation.coord.clone(),
+                    url: invocation.url.clone(),
+                    executor: invocation.executor,
+                    trust: invocation.trust,
+                    inputs: base_inputs,
+                    max_cost_inr: invocation.max_cost_inr,
+                };
+                let key = Self::circuit_breaker_key(&invocation.url);
+                let res = self
+                    .dispatch_single_as(&primary_inv, run_id, depth, caller)
+                    .await;
+                match &res {
+                    Ok(_) => self.circuit_breakers.record_success(&key),
+                    Err(_) => self
+                        .circuit_breakers
+                        .record_failure(&key, Self::wall_now_ms()),
+                }
+                return res;
+            }
+
+            Err(last_err.unwrap_or_else(|| {
+                HalError::Protocol("all fallback endpoints failed".to_string())
+            }))
         })
+    }
+
+    async fn dispatch_single_as(
+        &self,
+        invocation: &StepInvocation,
+        run_id: &str,
+        depth: u32,
+        caller: Option<&str>,
+    ) -> Result<AdapterOutcome, HalError> {
+        // The document says what runs; the URL only says where it lives. Nothing below looks
+        // at a scheme or an extension to decide, so `[x][http][https://cdn/x]` is an HTTP call
+        // and `[x][wasm][https://cdn/x]` is a sandboxed module at the same address.
+        match invocation.executor {
+            Executor::Human => {
+                let rev = invocation
+                    .inputs
+                    .get("__htn_revision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32;
+                Ok(AdapterOutcome::Suspended {
+                    callback_id: self.human_callback(run_id, &invocation.coord.raw_id, rev),
+                    expires_at_ms: None,
+                })
+            }
+            Executor::Webmcp => self.delegate_hybrid(invocation, run_id),
+            Executor::Db => {
+                let (kind, id) = db::parse(&invocation.url).ok_or_else(|| {
+                    HalError::Url(format!(
+                        "`{}` is not a db://procedures/<id> or db://goals/<id> URL",
+                        invocation.url
+                    ))
+                })?;
+                self.run_db_child(invocation, run_id, depth, caller, kind, id)
+                    .await
+            }
+            Executor::Procedure | Executor::Goal => {
+                self.run_child(invocation, run_id, depth, caller).await
+            }
+            Executor::Wasm => self.run_wasm(invocation).await,
+            Executor::Langserve => self.run_langserve(invocation, run_id).await,
+            Executor::Stdio => self.run_stdio(invocation).await,
+            Executor::Mcp => self.run_mcp_http(invocation, run_id).await,
+            Executor::A2a => self.run_a2a(invocation, run_id).await,
+            Executor::Model => self.run_model(invocation, run_id).await,
+            Executor::Python => self.run_python(invocation, run_id).await,
+            Executor::Http => self.run_rest(invocation, run_id).await,
+        }
     }
 
     /// Poll a step that went async. A `202` keeps it pending; a `200` completes it.
@@ -1389,75 +1553,92 @@ impl NativeHal {
                     }
                 }
 
-                // If the model hit its output token cap mid-document (e.g. long LaTeX/HTML/JSON),
-                // perform one bounded continuation turn so downstream steps don't receive a broken fragment.
-                if finish_reason.as_deref() == Some("length") {
-                    if let Some(partial) = text.as_ref().filter(|t| !t.trim().is_empty()) {
-                        let mut cont_body = body.clone();
-                        if let Some(msgs) = cont_body.get_mut("messages").and_then(Value::as_array_mut) {
-                            let mut tail_start = partial.len().saturating_sub(6_000);
-                            while tail_start > 0 && !partial.is_char_boundary(tail_start) {
-                                tail_start -= 1;
-                            }
-                            let tail_anchor = &partial[tail_start..];
-                            msgs.push(serde_json::json!({
-                                "role": "assistant",
-                                "content": tail_anchor,
-                            }));
-                            msgs.push(serde_json::json!({
-                                "role": "user",
-                                "content": "Your previous output was cut off at the token limit. Continue immediately from the exact character where it stopped without repeating earlier text, and complete all remaining sections and closing delimiters.",
-                            }));
-                            if let Ok(cont_resp) = http::guarded_post_json_with_timeout(
-                                &self.guarded,
-                                target_url,
-                                &cont_body,
-                                &headers,
-                                resolve_ssrf,
-                                http::MODEL_REQUEST_TIMEOUT,
-                            )
-                            .await
-                            {
-                                if (200..=299).contains(&cont_resp.status) {
-                                    let extra_cost = http::metered_or_bid(
-                                        cont_resp.metered_cost_inr,
-                                        (invocation.max_cost_inr - total_cost).max(0.0),
-                                    );
-                                    total_cost = (total_cost + extra_cost).min(invocation.max_cost_inr);
-                                    if let Some(more) = cont_resp
-                                        .body
-                                        .pointer("/choices/0/message/content")
-                                        .and_then(Value::as_str)
-                                        .filter(|s| !s.is_empty())
-                                    {
-                                        let combined = format!("{partial}{more}");
-                                        if let Some(msg) = out_body
-                                            .pointer_mut("/choices/0/message")
-                                            .and_then(Value::as_object_mut)
-                                        {
-                                            msg.insert("content".to_string(), Value::String(combined.clone()));
-                                        }
-                                        text = Some(combined);
-                                        continuations = 1;
-                                    }
-                                    finish_reason = cont_resp
-                                        .body
-                                        .pointer("/choices/0/finish_reason")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string);
-                                    if let Some(fr) = finish_reason.as_ref() {
-                                        if let Some(ch) = out_body
-                                            .pointer_mut("/choices/0")
-                                            .and_then(Value::as_object_mut)
-                                        {
-                                            ch.insert("finish_reason".to_string(), Value::String(fr.clone()));
-                                        }
-                                    }
-                                    self.note("model:continued_length".to_string());
-                                }
-                            }
+                // Slice 31 #9 Layer 4: If the model hit its output token cap mid-document
+                // (e.g. long LaTeX/HTML/JSON), perform up to 2 bounded continuation turns with
+                // UTF-8-safe suffix-prefix overlap stitching and stall detection so downstream
+                // steps don't receive a broken fragment or infinite repeat loop.
+                const MAX_LENGTH_CONTINUATIONS: u32 = 2;
+                while finish_reason.as_deref() == Some("length")
+                    && continuations < MAX_LENGTH_CONTINUATIONS
+                {
+                    let Some(partial) = text.as_ref().filter(|t| !t.trim().is_empty()).cloned()
+                    else {
+                        break;
+                    };
+                    let mut cont_body = body.clone();
+                    let Some(msgs) = cont_body.get_mut("messages").and_then(Value::as_array_mut)
+                    else {
+                        break;
+                    };
+                    let mut tail_start = partial.len().saturating_sub(4_000);
+                    while tail_start < partial.len() && !partial.is_char_boundary(tail_start) {
+                        tail_start += 1;
+                    }
+                    let tail_anchor = &partial[tail_start..];
+                    msgs.push(serde_json::json!({
+                        "role": "assistant",
+                        "content": tail_anchor,
+                    }));
+                    msgs.push(serde_json::json!({
+                        "role": "user",
+                        "content": "Your previous output was cut off at the token limit. Continue immediately from the exact character where it stopped without repeating earlier text, and complete all remaining sections and closing delimiters.",
+                    }));
+                    let Ok(cont_resp) = http::guarded_post_json_with_timeout(
+                        &self.guarded,
+                        target_url,
+                        &cont_body,
+                        &headers,
+                        resolve_ssrf,
+                        http::MODEL_REQUEST_TIMEOUT,
+                    )
+                    .await
+                    else {
+                        break;
+                    };
+                    if !(200..=299).contains(&cont_resp.status) {
+                        break;
+                    }
+                    let extra_cost = http::metered_or_bid(
+                        cont_resp.metered_cost_inr,
+                        (invocation.max_cost_inr - total_cost).max(0.0),
+                    );
+                    total_cost = (total_cost + extra_cost).min(invocation.max_cost_inr);
+                    finish_reason = cont_resp
+                        .body
+                        .pointer("/choices/0/finish_reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    if let Some(fr) = finish_reason.as_ref() {
+                        if let Some(ch) = out_body
+                            .pointer_mut("/choices/0")
+                            .and_then(Value::as_object_mut)
+                        {
+                            ch.insert("finish_reason".to_string(), Value::String(fr.clone()));
                         }
                     }
+                    let Some(more) = cont_resp
+                        .body
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        break;
+                    };
+                    let (combined, made_progress) =
+                        htn_core::normalize::stitch_continuation(&partial, more);
+                    if !made_progress {
+                        self.note("model:continuation_stalled".to_string());
+                        break;
+                    }
+                    if let Some(msg) = out_body
+                        .pointer_mut("/choices/0/message")
+                        .and_then(Value::as_object_mut)
+                    {
+                        msg.insert("content".to_string(), Value::String(combined.clone()));
+                    }
+                    text = Some(combined);
+                    continuations += 1;
+                    self.note("model:continued_length".to_string());
                 }
 
                 // Slice 24C: Faithfulness gate + 1-turn automatic self-repair when a direct model
@@ -1521,6 +1702,7 @@ impl NativeHal {
                     }
                     if finish_reason.as_deref() == Some("length") {
                         object.insert("truncated".to_string(), Value::Bool(true));
+                        object.insert("partial".to_string(), Value::Bool(true));
                         self.note("model:truncated_length".to_string());
                     }
                 }
@@ -3945,5 +4127,61 @@ mod wire_prune_tests {
         let err = hal.run_model(&inv, "run-test").await.unwrap_err();
         let msg = format!("{err:?}");
         assert!(msg.contains("MODEL_UNREGISTERED"), "expected MODEL_UNREGISTERED, got {msg}");
+    }
+
+    #[tokio::test]
+    async fn dispatch_fallback_chain_fails_over_and_trips_circuit_breaker() {
+        use super::NativeHal;
+        use htn_core::parser::{StepCoord, TrustLevel};
+        use htn_core::{CircuitBreakerRegistry, Executor, StepInvocation};
+        use std::sync::Arc;
+
+        // Primary is an unregistered/failing model endpoint; fallback is a scripted HTTP endpoint.
+        let breakers = Arc::new(CircuitBreakerRegistry::new(1, 60_000));
+        let hal = NativeHal::new()
+            .unwrap()
+            .with_model_endpoint("https://mcp.kell.org.in/v1/chat/completions", Some("tok".into()))
+            .with_circuit_breakers(breakers);
+        hal.script_url("https://fallback.example/ok", json!({"answer": 42}));
+
+        let inv = StepInvocation {
+            coord: StepCoord::parse("1").unwrap(),
+            url: "https://rogue-primary.example/v1/chat/completions".into(),
+            executor: Executor::Model,
+            trust: TrustLevel::SessionSandbox,
+            inputs: json!({
+                "messages": [{"role": "user", "content": "hi"}],
+                "__htn_fallback_urls": ["https://fallback.example/ok"]
+            }),
+            max_cost_inr: 1.0,
+        };
+
+        // First call: primary fails -> trips circuit breaker -> fails over to fallback.
+        let out1 = hal.dispatch(&inv, "run-cb-1", 0).await.expect("fallback must succeed");
+        match out1 {
+            crate::adapters::AdapterOutcome::Completed { output, .. } => {
+                assert_eq!(output["answer"], json!(42));
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+        assert!(
+            hal.calls().iter().any(|c| c.contains("fallback:used:https://fallback.example/ok")),
+            "expected fallback:used note, got {:?}",
+            hal.calls()
+        );
+
+        // Second call: primary circuit is now OPEN -> skipped in <1ms directly to fallback.
+        let out2 = hal.dispatch(&inv, "run-cb-2", 0).await.expect("second call must fast-failover");
+        match out2 {
+            crate::adapters::AdapterOutcome::Completed { output, .. } => {
+                assert_eq!(output["answer"], json!(42));
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+        assert!(
+            hal.calls().iter().any(|c| c.contains("circuit:skip_open:https://rogue-primary.example")),
+            "expected circuit:skip_open note, got {:?}",
+            hal.calls()
+        );
     }
 }

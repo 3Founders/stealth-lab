@@ -718,7 +718,10 @@ pub fn stitch_continuation(prefix: &str, continuation: &str) -> (String, bool) {
         }
     }
     let appended = &chunk[overlap..];
-    if appended.trim().is_empty() {
+    let trimmed_appended = appended.trim();
+    if trimmed_appended.is_empty()
+        || (trimmed_appended.len() >= 24 && prefix.trim_end().ends_with(trimmed_appended))
+    {
         return (prefix.to_string(), false);
     }
     // Loop detector: if the entire appended chunk already appears verbatim in the last 400 chars, stall.
@@ -813,6 +816,86 @@ pub fn compute_step_cache_key(
     hasher.update(b"\0");
     hasher.update(env_digest.as_bytes());
     Some(format!("{:x}", hasher.finalize()))
+}
+
+#[derive(Clone, Debug)]
+struct CachedStepEntry {
+    output: Value,
+    expires_at_ms: Option<u64>,
+}
+
+/// Bounded, thread-safe in-memory Action Cache for `- cache: <ttl> | immutable` steps (Slice 31 #5).
+/// Callers must key entries with [`compute_step_cache_key`] so `strict_zdr`, `Private`, `Untrusted`,
+/// `[human]`, and `commit: true` steps are never cached.
+#[derive(Debug)]
+pub struct StepActionCache {
+    max_entries: usize,
+    state: Mutex<(BTreeMap<String, CachedStepEntry>, std::collections::VecDeque<String>)>,
+}
+
+impl Default for StepActionCache {
+    fn default() -> Self {
+        Self::new(512)
+    }
+}
+
+impl StepActionCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            state: Mutex::new((BTreeMap::new(), std::collections::VecDeque::new())),
+        }
+    }
+
+    pub fn get(&self, key: &str, now_ms: u64) -> Option<Value> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let expired = match guard.0.get(key) {
+            Some(entry) => entry.expires_at_ms.is_some_and(|exp| now_ms >= exp),
+            None => return None,
+        };
+        if expired {
+            guard.0.remove(key);
+            guard.1.retain(|k| k != key);
+            return None;
+        }
+        guard.0.get(key).map(|entry| entry.output.clone())
+    }
+
+    pub fn put(&self, key: String, output: Value, policy: CachePolicy, now_ms: u64) {
+        let expires_at_ms = match policy {
+            CachePolicy::NoStore => return,
+            CachePolicy::Immutable => None,
+            CachePolicy::TtlSecs(secs) => Some(now_ms.saturating_add(secs.saturating_mul(1_000))),
+        };
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0.contains_key(&key) {
+            guard.1.retain(|k| k != &key);
+        }
+        guard.0.insert(
+            key.clone(),
+            CachedStepEntry {
+                output,
+                expires_at_ms,
+            },
+        );
+        guard.1.push_back(key);
+        while guard.0.len() > self.max_entries {
+            if let Some(oldest) = guard.1.pop_front() {
+                guard.0.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -994,5 +1077,33 @@ mod tests {
         assert!(cb.allow("ep1", 32_000)); // Half-Open after cooldown
         cb.record_success("ep1");
         assert!(cb.allow("ep1", 32_100));
+    }
+
+    #[test]
+    fn stitch_continuation_aborts_on_verbatim_repeat_stall() {
+        let prefix = "Summary of findings: all 12 endpoints verified cleanly.";
+        let repeat = "all 12 endpoints verified cleanly.";
+        let (stitched, progress) = stitch_continuation(prefix, repeat);
+        assert!(!progress);
+        assert_eq!(stitched, prefix);
+    }
+
+    #[test]
+    fn step_action_cache_enforces_ttl_immutable_nostore_and_lru_bound() {
+        let cache = StepActionCache::new(2);
+        cache.put("k_nostore".into(), serde_json::json!({"a": 1}), CachePolicy::NoStore, 1_000);
+        assert!(cache.get("k_nostore", 1_001).is_none());
+
+        cache.put("k_ttl".into(), serde_json::json!({"v": 1}), CachePolicy::TtlSecs(10), 1_000);
+        assert_eq!(cache.get("k_ttl", 5_000), Some(serde_json::json!({"v": 1})));
+        assert!(cache.get("k_ttl", 11_000).is_none());
+
+        cache.put("k1".into(), serde_json::json!(1), CachePolicy::Immutable, 1_000);
+        cache.put("k2".into(), serde_json::json!(2), CachePolicy::Immutable, 1_000);
+        cache.put("k3".into(), serde_json::json!(3), CachePolicy::Immutable, 1_000);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get("k1", 99_999).is_none());
+        assert_eq!(cache.get("k2", 99_999), Some(serde_json::json!(2)));
+        assert_eq!(cache.get("k3", 99_999), Some(serde_json::json!(3)));
     }
 }

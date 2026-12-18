@@ -62,7 +62,7 @@ pub use normalize::{
     accepts_media_type, canonicalize_procedure_md, compute_step_cache_key, escape_latex_texttt,
     media_type_from_filename, normalize_step_output, repair_json_str, sniff_media_type_bytes,
     step_idempotency_key, stitch_continuation, strip_think_tags, CachePolicy, CanonicalizeResult,
-    CircuitBreakerRegistry, NormalizedOutput,
+    CircuitBreakerRegistry, NormalizedOutput, StepActionCache,
 };
 pub use refutation::{Refutation, RefutationOutcome};
 pub use parser::{

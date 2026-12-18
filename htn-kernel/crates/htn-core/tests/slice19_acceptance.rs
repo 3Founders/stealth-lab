@@ -148,6 +148,10 @@ fn strict_projection_lexing_optionality_and_transitivity() {
                 section: String::new(),
                 author: String::new(),
                 pinned: false,
+                media_type: None,
+                origin: None,
+                partial: false,
+                output_hash: None,
             },
         );
     }

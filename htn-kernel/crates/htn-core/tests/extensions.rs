@@ -302,6 +302,11 @@ fn only_hypertext_paths_are_sub_workflows() {
         harness: None,
         context_mode: Default::default(),
         max_input_kb: None,
+        origin: String::new(),
+        accepts: None,
+        fallback_urls: Vec::new(),
+        cache_policy: htn_core::CachePolicy::NoStore,
+        env: None,
     };
 
     for path in PROCEDURE_PATHS.iter().chain(GOAL_PATHS.iter()) {

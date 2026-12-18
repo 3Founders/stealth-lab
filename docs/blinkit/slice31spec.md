@@ -1,5 +1,7 @@
 # Slice 31 Spec — Web-Platform Runtime & 4-Layer Auto-Resume
 
+> **Status: IMPLEMENTED & WIRED (Runtime Complete)** — Kernel Wire Normalizer (`engine.rs`), Layer 4 2-hop truncation continuation with UTF-8 overlap stitching & repeat-stall abort (`native_hal.rs`), `CircuitBreakerRegistry` + declarative `[model][A | B]` / `[tool][A | B]` fallback failover (`engine.rs` + `native_hal.rs`), and bounded content-addressed `StepActionCache` with `strict_zdr` / `Private` / `Untrusted` / `commit: true` `no-store` enforcement (`normalize.rs` + `engine.rs` + `htn-server/src/room_worker.rs`) are wired end-to-end and verified by Rust unit & integration tests.
+>
 > Companion memo: [`docs/kellmemo.md`](../kellmemo.md). All items below are scoped as small, independently shippable kernel/backend/UI units.
 
 ---

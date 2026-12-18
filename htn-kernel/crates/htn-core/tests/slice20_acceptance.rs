@@ -81,6 +81,10 @@ fn bounded_revisions_prevent_quadratic_bloat_while_keeping_current_fields_lossle
                 section: String::new(),
                 author: String::new(),
                 pinned: false,
+                media_type: None,
+                origin: None,
+                partial: false,
+                output_hash: None,
             },
         );
         doc.push_snapshot(format!("step {i} done"), i as u64 * 1000);

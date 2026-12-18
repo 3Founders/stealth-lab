@@ -623,6 +623,56 @@ async fn drive(
         match action {
             KernelAction::InvokeStep(invocation) => {
                 let step_started = state.now();
+                let strict_zdr = doc
+                    .fields
+                    .get("data_class")
+                    .and_then(|f| f.value.as_str())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("strict_zdr"))
+                    || std::env::var("HTN_STRICT_ZDR")
+                        .ok()
+                        .as_deref()
+                        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                let cache_meta =
+                    engine.step_cache_key(doc, &invocation.coord, &invocation.inputs, strict_zdr);
+                if let Some((ref cache_key, _)) = cache_meta {
+                    if let Some(cached_output) = state.action_cache.get(cache_key, now) {
+                        match engine.complete_step(
+                            doc,
+                            &invocation.coord,
+                            cached_output,
+                            0.0,
+                            now,
+                        ) {
+                            Ok(None) => {
+                                emit_span(
+                                    state,
+                                    &run_id,
+                                    "step.execute",
+                                    vec![
+                                        ("coord", invocation.coord.raw_id.clone()),
+                                        ("executor", invocation.executor.label().to_string()),
+                                        ("cache", "hit".to_string()),
+                                        ("cost_inr", "0.0000".to_string()),
+                                    ],
+                                    step_started,
+                                    state.now(),
+                                );
+                                if !persist(state, doc, db::RUNNING, None, lease).await {
+                                    return RoomOutcome::LeaseLost;
+                                }
+                                continue;
+                            }
+                            Ok(Some(KernelAction::RollbackAndFail { .. })) => {
+                                flush_refutations(state, engine, &run_id, room_id, lease).await;
+                                return rollback(state, doc, room_id, lease).await;
+                            }
+                            Ok(Some(_)) => {}
+                            Err(error) => {
+                                return fail(state, &run_id, &error.to_string(), lease).await;
+                            }
+                        }
+                    }
+                }
                 let outcome = state
                     .hal
                     .dispatch_as(&invocation, &run_id, 0, Some(caller))
@@ -636,6 +686,21 @@ async fn drive(
                             &output,
                             now,
                         );
+                        let cacheable_output = cache_meta.as_ref().and_then(|_| {
+                            let is_partial = output
+                                .get("partial")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                                || output
+                                    .get("truncated")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                            if is_partial {
+                                None
+                            } else {
+                                Some(output.clone())
+                            }
+                        });
                         match engine.complete_step(
                             doc,
                             &invocation.coord,
@@ -643,7 +708,16 @@ async fn drive(
                             meter.cost_inr,
                             now,
                         ) {
-                            Ok(None) => {}
+                            Ok(None) => {
+                                // Only populate the Action Cache AFTER `- check:` / `- assert:` succeeded.
+                                if let (Some((cache_key, policy)), Some(verified_out)) =
+                                    (cache_meta, cacheable_output)
+                                {
+                                    state
+                                        .action_cache
+                                        .put(cache_key, verified_out, policy, now);
+                                }
+                            }
                             // An assertion inside the completion failed. The engine has already
                             // rolled the document back; the host must record the counterexample and
                             // stop, not persist RUNNING over a rolled-back document.

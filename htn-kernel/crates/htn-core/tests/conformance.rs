@@ -67,6 +67,10 @@ fn field(value: Value, sensitivity: Sensitivity, author: &str, pinned: bool) -> 
         integrity: htn_core::Integrity::Trusted,
         author: author.to_string(),
         pinned,
+        media_type: None,
+        origin: None,
+        partial: false,
+        output_hash: None,
     }
 }
 
