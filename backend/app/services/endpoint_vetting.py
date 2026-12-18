@@ -576,8 +576,13 @@ async def auto_probe_endpoint(
         if kind_hint == "model" or raw.rstrip("/").endswith(("/v1", "/v1/openai")):
             target = raw.rstrip("/") + "/models"
             hdrs = {"accept": "application/json"}
-            if api_key and str(api_key).strip():
-                hdrs["authorization"] = f"Bearer {str(api_key).strip()}"
+            effective_key = str(api_key).strip() if (api_key and str(api_key).strip()) else ""
+            from app.services.user_models import is_deepinfra_url
+            if is_deepinfra_url(raw):
+                from app.tool_routing.providers import deepinfra_key
+                effective_key = deepinfra_key() or effective_key
+            if effective_key:
+                hdrs["authorization"] = f"Bearer {effective_key}"
             try:
                 r = await http.get(target, headers=hdrs)
                 if r.status_code in (401, 403):

@@ -442,7 +442,7 @@ async def add_model(body: ModelIn, request: Request, principal: AuthContext = De
     provider_key = body.provider_key
     base_url = (body.base_url or "").strip() or None
 
-    is_deepinfra_url = bool(base_url and "api.deepinfra.com" in base_url.lower())
+    is_deepinfra_url = user_models.is_deepinfra_url(base_url)
     di = await deepinfra_catalog.get_model(model_id)
     if is_deepinfra_url or body.use_platform_keys or (not base_url and di is not None):
         if di is not None:

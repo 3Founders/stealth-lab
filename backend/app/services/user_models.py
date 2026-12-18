@@ -195,11 +195,17 @@ async def put_key(pool: Any, *, owner_id: str, provider: str, base_url: str, api
     return public(row)
 
 
+def is_deepinfra_url(url: Optional[str]) -> bool:
+    """True iff `url` targets DeepInfra's exact API host (`api.deepinfra.com`)."""
+    return _host(str(url or "")) == "api.deepinfra.com"
+
+
 async def probe_models(base_url: str, *, api_key: Optional[str] = None) -> dict[str, Any]:
     """S10 3.6 + Slice 17: `GET {base_url}/models` for the Models page & Studio Verification Modal.
 
     Accepts an optional transient `api_key` (never logged or stored here) so auth-gated OpenAI-compatible
     providers like Hinoki (`https://api.hinoki.ai/v1`) can immediately list their models during onboarding.
+    If `base_url` is DeepInfra (`api.deepinfra.com`), Kell's platform `DEEPINFRA_KEY` is used directly.
     Every dialled URL passes the SSRF guard, redirects are refused, and the call is capped at 5 s.
     """
     raw = str(base_url or "").strip().rstrip("/")
@@ -214,8 +220,12 @@ async def probe_models(base_url: str, *, api_key: Optional[str] = None) -> dict[
         raise UserModelError("that base URL has no host")
     target = f"{raw}/models"
     headers = {"accept": "application/json"}
-    if api_key and str(api_key).strip():
-        headers["authorization"] = f"Bearer {str(api_key).strip()}"
+    effective_key = str(api_key).strip() if (api_key and str(api_key).strip()) else ""
+    if is_deepinfra_url(raw):
+        from app.tool_routing.providers import deepinfra_key
+        effective_key = deepinfra_key() or effective_key
+    if effective_key:
+        headers["authorization"] = f"Bearer {effective_key}"
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
             response = await client.get(target, headers=headers)
@@ -522,7 +532,7 @@ async def listing_for_model(pool: Any, *, model: str, owner_id: Optional[str]) -
         return dict(rows[0]) if rows else None
     rows = await pool.fetch(
         """SELECT * FROM custom_model_listings
-            WHERE model = $1 AND revoked_at IS NULL
+            WHERE lower(model) = lower($1) AND revoked_at IS NULL
               AND (visibility = 'public' OR owner_id = $2)
             ORDER BY (owner_id = $2) DESC, created_at DESC
             LIMIT 1""", raw, owner_id)
@@ -621,10 +631,30 @@ async def resolve_for_run(pool: Any, *, run_id: str, model: str,
             return RunModel(tier=tier, key=key, listing=listing,
                             reason=f"{tier} key {key.key_hint or key.id}")
     elif listing and listing.get("base_url"):
-        # Slice 17: Any brand-new OpenAI-compatible company (keyless vLLM/Modal endpoint or freshly auto-probed
-        # `https://api.turbofire.ai/v1::model` in `procedure.md`) routes via `listing['base_url']` through keळ's
-        # governed gateway without needing to be in `KNOWN_HOSTS` or `PRESETS`.
+        # Slice 17: Any OpenAI-compatible endpoint routes via `listing['base_url']` through keळ's governed gateway.
+        # If the URL is DeepInfra (`api.deepinfra.com`), directly inject Kell's platform `DEEPINFRA_KEY` (billed to users).
         listing_base = str(listing["base_url"]).strip().rstrip("/")
+        if is_deepinfra_url(listing_base):
+            synth_key = StoredKey(
+                id=f"platform_deepinfra:{listing['id']}",
+                owner_id=str(listing.get("owner_id") or ""),
+                provider="deepinfra",
+                base_url=listing_base,
+                label=str(listing.get("display_name") or "DeepInfra"),
+                scope="runs",
+                way_row_id=None,
+                per_run_cap_paise=None,
+                daily_spend_cap_paise=None,
+                auth_url=None,
+                destination_host="api.deepinfra.com",
+                key_hint="kell:deepinfra",
+            )
+            return RunModel(
+                tier="platform",
+                key=synth_key,
+                listing=listing,
+                reason=f"platform DeepInfra key ({listing_base})",
+            )
         is_public_verified = (
             str(listing.get("visibility") or "private") == "public"
             and str(listing.get("trust_tier") or "creator_attested") in ("verified", "creator_attested", "drift_pending")
@@ -697,4 +727,7 @@ class UserKeyResolver:
             raise UserModelError("a user key reference is empty")
         if key_id.startswith("keyless:"):
             return ""
+        if key_id.startswith("platform_deepinfra:"):
+            from app.tool_routing.providers import deepinfra_key
+            return deepinfra_key() or ""
         return await open_key(self._pool, key_id=key_id)

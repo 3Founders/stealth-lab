@@ -170,3 +170,40 @@ async def test_deepinfra_url_auto_points_to_platform_and_non_deepinfra_requires_
     with pytest.raises(HTTPException) as exc:
         await account_models.add_model(body_ext, req, principal)
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_deepinfra_url_uses_platform_key_directly_at_runtime(monkeypatch):
+    from app.services import user_models
+
+    assert user_models.is_deepinfra_url("https://api.deepinfra.com/v1/openai") is True
+    assert user_models.is_deepinfra_url("https://API.DEEPINFRA.COM/v1/openai") is True
+    assert user_models.is_deepinfra_url("https://evil.com/?x=api.deepinfra.com") is False
+    assert user_models.is_deepinfra_url("https://api.deepinfra.com.evil.com/v1") is False
+
+    monkeypatch.setenv("DEEPINFRA_KEY", "di-platform-secret-test")
+    resolver = user_models.UserKeyResolver(pool=None)
+    assert await resolver.resolve("userkey:platform_deepinfra:row-1") == "di-platform-secret-test"
+
+    monkeypatch.setattr(user_models, "run_row", AsyncMock(return_value=user_models.RunRow(owner_id="buyer-1", way_row_id="way-1")))
+    monkeypatch.setattr(
+        user_models,
+        "listing_for_model",
+        AsyncMock(
+            return_value={
+                "id": "listing-1",
+                "owner_id": "creator-1",
+                "model": "Qwen/Qwen3.6-27B",
+                "display_name": "Qwen3.6-27B",
+                "base_url": "https://api.deepinfra.com/v1/openai",
+                "provider_key": None,
+                "visibility": "public",
+                "trust_tier": "verified",
+            }
+        ),
+    )
+    resolved = await user_models.resolve_for_run(pool=object(), run_id="run-1", model="qwen/qwen3.6-27b")
+    assert resolved.tier == "platform"
+    assert resolved.key is not None
+    assert resolved.key.id == "platform_deepinfra:listing-1"
+    assert resolved.key.provider == "deepinfra"

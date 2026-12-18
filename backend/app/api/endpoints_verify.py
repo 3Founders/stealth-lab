@@ -312,9 +312,9 @@ async def smoke_test_endpoint(
             api_key = ""
     if not base_url:
         raise HTTPException(status_code=400, detail="custom model listing has no base_url or bound provider_key")
-    if not api_key and "api.deepinfra.com" in base_url.lower():
+    if user_models.is_deepinfra_url(base_url):
         from app.tool_routing.providers import deepinfra_key
-        api_key = deepinfra_key() or ""
+        api_key = deepinfra_key() or api_key
     try:
         await url_guard.check_endpoint(base_url)
     except ProviderCallDenied as exc:
