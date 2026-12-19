@@ -104,6 +104,14 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/rooms/preflight",
             post(preflight).layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
         )
+        .route(
+            "/api/rooms/dry-run",
+            post(dry_run_room).layer(DefaultBodyLimit::max(WORKSPACE_BODY_LIMIT)),
+        )
+        .route(
+            "/api/rooms/{room_id}/surface-action",
+            post(room_surface_action),
+        )
         .route("/api/rooms/{room_id}", get(room_json))
         .route("/api/rooms/{room_id}/document", get(room_document))
         .route("/api/rooms/{room_id}/children", get(room_children))
@@ -363,7 +371,7 @@ async fn canvas(
         .await
         .map_err(bad)?
         .ok_or_else(|| not_found("no such run"))?;
-    Ok(Html(render_canvas(&state, &row)?))
+    Ok(Html(render_canvas(&state, &row, false)?))
 }
 
 /// The token a suspended step was issued, read from the document rather than from memory.
@@ -406,7 +414,7 @@ fn board_for(row: &RoomRow) -> ApiResult<BlackboardDoc> {
     ))
 }
 
-fn render_canvas(_state: &AppState, row: &RoomRow) -> ApiResult<String> {
+fn render_canvas(_state: &AppState, row: &RoomRow, is_room: bool) -> ApiResult<String> {
     let doc = board_for(row)?;
 
     let mut actions = String::new();
@@ -436,29 +444,30 @@ fn render_canvas(_state: &AppState, row: &RoomRow) -> ApiResult<String> {
     }
     Ok(html.replacen(
         "</body>",
-        &format!("{}\n</body>", canvas_script(&row.run_id)),
+        &format!("{}\n</body>", canvas_script(&row.run_id, is_room)),
         1,
     ))
 }
 
 
-fn canvas_script(run_id: &str) -> String {
+fn canvas_script(run_id: &str, is_room: bool) -> String {
     let safe_run_id = htn_core::blackboard::escape_json_for_html_script(
         &serde_json::to_string(run_id).unwrap_or_else(|_| "\"\"".to_string()),
     );
+    let base_path = if is_room { "rooms" } else { "runs" };
     format!(
         r#"<script>
 (function () {{
   var runId = {safe_run_id};
   var revision = null;
   var shape = "";
-  var stream = new EventSource("/runs/" + encodeURIComponent(runId) + "/events");
+  var stream = new EventSource("/{base_path}/" + encodeURIComponent(runId) + "/events");
 
   // The document is the state; this script is the connection. An event does not reload the page â€”
   // it re-reads the blackboard and patches the two sections in place, so a person's scroll
   // position, a half-typed prompt and an open approve button all survive a step finishing.
   function refresh() {{
-    fetch("/api/runs/" + encodeURIComponent(runId) + "/document")
+    fetch("/api/{base_path}/" + encodeURIComponent(runId) + "/document")
       .then(function (response) {{ return response.json(); }})
       .then(patch)
       .catch(function () {{ location.reload(); }});
@@ -507,7 +516,7 @@ fn canvas_script(run_id: &str) -> String {
       if (next === null) return;
       var value;
       try {{ value = JSON.parse(next); }} catch (e) {{ value = next; }}
-      fetch("/api/runs/" + encodeURIComponent(runId) + "/fields", {{
+      fetch("/api/{base_path}/" + encodeURIComponent(runId) + "/fields", {{
         method: "PATCH",
         headers: {{ "content-type": "application/json" }},
         body: JSON.stringify({{
@@ -532,7 +541,7 @@ fn canvas_script(run_id: &str) -> String {
 
   document.querySelectorAll("[data-approve]").forEach(function (button) {{
     button.addEventListener("click", function () {{
-      fetch("/api/runs/" + encodeURIComponent(runId) + "/steps/" +
+      fetch("/api/{base_path}/" + encodeURIComponent(runId) + "/steps/" +
             encodeURIComponent(button.dataset.approve) + "/human-callback", {{
         method: "POST",
         headers: {{ "content-type": "application/json" }},
@@ -1490,13 +1499,41 @@ struct CreateRoom {
 /// tells them apart).
 #[derive(Deserialize)]
 struct PreflightBody {
+    #[serde(alias = "procedure_md")]
     procedure: String,
-    #[serde(default)]
+    #[serde(default, alias = "goal_md")]
     goal: Option<String>,
     #[serde(default)]
     procedure_path: Option<String>,
     #[serde(default)]
     goal_path: Option<String>,
+    #[serde(default)]
+    strict: bool,
+    #[serde(default)]
+    canonicalize: bool,
+}
+
+#[derive(Deserialize)]
+struct DryRunBody {
+    #[serde(alias = "procedure_md")]
+    procedure: String,
+    #[serde(default, alias = "goal_md")]
+    goal: Option<String>,
+    #[serde(default)]
+    procedure_path: Option<String>,
+    #[serde(default)]
+    inputs: IndexMap<String, Value>,
+    #[serde(default)]
+    fixtures: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct SurfaceActionBody {
+    coord: String,
+    action: String,
+    #[serde(default)]
+    payload: Value,
+    base_revision: u32,
 }
 
 /// What a document needs before it can run: its declared inputs, which are required, and its steps.
@@ -1506,9 +1543,15 @@ struct PreflightBody {
 /// refuse (a privacy violation, a budget overflow, a bad step) is refused here with the same
 /// message, so the form can show it before anyone presses Run.
 async fn preflight(Json(body): Json<PreflightBody>) -> ApiResult<Json<Value>> {
+    let (proc_src, canonical_md) = if body.canonicalize {
+        let res = htn_core::normalize::canonicalize_procedure_md(&body.procedure);
+        (res.markdown.clone(), Some(res.markdown))
+    } else {
+        (body.procedure.clone(), None)
+    };
     let procedure = match body.procedure_path.as_deref() {
-        Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
-        None => parse_document(&body.procedure).map_err(invalid)?,
+        Some(path) => parse_for_path(&proc_src, path).map_err(invalid)?,
+        None => parse_document(&proc_src).map_err(invalid)?,
     };
     let goal = match body
         .goal
@@ -1522,12 +1565,168 @@ async fn preflight(Json(body): Json<PreflightBody>) -> ApiResult<Json<Value>> {
         }),
         None => None,
     };
-    htn_core::ifc::validate_workflow(&procedure, goal.as_ref())
-        .map_err(|error| (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    if body.strict {
+        if let Err(err) = htn_core::parser::check_parallel_write_conflicts(&procedure.steps) {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::to_string(&json!({
+                    "ok": false,
+                    "diagnostics": [htn_core::Diagnostic::from_kernel_error(&err)],
+                    "error": err.to_string(),
+                }))
+                .unwrap_or_else(|_| err.to_string()),
+            ));
+        }
+    }
+    if let Err(err) = htn_core::ifc::validate_workflow(&procedure, goal.as_ref()) {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::to_string(&json!({
+                "ok": false,
+                "diagnostics": [htn_core::Diagnostic::from_kernel_error(&err)],
+                "error": err.to_string(),
+            }))
+            .unwrap_or_else(|_| err.to_string()),
+        ));
+    }
     let report = htn_core::preflight::report(&procedure, goal.as_ref());
-    Ok(Json(
-        serde_json::to_value(report).unwrap_or_else(|_| json!({ "inputs": [], "steps": [] })),
-    ))
+    let mut val = serde_json::to_value(report).unwrap_or_else(|_| json!({ "inputs": [], "steps": [] }));
+    let surfaces: Vec<Value> = procedure
+        .steps
+        .iter()
+        .map(|st| {
+            json!({
+                "coord": st.coord.raw_id,
+                "surface": st.surface.resolve_effective(st),
+                "actions": htn_core::effective_actions(st).iter().map(|a| a.label()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let types: serde_json::Map<String, Value> = procedure
+        .inputs
+        .iter()
+        .map(|(k, decl)| (k.clone(), json!(decl.type_spec.label())))
+        .collect();
+    let theme_uri = procedure.theme.as_deref().unwrap_or("design://kell-parchment");
+    let theme_css = htn_core::DesignTokens::preset(theme_uri).to_css_vars();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("ok".into(), json!(true));
+        obj.insert("diagnostics".into(), json!([]));
+        obj.insert("surfaces".into(), Value::Array(surfaces));
+        obj.insert("types".into(), Value::Object(types));
+        obj.insert("theme_css".into(), json!(theme_css));
+        obj.insert("estimated_cost_inr".into(), json!(procedure.total_step_cost()));
+        if let Some(c) = canonical_md {
+            obj.insert("canonical_md".into(), json!(c));
+        }
+    }
+    Ok(Json(val))
+}
+
+async fn dry_run_room(Json(body): Json<DryRunBody>) -> ApiResult<Json<Value>> {
+    let procedure = match body.procedure_path.as_deref() {
+        Some(path) => parse_for_path(&body.procedure, path).map_err(invalid)?,
+        None => parse_document(&body.procedure).map_err(invalid)?,
+    };
+    let goal = match body
+        .goal
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        Some(text) => Some(parse_goal(text).map_err(invalid)?),
+        None => None,
+    };
+    let report = htn_core::dry_run_workflow(&procedure, goal.as_ref(), body.inputs, &body.fixtures)
+        .map_err(|err| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                serde_json::to_string(&json!({
+                    "ok": false,
+                    "diagnostics": [htn_core::Diagnostic::from_kernel_error(&err)],
+                    "error": err.to_string(),
+                }))
+                .unwrap_or_else(|_| err.to_string()),
+            )
+        })?;
+    Ok(Json(serde_json::to_value(report).unwrap_or_else(|_| json!({"ok": false}))))
+}
+
+async fn room_surface_action(
+    State(state): State<Arc<AppState>>,
+    Path(room_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<SurfaceActionBody>,
+) -> ApiResult<Json<Value>> {
+    let row = load_room(&state, &room_id).await?;
+    authorize(&state, &row, &headers, crate::db::RoomRole::Owner).await?;
+    let mut doc = board_for(&row)?;
+    if doc.revision != body.base_revision {
+        return Err((
+            StatusCode::CONFLICT,
+            serde_json::to_string(&json!({
+                "error": "stale revision",
+                "expected_revision": doc.revision,
+                "actual_revision": body.base_revision,
+            }))
+            .unwrap_or_else(|_| "stale revision".into()),
+        ));
+    }
+    let procedure = parse_document(&row.procedure_text).map_err(invalid)?;
+    let coord = htn_core::StepCoord::parse(&body.coord).map_err(invalid)?;
+    let step = procedure
+        .step(&coord)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("unknown step `{}`", body.coord)))?;
+    let parsed_action = htn_core::UiAction::parse(&body.action).map_err(invalid)?;
+    let allowed = htn_core::effective_actions(step);
+    if !allowed.contains(&parsed_action) {
+        let err = htn_core::KernelError::UndeclaredUiAction {
+            coord: coord.raw_id.clone(),
+            action: body.action.clone(),
+        };
+        return Err((StatusCode::FORBIDDEN, err.to_string()));
+    }
+    match parsed_action {
+        htn_core::UiAction::RerunStep(target) => {
+            let now_u64 = state.now();
+            let invalidated = doc.invalidate_from_step(&target.raw_id, now_u64);
+            doc.status = "RUNNING".to_string();
+            let _ = state
+                .rooms
+                .save_room_state_unleased(
+                    &row.run_id,
+                    &doc.to_html(),
+                    crate::db::QUEUED,
+                    doc.revision as i64,
+                    None,
+                    htn_core::escrow::locked_inr(&doc),
+                    htn_core::escrow::settled_inr(&doc),
+                    None,
+                    now_u64 as i64,
+                )
+                .await
+                .map_err(bad)?;
+            Ok(Json(json!({
+                "ok": true,
+                "action": body.action,
+                "revision": doc.revision,
+                "invalidated": invalidated,
+            })))
+        }
+        htn_core::UiAction::Export(fmt) => Ok(Json(json!({
+            "ok": true,
+            "action": body.action,
+            "format": fmt,
+            "revision": doc.revision,
+        }))),
+        _ => Ok(Json(json!({
+            "ok": true,
+            "action": body.action,
+            "coord": coord.raw_id,
+            "revision": doc.revision,
+            "accepted_payload": body.payload,
+        }))),
+    }
 }
 
 async fn create_room(
@@ -1695,13 +1894,17 @@ fn room_caller(headers: &axum::http::HeaderMap) -> (Option<String>, Option<Strin
 /// against a claim.
 fn caller_subject(state: &AppState, headers: &axum::http::HeaderMap) -> Option<String> {
     match state.subject_signing_key.as_deref() {
-        Some(key) => {
+        Some(keys) => {
             let token = headers
                 .get("x-htn-subject-token")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            crate::identity::verify(key, token, state.now() / 1000)
-                .ok()
+            let now = state.now() / 1000;
+            // Slice 37.7: support comma-separated `current,previous` signing keys for zero-downtime rotation.
+            keys.split(',')
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .find_map(|key| crate::identity::verify(key, token, now).ok())
                 .map(|claims| claims.subject)
         }
         None => room_caller(headers).0,
@@ -1731,7 +1934,7 @@ async fn authorize(
                 .get("x-htn-internal-token")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            if !tokens_match(expected, presented) {
+            if !crate::tokens_match_any(expected, presented) {
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     "this room endpoint requires X-HTN-Internal-Token".to_string(),
@@ -1765,12 +1968,17 @@ async fn authorize(
                 ));
             }
             let now_s = state.now() / 1000;
-            let claims = crate::identity::verify(key, token, now_s).map_err(|reason| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    format!("the subject token was refused: {reason}"),
-                )
-            })?;
+            let claims = key
+                .split(',')
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .find_map(|k| crate::identity::verify(k, token, now_s).ok())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        "the subject token was refused: invalid signature or expired".to_string(),
+                    )
+                })?;
             let (header_subject, header_tenant) = room_caller(headers);
             if let Some(header_subject) = header_subject {
                 if header_subject != claims.subject {
@@ -2012,7 +2220,7 @@ async fn room_canvas(
 ) -> ApiResult<Html<String>> {
     let row = load_room(&state, &room_id).await?;
     authorize(&state, &row, &headers, crate::db::RoomRole::Viewer).await?;
-    Ok(Html(render_canvas(&state, &row)?))
+    Ok(Html(render_canvas(&state, &row, true)?))
 }
 
 async fn room_events(
@@ -2476,7 +2684,7 @@ fn require_internal(state: &AppState, headers: &axum::http::HeaderMap) -> ApiRes
                 .get("x-htn-internal-token")
                 .and_then(|value| value.to_str().ok())
                 .unwrap_or("");
-            if !tokens_match(expected, presented) {
+            if !crate::tokens_match_any(expected, presented) {
                 return Err((
                     StatusCode::UNAUTHORIZED,
                     "this endpoint requires X-HTN-Internal-Token".to_string(),
@@ -2581,7 +2789,7 @@ async fn room_put_blob(
             .header(axum::http::header::CONTENT_TYPE, content_type.clone())
             .body(body.to_vec());
         if let Some(token) = state.internal_token.as_deref() {
-            request = request.header("x-htn-internal-token", token);
+            request = request.header("x-htn-internal-token", crate::primary_token(token));
         }
         let response = request.send().await.map_err(|error| {
             (
@@ -2653,7 +2861,7 @@ async fn room_get_blob(
         );
         let mut request = state.hal.client().get(&url);
         if let Some(token) = state.internal_token.as_deref() {
-            request = request.header("x-htn-internal-token", token);
+            request = request.header("x-htn-internal-token", crate::primary_token(token));
         }
         let response = request.send().await.map_err(|error| {
             (
@@ -3487,7 +3695,7 @@ async fn ingest_otel_traces(
             .and_then(|s| s.strip_prefix("Bearer "))
             .or_else(|| headers.get("x-internal-token").and_then(|v| v.to_str().ok()))
             .unwrap_or("");
-        if !tokens_match(provided, expected) {
+        if !crate::tokens_match_any(expected, provided) {
             return Err((StatusCode::UNAUTHORIZED, "unauthorized otel ingest".to_string()));
         }
     }

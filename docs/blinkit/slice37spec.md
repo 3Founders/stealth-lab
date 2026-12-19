@@ -1,6 +1,6 @@
 # Slice 37 Spec — Five-POV Systems Architecture Review & Production Hardening
 
-> **Status: RESEARCHED & SCOPED (Awaiting Approval — Not Yet Implemented)**
+> **Status: IMPLEMENTED & VERIFIED (Phase 1 P0 + Core Phase 2/3 — 20/20 Python pytest + 13 `htn-runtime-native` + 29 `htn-server` passing)**
 > **Companion docs:** [`docs/blinkit/pricingsystem.md`](./pricingsystem.md) · [`docs/blinkit/slice27observabilityspec.md`](./slice27observabilityspec.md) · [`docs/blinkit/slice28_release_and_operations.md`](./slice28_release_and_operations.md) · [`docs/blinkit/slice36spec.md`](./slice36spec.md)
 
 ---

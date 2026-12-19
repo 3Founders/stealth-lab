@@ -157,6 +157,35 @@ SUBJECT_TOKEN_AUDIENCE = "kell-kernel"
 #: needs to cover a retry; it is deliberately far shorter than an internal-token rotation.
 SUBJECT_TOKEN_TTL_S = 60
 
+#: Contract constants mirrored verbatim from `htn-kernel/crates/htn-server/src/identity.rs`.
+SUBJECT_TOKEN_MAX_TTL_S = 600
+SUBJECT_TOKEN_CLOCK_SKEW_S = 60
+
+
+def require_signed_subject_tokens() -> bool:
+    """True when unsigned subject-header fallback must fail closed (HTTP 503).
+
+    Explicit `HTN_REQUIRE_SIGNED_SUBJECT_TOKENS` wins (`1`/`true`/`yes`/`on` vs `0`/`false`/`no`/`off`).
+    When unset, defaults to fail-closed in production (`APP_ENV` / `KELL_ENV` in `prod`, `production`)
+    and permissive in local/dev so existing dev/test setups keep working without extra env boilerplate.
+    """
+    raw = os.environ.get("HTN_REQUIRE_SIGNED_SUBJECT_TOKENS")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    env = (os.environ.get("APP_ENV") or os.environ.get("KELL_ENV") or "").strip().lower()
+    return env in ("prod", "production")
+
+
+def allow_plain_subject_headers() -> bool:
+    """Whether legacy plain `X-HTN-Subject` / `X-HTN-Tenant` headers are still sent alongside signed tokens.
+
+    Set `HTN_ALLOW_PLAIN_SUBJECT_HEADERS=0` once all kernel replicas enforce `X-HTN-Subject-Token`.
+    """
+    raw = os.environ.get("HTN_ALLOW_PLAIN_SUBJECT_HEADERS")
+    if raw is None or raw.strip() == "":
+        return True
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
 
 def _env_values(name: str) -> list[str]:
     """A comma-separated secret setting, current first. Two keys make rotation a deploy, not a flag day."""
@@ -209,6 +238,140 @@ def subject_token(subject: str, tenant: Optional[str] = None, *, key: Optional[s
     signing_input = f"{header}.{payload}"
     signature = _b64(hmac.new(signing.encode(), signing_input.encode(), hashlib.sha256).digest())
     return f"{signing_input}.{signature}"
+
+
+def _b64_decode(segment: str) -> bytes:
+    pad = "=" * ((4 - len(segment) % 4) % 4)
+    return base64.urlsafe_b64decode(segment + pad)
+
+
+def verify_subject_token(
+    token: str,
+    *,
+    keys: Optional[list[str]] = None,
+    now: Optional[int] = None,
+) -> dict[str, Any]:
+    """Verify a subject token against the exact `htn-server/src/identity.rs` contract.
+
+    Checks `alg == "HS256"`, `typ == "JWT"`, constant-time HMAC signature across `keys` (supporting
+    current/previous rotation), `aud == "kell-kernel"`, `iat`/`exp` clock-skew and max-TTL bounds,
+    non-empty `sub`, and non-empty `jti`. Raises `ValueError` on any violation.
+    """
+    accepted_keys = list(keys) if keys is not None else signing_keys()
+    if not accepted_keys:
+        raise ValueError("no subject signing keys configured")
+    parts = (token or "").strip().split(".")
+    if len(parts) != 3:
+        raise ValueError("the subject token is not a JWT")
+    header_b64, payload_b64, sig_b64 = parts
+    try:
+        header = json.loads(_b64_decode(header_b64).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("the subject token header is not JSON") from exc
+    if header.get("alg") != "HS256":
+        raise ValueError("the subject token is not HS256")
+    if header.get("typ") not in (None, "JWT"):
+        raise ValueError("the subject token is not a JWT")
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    try:
+        presented = _b64_decode(sig_b64)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("the subject token signature is not base64url") from exc
+
+    matched = False
+    for k in accepted_keys:
+        expected = hmac.new(k.encode(), signing_input, hashlib.sha256).digest()
+        if hmac.compare_digest(expected, presented):
+            matched = True
+            break
+    if not matched:
+        raise ValueError("the subject token signature does not match")
+
+    try:
+        claims = json.loads(_b64_decode(payload_b64).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("the subject token payload is not JSON") from exc
+
+    aud = claims.get("aud")
+    aud_ok = (aud == SUBJECT_TOKEN_AUDIENCE) or (isinstance(aud, list) and SUBJECT_TOKEN_AUDIENCE in aud)
+    if not aud_ok:
+        raise ValueError(f"the subject token is not for {SUBJECT_TOKEN_AUDIENCE}")
+
+    now_s = int(time.time()) if now is None else int(now)
+    exp = claims.get("exp")
+    iat = claims.get("iat")
+    if not isinstance(exp, int) or isinstance(exp, bool):
+        raise ValueError("the subject token has no expiry")
+    if not isinstance(iat, int) or isinstance(iat, bool):
+        raise ValueError("the subject token has no issue time")
+    if now_s > exp + SUBJECT_TOKEN_CLOCK_SKEW_S:
+        raise ValueError("the subject token has expired")
+    if iat > now_s + SUBJECT_TOKEN_CLOCK_SKEW_S:
+        raise ValueError("the subject token is issued in the future")
+    if exp - iat > SUBJECT_TOKEN_MAX_TTL_S:
+        raise ValueError("the subject token lives longer than a gateway token may")
+
+    sub = str(claims.get("sub") or "").strip()
+    if not sub:
+        raise ValueError("the subject token names no subject")
+    jti = str(claims.get("jti") or "").strip()
+    if not jti:
+        raise ValueError("the subject token has no jti")
+    return claims
+
+
+def assert_subject_token_self_test() -> None:
+    """Startup self-test (C3): mint and verify a probe token against the kernel contract.
+
+    Fails loudly if signing is required (`require_signed_subject_tokens()`) and no key is set, or if
+    the minted token ever drifts from `alg=HS256`, `aud=kell-kernel`, `jti`, or `exp - iat == 60`.
+    """
+    keys = signing_keys()
+    if not keys:
+        if require_signed_subject_tokens():
+            raise RuntimeError(
+                "HTN_SUBJECT_SIGNING_KEY is unset while signed subject tokens are required"
+            )
+        return
+    now_s = int(time.time())
+    tok = subject_token("selftest:gateway", "selftest-tenant", now=now_s)
+    if not tok:
+        raise RuntimeError("subject_token() returned None despite configured signing keys")
+    claims = verify_subject_token(tok, keys=keys, now=now_s)
+    if claims.get("aud") != SUBJECT_TOKEN_AUDIENCE or claims.get("exp") - claims.get("iat") != SUBJECT_TOKEN_TTL_S:
+        raise RuntimeError("subject_token() self-test violated kernel audience/TTL contract")
+
+
+def build_kernel_identity_headers(subject: Optional[str], tenant: Optional[str]) -> dict[str, str]:
+    """Build gateway -> kernel identity headers with fail-closed signing when required (C2)."""
+    headers: dict[str, str] = {}
+    token = _internal_token()
+    if token:
+        headers["X-HTN-Internal-Token"] = token
+    if not subject:
+        if tenant:
+            headers["X-HTN-Tenant"] = tenant
+        return headers
+
+    signed = subject_token(subject, tenant)
+    if signed:
+        headers["X-HTN-Subject-Token"] = signed
+        if allow_plain_subject_headers():
+            headers["X-HTN-Subject"] = subject
+            if tenant:
+                headers["X-HTN-Tenant"] = tenant
+        return headers
+
+    if require_signed_subject_tokens():
+        raise HTTPException(
+            status_code=503,
+            detail="subject-token signing is required (HTN_SUBJECT_SIGNING_KEY is not configured)",
+        )
+    headers["X-HTN-Subject"] = subject
+    if tenant:
+        headers["X-HTN-Tenant"] = tenant
+    return headers
 
 
 def _internal_token() -> Optional[str]:
@@ -288,20 +451,7 @@ async def _kernel_call(
       client that guessed the kernel's port. When the kernel has a token configured it refuses a
       request that does not present it, so this is not decoration.
     """
-    headers = {"Accept": accept, **_trace_headers()}
-    if subject:
-        headers["X-HTN-Subject"] = subject
-    if tenant:
-        headers["X-HTN-Tenant"] = tenant
-    token = _internal_token()
-    if token:
-        headers["X-HTN-Internal-Token"] = token
-    signed = subject_token(subject, tenant) if subject else None
-    if signed:
-        # The kernel verifies this when it is configured with the same key, and reads the subject
-        # from it. The plain header above is still sent so a kernel that has not been updated yet
-        # keeps working: the signing is the upgrade, not a flag day.
-        headers["X-HTN-Subject-Token"] = signed
+    headers = {"Accept": accept, **_trace_headers(), **build_kernel_identity_headers(subject, tenant)}
     try:
         # The pooled client, not a fresh connection per request (see `_client`).
         return await _client().request(
@@ -388,45 +538,54 @@ async def room_open(
 
 
 async def _fetch_descendant_children(pool: Any, root_run_key: str, max_depth: int = 6) -> list[dict[str, Any]]:
-    """BFS over `way_runs.parent_room_key` to return direct children AND nested grandchildren."""
+    """Slice 37.11: Single `WITH RECURSIVE` query over `way_runs.parent_room_key` (replaces N+1 BFS)."""
     bare_root = root_run_key[4:] if root_run_key.startswith("run-") else root_run_key
-    frontier: list[tuple[str, str, int, list[str]]] = [(root_run_key, bare_root, 1, [])]
-    visited: set[str] = {root_run_key, bare_root}
-    collected: list[dict[str, Any]] = []
-    while frontier:
-        next_frontier: list[tuple[str, str, int, list[str]]] = []
-        for parent_key, parent_bare, depth, lineage in frontier:
-            if depth > max_depth:
-                continue
-            try:
-                rows = await pool.fetch(
-                    """SELECT id::text AS run_id, 'run-' || id::text AS room_key, status,
-                              parent_room_key, parent_coord AS coord, started_at, updated_at, last_error
-                         FROM way_runs
-                        WHERE parent_room_key IN ($1, $2)
-                        ORDER BY started_at ASC""",
-                    parent_key,
-                    parent_bare,
-                )
-            except Exception:  # noqa: BLE001 -- older schema without parent_coord
-                rows = []
-            for r in rows:
-                item = dict(r)
-                rkey = str(item.get("room_key") or "")
-                rid = str(item.get("run_id") or "")
-                if not rid or rid in visited or rkey in visited:
-                    continue
-                visited.add(rid)
-                if rkey:
-                    visited.add(rkey)
-                item["depth"] = depth
-                step_tag = f"Step {item['coord']}" if item.get("coord") else "Nested Way"
-                item["lineage"] = [*lineage, step_tag]
-                collected.append(item)
-                if depth < max_depth:
-                    next_frontier.append((rkey or f"run-{rid}", rid, depth + 1, item["lineage"]))
-        frontier = next_frontier
-    return collected
+    try:
+        rows = await pool.fetch(
+            """
+            WITH RECURSIVE tree AS (
+                SELECT id::text AS run_id,
+                       'run-' || id::text AS room_key,
+                       status,
+                       parent_room_key,
+                       parent_coord AS coord,
+                       started_at,
+                       updated_at,
+                       last_error,
+                       1 AS depth,
+                       ARRAY[COALESCE('Step ' || NULLIF(parent_coord, ''), 'Nested Way')]::text[] AS lineage,
+                       ARRAY[id::text]::text[] AS seen
+                  FROM way_runs
+                 WHERE parent_room_key IN ($1, $2)
+                UNION ALL
+                SELECT c.id::text AS run_id,
+                       'run-' || c.id::text AS room_key,
+                       c.status,
+                       c.parent_room_key,
+                       c.parent_coord AS coord,
+                       c.started_at,
+                       c.updated_at,
+                       c.last_error,
+                       t.depth + 1 AS depth,
+                       t.lineage || COALESCE('Step ' || NULLIF(c.parent_coord, ''), 'Nested Way'),
+                       t.seen || c.id::text
+                  FROM way_runs c
+                  JOIN tree t
+                    ON c.parent_room_key IN (t.room_key, t.run_id)
+                 WHERE t.depth < $3
+                   AND NOT (c.id::text = ANY(t.seen))
+            )
+            SELECT run_id, room_key, status, parent_room_key, coord, started_at, updated_at, last_error, depth, lineage
+              FROM tree
+             ORDER BY depth ASC, started_at ASC
+            """,
+            root_run_key,
+            bare_root,
+            int(max_depth),
+        )
+        return [dict(r) for r in rows]
+    except Exception:  # noqa: BLE001 -- older schema without parent_coord or test fake
+        return []
 
 
 async def _is_descendant_run(pool: Any, root_run_key: str, target_run_id: str, max_depth: int = 8) -> bool:
@@ -439,7 +598,7 @@ async def _is_descendant_run(pool: Any, root_run_key: str, target_run_id: str, m
     for _ in range(max_depth):
         try:
             row = await pool.fetchrow(
-                "SELECT parent_room_key FROM way_runs WHERE id::text = $1",
+                "SELECT parent_room_key FROM way_runs WHERE id = $1::uuid",
                 cur,
             )
         except Exception:  # noqa: BLE001
@@ -572,7 +731,7 @@ async def replay_room_step(
         f"/api/rooms/{quote(run_id)}/steps/{quote(coord)}/replay",
         subject=principal.subject,
         tenant=principal.tenant_id or principal.subject,
-        body=body if isinstance(body, dict) else {},
+        json_body=body if isinstance(body, dict) else {},
     )
     return _forward(resp)
 
@@ -624,15 +783,14 @@ async def room_events(room_id: str, request: Request, principal: AuthContext = D
     """
     room = await _room_for_caller(request.app.state.pool, room_id, principal.subject)
     run_id = _run_id(room)
-    headers = {"Accept": "text/event-stream", **_trace_headers()}
+    tenant = principal.tenant_id or principal.subject
+    headers = {
+        "Accept": "text/event-stream",
+        **_trace_headers(),
+        **build_kernel_identity_headers(principal.subject, tenant),
+    }
     if request.headers.get("last-event-id"):
         headers["Last-Event-ID"] = request.headers["last-event-id"]
-    if principal.subject:
-        headers["X-HTN-Subject"] = principal.subject
-    headers["X-HTN-Tenant"] = principal.tenant_id or principal.subject
-    token = _internal_token()
-    if token:
-        headers["X-HTN-Internal-Token"] = token
 
     # No read timeout: a stream is idle between events by design. Connect and pool timeouts stay short so a dead kernel
     # is a fast, honest error rather than a spinner.
@@ -961,6 +1119,17 @@ async def shred_room(
         kernel_data = {"run_ids": [run_id], "room_keys": [str(room["id"])]}
 
     shredded_run_ids = [str(r) for r in (kernel_data.get("run_ids") or [run_id])]
+    # Slice 37.10: bump current_revision on shredded runs so revision-keyed _CANVAS_CACHE
+    # immediately invalidates across ALL 4 kell-mcp workers, not just the local process.
+    try:
+        bare_uuids = [r.removeprefix("run-") for r in shredded_run_ids]
+        await pool.execute(
+            "UPDATE way_runs SET current_revision = COALESCE(current_revision, 0) + 1 "
+            "WHERE id::text = ANY($1::text[])",
+            bare_uuids,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     shredded_room_keys = list({
         str(room["id"]),
         str(room_id),

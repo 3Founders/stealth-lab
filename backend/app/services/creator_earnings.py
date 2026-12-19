@@ -709,21 +709,77 @@ async def _give_back(conn: Any, payout_id: str, status: str, error: str) -> None
 # ------------------------------------------------------------------ the sweep
 
 async def sweep(pool: Any, *, client: Any = None) -> Optional[dict[str, Any]]:
-    """The whole cycle once. None when another replica holds the lock."""
-    async with pool.acquire() as conn:
-        if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", LOCK_KEY):
-            return None
-        try:
-            from app.services import way_margins
+    """Slice 37.9: PgBouncer-safe transactional sweep — never holds a DB connection across 30s HTTP calls.
+    Phase 1 runs pure-DB accrual/release under a transaction-scoped `pg_try_advisory_xact_lock`, commits,
+    and releases the connection; Phase 2 runs external RazorpayX/provider calls with short per-item DB updates."""
+    from app.services import way_margins
 
-            out: dict[str, Any] = {"accrued": await accrue(conn), "reversed": await reverse_refunded(conn),
-                                   "released": await release(conn), "fees": await way_margins.fill_fees(conn)}
+    due_creators: list[str] = []
+    open_payouts: list[dict[str, Any]] = []
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            if not await conn.fetchval("SELECT pg_try_advisory_xact_lock($1)", LOCK_KEY):
+                return None
+            out: dict[str, Any] = {
+                "accrued": await accrue(conn),
+                "reversed": await reverse_refunded(conn),
+                "released": await release(conn),
+                "fees": await way_margins.fill_fees(conn),
+            }
             if payouts_on():
-                out["settled"] = await settle(conn, client=client)
-                out["paid"] = await pay(conn, client=client, pool=pool)
-            return out
-        finally:
-            await conn.execute("SELECT pg_advisory_unlock($1)", LOCK_KEY)
+                open_payouts = [
+                    dict(r)
+                    for r in await conn.fetch(
+                        "SELECT id::text AS id, razorpay_payout_id AS rid FROM creator_payouts "
+                        "WHERE status IN ('created', 'queued', 'pending', 'processing') "
+                        "AND razorpay_payout_id <> ''"
+                    )
+                ]
+                due_creators = [
+                    str(r["creator"])
+                    for r in await conn.fetch(
+                        """SELECT e.creator_user_id AS creator
+                           FROM creator_earnings e
+                           JOIN creator_payout_accounts a ON a.creator_user_id = e.creator_user_id
+                          WHERE e.status = 'payable' AND e.payout_id IS NULL
+                            AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
+                            AND NOT EXISTS (
+                                SELECT 1 FROM creator_payouts p
+                                 WHERE p.creator_user_id = e.creator_user_id
+                                   AND p.status IN ('created', 'queued', 'pending', 'processing')
+                            )
+                          GROUP BY 1
+                         HAVING sum(e.amount_paise) >= $1""",
+                        MIN_UPI_PAISE,
+                    )
+                ]
+
+    # DB connection is now released back to pool before any external RazorpayX/Cashfree/Dots HTTP calls!
+    if payouts_on():
+        settled_n = 0
+        for p in open_payouts:
+            try:
+                resp = await _rzp("GET", f"/payouts/{p['rid']}", client=client)
+            except Exception:  # noqa: BLE001
+                continue
+            status = resp.get("status")
+            if status in OPEN + ("processed",) + DONE_BAD:
+                async with pool.acquire() as conn:
+                    await _finish(conn, p["id"], status, resp)
+                settled_n += 1
+        out["settled"] = settled_n
+
+        paid_rows: list[dict[str, Any]] = []
+        for creator_id in due_creators:
+            try:
+                res = await withdraw_now(pool, creator_id, client=client)
+                paid_rows.append(res)
+            except PayoutError:
+                continue
+            except Exception:  # noqa: BLE001
+                log.warning("sweep payout for %s failed; retrying next sweep", creator_id, exc_info=True)
+        out["paid"] = paid_rows
+    return out
 
 
 def start(pool: Any) -> Optional[asyncio.Task]:

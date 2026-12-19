@@ -172,6 +172,25 @@ pub async fn post_json_with_timeout(
     post_json_inner(client, url, body, headers, timeout, None).await
 }
 
+/// Slice 37.12: AWS Builders' Library Full Jitter (`random(0, min(cap, base * 2^attempt))`).
+/// Uses a fast atomic-mixed clock hash so we need zero extra PRNG crate dependencies.
+fn full_jitter_ms(base_ms: u64, cap_ms: u64, attempt: u64) -> u64 {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let exp_bound = base_ms
+        .saturating_mul(1u64 << attempt.min(6))
+        .min(cap_ms)
+        .max(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mixed = nanos
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(seq.wrapping_mul(1442695040888963407));
+    (mixed % exp_bound).max(150)
+}
+
 async fn post_json_inner(
     client: &reqwest::Client,
     url: &str,
@@ -201,7 +220,7 @@ async fn post_json_inner(
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().parse::<u64>().ok())
                         .map(|secs| secs.clamp(1, 8) * 1000)
-                        .unwrap_or(1500 * (attempt + 1));
+                        .unwrap_or_else(|| full_jitter_ms(1200, 6000, attempt));
                     // Release the bulkhead permit BEFORE sleeping so retry backoffs never starve slots.
                     drop(response);
                     drop(permit);
@@ -227,7 +246,7 @@ async fn post_json_inner(
                 last_err = format!("POST {url} [{kind}]: {e}{src}");
                 // Retry on transient connect/socket drops (e.g. rolling deploy drain), never on full timeout.
                 if attempt < 2 && !e.is_timeout() {
-                    tokio::time::sleep(Duration::from_millis(1200 * (attempt + 1))).await;
+                    tokio::time::sleep(Duration::from_millis(full_jitter_ms(1000, 5000, attempt))).await;
                     continue;
                 }
                 return Err(HalError::Transport(last_err));

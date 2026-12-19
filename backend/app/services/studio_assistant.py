@@ -130,13 +130,15 @@ async def _pg_window_count(pool: Any, key: str, window_sec: int) -> Optional[int
     if pool is None:
         return None
     try:
-        bucket = int(time.time() // window_sec)
+        from datetime import datetime, timezone
+        now_s = int(time.time())
+        win_start = datetime.fromtimestamp((now_s // window_sec) * window_sec, tz=timezone.utc)
         row = await pool.fetchrow(
-            "SELECT count FROM rate_windows WHERE key = $1 AND bucket = $2",
+            "SELECT hits FROM rate_windows WHERE key = $1 AND window_start = $2",
             key,
-            bucket,
+            win_start,
         )
-        return int(row["count"]) if row is not None else 0
+        return int(row["hits"]) if row is not None else 0
     except Exception:  # noqa: BLE001
         return None
 
@@ -145,21 +147,23 @@ async def _pg_window_consume(pool: Any, key: str, limit: int, window_sec: int) -
     if pool is None:
         return None
     try:
+        from datetime import datetime, timezone
         now_s = int(time.time())
         bucket = now_s // window_sec
+        win_start = datetime.fromtimestamp(bucket * window_sec, tz=timezone.utc)
         retry_after = max(1, (bucket + 1) * window_sec - now_s)
         row = await pool.fetchrow(
             """
-            INSERT INTO rate_windows (key, bucket, count)
+            INSERT INTO rate_windows (key, window_start, hits)
             VALUES ($1, $2, 1)
-            ON CONFLICT (key, bucket) DO UPDATE
-              SET count = rate_windows.count + 1
-            RETURNING count
+            ON CONFLICT (key, window_start) DO UPDATE
+              SET hits = rate_windows.hits + 1
+            RETURNING hits
             """,
             key,
-            bucket,
+            win_start,
         )
-        cnt = int(row["count"]) if row is not None else 1
+        cnt = int(row["hits"]) if row is not None else 1
         if cnt > limit:
             return False, limit, retry_after
         return True, cnt, 0
@@ -274,7 +278,7 @@ def extract_tagged_docs(text: str) -> tuple[str, Optional[str], Optional[str]]:
 
 
 async def preflight_procedure(procedure_md: str) -> tuple[bool, Optional[str]]:
-    """Validate `procedure_md` against `kell-kernel` `POST /api/preflight` (fail-open if kernel unset)."""
+    """Validate `procedure_md` against `kell-kernel` `POST /api/rooms/preflight` (fail-open if kernel unset)."""
     kernel_url = (os.environ.get("HTN_KERNEL_URL") or "").strip().rstrip("/")
     if not kernel_url:
         return True, None
@@ -285,8 +289,8 @@ async def preflight_procedure(procedure_md: str) -> tuple[bool, Optional[str]]:
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(
-                f"{kernel_url}/api/preflight",
-                json={"procedure": procedure_md},
+                f"{kernel_url}/api/rooms/preflight",
+                json={"procedure_md": procedure_md},
                 headers=headers,
             )
             if 200 <= resp.status_code < 300:

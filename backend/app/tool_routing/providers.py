@@ -71,7 +71,9 @@ class ToolEmbedder:
                     status = getattr(getattr(exc, "response", None), "status_code", None)
                     if attempt == 4 or (status is not None and status < 500 and status != 429):
                         raise
-                    await asyncio.sleep(2 * 2 ** attempt)
+                    import random as _random
+                    # Slice 37.12: AWS Builders' Library Full Jitter to avoid synchronized retry storms.
+                    await asyncio.sleep(_random.uniform(0.25, min(30.0, 2.0 * (2 ** attempt))))
             raise RuntimeError("unreachable")
         finally:
             if self._client is None:

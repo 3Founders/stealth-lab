@@ -47,9 +47,24 @@ pub struct PgStore {
 
 impl PgStore {
     pub async fn connect(url: &str) -> Result<Self, String> {
+        let mut options: sqlx::postgres::PgConnectOptions = url
+            .parse()
+            .map_err(|e| format!("parsing product database URL: {e}"))?;
+        if let Some(cap) = std::env::var("HTN_PG_STATEMENT_CACHE")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            options = options.statement_cache_capacity(cap);
+        }
+        let options = options
+            .application_name("htn-server-store")
+            .options([("statement_timeout", "30000")]);
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(8)
-            .connect(url)
+            .acquire_timeout(std::time::Duration::from_secs(5))
+            .max_lifetime(std::time::Duration::from_secs(1800))
+            .idle_timeout(std::time::Duration::from_secs(300))
+            .connect_with(options)
             .await
             .map_err(|e| format!("connecting to the product database: {e}"))?;
         Ok(Self { pool })

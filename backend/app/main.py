@@ -34,10 +34,25 @@ from app.db.session import close_pool, create_pool
 from app.services import ingestion_scheduler
 from app.services.authn import assert_boot_posture, install_actor_middleware, oidc_configured
 
-logging.basicConfig(
-    level=logging.INFO,
-    format='{"ts":"%(asctime)s","level":"%(levelname)s","component":"%(name)s","message":"%(message)s"}',
-)
+class _JsonLogFormatter(logging.Formatter):
+    """Slice 37.15: Properly JSON-escaped structured logs (prevents quotes/newlines breaking log lines)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        import json as _json
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "component": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return _json.dumps(payload, ensure_ascii=False)
+
+
+_root_handler = logging.StreamHandler()
+_root_handler.setFormatter(_JsonLogFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[_root_handler], force=True)
 
 
 async def _goal_rankings_loop(pool: Any) -> None:
@@ -272,6 +287,9 @@ app.include_router(ads.router)
 app.include_router(studio.router)
 app.include_router(admin_metrics.router)
 app.include_router(attribution.router)
+from app.api import coding_agent_api as _coding_agent_api, github_app as _github_app_api  # noqa: E402
+app.include_router(_coding_agent_api.router)
+app.include_router(_github_app_api.router)
 
 
 @app.get("/health")

@@ -472,11 +472,23 @@ impl Server {
             (None, None) => None,
         };
 
+        let (events, _) = broadcast::channel(512);
+        let stream_events_tx = events.clone();
+
         let mut hal = NativeHal::new()?
             .with_callback_secret(config.callback_secret.clone())
             .with_blob_reader(Arc::new(RoomBlobReader {
                 rooms: Arc::clone(&rooms),
                 blob_key,
+            }))
+            .with_stream_sink(Arc::new(move |run_id, kind, detail| {
+                let _ = stream_events_tx.send(RunEvent {
+                    kind: kind.to_string(),
+                    run_id: run_id.to_string(),
+                    revision: 0,
+                    status: "RUNNING".to_string(),
+                    detail,
+                });
             }))
             // A document may name any URL, so a name that resolves inside the network is refused
             // before a socket is opened. A deployment that runs against a private endpoint (a local
@@ -520,7 +532,6 @@ impl Server {
             _ => None,
         };
 
-        let (events, _) = broadcast::channel(512);
         let state = Arc::new(AppState {
             db,
             rooms,
@@ -679,7 +690,7 @@ impl htn_runtime_native::BlobReader for RoomBlobReader {
     }
 }
 
-/// Constant-time comparison for the callback token.
+/// Constant-time comparison for a single token.
 pub(crate) fn tokens_match(left: &str, right: &str) -> bool {
     if left.len() != right.len() {
         return false;
@@ -689,4 +700,28 @@ pub(crate) fn tokens_match(left: &str, right: &str) -> bool {
         difference |= a ^ b;
     }
     difference == 0
+}
+
+/// Slice 37.7: constant-time verification against a comma-separated `current,previous` token list
+/// for zero-downtime secret rotation (matching Python `internal_auth.py`).
+pub(crate) fn tokens_match_any(configured: &str, presented: &str) -> bool {
+    if presented.is_empty() {
+        return false;
+    }
+    let mut matched = false;
+    for candidate in configured.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if tokens_match(candidate, presented) {
+            matched = true;
+        }
+    }
+    matched
+}
+
+/// Primary (first) token from a comma-separated `current,previous` secret list for outbound calls.
+pub(crate) fn primary_token(configured: &str) -> &str {
+    configured
+        .split(',')
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or(configured)
 }

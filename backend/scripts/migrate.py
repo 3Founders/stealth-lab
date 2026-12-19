@@ -133,10 +133,63 @@ def _build_plan(target: str = "control") -> list[tuple[Path, str]]:
     return [(f, "schema") for f in _real_files(DB_DIR) if _target_of(f) == target]
 
 
-async def run(dsn: str, dry_run: bool = False, status_only: bool = False, target: str = "control") -> int:
+MIGRATE_ADVISORY_LOCK_ID = 742138910
+
+
+def _is_no_transaction(sql: str) -> bool:
+    """Return True if the migration opts out of wrapping in BEGIN/COMMIT (e.g. CREATE INDEX CONCURRENTLY)."""
+    for line in sql.splitlines()[:8]:
+        norm = line.strip().lower().replace(" ", "")
+        if norm in ("--no-transaction", "--notransaction"):
+            return True
+    return False
+
+
+async def _exec_with_lock_retry(conn: asyncpg.Connection, sql: str, *, transactional: bool) -> None:
+    """Run migration SQL with a 2s lock_timeout and bounded retry on LockNotAvailable (55P03)."""
+    max_attempts = 5
+    for attempt in range(1, max_attempts + 1):
+        try:
+            if transactional:
+                async with conn.transaction():
+                    await conn.execute("SET LOCAL lock_timeout = '2s'")
+                    await conn.execute(sql)
+            else:
+                await conn.execute("SET lock_timeout = '2s'")
+                try:
+                    await conn.execute(sql)
+                finally:
+                    await conn.execute("RESET lock_timeout")
+            return
+        except asyncpg.exceptions.LockNotAvailableError:
+            if attempt == max_attempts:
+                raise
+            wait_s = min(10.0, 1.5 * attempt)
+            print(f"  lock busy (attempt {attempt}/{max_attempts}), retrying in {wait_s:.1f}s ...")
+            await asyncio.sleep(wait_s)
+
+
+async def run(
+    dsn: str,
+    dry_run: bool = False,
+    status_only: bool = False,
+    target: str = "control",
+    allow_pooler: bool = False,
+) -> int:
+    if not dry_run and not status_only and not allow_pooler and "-pooler" in dsn:
+        raise RuntimeError(
+            "Refusing to run DDL migrations through a PgBouncer '-pooler' DSN "
+            "(session advisory locks & CONCURRENTLY indexes require a direct connection). "
+            "Pass MIGRATE_DATABASE_URL (direct Neon DSN) or --allow-pooler."
+        )
     conn = await asyncpg.connect(dsn)
     exit_code = 0
+    locked = False
     try:
+        if not dry_run and not status_only:
+            # Slice 37.5: serialize concurrent multi-replica container startups via advisory lock.
+            await conn.execute("SELECT pg_advisory_lock($1)", MIGRATE_ADVISORY_LOCK_ID)
+            locked = True
         await _ensure_ledger(conn)
 
         for path, kind in _build_plan(target):
@@ -167,17 +220,22 @@ async def run(dsn: str, dry_run: bool = False, status_only: bool = False, target
 
             print(f"applying  {path.name} ...")
             sql = path.read_text()
-            async with conn.transaction():
-                await conn.execute(sql)
-                await conn.execute(
-                    "INSERT INTO schema_migrations (filename, checksum, kind) "
-                    "VALUES ($1, $2, $3)",
-                    path.name, checksum, kind,
-                )
+            no_tx = _is_no_transaction(sql)
+            await _exec_with_lock_retry(conn, sql, transactional=not no_tx)
+            await conn.execute(
+                "INSERT INTO schema_migrations (filename, checksum, kind) "
+                "VALUES ($1, $2, $3) ON CONFLICT (filename) DO NOTHING",
+                path.name, checksum, kind,
+            )
             print(f"applied   {path.name}")
 
         return exit_code
     finally:
+        if locked:
+            try:
+                await conn.execute("SELECT pg_advisory_unlock($1)", MIGRATE_ADVISORY_LOCK_ID)
+            except Exception:  # noqa: BLE001
+                pass
         await conn.close()
 
 
@@ -198,6 +256,7 @@ def main() -> int:
                     help="control (default: control database / knowledge shards) or search (project B)")
     ap.add_argument("--dry-run", action="store_true", help="show what would run, apply nothing")
     ap.add_argument("--status", action="store_true", help="show ledger state, apply nothing")
+    ap.add_argument("--allow-pooler", action="store_true", help="allow running against a PgBouncer -pooler DSN")
     args = ap.parse_args()
     if args.dsn is None:
         args.dsn = os.environ.get("SEARCH_DATABASE_URL" if args.target == "search" else "DATABASE_URL")
@@ -209,7 +268,9 @@ def main() -> int:
         print("ERROR: --dry-run and --status are mutually exclusive.")
         return 1
 
-    return asyncio.run(run(args.dsn, dry_run=args.dry_run, status_only=args.status, target=args.target))
+    return asyncio.run(
+        run(args.dsn, dry_run=args.dry_run, status_only=args.status, target=args.target, allow_pooler=args.allow_pooler)
+    )
 
 
 if __name__ == "__main__":

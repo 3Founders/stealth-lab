@@ -23,13 +23,21 @@ pub struct PgBank {
 
 impl PgBank {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        let options: sqlx::postgres::PgConnectOptions = url.parse()?;
+        let mut options: sqlx::postgres::PgConnectOptions = url.parse()?;
+        if let Some(cap) = std::env::var("HTN_PG_STATEMENT_CACHE")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+        {
+            options = options.statement_cache_capacity(cap);
+        }
         let options = options
             .application_name("htn-server-bank")
             .options([("statement_timeout", "15000")]);
         let pool = PgPoolOptions::new()
             .max_connections(4)
             .acquire_timeout(std::time::Duration::from_secs(5))
+            .max_lifetime(std::time::Duration::from_secs(1800))
+            .idle_timeout(std::time::Duration::from_secs(300))
             .connect_with(options)
             .await?;
         Ok(Self { pool })

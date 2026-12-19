@@ -67,12 +67,17 @@ def _require_kernel(request: Request) -> None:
 
 
 async def _room_id(pool: Any, room_key: str) -> str:
-    """Resolve a product room id or a kernel room key to the product room id."""
-    row = await pool.fetchrow(
-        "SELECT id::text AS id FROM rooms "
-        " WHERE id::text = $1 OR way_run_id = $1",
-        room_key,
-    )
+    """Resolve a product room id or a kernel room key to the product room id using indexed lookups (Slice 37.11)."""
+    import uuid as _uuid
+
+    row = None
+    try:
+        _uuid.UUID(str(room_key))
+        row = await pool.fetchrow("SELECT id::text AS id FROM rooms WHERE id = $1::uuid", str(room_key))
+    except ValueError:
+        row = None
+    if row is None:
+        row = await pool.fetchrow("SELECT id::text AS id FROM rooms WHERE way_run_id = $1", str(room_key))
     if row is None:
         raise HTTPException(status_code=404, detail="no such room")
     return row["id"]

@@ -338,17 +338,13 @@ async def wait_for_question_sse(
 
     room = await room_canvas._room_for_caller(pool, room_id, owner_id)
     run_id = room_canvas._run_id(room)
-    headers = {"Accept": "text/event-stream", **room_canvas._trace_headers()}
+    headers = {
+        "Accept": "text/event-stream",
+        **room_canvas._trace_headers(),
+        **room_canvas.build_kernel_identity_headers(owner_id, owner_id),
+    }
     if last_event_id:
         headers["Last-Event-ID"] = last_event_id
-    headers["X-HTN-Subject"] = owner_id
-    headers["X-HTN-Tenant"] = owner_id
-    tok = room_canvas._internal_token()
-    if tok:
-        headers["X-HTN-Internal-Token"] = tok
-    signed = room_canvas.subject_token(owner_id, owner_id)
-    if signed:
-        headers["X-HTN-Subject-Token"] = signed
 
     deadline = time.monotonic() + cap_s
     queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
@@ -372,6 +368,13 @@ async def wait_for_question_sse(
             pass
         finally:
             await queue.put(None)
+
+    _RELEVANT_EVENTS = frozenset({
+        "step_suspended", "suspended", "human_callback", "waiting", "pause",
+        "run_completed", "completed", "verified", "done", "failed", "rolled_back", "cancelled",
+        "step_failed", "status", "revision",
+    })
+    current_event_name = ""
 
     pump_task = asyncio.create_task(_pump_kernel())
     try:
@@ -398,8 +401,21 @@ async def wait_for_question_sse(
                 payload = json.dumps({"event": ev_kind, **latest}, ensure_ascii=False)
                 yield f"id: {ev_id}\nevent: {ev_kind}\ndata: {payload}\n\n".encode("utf-8")
                 return
+            if line.startswith("event:"):
+                current_event_name = line[6:].strip().lower()
+                continue
             if line.startswith("data:"):
-                # Kernel emitted an event — inspect room state to see if we transitioned to suspended/terminal.
+                raw_data = line[5:].strip().lower()
+                # Slice 37.2: skip per-token/chunk frames; only inspect Postgres + kernel on state transitions.
+                is_transition = (
+                    (current_event_name in _RELEVANT_EVENTS)
+                    or (not current_event_name and any(tok in raw_data for tok in (
+                        "suspend", "waiting", "pause", "verified", "rolled_back", "failed", "done", "cancelled", "human",
+                    )))
+                )
+                current_event_name = ""
+                if not is_transition:
+                    continue
                 latest = await get_pending_question(pool, room_id=room_id, owner_id=owner_id)
                 mark_agent_connected(room_id, agent_client=agent_client)
                 if latest["is_terminal"]:

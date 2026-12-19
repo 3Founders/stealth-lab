@@ -43,7 +43,16 @@ pub struct PgRooms {
 
 impl PgRooms {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        let options: PgConnectOptions = url.parse()?;
+        let mut options: PgConnectOptions = url.parse()?;
+        // Slice 37.6: Neon PgBouncer 1.21+ supports protocol-level prepared statements; expose an
+        // env escape hatch (`HTN_PG_STATEMENT_CACHE=0`) if a pooler ever disables them.
+        if let Ok(cap) = std::env::var("HTN_PG_STATEMENT_CACHE")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .ok_or(())
+        {
+            options = options.statement_cache_capacity(cap);
+        }
         // `statement_timeout` is per session, set on the startup packet so every pooled connection
         // carries it. Eight connections with no ceiling is how one slow scan starves every room: the
         // query keeps its slot long after the caller has given up.
@@ -55,6 +64,9 @@ impl PgRooms {
             // A bounded wait: a caller that cannot get a connection should fail and retry, not queue
             // behind the eight that are stuck.
             .acquire_timeout(Duration::from_secs(5))
+            // Rotate sockets before Neon compute wake/migration or PgBouncer idle drops.
+            .max_lifetime(Duration::from_secs(1800))
+            .idle_timeout(Duration::from_secs(300))
             .connect_with(options)
             .await?;
         // Ensure Slice 25 envelope-encryption & crypto-shred columns exist before any query reads them.

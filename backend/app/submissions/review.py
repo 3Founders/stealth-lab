@@ -1010,6 +1010,12 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
                 await auto_price.price_from_estimate(pool, str(parent))
             except Exception:  # noqa: BLE001 -- background ensure_soon will retry
                 log.debug("provisional auto_price skipped on approval for %s", str(parent)[:8], exc_info=True)
+            try:
+                from app.services import sample_outbox
+
+                await sample_outbox.enqueue_sample_job(pool, str(parent))
+            except Exception:  # noqa: BLE001 -- pre-migration DB or test fake
+                log.debug("sample_outbox enqueue skipped on approval for %s", str(parent)[:8], exc_info=True)
             auto_price.ensure_soon(pool, parent)
             await feed_projection.sync_for_submission(pool, str(submission_id))
             if sub.get("goal_id"):
@@ -1108,12 +1114,21 @@ MAX_REVIEW_LOOP_ATTEMPTS = max(1, int(os.environ.get("KELL_MAX_REVIEW_LOOP_ATTEM
 
 
 async def review_pending(pool: Any, limit: int = 20) -> list[dict]:
-    """Retry the submissions whose review is not finished (with exponential backoff & attempt cap
-    so a malformed/stuck submission never loops every 60s indefinitely — Slice 33.1)."""
+    """Retry the submissions whose review is not finished (with exponential backoff, attempt cap,
+    and FOR UPDATE SKIP LOCKED so concurrent workers never duplicate DeepInfra reviews — Slice 37.8)."""
     import time as _time
 
-    ids = [r["id"] for r in await pool.fetch(
-        "SELECT id::text AS id FROM goal_submissions WHERE status = 'reviewing' ORDER BY updated_at LIMIT $1", limit)]
+    sql = (
+        "SELECT id::text AS id FROM goal_submissions "
+        "WHERE status = 'reviewing' ORDER BY updated_at LIMIT $1 FOR UPDATE SKIP LOCKED"
+    )
+    if hasattr(pool, "acquire"):
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                ids = [r["id"] for r in await conn.fetch(sql, limit)]
+    else:
+        ids = [r["id"] for r in await pool.fetch(
+            "SELECT id::text AS id FROM goal_submissions WHERE status = 'reviewing' ORDER BY updated_at LIMIT $1", limit)]
     out: list[dict] = []
     now_m = _time.monotonic()
     for sid in ids:

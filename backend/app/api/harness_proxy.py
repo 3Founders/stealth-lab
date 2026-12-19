@@ -32,7 +32,8 @@ from app.services import endpoint_vetting, tool_credentials, tool_registry
 router = APIRouter(prefix="/v1/harness", tags=["harness-proxy"])
 
 
-def _signing_secret() -> bytes:
+def _signing_secrets() -> list[bytes]:
+    """Return ordered list of valid HMAC signing secrets (supports comma-separated `current,previous` rotation)."""
     raw = (
         os.environ.get("KELL_HARNESS_TOKEN_SECRET")
         or os.environ.get("HTN_INTERNAL_TOKEN")
@@ -61,8 +62,14 @@ def _signing_secret() -> bytes:
                 status_code=503,
                 detail={"code": "HARNESS_SECRET_UNCONFIGURED", "message": "harness signing secret is not configured"},
             )
-        raw = "kell-dev-harness-secret"
-    return raw.encode("utf-8")
+        return [b"kell-dev-harness-secret"]
+    parts = [p.strip().encode("utf-8") for p in raw.split(",") if p.strip()]
+    return parts or [raw.encode("utf-8")]
+
+
+def _signing_secret() -> bytes:
+    """Primary signing secret (first entry in `current,previous` list)."""
+    return _signing_secrets()[0]
 
 
 def mint_run_token(
@@ -100,8 +107,12 @@ def verify_run_token(token: Optional[str]) -> dict[str, Any]:
     if len(parts) != 3 or parts[0] != "krt1":
         raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_INVALID", "message": "invalid KELL_RUN_TOKEN"})
     _, b64, sig = parts
-    expected = hmac.new(_signing_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
+    b64_bytes = b64.encode("ascii")
+    matched = any(
+        hmac.compare_digest(sig, hmac.new(sec, b64_bytes, hashlib.sha256).hexdigest())
+        for sec in _signing_secrets()
+    )
+    if not matched:
         raise HTTPException(status_code=401, detail={"code": "HARNESS_TOKEN_INVALID", "message": "bad KELL_RUN_TOKEN signature"})
     pad = "=" * (-len(b64) % 4)
     try:
@@ -167,11 +178,6 @@ async def _execute_proxied_tool(
         )
 
     url = str(registration["url"])
-    try:
-        await url_guard.check_endpoint(url)
-    except ProviderCallDenied as exc:
-        raise HTTPException(status_code=422, detail={"code": "TOOL_URL_BLOCKED", "message": str(exc)}) from exc
-
     headers = {name: value for name, value in tool_credentials.auth_headers(credential)} if credential else {}
     headers["accept"] = "application/json, text/event-stream"
     if registration["kind"] == "remote_mcp":
@@ -184,8 +190,13 @@ async def _execute_proxied_tool(
     else:
         payload = arguments
 
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
-        resp = await client.post(url, json=payload, headers=headers)
+    try:
+        # Slice 37.4: pin validated IPs at TCP connect time via url_guard.pinned_async_client
+        # so DNS rebinding between check_endpoint() and client.post() is impossible.
+        async with await url_guard.pinned_async_client(url, timeout=15.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+    except ProviderCallDenied as exc:
+        raise HTTPException(status_code=422, detail={"code": "TOOL_URL_BLOCKED", "message": str(exc)}) from exc
     if resp.status_code >= 300:
         raise HTTPException(
             status_code=502,

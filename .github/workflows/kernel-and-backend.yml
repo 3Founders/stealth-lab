@@ -95,8 +95,8 @@ jobs:
               print(f"::error::migration number {n} is used by {', '.join(names)}")
           sys.exit(1 if clashes else 0)
           PY
-      - name: Migrations apply (dry run)
-        run: python scripts/migrate.py --dry-run
+      - name: Migrations apply (real execution against Postgres 16)
+        run: python scripts/migrate.py
 
   backend-offline:
     name: offline S03-S09 suites

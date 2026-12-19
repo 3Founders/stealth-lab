@@ -145,7 +145,7 @@ async fn main() {
         .ok()
         .and_then(|ms| ms.trim().parse::<u64>().ok())
         .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(10));
+        .unwrap_or(Duration::from_secs(60));
 
     let has_store = config.database_url.is_some();
     let has_runner = config.script_runner.is_some();
