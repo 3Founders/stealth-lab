@@ -350,6 +350,24 @@ function PriceBlock({
           </div>
           {showTopUp && !isUnlimited && (
             <div className="wp-topup-panel">
+              {tiers && tiers.length > 1 && onTier && (
+                <div className="kwm-tiers" role="radiogroup" aria-label="Size tier">
+                  {tiers.map((t, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      role="radio"
+                      aria-checked={i === tier}
+                      className="kwm-tier"
+                      disabled={busy}
+                      onClick={() => onTier(i)}
+                    >
+                      <span>{t.covers}</span>
+                      <b>{priceLabel(t.price_paise, way.price_currency || "INR") ?? "Free"}</b>
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="wp-buy-controls">
                 <div className="wp-price-meta">
                   <p className="wp-price"><b>{unitPrice}</b><span className="kwm-muted"> per run</span></p>
@@ -779,7 +797,7 @@ export function WayCard({ way }: { way: Submission }) {
             </section>
           )}
 
-          {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview || way.sample_run.content || way.sample_run.html) ? (
+          {way.sample_run && (Object.keys(way.sample_run.inputs || {}).length > 0 || way.sample_run.preview || way.sample_run.content || way.sample_run.html || (way.sample_run.outputs && way.sample_run.outputs.length > 0)) ? (
             <section className="kwm-card kwm-output wp-output-card" aria-labelledby="kwm-example-run-h">
               <h2 id="kwm-example-run-h">Example output</h2>
               {Object.keys(way.sample_run.inputs || {}).length > 0 && (
@@ -811,7 +829,16 @@ export function WayCard({ way }: { way: Submission }) {
 
         <aside className="wp-sidebar" aria-label="Run, title, and creator details">
           <div className="wp-buy" aria-label="Run or buy">
-            {tierLimit && <TierLimitBanner limit={tierLimit} onUpgrade={() => { setTierLimit(null); pickTier(tier + 1); }} />}
+            {tierLimit && (
+              <TierLimitBanner
+                limit={tierLimit}
+                onUpgrade={() => {
+                  const next = typeof tierLimit.upgrade_tier === "number" ? tierLimit.upgrade_tier : tier + 1;
+                  setTierLimit(null);
+                  if (tiers && next >= 0 && next < tiers.length) pickTier(next);
+                }}
+              />
+            )}
             {price ? (
               <PriceBlock
                 way={way}

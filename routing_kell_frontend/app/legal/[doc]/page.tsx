@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import AnimatedHeading from "@/components/AnimatedHeading";
 
 const DOCS = {
-  refunds: { title: "Refund and cancellation", what: "when a top-up can be refunded and how to cancel" },
+  refunds: { title: "Refund and cancellation policy" },
 } as const;
 type Doc = keyof typeof DOCS;
 
@@ -16,10 +16,6 @@ export async function generateMetadata({ params }: { params: Promise<{ doc: stri
   return { title: doc in DOCS ? DOCS[doc as Doc].title : "Not found" };
 }
 
-/**
- * Placeholder for the one document a payment provider asks for that the legal section (/docs/legal) does not have yet. Terms and privacy are there already. They say plainly that the text is not final:
- * drafts are written separately and reviewed by a lawyer before anything here is in force (docs/billing.md, legal checklist).
- */
 export default async function LegalPage({ params }: { params: Promise<{ doc: string }> }) {
   const { doc } = await params;
   if (!(doc in DOCS)) notFound();
@@ -31,9 +27,38 @@ export default async function LegalPage({ params }: { params: Promise<{ doc: str
         <h1 className="display"><AnimatedHeading>{d.title}</AnimatedHeading></h1>
       </section>
       <section className="frame grid" style={{ paddingBottom: 120 }}>
-        <div className="profile-card" style={{ gridColumn: "1 / span 12" }}>
-          <p className="small"><b>This document is not published yet.</b> It will set out {d.what}. Until it is reviewed and published here, nothing on this page is in force.</p>
-          <p className="small" style={{ marginTop: 10 }}>Questions before then: <Link href="/contact" style={{ textDecoration: "underline" }}>contact us</Link>.</p>
+        <div className="profile-card" style={{ gridColumn: "1 / span 12", display: "grid", gap: 14 }}>
+          <div>
+            <h2 className="h3" style={{ marginBottom: 6 }}>Per-Way outcome purchases</h2>
+            <p className="small">
+              Every paid Way purchase entitles you to one verified output. If a run fails verification on its first attempt,
+              your purchase is automatically released for a free retry. If it fails a second time, the purchase is marked for a
+              full refund to your original payment method. Cancelling a run before an output is produced releases your run credit;
+              cancelling after an output has been delivered consumes the run.
+            </p>
+          </div>
+          <div>
+            <h2 className="h3" style={{ marginBottom: 6 }}>Prepaid plans &amp; credit packs</h2>
+            <p className="small">
+              Unspent prepaid wallet balances are eligible for refund back to the original Razorpay payment method; consumed
+              model/tool execution usage is non-refundable. Referral rewards tied to a refunded order are reversed automatically.
+            </p>
+          </div>
+          <div>
+            <h2 className="h3" style={{ marginBottom: 6 }}>Auto-renew cancellation</h2>
+            <p className="small">
+              You can cancel an active auto-renew mandate at any time from{" "}
+              <Link href="/account/billing" style={{ textDecoration: "underline" }}>Account → Plan and billing</Link>.
+              Stopping auto-renew prevents future charges while leaving your already-paid period active until its end date.
+            </p>
+          </div>
+          <div>
+            <h2 className="h3" style={{ marginBottom: 6 }}>Support &amp; refund requests</h2>
+            <p className="small">
+              Refunds are processed back to the original payment source within 5–7 business days. For billing questions or
+              manual refund assistance, <Link href="/contact" style={{ textDecoration: "underline" }}>contact us</Link>.
+            </p>
+          </div>
         </div>
       </section>
     </>

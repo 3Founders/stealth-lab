@@ -82,8 +82,8 @@ export default function EndpointVerificationModal({
   const [deepinfraMatches, setDeepinfraMatches] = useState<string[]>([]);
   const [pricingModel, setPricingModel] = useState<"free" | "per_call" | "byo_only" | "platform_keys">("free");
   const [unitPriceRupees, setUnitPriceRupees] = useState("0.25");
-  const [inputPerMtok, setInputPerMtok] = useState("10");
-  const [outputPerMtok, setOutputPerMtok] = useState("30");
+  const [inputPerMtok, setInputPerMtok] = useState("0.50");
+  const [outputPerMtok, setOutputPerMtok] = useState("1.50");
   const [visibility, setVisibility] = useState<"private" | "public">("public");
   const [manualToolName, setManualToolName] = useState("run");
   const [registering, setRegistering] = useState(false);
@@ -668,7 +668,7 @@ export default function EndpointVerificationModal({
                       <option value="platform_keys">Use keळ&apos;s keys (billed to users per run)</option>
                     )}
                     <option value="free">Free / Creator pays</option>
-                    <option value="per_call">{kind === "tool" ? "Pay-per-call (₹)" : "Pay-per-MTok (₹)"}</option>
+                    <option value="per_call">{kind === "tool" ? "Pay-per-call (₹)" : "Pay-per-MTok ($ USD)"}</option>
                     <option value="byo_only">User BYOK / OAuth</option>
                   </select>
                 </label>
@@ -691,12 +691,12 @@ export default function EndpointVerificationModal({
               {pricingModel === "per_call" && kind === "model" && (
                 <div className="st-passport-grid">
                   <label className="st-field-label">
-                    <span>Input ₹ / MTok</span>
-                    <input className="st-catalog-search" type="number" step="1" min="0" value={inputPerMtok} onChange={(e) => setInputPerMtok(e.target.value)} />
+                    <span>Input $ / MTok (USD)</span>
+                    <input className="st-catalog-search" type="number" step="0.05" min="0" value={inputPerMtok} onChange={(e) => setInputPerMtok(e.target.value)} />
                   </label>
                   <label className="st-field-label">
-                    <span>Output ₹ / MTok</span>
-                    <input className="st-catalog-search" type="number" step="1" min="0" value={outputPerMtok} onChange={(e) => setOutputPerMtok(e.target.value)} />
+                    <span>Output $ / MTok (USD)</span>
+                    <input className="st-catalog-search" type="number" step="0.05" min="0" value={outputPerMtok} onChange={(e) => setOutputPerMtok(e.target.value)} />
                   </label>
                 </div>
               )}

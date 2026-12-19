@@ -83,7 +83,9 @@ async def apply_refund(pool: Any, *, refund_id: str, payment_id: str, amount_pai
         # order is that order. Nothing here is taken from the webhook payload.
         order = await conn.fetchrow(
             "SELECT w.organization_id::text AS account_id, w.order_id "
-            "FROM org_wallet_credits w WHERE w.payment_ref = $1 AND w.source IN ('razorpay', 'manual') "
+            "FROM org_wallet_credits w "
+            "WHERE (w.payment_ref = $1 OR w.payment_ref = $1 || ':included') "
+            "AND w.source IN ('razorpay', 'manual', 'plan_included') "
             "ORDER BY w.created_at DESC LIMIT 1", str(payment_id))
         if order is None:
             # The payment_id is not a wallet credit (a plan's included usage, say), so there is no balance to move.

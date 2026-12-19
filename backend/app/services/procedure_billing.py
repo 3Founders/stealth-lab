@@ -346,12 +346,9 @@ _EARN_HOLD_DAYS = 7
 
 
 def _usd_to_paise(value: Any) -> int:
-    """Provider billing is in USD; the ledger is paise. One conservative rate, rounded up."""
-    try:
-        usd = float(value or 0.0)
-    except (TypeError, ValueError):
-        return 0
-    return max(0, int(round(usd * 83.0 * 100)))
+    """Provider billing is in USD; the ledger is paise. Uses canonical services/fx.py."""
+    from app.services import fx
+    return fx.usd_to_paise(value)
 
 
 async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
@@ -437,17 +434,19 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
         tool_platform_paise = max(0, _usd_to_paise(tool_usd) - tool_creator_gross - harness_agent_gross)
 
         # 2. Public custom model host calls (`tier = 'creator'`, including turns inside Slice 13 harnesses)
+        from app.services import fx
+        paise_per_usd = fx.inr_per_usd() * 100.0
         model_creator_rows: list[Any] = []
         try:
             raw_models = await conn.fetch(
                 """SELECT cml.owner_id AS owner,
                           SUM(CASE WHEN ma.cost_paise > 0 THEN ma.cost_paise
-                                   ELSE ROUND(COALESCE(ma.cost_usd, 0) * 9000)::bigint END)::bigint AS cost_paise
+                                   ELSE ROUND(COALESCE(ma.cost_usd, 0) * $2)::bigint END)::bigint AS cost_paise
                      FROM model_attempts ma
                      JOIN custom_model_listings cml ON cml.id = ma.listing_id
                     WHERE ma.run_id = $1::uuid AND ma.tier = 'creator' AND ma.outcome = 'ok'
                     GROUP BY cml.owner_id""",
-                str(run_id),
+                str(run_id), paise_per_usd,
             )
             model_creator_rows = [
                 r for r in raw_models if not (buyer_id and str(r["owner"] or "") == buyer_id) and int(r["cost_paise"] or 0) > 0
@@ -477,7 +476,7 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
                     if not co or co == creator_id or co == buyer_id:
                         continue  # self-nesting merges into parent sale; self-buy earns 0
                     c_price = int(cr["child_price"] or 0)
-                    # Wholesale Sub-Way royalty = 25% of child's net price (min 100 paise if unpriced)
+                    # Wholesale Sub-Way royalty = 20% of child's gross price (min 100 paise if unpriced)
                     royalty = max(100, int(round(c_price * 0.20))) if c_price > 0 else 100
                     subway_owners.append((co, royalty))
                     subway_wholesale_req += royalty
@@ -538,6 +537,7 @@ async def settle_run(pool: Any, run_id: str) -> Optional[dict[str, Any]]:
             verifier_request_paise=verifier_request,
             upstream_bps=upstream_bps,
             creator_referred=creator_referred,
+            actual_pg_fee_paise=int(purchase["fee_paise"]) if purchase.get("fee_paise") else None,
         )
         if is_self_buy:
             # Self-buy: zero creator sale & referral bonus; redirect into platform
@@ -1081,23 +1081,27 @@ async def activate_by_link(pool: Any, *, payment_link_id: str, payment_id: str, 
         return False
     if row["status"] != "pending":
         return False
-    # Determine if this checkout purchased multiple runs (amount_paise is an exact multiple of the Way's unit price).
+    # Determine if this checkout purchased multiple runs (only for base/un-tiered checkouts;
+    # higher size tiers have a tier-specific price and must never be divided by the base price).
     n_runs = 1
     unit_paise = int(amount_paise)
-    try:
-        proc_row = await pool.fetchrow(
-            "SELECT price_paise FROM procedures WHERE id = $1::uuid", row["procedure_row_id"]
-        )
-        if proc_row and proc_row.get("price_paise"):
-            from app.services import way_pricing
-            base_u = way_pricing.at_least_min(int(proc_row["price_paise"]))
-            if base_u > 0 and int(amount_paise) > base_u and int(amount_paise) % base_u == 0:
-                candidate = int(amount_paise) // base_u
-                if 2 <= candidate <= 100:
-                    n_runs = candidate
-                    unit_paise = base_u
-    except Exception:  # noqa: BLE001 -- fallback to single run on test fakes
-        pass
+    tier_val = row.get("tier")
+    is_higher_tier = tier_val is not None and str(tier_val).strip() not in ("", "0")
+    if not is_higher_tier:
+        try:
+            proc_row = await pool.fetchrow(
+                "SELECT price_paise FROM procedures WHERE id = $1::uuid", row["procedure_row_id"]
+            )
+            if proc_row and proc_row.get("price_paise"):
+                from app.services import way_pricing
+                base_u = way_pricing.at_least_min(int(proc_row["price_paise"]))
+                if base_u > 0 and int(amount_paise) > base_u and int(amount_paise) % base_u == 0:
+                    candidate = int(amount_paise) // base_u
+                    if 2 <= candidate <= 100:
+                        n_runs = candidate
+                        unit_paise = base_u
+        except Exception:  # noqa: BLE001 -- fallback to single run on test fakes
+            pass
     try:
         done = await pool.fetchval(
             "UPDATE procedure_purchases SET status = 'paid', payment_ref = $2, amount_paise = $3, granted_at = now(), "

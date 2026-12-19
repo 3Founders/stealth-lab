@@ -5,6 +5,7 @@
  * Calls carry the website-session token as a Bearer, to the hosted MCP origin only, no cookies.
  */
 import { MCP_ORIGIN } from "@/lib/connector";
+import { formatInrPaise } from "@/lib/money";
 
 export type StepKind = "human" | "automated";
 export type LocatorType = "url" | "file" | "script" | "tool" | "procedure" | "goal" | "agent";
@@ -151,7 +152,7 @@ export const pricingLabel = (p?: Pricing): string => {
     return p.measured_runs > 0 ? `Pricing... (${p.measured_runs} run${p.measured_runs === 1 ? "" : "s"} measured)` : "Pricing...";
   }
   if (p.state === "free") return "Free";
-  return `Rs ${Math.round((p.price_paise ?? 0) / 100).toLocaleString("en-IN")}`;
+  return formatInrPaise(p.price_paise ?? 0, { zeroLabel: "Free" }) ?? "Free";
 };
 
 export class SubmissionsApiError extends Error {

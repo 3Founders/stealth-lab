@@ -12,6 +12,8 @@
  * backend ranks on (`product_model.BEST_VERIFIED_FLOOR`), so the page and the ranking cannot disagree.
  */
 
+import { formatMinorUnits } from "@/lib/money";
+
 export type Interval = {
   /** Point estimate, 0..1. */
   p: number;
@@ -63,17 +65,5 @@ export function rateLabel(iv: Interval, digits = 1): string {
  * Returns `null` for "free", so the caller can choose not to render a price block at all rather than print ₹0.
  */
 export function priceLabel(amountPaise: number | null | undefined, currency = "INR"): string | null {
-  if (amountPaise == null) return null;
-  if (!Number.isFinite(amountPaise) || amountPaise < 0) return null;
-  if (amountPaise === 0) return null; // a deliberate free listing is still free
-  const code = (currency || "INR").toUpperCase();
-  if (code === "INR") {
-    const rupees = amountPaise / 100;
-    // Whole rupees print without decimals; a paise remainder prints exactly, never rounded away.
-    return `₹${Number.isInteger(rupees) ? rupees.toLocaleString("en-IN") : rupees.toFixed(2)}`;
-  }
-  if (code === "USD") {
-    return `$${(amountPaise / 100).toFixed(2)}`;
-  }
-  return `${(amountPaise / 100).toFixed(2)} ${code}`;
+  return formatMinorUnits(amountPaise, currency, { zeroLabel: null });
 }

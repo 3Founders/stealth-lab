@@ -189,7 +189,7 @@ async def upsert_tax_profile(
         if not PAN_RE.match(clean_pan):
             raise ValueError("PAN must match Indian 10-character format (e.g. ABCDE1234F)")
         pan_enc = secret_box.seal(clean_pan, aad=f"creator_pan:{creator_user_id}")
-        pan_last4 = clean_pan[-5:]
+        pan_last4 = clean_pan[-4:]
         pan_verified = True  # Structural + checksum verified; provider NSDL/Cashfree verify hook upgrades in prod
 
     clean_gstin = str(gstin or "").strip().upper()

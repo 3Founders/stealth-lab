@@ -359,7 +359,9 @@ function RegistrationCard({ item, reload, setError, onVerify }: {
         {item.approved_at && changed === false && <span className={badge("ok")}>Approved</span>}
         {changed && <span className={badge("bad")}>Changed — approve again</span>}
         <span className={badge("ok")}>{item.visibility === "public" ? "Public" : "Private"}</span>
-        <span className={muted}>{rupees(item.unit_price_paise)}</span>
+        <span className={muted}>
+          {item.pricing_model === "byo_only" ? "BYOK / OAuth" : rupees(item.unit_price_paise)}
+        </span>
       </div>
       <p className={muted}><code>{item.url}</code></p>
       <div>
@@ -445,7 +447,9 @@ function DiscoverSection({ setError }: { setError: (m: string | null) => void })
             <li key={tool.id} style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 14 }}>
               <b>{tool.label}</b>
               <span className={muted}>{tool.tools.length} tool{tool.tools.length === 1 ? "" : "s"}</span>
-              <span className={muted}>{rupees(tool.unit_price_paise)}</span>
+              <span className={muted}>
+                {tool.pricing_model === "byo_only" ? "BYOK / OAuth" : rupees(tool.unit_price_paise)}
+              </span>
               {!tool.approved_at && <span className={badge("wait")}>Unapproved</span>}
             </li>
           ))}

@@ -255,7 +255,7 @@ async def investor_metrics(pool, *, days: int = 30) -> dict:
         " WHERE settled_at >= now() - $1::interval", window)
     take_paise = await _one(
         pool,
-        "SELECT COALESCE(SUM(fee_paise + platform_paise), 0) FROM room_settlements "
+        "SELECT COALESCE(SUM(platform_paise), 0) FROM room_settlements "
         " WHERE settled_at >= now() - $1::interval", window)
     cost_paise = await _one(
         pool,

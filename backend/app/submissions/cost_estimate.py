@@ -32,10 +32,12 @@ CHARS_PER_TOKEN = 4.0
 OUTPUT_LOW_FRACTION = 0.30
 OUTPUT_HIGH_FRACTION = 1.00
 
+from app.services import fx
+
 DEFAULT_OUTPUT_CAP = 1500          # tokens per step, when the step does not declare one
 DEFAULT_IN_RATE_PER_M = 0.15       # USD per 1M input tokens (deepseek-flash off-peak)
 DEFAULT_OUT_RATE_PER_M = 0.60      # USD per 1M output tokens
-PAISE_PER_USD = 8400               # display conversion only; the charged figure is always the licence
+PAISE_PER_USD = int(round(fx.inr_per_usd() * 100))  # unified canonical FX rate (services/fx.py)
 
 # --- margin, and why it is not a markup -------------------------------------------------------------
 #

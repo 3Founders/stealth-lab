@@ -141,10 +141,10 @@ async def record_paid_order(pool: Any, *, order: Mapping[str, Any], payment_id: 
         return None
 
     referrer = owner["owner"]
-    # The referee's own wallet must exist before we promise them anything (a person's account id is their user id).
+    # The referrer's wallet must exist before crediting their reward (a person's account id is their user id).
     from app.services import accounts
 
-    await accounts.ensure_account(pool, user_id=buyer, env={"KELL_WALLETS": "on"})
+    await accounts.ensure_account(pool, user_id=referrer, env={"KELL_WALLETS": "on"})
 
     async with pool.acquire() as conn:
         async with conn.transaction():

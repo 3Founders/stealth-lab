@@ -21,8 +21,9 @@ function AccountIndex() {
     ["/account/models", "Models", "kell's models, your own keys, and the models you have brought."],
     ["/account/tools", "Tools & MCP", "External MCP and HTTPS tools with pinned manifests and credentials."],
     ["/account/profile", "Profile", "Your photo, username and a line about you."],
-    ["/account/billing", "Billing", "Your plan, prepaid credit and what you have paid."],
+    ["/account/billing", "Billing", "Your active plan, auto-renew settings, and billing links."],
     ["/account/earnings", "Earnings", "What your published Ways have earned, and payouts to you."],
+    ["/account/sponsorships", "Sponsorships", "Prepaid sponsored placements in public Way discovery and free rooms."],
   ];
   return (
     <>

@@ -530,8 +530,8 @@ function AccountCard({ data, onSaved }: { data: Earnings; onSaved: () => void })
         <form className="cform" onSubmit={save} style={{ marginTop: 4 }}>
           <fieldset className="cfield">
             <legend>Pay me by</legend>
-            <label><input type="radio" name="kind" checked={kind === "vpa"} onChange={() => setKind("vpa")} /> UPI (₹200 min, instant)</label>{" "}
-            <label><input type="radio" name="kind" checked={kind === "bank_account"} onChange={() => setKind("bank_account")} /> Bank transfer (₹500 min)</label>
+            <label><input type="radio" name="kind" checked={kind === "vpa"} onChange={() => setKind("vpa")} /> UPI (₹{Math.round((data.thresholds?.upi_paise ?? 20_000) / 100).toLocaleString("en-IN")} min, instant)</label>{" "}
+            <label><input type="radio" name="kind" checked={kind === "bank_account"} onChange={() => setKind("bank_account")} /> Bank transfer (₹{Math.round((data.thresholds?.bank_paise ?? 50_000) / 100).toLocaleString("en-IN")} min)</label>
           </fieldset>
           <div className="cfield"><label htmlFor="e-name">Account holder&rsquo;s name</label>
             <input id="e-name" className="earn-input" type="text" autoComplete="name" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} required /></div>

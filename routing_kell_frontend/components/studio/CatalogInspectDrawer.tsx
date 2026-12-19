@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { MCP_ORIGIN } from "@/lib/connector";
+import { formatInrPaise, formatModelMtokUsd } from "@/lib/money";
 
 export interface InspectPayload {
   id: string;
@@ -215,7 +216,7 @@ export default function CatalogInspectDrawer({
                   {data.kind === "tool" ? (
                     <strong>
                       {data.pricing_model === "per_call" && (data.unit_price_paise || 0) > 0
-                        ? `₹${((data.unit_price_paise || 0) / 100).toFixed(2)} / call`
+                        ? `${formatInrPaise(data.unit_price_paise, { alwaysDecimals: true, zeroLabel: "₹0.00" })} / call`
                         : data.pricing_model === "byo_only"
                           ? "User BYOK / OAuth"
                           : "Free · Zero keys"}
@@ -223,9 +224,7 @@ export default function CatalogInspectDrawer({
                   ) : (
                     <strong>
                       {data.input_per_mtok != null && data.output_per_mtok != null
-                        ? data.input_per_mtok === 0 && data.output_per_mtok === 0
-                          ? "Platform Managed"
-                          : `₹${data.input_per_mtok} / ₹${data.output_per_mtok} per MTok`
+                        ? formatModelMtokUsd(data.input_per_mtok, data.output_per_mtok, "Platform Managed")
                         : "Managed / BYOK"}
                     </strong>
                   )}

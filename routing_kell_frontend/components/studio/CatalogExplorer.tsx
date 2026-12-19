@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { MCP_ORIGIN } from "@/lib/connector";
+import { formatInrPaise, formatModelMtokUsd } from "@/lib/money";
 import CatalogInspectDrawer, { trustLabel } from "./CatalogInspectDrawer";
 import EndpointVerificationModal from "./EndpointVerificationModal";
 
@@ -51,7 +52,7 @@ type TrustFilter = "all" | "platform" | "verified" | "zdr";
 
 function formatToolPrice(item: CatalogToolItem): string {
   if (item.pricing_model === "per_call" && (item.unit_price_paise || 0) > 0) {
-    return `₹${((item.unit_price_paise || 0) / 100).toFixed(2)} / call`;
+    return `${formatInrPaise(item.unit_price_paise, { alwaysDecimals: true, zeroLabel: "₹0.00" })} / call`;
   }
   if (item.pricing_model === "byo_only") return "BYOK / OAuth";
   return "Free";
@@ -59,8 +60,7 @@ function formatToolPrice(item: CatalogToolItem): string {
 
 function formatModelPrice(m: CatalogModelItem): string {
   if (m.input_per_mtok != null && m.output_per_mtok != null) {
-    if (m.input_per_mtok === 0 && m.output_per_mtok === 0) return "Managed";
-    return `₹${m.input_per_mtok} / ₹${m.output_per_mtok} MTok`;
+    return formatModelMtokUsd(m.input_per_mtok, m.output_per_mtok, "Managed");
   }
   return m.source === "platform" ? "Platform" : "Custom";
 }

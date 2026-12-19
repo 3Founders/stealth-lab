@@ -22,8 +22,10 @@ DEEPINFRA_LIST_URL = "https://api.deepinfra.com/models/list"
 DEEPINFRA_OPENAI_MODELS_URL = "https://api.deepinfra.com/v1/openai/models"
 CACHE_TTL_SECONDS = 900.0      # 15 min fresh window
 STALE_TTL_SECONDS = 86_400.0   # 24 h stale-if-error window
+from app.services import fx
+
 FETCH_TIMEOUT = httpx.Timeout(8.0, connect=4.0)
-USD_TO_INR = float(os.environ.get("KELL_USD_TO_INR", "86.0") or "86.0")
+USD_TO_INR = fx.inr_per_usd()
 
 _CACHE_ITEMS: list[dict[str, Any]] = []
 _CACHE_BY_ID: dict[str, dict[str, Any]] = {}

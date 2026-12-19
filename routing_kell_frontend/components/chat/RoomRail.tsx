@@ -245,7 +245,7 @@ export default function RoomRail({ wayId, roomId, creator, hidden = false }: { w
         <section className="dg-rail-card dg-rail-ad">
           <p className="dg-rail-ad-h">Sponsor a Goal</p>
           <p className="dg-rail-muted">This space is only for a paid, reviewed placement. Nothing is shown here today.</p>
-          <Link className="dg-rail-ad-link" href="/account/billing">Advertise</Link>
+          <Link className="dg-rail-ad-link" href="/account/sponsorships">Advertise</Link>
         </section>
       )}
     </aside>

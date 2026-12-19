@@ -475,6 +475,9 @@ def register(server: Any, verifier: Any, pool_getter: Callable[[], Any], is_loca
             headers.update({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
             return StreamingResponse(outcome.stream, media_type="text/event-stream", headers=headers)
         if outcome.usage.get("cost_usd") is not None:
-            headers["x-stealthlab-cost-usd"] = f"{outcome.usage['cost_usd']:.6f}"
+            from app.services import fx
+            cost_usd = outcome.usage["cost_usd"]
+            headers["x-stealthlab-cost-usd"] = f"{cost_usd:.6f}"
+            headers["x-htn-metered-cost-inr"] = f"{fx.usd_to_inr(cost_usd):.6f}"
         headers["Cache-Control"] = "no-store"
         return JSONResponse(outcome.json, headers=headers)

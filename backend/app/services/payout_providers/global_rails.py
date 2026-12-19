@@ -58,6 +58,11 @@ class DotsProvider:
         if not self.is_configured():
             raise ProviderError("Dots payouts are not configured", 503)
         import httpx
+        from app.services import fx
+
+        amount_cents = fx.paise_to_usd_cents(int(net_amount_paise))
+        if amount_cents <= 0:
+            raise ProviderError("Converted USD payout amount must be positive", 400)
 
         own = client is None
         client = client or httpx.AsyncClient(timeout=30)
@@ -67,7 +72,7 @@ class DotsProvider:
                 auth=self._key(),
                 json={
                     "user_id": fund_account_id,
-                    "amount": int(net_amount_paise),
+                    "amount": amount_cents,
                     "idempotency_key": payout_id,
                     "delivery": {"message": narration},
                 },

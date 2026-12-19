@@ -65,7 +65,7 @@ export default function PlanBuy({ plan, api, session, state, reload, orderCode, 
     setBusy(true); setNote(""); setOrderId("");
     const beforeUntil = current?.plan === plan ? current.activeUntil : null;
     if (autopay && plan !== "pilot") {
-      const sub = await api.autopayOrder({ plan });
+      const sub = await api.autopayOrder({ plan, ...(orderCode ? { referralCode: orderCode } : {}) });
       if (sub.kind === "off") { await reload(); setNote("Buying plans isn’t switched on yet. Nothing was charged."); setBusy(false); return; }
       if (sub.kind === "signed-out") { setNote("Your session has ended. Sign in again to buy."); setBusy(false); return; }
       if (sub.kind === "error") { setNote(sub.message); setBusy(false); return; }

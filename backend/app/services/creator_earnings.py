@@ -313,10 +313,15 @@ async def convert_to_credits(
             credited_paise = net_paise + bonus_paise
             credited_usd = wallet.usd_for_paise(credited_paise)
 
-            # Find user's personal/default org for org_wallet_credits (nullable if solo account)
-            org_id = await conn.fetchval(
-                "SELECT org_id::text FROM org_members WHERE user_sub = $1 ORDER BY created_at ASC LIMIT 1", uid
-            ) if await conn.fetchval("SELECT to_regclass('public.org_members')") else None
+            # Find user's team org (`org_memberships`) or fall back to their personal account (`uid`).
+            org_id = None
+            if await conn.fetchval("SELECT to_regclass('public.org_memberships')"):
+                org_id = await conn.fetchval(
+                    "SELECT organization_id::text FROM org_memberships WHERE user_id::text = $1 ORDER BY created_at ASC LIMIT 1",
+                    uid,
+                )
+            if not org_id:
+                org_id = uid
 
             entries = [ledger.debit(f"liability:creator_payable:{uid}", gross)]
             if bonus_paise > 0:
@@ -358,8 +363,8 @@ async def convert_to_credits(
             if org_id:
                 await conn.execute(
                     """INSERT INTO org_wallet_credits
-                         (organization_id, payment_ref, amount_paise, credit_usd, created_by)
-                       VALUES ($1::uuid, $2, $3, $4, $5)
+                         (organization_id, payment_ref, source, amount_paise, amount_usd, created_by)
+                       VALUES ($1::uuid, $2, 'creator_credit_convert', $3, $4, $5)
                        ON CONFLICT (payment_ref) DO NOTHING""",
                     org_id, f"creator_conv:{conv_id}", credited_paise, credited_usd, f"creator:{uid}",
                 )
@@ -589,15 +594,36 @@ async def set_account(pool: Any, creator_user_id: str, *, name: str, vpa: str = 
     return {"kind": kind, "label": label}
 
 
-async def pay(conn: Any, *, client: Any = None) -> list[dict]:
-    """One payout per creator whose payable balance reaches the minimum, and retry payouts whose request never got an
-    answer (same idempotency key). -> what was sent."""
+async def pay(conn: Any, *, client: Any = None, pool: Any = None) -> list[dict]:
+    """Disburse eligible creators via `withdraw_now()` so background sweeps enforce TDS,
+    cooldown_until, per-rail thresholds, provider routing, and double-entry ledger parity."""
     sent = []
-    # Creators due a payout: gather their payable, unassigned earnings into a new payout row.
+    if pool is not None:
+        due = await conn.fetch(
+            """SELECT e.creator_user_id AS creator, sum(e.amount_paise)::bigint AS paise,
+                      COALESCE(a.rail, CASE WHEN a.kind = 'vpa' THEN 'upi' ELSE 'imps' END) AS rail
+               FROM creator_earnings e JOIN creator_payout_accounts a ON a.creator_user_id = e.creator_user_id
+               WHERE e.status = 'payable' AND e.payout_id IS NULL
+                 AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
+                 AND NOT EXISTS (SELECT 1 FROM creator_payouts p WHERE p.creator_user_id = e.creator_user_id
+                                 AND p.status IN ('created', 'queued', 'pending', 'processing'))
+               GROUP BY 1, 3 HAVING sum(e.amount_paise) >= $1""", MIN_UPI_PAISE)
+        for d in due:
+            try:
+                res = await withdraw_now(pool, str(d["creator"]), client=client)
+                sent.append(res)
+            except PayoutError:
+                continue  # below rail threshold or cooldown active; skip quietly
+            except Exception:  # noqa: BLE001
+                log.warning("sweep payout for %s failed; retrying next sweep", d["creator"], exc_info=True)
+        return sent
+
+    # Legacy conn-only fallback (tests calling pay(conn) directly): still respects cooldown_until.
     due = await conn.fetch(
         """SELECT e.creator_user_id AS creator, sum(e.amount_paise)::bigint AS paise
            FROM creator_earnings e JOIN creator_payout_accounts a ON a.creator_user_id = e.creator_user_id
            WHERE e.status = 'payable' AND e.payout_id IS NULL
+             AND (a.cooldown_until IS NULL OR a.cooldown_until <= now())
              AND NOT EXISTS (SELECT 1 FROM creator_payouts p WHERE p.creator_user_id = e.creator_user_id
                              AND p.status IN ('created', 'queued', 'pending', 'processing'))
            GROUP BY 1 HAVING sum(e.amount_paise) >= $1""", MIN_PAYOUT_PAISE)
@@ -694,7 +720,7 @@ async def sweep(pool: Any, *, client: Any = None) -> Optional[dict[str, Any]]:
                                    "released": await release(conn), "fees": await way_margins.fill_fees(conn)}
             if payouts_on():
                 out["settled"] = await settle(conn, client=client)
-                out["paid"] = await pay(conn, client=client)
+                out["paid"] = await pay(conn, client=client, pool=pool)
             return out
         finally:
             await conn.execute("SELECT pg_advisory_unlock($1)", LOCK_KEY)

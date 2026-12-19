@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { formatInrPaise } from "@/lib/money";
 import AnimatedHeading from "@/components/AnimatedHeading";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { springVars } from "@/lib/chat/spring";
@@ -207,8 +208,8 @@ export default function ReviewQueuePage() {
               <div className="rv-row-main">
                 <h2>{way.name}</h2>
                 <p className="rv-row-meta">
-                  <span>{rupees(way.price_paise)} to users</span>
-                  <span>cost {rupees(way.measured_cost_paise)}</span>
+                  <span>{formatInrPaise(way.price_paise, { zeroLabel: "Free" })} to users</span>
+                  <span>cost {formatInrPaise(way.measured_cost_paise, { zeroLabel: "Unmeasured" })}</span>
                   <span>{way.verifiers ?? 0} verifier{(way.verifiers ?? 0) === 1 ? "" : "s"}</span>
                 </p>
               </div>

@@ -63,8 +63,9 @@ async def overview(ctx=Depends(billing_admin), pool=Depends(get_pool)) -> dict:
         orders = await c.fetchrow("SELECT count(*) AS n, COALESCE(sum(amount_paise), 0) AS paise FROM billing_orders")
         credits = await c.fetchrow("SELECT count(*) AS n, COALESCE(sum(amount_paise), 0) AS paise FROM org_wallet_credits WHERE source = 'razorpay'")
         stale = await c.fetchval(
-            "SELECT count(*) FROM billing_orders o WHERE o.created_at < now() - make_interval(mins => $1) AND NOT EXISTS "
-            "(SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id)", STALE_ORDER_MINUTES)
+            "SELECT count(*) FROM billing_orders o WHERE o.created_at < now() - make_interval(mins => $1) "
+            "AND NOT EXISTS (SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id) "
+            "AND NOT EXISTS (SELECT 1 FROM plan_entitlements e WHERE e.order_id = o.order_id)", STALE_ORDER_MINUTES)
         inv = await c.fetchrow("SELECT count(*) FILTER (WHERE kind = 'invoice') AS invoices, count(*) FILTER (WHERE kind = 'credit_note') AS notes, "
                                "COALESCE(sum(total_paise) FILTER (WHERE kind = 'invoice'), 0) AS invoiced, "
                                "COALESCE(sum(total_paise) FILTER (WHERE kind = 'credit_note'), 0) AS noted FROM invoices")
@@ -83,7 +84,8 @@ async def orders(limit: int = Query(100, ge=1, le=500), ctx=Depends(billing_admi
     async with tenant_transaction(pool, TenantScope.unrestricted()) as c:
         rows = await c.fetch(
             "SELECT o.order_id, o.organization_id::text AS organization_id, g.name AS organization, o.amount_paise, o.created_by, o.created_at, o.referral_code, "
-            "EXISTS (SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id) AS credited FROM billing_orders o "
+            "(EXISTS (SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id) OR "
+            "EXISTS (SELECT 1 FROM plan_entitlements e WHERE e.order_id = o.order_id)) AS credited FROM billing_orders o "
             "LEFT JOIN organizations g ON g.id = o.organization_id ORDER BY o.created_at DESC LIMIT $1", limit)
     return {"orders": [{**dict(r), "created_at": r["created_at"].isoformat()} for r in rows]}
 
@@ -105,8 +107,10 @@ async def reconciliation(ctx=Depends(billing_admin), pool=Depends(get_pool)) -> 
     async with tenant_transaction(pool, TenantScope.unrestricted()) as c:
         stale = await c.fetch(
             "SELECT o.order_id, o.organization_id::text AS organization_id, g.name AS organization, o.amount_paise, o.created_at FROM billing_orders o "
-            "LEFT JOIN organizations g ON g.id = o.organization_id WHERE o.created_at < now() - make_interval(mins => $1) AND NOT EXISTS "
-            "(SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id) ORDER BY o.created_at DESC LIMIT 200", STALE_ORDER_MINUTES)
+            "LEFT JOIN organizations g ON g.id = o.organization_id WHERE o.created_at < now() - make_interval(mins => $1) "
+            "AND NOT EXISTS (SELECT 1 FROM org_wallet_credits w WHERE w.order_id = o.order_id) "
+            "AND NOT EXISTS (SELECT 1 FROM plan_entitlements e WHERE e.order_id = o.order_id) "
+            "ORDER BY o.created_at DESC LIMIT 200", STALE_ORDER_MINUTES)
         bare = await c.fetch(
             "SELECT w.payment_ref, w.organization_id::text AS organization_id, g.name AS organization, w.amount_paise, w.created_at FROM org_wallet_credits w "
             "LEFT JOIN organizations g ON g.id = w.organization_id WHERE w.source = 'razorpay' AND NOT EXISTS "

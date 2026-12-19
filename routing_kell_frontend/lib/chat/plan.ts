@@ -1,6 +1,6 @@
 import { anyPlanActive, plainDate, type Loaded, type PlanState } from "@/lib/billing";
 
-const PLAN_LABEL = { starter: "Starter", pro: "Pro", plus: "Plus", pilot: "Pilot" } as const;
+const PLAN_LABEL = { starter: "Starter", pro: "Pro", plus: "Plus", pilot: "First Trial" } as const;
 
 /** The line under your name in the profile: the plan you are on and when it ends, or that you have none. Unknown (still loading) is an
  * empty string, so nothing wrong is shown. */

@@ -255,7 +255,10 @@ def _headers(outcome: _chat.ChatOutcome, *, stream: bool) -> dict:
     if stream:
         headers.update({"cache-control": "no-cache", "x-accel-buffering": "no"})
     elif outcome.usage.get("cost_usd") is not None:
-        headers["x-stealthlab-cost-usd"] = f"{outcome.usage['cost_usd']:.6f}"
+        from app.services import fx
+        cost_usd = outcome.usage["cost_usd"]
+        headers["x-stealthlab-cost-usd"] = f"{cost_usd:.6f}"
+        headers["x-htn-metered-cost-inr"] = f"{fx.usd_to_inr(cost_usd):.6f}"
     return headers
 
 
