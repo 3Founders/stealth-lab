@@ -41,6 +41,10 @@ export default {
             },
           ]
         : []),
+      ...["/way/:id/procedure.md", "/proc/:path*"].map((source) => ({
+        source,
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
+      })),
       ...["/install.sh", "/install.ps1", "/desktop.ps1", "/desktop.sh"].map((source) => ({
         source,
         headers: [
