@@ -13,6 +13,11 @@ import SmoothScroll from "@/components/SmoothScroll";
 import Telemetry from "@/components/Telemetry";
 import AttributionTracker from "@/components/AttributionTracker";
 import { ThemeWatcher } from "@/components/ThemeToggle";
+import StagingBadge from "@/components/StagingBadge";
+
+const IS_NON_PROD =
+  process.env.NEXT_PUBLIC_KEL_ENV === "staging" ||
+  process.env.VERCEL_ENV === "preview";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.kell.org.in"),
@@ -39,6 +44,7 @@ export const metadata: Metadata = {
     images: ["/kel-icon.png"],
   },
   icons: { icon: "/kel-icon.png", apple: "/kel-icon.png" },
+  ...(IS_NON_PROD ? { robots: { index: false, follow: false } } : {}),
 };
 
 // On Android the on-screen keyboard resizes the page (the Chat composer stays visible); iOS is handled by the Chat itself.
@@ -83,6 +89,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
         </main>
         <Footer />
+        <StagingBadge />
       </body>
     </html>
   );

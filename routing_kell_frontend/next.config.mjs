@@ -29,7 +29,18 @@ export default {
     return [{ source: "/delegator", destination: "/chat", permanent: true }];
   },
   async headers() {
+    const isNonProd =
+      process.env.NEXT_PUBLIC_KEL_ENV === "staging" ||
+      process.env.VERCEL_ENV === "preview";
     return [
+      ...(isNonProd
+        ? [
+            {
+              source: "/:path*",
+              headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow, noarchive" }],
+            },
+          ]
+        : []),
       ...["/install.sh", "/install.ps1", "/desktop.ps1", "/desktop.sh"].map((source) => ({
         source,
         headers: [

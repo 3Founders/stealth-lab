@@ -6,9 +6,10 @@ build caches, and venvs), deploys via `railway up` with transient-TLS retry, pol
 selected services reach `SUCCESS`, and runs a post-deploy `/healthz` smoke check.
 
 Usage:
-    python scripts/deploy_railway.py                    # deploys kell-mcp + kell-run-worker
-    python scripts/deploy_railway.py --all              # deploys kell-mcp + kell-run-worker + kell-kernel
-    python scripts/deploy_railway.py kell-kernel        # deploys specific service(s)
+    python scripts/deploy_railway.py                              # deploys kell-mcp + kell-run-worker to STAGING (default)
+    python scripts/deploy_railway.py --all                        # deploys all 3 services to STAGING
+    python scripts/deploy_railway.py --env production --all       # explicit PRODUCTION deploy
+    python scripts/deploy_railway.py --env staging kell-kernel    # deploys specific service(s) to STAGING
 """
 from __future__ import annotations
 
@@ -23,9 +24,20 @@ import time
 import urllib.request
 
 PROJECT_ID = "cb8bd85d-3354-40f3-813c-abce490e83a3"
-ENVIRONMENT = "production"
+DEFAULT_ENVIRONMENT = "staging"
+VALID_ENVIRONMENTS = ("staging", "production")
 ALL_SERVICES = ("kell-mcp", "kell-run-worker", "kell-kernel")
 DEFAULT_SERVICES = ("kell-mcp", "kell-run-worker")
+
+ENV_HEALTH_URLS = {
+    "staging": (
+        os.environ.get("KELL_STAGING_MCP_URL", "https://mcp-staging.kell.org.in").rstrip("/") + "/healthz",
+    ),
+    "production": (
+        "https://mcp.kell.org.in/healthz",
+        "https://kell-kernel-production.up.railway.app/healthz",
+    ),
+}
 
 
 def stage_repo_root(repo: str) -> str:
@@ -61,13 +73,26 @@ def stage_repo_root(repo: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Hermetic Railway deployer for Kell")
     parser.add_argument("services", nargs="*", help="Services to deploy (default: kell-mcp kell-run-worker)")
+    parser.add_argument(
+        "--env",
+        dest="environment",
+        choices=VALID_ENVIRONMENTS,
+        default=DEFAULT_ENVIRONMENT,
+        help="Target Railway environment (default: staging; pass --env production explicitly to deploy prod)",
+    )
     parser.add_argument("--all", action="store_true", help="Deploy kell-mcp, kell-run-worker, and kell-kernel")
     args = parser.parse_args()
 
+    environment = args.environment
     services = list(ALL_SERVICES) if args.all else (args.services or list(DEFAULT_SERVICES))
     if "kell-mcp" in services and "kell-run-worker" not in services:
         print("Note: adding kell-run-worker alongside kell-mcp (required invariant)", flush=True)
         services.append("kell-run-worker")
+
+    print(
+        f"TARGET: Railway project={PROJECT_ID} environment={environment.upper()} services={services}",
+        flush=True,
+    )
 
     railway = shutil.which("railway")
     if not railway:
@@ -78,9 +103,9 @@ def main() -> int:
     try:
         for name in services:
             for att in range(3):
-                print(f"Deploying {name} (attempt {att + 1}/3)...", flush=True)
+                print(f"Deploying {name} to {environment} (attempt {att + 1}/3)...", flush=True)
                 p = subprocess.run(
-                    [railway, "up", "--detach", "--project", PROJECT_ID, "--environment", ENVIRONMENT, "--service", name],
+                    [railway, "up", "--detach", "--project", PROJECT_ID, "--environment", environment, "--service", name],
                     cwd=stage,
                     capture_output=True,
                     text=True,
@@ -100,25 +125,28 @@ def main() -> int:
         statuses = {}
         for name in services:
             p = subprocess.run(
-                [railway, "deployment", "list", "--service", name, "--limit", "1", "--json"],
+                [railway, "deployment", "list", "--environment", environment, "--service", name, "--limit", "1", "--json"],
                 capture_output=True,
                 text=True,
             )
             arr = json.loads(p.stdout) if p.stdout.strip().startswith("[") else []
             dep = arr[0] if arr else {}
             statuses[name] = (dep.get("id", "")[:8], dep.get("status", "?"))
-        print(f"[{(attempt + 1) * 10}s] {statuses}", flush=True)
+        print(f"[{(attempt + 1) * 10}s] ({environment}) {statuses}", flush=True)
         vals = [s[1] for s in statuses.values()]
         if all(v == "SUCCESS" for v in vals):
-            print("ALL_DEPLOYED_SUCCESS", flush=True)
+            print(f"ALL_DEPLOYED_SUCCESS ({environment})", flush=True)
             break
         if any(v in ("FAILED", "CRASHED", "REMOVED") for v in vals):
-            raise SystemExit(f"Deployment failed: {statuses}")
+            raise SystemExit(f"Deployment failed ({environment}): {statuses}")
     else:
-        raise SystemExit("Timed out waiting for Railway deployment")
+        raise SystemExit(f"Timed out waiting for Railway deployment ({environment})")
 
     # Post-deploy healthz smoke check
-    for url in ("https://mcp.kell.org.in/healthz", "https://kell-kernel-production.up.railway.app/healthz"):
+    health_urls = list(ENV_HEALTH_URLS[environment])
+    if environment == "staging" and os.environ.get("KELL_STAGING_KERNEL_URL"):
+        health_urls.append(os.environ["KELL_STAGING_KERNEL_URL"].rstrip("/") + "/healthz")
+    for url in health_urls:
         try:
             with urllib.request.urlopen(url, timeout=15) as r:
                 print(f"SMOKE {url} -> {r.status}", flush=True)

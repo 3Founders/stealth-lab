@@ -4,7 +4,7 @@ name: site and room checks
 # (they needed files that are not in the repository). The unrelated backend failures are not run here.
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
     paths: ["routing_kell_frontend/**", "backend/app/services/rooms.py", "backend/app/services/room_*.py", "backend/app/mcp_server/room_*.py", "backend/tests/test_room*", ".github/workflows/site.yml"]
   pull_request:
     paths: ["routing_kell_frontend/**", "backend/app/services/rooms.py", "backend/app/services/room_*.py", "backend/app/mcp_server/room_*.py", "backend/tests/test_room*", ".github/workflows/site.yml"]

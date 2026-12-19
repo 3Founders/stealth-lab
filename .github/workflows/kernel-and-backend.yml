@@ -5,7 +5,7 @@ name: kernel and backend
 # S03-S09 suites must pass. site.yml still owns the frontend + room tests.
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
     paths:
       - "htn-kernel/**"
       - "backend/**"
