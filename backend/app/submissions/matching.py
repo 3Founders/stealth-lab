@@ -41,7 +41,7 @@ TOP_N = 6              # candidates JEV is asked about (3 questions each)
 SAME_VOTE_MIN = 0.5    # a "same" answer counts as a vote at this confidence or above
 CONCURRENCY = 12       # JEV calls in flight for one goal
 PLACE_MIN = 0.7        # a narrower/broader link is accepted at this mean confidence (below: the second judge)
-PLACE_CANDIDATES = 20  # goals placement weighs (search hits plus their parents and children)
+PLACE_CANDIDATES = max(3, int(os.environ.get("KELL_PLACE_CANDIDATES") or "6"))  # Slice 33.1: 6 vs 20
 PLACE_TIMEOUT_S = 90
 _FLIP = {"specializes": "generalizes", "generalizes": "specializes"}
 
@@ -104,6 +104,16 @@ async def vote(judge: Any, a_name: str, a_text: str, b_name: str, b_text: str,
             return None
         rel = _FLIP.get(r.value["relation"], r.value["relation"]) if flip else r.value["relation"]
         return rel, float(r.value["confidence"]), f"{r.provider}:{r.model}"
+
+    # Slice 33.1: Single-shot JEV by default (3x fewer LLM calls); opt into 3-way voting via KELL_JEV_VOTE3=1.
+    vote3 = (os.environ.get("KELL_JEV_VOTE3") or "0").strip().lower() in ("1", "true", "yes", "on")
+    if not vote3:
+        first = await ask(a_text, b_text)
+        if not first:
+            return None
+        rel, conf, via = first
+        same_votes = 2 if (rel == "same" and conf >= SAME_VOTE_MIN) else 0
+        return {"relation": rel, "confidence": round(conf, 2), "same_votes": same_votes, "via": via}
 
     got = [g for g in await asyncio.gather(ask(a_text, b_text), ask(a_name, b_name), ask(b_name, a_name, True)) if g]
     if not got:

@@ -326,9 +326,10 @@ async def draft(step: dict, *, complete: Any = None) -> list[dict]:
 
 
 async def draft_for_ways(pool: Any, way_rows: list[dict], *, complete: Any = None, replace: bool = False) -> int:
-    """Draft and store rules for each one-step Way given as {id, steps}. Skips a Way that already has rules unless
-    `replace`. -> how many Ways got rules."""
-    n = 0
+    """Draft and store rules for each one-step Way given as {id, steps}.
+    Slice 33.1: Batches all eligible automated steps of a submission into 1 single JSON LLM call
+    (instead of N sequential calls) and skips steps that already declare an explicit check."""
+    eligible: list[tuple[str, dict]] = []
     for w in way_rows:
         steps = w.get("steps")
         if isinstance(steps, str):
@@ -336,19 +337,69 @@ async def draft_for_ways(pool: Any, way_rows: list[dict], *, complete: Any = Non
         step = next((s for s in steps or [] if isinstance(s, dict)), None)
         if step is None or step.get("actor") == "human" or step.get("subprocedure_ref"):
             continue
+        if step.get("check_expr") or step.get("assert"):
+            continue
         if not replace and await pool.fetchval(
                 "SELECT 1 FROM way_step_checks WHERE procedure_row_id = $1::uuid", str(w["id"])):
             continue
+        prompt = step.get("prompt") or (step.get("binding") or {}).get("parameters", {}).get("prompt")
+        eligible.append((str(w["id"]), {**step, "prompt": prompt}))
+    if not eligible:
+        return 0
+
+    if len(eligible) == 1:
+        wid, st = eligible[0]
         try:
-            rules = await draft({**step, "prompt": step.get("prompt") or (step.get("binding") or {}).get(
-                "parameters", {}).get("prompt")}, complete=complete)
-        except Exception:  # noqa: BLE001 -- no model answered: try again on the next backfill
-            log.warning("step checks: drafting failed for %s", w.get("id"), exc_info=True)
-            continue
+            rules = await draft(st, complete=complete)
+        except Exception:  # noqa: BLE001
+            log.warning("step checks: drafting failed for %s", wid, exc_info=True)
+            return 0
         await pool.execute(
             "INSERT INTO way_step_checks (procedure_row_id, rules, drafted_by) VALUES ($1::uuid, $2::text::jsonb, 'model') "
             "ON CONFLICT (procedure_row_id) DO UPDATE SET rules = EXCLUDED.rules, drafted_by = EXCLUDED.drafted_by, "
-            "updated_at = now()", str(w["id"]), json.dumps(rules))
+            "updated_at = now()", wid, json.dumps(rules))
+        return 1
+
+    # Single batched LLM call for all eligible steps in this Way.
+    if complete is None:
+        from app.submissions.review import complete as _complete
+        complete = _complete
+    from app.services.untrusted import wrap_untrusted
+
+    batch_items = [
+        {
+            "id": wid,
+            "title": str(st.get("title") or "")[:200],
+            "instruction": str(st.get("prompt") or st.get("instruction") or st.get("description") or "")[:1500],
+            "produces": st.get("produces") or None,
+        }
+        for wid, st in eligible
+    ]
+    batch_prompt = (
+        DRAFT_PROMPT
+        + '\n\nYou are given a JSON list of steps. Return ONE JSON object mapping each step `"id"` '
+          "to its drafted rule list (same schema as above)."
+    )
+    messages = [
+        {"role": "system", "content": batch_prompt},
+        {"role": "user", "content": wrap_untrusted(json.dumps(batch_items, ensure_ascii=False)[:18000], label="procedure-steps")},
+    ]
+    try:
+        answer, _model = await complete(messages, json_mode=True, max_tokens=min(4096, 350 * len(eligible)))
+        parsed = json.loads(answer)
+    except Exception:  # noqa: BLE001
+        log.warning("step checks: batched drafting failed for %d steps", len(eligible), exc_info=True)
+        return 0
+    if not isinstance(parsed, dict):
+        return 0
+    n = 0
+    for wid, _st in eligible:
+        raw_rules = parsed.get(wid)
+        rules = clean_drafted(raw_rules) if raw_rules is not None else []
+        await pool.execute(
+            "INSERT INTO way_step_checks (procedure_row_id, rules, drafted_by) VALUES ($1::uuid, $2::text::jsonb, 'model') "
+            "ON CONFLICT (procedure_row_id) DO UPDATE SET rules = EXCLUDED.rules, drafted_by = EXCLUDED.drafted_by, "
+            "updated_at = now()", wid, json.dumps(rules))
         n += 1
     return n
 

@@ -1190,7 +1190,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 tool_inputs[var] = _path(var, req)
-            for out_key, _out_label in visible_prior:
+            for out_key, _out_label in (visible_prior[-4:] if len(visible_prior) > 4 else visible_prior):
                 tool_inputs[out_key] = f"$.{out_key}"
             if tool_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in tool_inputs.items())
@@ -1234,7 +1234,7 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 agent_inputs[var] = _path(var, req)
-            for out_key, _out_label in visible_prior:
+            for out_key, _out_label in (visible_prior[-4:] if len(visible_prior) > 4 else visible_prior):
                 agent_inputs[out_key] = f"$.{out_key}"
             if agent_inputs:
                 kv = ", ".join(f"{k}: {v}" for k, v in agent_inputs.items())
@@ -1273,20 +1273,25 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - sweep: {sweep_expr}")
             instr = str(step.get("prompt") or step.get("description") or title).strip()
             instr_low = instr.lower()
-            # Slice 33 P0-1: Eliminate O(K^2) context & 8-PNG vision snowballing across multi-step Ways.
+            # Slice 33 P0-1 + 33.1: Eliminate O(K^2) context & 8-PNG vision snowballing across multi-step Ways.
             # 1) Vision/blob keys (`{k}`, `{k}_mime`, `{k}_pages`) are attached ONLY to the first model step
-            #    or steps whose prompt explicitly mentions visual/file inspection.
+            #    or steps whose prompt explicitly requests visual inspection (no false hits on "write a 5-page PDF").
             is_first_model = len(visible_prior) == 0
             wants_vision = is_first_model or any(
-                kw in instr_low for kw in ("image", "vision", "visual", "screenshot", "chart", "figure", "diagram", "page", "pdf", "scan", "photo")
+                kw in instr_low for kw in ("image", "vision", "visual", "screenshot", "scanned", "handwritten", "photo", "diagram", "chart", "figure")
+            )
+            wants_file_text = is_first_model or any(
+                kw in instr_low for kw in ("file", "document", "report", "paper", "attachment", "upload", "source", "transcript", "pdf")
             )
             model_inputs: dict[str, str] = {}
             ctx_lines: list[str] = []
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
+                if is_file and not (wants_file_text or k.lower() in instr_low or f"{k}_text".lower() in instr_low):
+                    continue
                 model_inputs[var] = _path(var, req)
                 ctx_lines.append(f"{k}:\n{{{{{var}}}}}")
-                if is_file and (wants_vision or k.lower() in instr_low or f"{k}_pages".lower() in instr_low):
+                if is_file and (wants_vision or f"{k}_pages".lower() in instr_low):
                     model_inputs[k] = f"$.{k}?"
                     model_inputs[f"{k}_mime"] = f"$.{k}_mime?"
                     model_inputs[f"{k}_pages"] = f"$.{k}_pages?"

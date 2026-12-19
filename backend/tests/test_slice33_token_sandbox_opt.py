@@ -127,3 +127,72 @@ def test_p0_4_reconcile_uses_agent37_api_url_and_key_fallback(monkeypatch):
     out = asyncio.run(sp.reconcile_orphan_sandboxes(pool=None))
     assert out["deleted"] == 0
     assert seen_urls == ["https://api.agent37.test/v1/instances"]
+
+
+def test_slice33_1_way_thumbnails_auto_gen_disabled_by_default(monkeypatch):
+    from app.services import way_thumbnails
+
+    monkeypatch.delenv("WAY_THUMBNAILS", raising=False)
+    way_thumbnails._IN_FLIGHT.clear()
+    way_thumbnails.ensure_soon(None, ["sub-abc"])
+    assert "sub-abc" not in way_thumbnails._IN_FLIGHT
+
+
+def test_slice33_1_matching_single_shot_jev_default(monkeypatch):
+    from app.submissions import matching
+
+    monkeypatch.delenv("KELL_JEV_VOTE3", raising=False)
+    calls = {"n": 0}
+
+    class _FakeJudge:
+        async def judge_identity(self, kind, x, y):
+            calls["n"] += 1
+            return type("R", (), {"ok": True, "value": {"relation": "different", "confidence": 0.9}, "provider": "jev", "model": "flash"})()
+
+    res = asyncio.run(matching.vote(_FakeJudge(), "A", "A desc", "B", "B desc"))
+    assert calls["n"] == 1
+    assert res["relation"] == "different"
+
+
+def test_slice33_1_step_checks_batches_multiple_steps_into_one_llm_call():
+    from app.execution import step_checks
+
+    calls = {"n": 0}
+    stored: dict[str, str] = {}
+
+    async def _fake_complete(messages, *, json_mode=True, max_tokens=600):
+        calls["n"] += 1
+        return json.dumps({"w1": [], "w2": []}), "fake-flash"
+
+    class _FakePool:
+        async def fetchval(self, _sql, *_args):
+            return None
+
+        async def execute(self, _sql, wid, rules_json):
+            stored[wid] = rules_json
+
+    way_rows = [
+        {"id": "w1", "steps": [{"title": "Step 1", "prompt": "Analyze data"}]},
+        {"id": "w2", "steps": [{"title": "Step 2", "prompt": "Summarize findings"}]},
+    ]
+    n = asyncio.run(step_checks.draft_for_ways(_FakePool(), way_rows, complete=_fake_complete))
+    assert n == 2
+    assert calls["n"] == 1  # Single batched LLM call instead of 2!
+    assert set(stored.keys()) == {"w1", "w2"}
+
+
+def test_slice33_1_wants_vision_no_false_positive_on_write_pdf():
+    steps = [
+        {"step_order": 1, "step_coord": "1", "kind": "human", "title": "Upload", "inputs": [{"key": "doc", "kind": "file", "required": True}]},
+        {"step_order": 2, "step_coord": "2", "kind": "model", "title": "Extract", "prompt": "Extract text."},
+        {"step_order": 3, "step_coord": "3", "kind": "model", "title": "Compile", "prompt": "Write a 5-page PDF summary from step_2."},
+    ]
+
+    class _FakePool:
+        async def fetchval(self, _sql, *_args): return None
+        async def fetchrow(self, _sql, *_args): return {"goal_name": "PDF Summary"}
+        async def fetch(self, _sql, *_args): return steps
+
+    doc = asyncio.run(room_runs._kernel_document(_FakePool(), submission_id="s1", parent="p1"))
+    s3_block = doc.split("3. ")[1]
+    assert "doc_pages" not in s3_block

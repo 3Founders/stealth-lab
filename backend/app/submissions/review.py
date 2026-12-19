@@ -789,9 +789,23 @@ async def _publish_goal(pool: Any, goal_id: str, owner_id: Optional[str], *, ski
     from app.services import search_projection
     from app.submissions.matching import place_goal
 
-    await pool.execute("UPDATE goals SET visibility = 'public', status = 'active', reconciled_at = NULL, "
-                       "description = CASE WHEN owner_id IS NOT DISTINCT FROM $2 THEN description END "
-                       "WHERE id = $1::uuid AND visibility <> 'public'", goal_id, owner_id)
+    # Slice 33.1: When `skip_placement=True` (step-level child goals), mark `reconciled_at = now()` so
+    # `ingestion/worker.py`'s 5-min `reconcile_goals()` & `enqueue_missing_goal_placements()` never
+    # silently re-enqueue 20-candidate placement jobs for child steps.
+    if skip_placement:
+        await pool.execute(
+            "UPDATE goals SET visibility = 'public', status = 'active', reconciled_at = COALESCE(reconciled_at, now()), "
+            "description = CASE WHEN owner_id IS NOT DISTINCT FROM $2 THEN description END "
+            "WHERE id = $1::uuid AND visibility <> 'public'",
+            goal_id, owner_id,
+        )
+    else:
+        await pool.execute(
+            "UPDATE goals SET visibility = 'public', status = 'active', reconciled_at = NULL, "
+            "description = CASE WHEN owner_id IS NOT DISTINCT FROM $2 THEN description END "
+            "WHERE id = $1::uuid AND visibility <> 'public'",
+            goal_id, owner_id,
+        )
     await pool.execute("UPDATE goal_search_index SET visibility = 'public', status = 'active' WHERE goal_id = $1::uuid",
                        goal_id)
     await search_projection.enqueue(pool, "goal", goal_id)
@@ -982,9 +996,7 @@ async def settle(pool: Any, submission_id: str, *, notify: bool = True) -> dict:
         from app.submissions import feed_projection
         await feed_projection.delete_public_feed_card(pool, str(submission_id))
     if status in ("ai_approved", "approved"):
-        # Its catalogue picture, drawn in the background from its title and description (app/services/way_thumbnails.py).
-        from app.services import way_thumbnails
-        way_thumbnails.ensure_soon(pool, [submission_id])
+        # Slice 33.1: Automatic AI thumbnail generation removed; authors upload custom thumbnails.
         # Its steps' "done when" rules, drafted in the background (app/execution/step_checks.py).
         from app.execution import step_checks
         step_checks.draft_soon(pool, submission_id)
@@ -1090,11 +1102,32 @@ async def review_submission(pool: Any, submission_id: str, *, client: Optional[h
     return out
 
 
+_REVIEW_ATTEMPTS: dict[str, tuple[int, float]] = {}  # submission_id -> (attempts, next_retry_mono)
+MAX_REVIEW_LOOP_ATTEMPTS = max(1, int(os.environ.get("KELL_MAX_REVIEW_LOOP_ATTEMPTS") or "5"))
+
+
 async def review_pending(pool: Any, limit: int = 20) -> list[dict]:
-    """Retry the submissions whose review is not finished (the reviewer was down, or they were just fixed)."""
+    """Retry the submissions whose review is not finished (with exponential backoff & attempt cap
+    so a malformed/stuck submission never loops every 60s indefinitely — Slice 33.1)."""
+    import time as _time
+
     ids = [r["id"] for r in await pool.fetch(
         "SELECT id::text AS id FROM goal_submissions WHERE status = 'reviewing' ORDER BY updated_at LIMIT $1", limit)]
-    return [(await review_submission(pool, i))["review"] for i in ids]
+    out: list[dict] = []
+    now_m = _time.monotonic()
+    for sid in ids:
+        attempts, next_at = _REVIEW_ATTEMPTS.get(sid, (0, 0.0))
+        if attempts >= MAX_REVIEW_LOOP_ATTEMPTS or now_m < next_at:
+            continue
+        res = (await review_submission(pool, sid))["review"]
+        out.append(res)
+        if res.get("status") == "reviewing" or res.get("deferred"):
+            new_attempts = attempts + 1
+            backoff_s = min(3600.0, 60.0 * (2 ** min(new_attempts, 6)))
+            _REVIEW_ATTEMPTS[sid] = (new_attempts, _time.monotonic() + backoff_s)
+        else:
+            _REVIEW_ATTEMPTS.pop(sid, None)
+    return out
 
 
 log = logging.getLogger(__name__)

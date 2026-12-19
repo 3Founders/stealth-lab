@@ -668,9 +668,9 @@ async def generate(pool: Any, submission_id: str, *, avoid_current: bool = False
 
 
 def ensure_soon(pool: Any, submission_ids: list[str]) -> None:
-    """Make the missing thumbnails in the background (a Way just published, or one listed without a picture).
-    Never blocks the caller; each Way is drawn at most once at a time in this process."""
-    if os.environ.get("WAY_THUMBNAILS", "on").lower() == "off":
+    """Slice 33.1: Automatic AI thumbnail generation is disabled by default (`WAY_THUMBNAILS=off`);
+    authors upload their own custom thumbnails via `upload()`. Set `WAY_THUMBNAILS=on` to re-enable."""
+    if os.environ.get("WAY_THUMBNAILS", "off").strip().lower() not in ("on", "1", "true", "yes"):
         return
     for sid in submission_ids:
         if sid in _IN_FLIGHT:

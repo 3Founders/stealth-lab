@@ -1572,7 +1572,8 @@ impl NativeHal {
                 // (e.g. long LaTeX/HTML/JSON), perform up to 2 bounded continuation turns with
                 // UTF-8-safe suffix-prefix overlap stitching and stall detection so downstream
                 // steps don't receive a broken fragment or infinite repeat loop.
-                const MAX_LENGTH_CONTINUATIONS: u32 = 2;
+                // Slice 33.1: Cap length continuations to 1 extra turn to prevent 5x step token amplification.
+                const MAX_LENGTH_CONTINUATIONS: u32 = 1;
                 while finish_reason.as_deref() == Some("length")
                     && continuations < MAX_LENGTH_CONTINUATIONS
                 {
@@ -2234,7 +2235,7 @@ impl NativeHal {
             "prompt": agent_prompt,
             "stdin": clean_stdin,
             "network": sandbox_network,
-            "max_turns": 20,
+            "max_turns": 12,
             "timeout_s": 240,
             "run_id": run_id,
             "step_coord": invocation.coord.raw_id,
@@ -2284,12 +2285,9 @@ impl NativeHal {
             http::MODEL_REQUEST_TIMEOUT,
         )
         .await?;
-        let transient_exit = (200..=299).contains(&response.status)
-            && matches!(
-                response.body.get("exit_code").and_then(Value::as_i64),
-                Some(137 | 143)
-            );
-        if matches!(response.status, 502 | 503 | 504) || transient_exit {
+        // Slice 33.1: Only retry on transient 502/503/504 gateway errors (never re-run a 12-turn agent
+        // from turn 0 on exit_code 137/143 after it already burned turns).
+        if matches!(response.status, 502 | 503 | 504) {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             response = http::post_json_with_timeout(
                 &self.client,

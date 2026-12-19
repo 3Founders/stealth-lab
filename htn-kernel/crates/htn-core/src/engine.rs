@@ -1005,10 +1005,14 @@ impl Engine {
             .context_threads
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        threads
-            .entry(group.to_string())
-            .or_default()
-            .push((step.coord.raw_id.clone(), turn));
+        let history = threads.entry(group.to_string()).or_default();
+        history.push((step.coord.raw_id.clone(), turn));
+        // Slice 33.1: Bound context_group history to the last 6 turns to prevent O(K^2) token growth.
+        const MAX_CONTEXT_GROUP_TURNS: usize = 6;
+        if history.len() > MAX_CONTEXT_GROUP_TURNS {
+            let drain_n = history.len() - MAX_CONTEXT_GROUP_TURNS;
+            history.drain(0..drain_n);
+        }
     }
 
     fn finish(&self, doc: &mut BlackboardDoc, now_ms: u64) -> Result<KernelAction> {
@@ -1790,10 +1794,9 @@ fn compose_chat_body(step: &Step, inputs: &Value) -> Value {
     if let Some(kb) = step.max_input_kb {
         body.insert("__htn_max_input_kb".to_string(), Value::from(kb as u64));
     }
-    // Generous output token ceiling so full LaTeX documents, HTML slide decks, and long reports
-    // are not truncated mid-sentence; the gateway clamps this to the target model's own limit.
+    // Slice 33.1: Balanced default output ceiling (8192 vs 16384); explicit step max_tokens still wins.
     body.entry("max_tokens".to_string())
-        .or_insert_with(|| Value::from(16_384u64));
+        .or_insert_with(|| Value::from(8_192u64));
     // The resource the step is about rides with the request, so the model can refer to the exact
     // thing the document named rather than to a paraphrase of it.
     if let Some(locator) = &step.locator {

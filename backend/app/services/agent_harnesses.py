@@ -488,8 +488,8 @@ def build_kell_loop_script(
             "inspecting ", "reading ", "cloning ", "executing ",
         )
         def _mask_old_observations(msgs):
-            # Slice 33 P0-2 (NeurIPS Complexity Trap): mask tool outputs older than ~2 turns to a compact
-            # preview + /tmp spill pointer, cutting multi-turn token burn 50-70% at $0 summarizer cost.
+            # Slice 33 P0-2 + 33.1 (NeurIPS Complexity Trap): mask tool outputs AND large write_file
+            # tool_call arguments older than ~2 turns to a compact preview + /tmp spill pointer.
             cutoff = max(2, len(msgs) - 6)
             for _i in range(2, cutoff):
                 _m = msgs[_i]
@@ -502,13 +502,19 @@ def build_kell_loop_script(
                         except Exception:
                             pass
                         _m["content"] = _c[:320] + f"\\n... [masked {{len(_c)}} chars; full output at {{_spill}}] ...\\n" + _c[-180:]
+                elif _m.get("role") == "assistant" and isinstance(_m.get("tool_calls"), list):
+                    for _tc in _m["tool_calls"]:
+                        _fn = (_tc.get("function") or {{}})
+                        _args = str(_fn.get("arguments") or "")
+                        if len(_args) > 1200 and "[masked " not in _args:
+                            _fn["arguments"] = _args[:400] + f"... [masked {{len(_args)}} chars of tool args]"
 
         for _turn in range(CFG["max_turns"]):
             if (_t.monotonic() - _START_TS) >= _SOFT_DEADLINE:
                 sys.stderr.write("approaching sandbox deadline; moving to final synthesis\\n")
                 break
             _mask_old_observations(messages)
-            data = _chat_post({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}})
+            data = _chat_post({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 4096}})
             msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
             # Strip chain-of-thought reasoning_content before appending to avoid re-billing thoughts every turn.
             clean_msg = {{k: v for k, v in msg.items() if k != "reasoning_content"}}
@@ -890,6 +896,8 @@ async def run_agent_sweep(
     """
     if not items:
         return {"items": [], "count": 0, "harness": normalize_harness(harness), "model": model or "auto"}
+    # Slice 33.1: Hard ceiling on sweep items so a runaway list never spawns unbounded agent loops.
+    items = list(items)[:25]
     bounded = max(1, min(int(max_concurrency or 2), 4))
     sem = asyncio.Semaphore(bounded)
     sweep_run_id = (run_id or f"sweep-{int(time.time() * 1000)}").strip()
