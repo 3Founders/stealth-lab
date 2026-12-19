@@ -809,22 +809,37 @@ impl RoomStore for PgRooms {
         // Both `cred:` and `human:` pauses are swept. A `human:` pause has a TTL (`human_ttl_ms`) and, before this,
         // an unanswered one held the room suspended with no lease and no wake — the "waiting for you" that never
         // ends.
-        sqlx::query(
-            "UPDATE way_runs w
-                SET status = 'queued', next_wake_at_ms = $1, last_error = 'TTL_EXPIRED'
-              WHERE w.status = 'suspended' AND w.room_key IS NOT NULL
-                AND (w.lease_owner IS NULL
-                     OR w.lease_expires_at_ms IS NULL
-                     OR w.lease_expires_at_ms <= $1)
-                AND EXISTS (
-                    SELECT 1 FROM way_run_callbacks c
-                     WHERE c.run_id = 'run-' || w.id::text
-                       AND c.consumed_at IS NULL AND c.answered_at IS NULL
-                       AND c.expires_at_ms IS NOT NULL AND c.expires_at_ms <= $1)",
-        )
-        .bind(now_ms)
-        .execute(&self.pool)
-        .await?;
+        // Slice 33 P1-5: Throttle TTL-expiry sweep to once every 10s across all workers instead of
+        // running on every `claim_due` poll (cuts idle DB write queries by ~99%).
+        static LAST_TTL_SWEEP_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        let prev = LAST_TTL_SWEEP_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if now_ms - prev >= 10_000
+            && LAST_TTL_SWEEP_MS
+                .compare_exchange(
+                    prev,
+                    now_ms,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            sqlx::query(
+                "UPDATE way_runs w
+                    SET status = 'queued', next_wake_at_ms = $1, last_error = 'TTL_EXPIRED'
+                  WHERE w.status = 'suspended' AND w.room_key IS NOT NULL
+                    AND (w.lease_owner IS NULL
+                         OR w.lease_expires_at_ms IS NULL
+                         OR w.lease_expires_at_ms <= $1)
+                    AND EXISTS (
+                        SELECT 1 FROM way_run_callbacks c
+                         WHERE c.run_id = 'run-' || w.id::text
+                           AND c.consumed_at IS NULL AND c.answered_at IS NULL
+                           AND c.expires_at_ms IS NOT NULL AND c.expires_at_ms <= $1)",
+            )
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?;
+        }
 
         // `FOR UPDATE SKIP LOCKED` inside the subquery is what makes two workers racing safe: the
         // loser's subquery skips the row the winner has locked and finds nothing else. `RETURNING`

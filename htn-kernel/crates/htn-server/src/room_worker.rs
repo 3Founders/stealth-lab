@@ -73,8 +73,9 @@ impl Default for WorkerConfig {
         Self {
             workers: 4,
             lease_ms: 15_000,
-            poll_ms: 50,
-            poll_backoff_ms: 250,
+            // Slice 33 P1-5: 500ms fallback poll (local enqueues/callbacks wake instantly via `state.wake`).
+            poll_ms: 500,
+            poll_backoff_ms: 500,
             max_transitions: 256,
             max_claim_attempts: 8,
         }
@@ -502,7 +503,14 @@ pub async fn run_room(
                 if finished {
                     let _ = state.rooms.wake(&run_id, now).await;
                     state.wake.notify_waiters();
+                } else {
+                    // Slice 33 P0-4: Tear down idle parent VMs while parked waiting on a child sub-Way.
+                    state.hal.teardown_run_sandboxes(&run_id).await;
                 }
+            } else if status == db::SUSPENDED && pending.is_empty() {
+                // Slice 33 P0-4: Tear down warm sandboxes immediately on 72h HITL/tool `SUSPENDED` pauses
+                // so VMs never burn idle RAM waiting for a human response.
+                state.hal.teardown_run_sandboxes(&run_id).await;
             }
         }
         RoomOutcome::Failed(_) | RoomOutcome::LeaseLost | RoomOutcome::Idle => {}

@@ -741,20 +741,24 @@ async def ai_review(sub: dict, steps: list[dict], *, client: Optional[httpx.Asyn
         entry = {"order": s["order"], "kind": s["kind"], "title": s["title"]}
         for k in ("description", "prompt"):
             if s.get(k):
-                entry[k] = s[k]
+                # Slice 33 P0-3: cap per-step prompt/description sent to reviewer to prevent unbounded tokens.
+                entry[k] = str(s[k])[:3500]
         if s.get("locator"):
             entry["locator"] = s["locator"]
         if sources and s["order"] in sources:
-            entry["script_source"] = sources[s["order"]]
+            entry["script_source"] = str(sources[s["order"]])[:8000]
         entry["to_review"] = any(x["order"] == s["order"] for x in steps)
         listing.append(entry)
-    body = json.dumps({"goal": sub["goal_name"], "goal_description": sub.get("description") or "", "steps": listing},
+    body = json.dumps({"goal": sub["goal_name"], "goal_description": (sub.get("description") or "")[:1500], "steps": listing},
                       ensure_ascii=False, indent=1)
     messages = [{"role": "system", "content": REVIEW_PROMPT},
                 {"role": "user", "content": "Review the steps marked to_review (the others are context).\n\n"
                                             + wrap_untrusted(body, label="submitted_way")}]
     orders = [s["order"] for s in steps]
-    text, model = await complete(messages, json_mode=True, client=client)
+    # Slice 33 P0-3: scale max_tokens with step count so >15-step Ways never truncate JSON verdicts
+    # and trigger infinite 60s retries in `review_loop()`.
+    review_max_tokens = min(8192, max(1500, 220 * max(1, len(orders))))
+    text, model = await complete(messages, json_mode=True, max_tokens=review_max_tokens, client=client)
     verdicts = _parse_verdicts(text, orders)
     missing = [o for o in orders if o not in verdicts]
     if missing:
@@ -772,17 +776,16 @@ async def _publish_step(pool: Any, step: dict, status: str) -> None:
            WHERE id = $1::uuid AND t_invalid IS NULL RETURNING owner_id""",
         step["procedure_row_id"], status, step.get("reviewer") or "goal_submission")
     if step.get("created_goal"):
-        await _publish_goal(pool, step["goal_id"], owner)
+        await _publish_goal(pool, step["goal_id"], owner, skip_placement=True)
     elif step.get("title"):
         await _add_alias(pool, step["goal_id"], step["title"])
 
 
-async def _publish_goal(pool: Any, goal_id: str, owner_id: Optional[str]) -> None:
+async def _publish_goal(pool: Any, goal_id: str, owner_id: Optional[str], *, skip_placement: bool = False) -> None:
     """The goal goes public (a goal someone else made under the same name goes public without their description:
     only the name, which this submitter wrote too, is shown), and its search projection is refreshed (the server's background drain applies it), so
-    find_ways and the goal matcher find it. Then it is placed in the goal hierarchy (matching.place_goal: JEV decides
-    which goals it is a special case or an abstraction of), and put back in the reconcile sweep, now among public
-    goals."""
+    find_ways and the goal matcher find it. Then top-level goals are placed in the goal hierarchy (matching.place_goal);
+    step-level child goals skip synchronous 60-call JEV placement (Slice 33 P0-3)."""
     from app.services import search_projection
     from app.submissions.matching import place_goal
 
@@ -792,8 +795,9 @@ async def _publish_goal(pool: Any, goal_id: str, owner_id: Optional[str]) -> Non
     await pool.execute("UPDATE goal_search_index SET visibility = 'public', status = 'active' WHERE goal_id = $1::uuid",
                        goal_id)
     await search_projection.enqueue(pool, "goal", goal_id)
-    placed = await place_goal(pool, goal_id)
-    log.info("goal %s placed: %s", goal_id, placed)
+    if not skip_placement:
+        placed = await place_goal(pool, goal_id)
+        log.info("goal %s placed: %s", goal_id, placed)
 
 
 async def _add_alias(pool: Any, goal_id: str, name: str) -> None:

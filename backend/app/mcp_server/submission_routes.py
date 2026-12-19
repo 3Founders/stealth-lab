@@ -105,19 +105,22 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
             return early
         from app.submissions import step_library
 
-        embedder = None
-        try:
-            from app.services.embeddings import Embedder
-
-            embedder = Embedder()
-        except Exception:  # noqa: BLE001 -- graceful degradation when no embedding key configured
-            embedder = None
-
         body = await _body(request)
         title = str(body.get("title") or body.get("goal_name") or "")
         description = str(body.get("description") or "")
         steps = body.get("steps") if isinstance(body.get("steps"), list) else []
         exclude_id = body.get("exclude_submission_id")
+        # Slice 33 P0-3: Live typing debounces default to fast lexical BM25/trigram (0 embed + 0 Voyage rerank);
+        # pass `use_dense=True` for explicit deep semantic matching.
+        use_dense = bool(body.get("use_dense"))
+        embedder = None
+        if use_dense:
+            try:
+                from app.services.embeddings import Embedder
+
+                embedder = Embedder()
+            except Exception:  # noqa: BLE001 -- graceful degradation when no embedding key configured
+                embedder = None
         return await _answer(
             request,
             step_library.match_steps(
@@ -127,6 +130,7 @@ def register(server: Any, gate: Any, pool_getter: Callable[[], Any]) -> None:
                 steps=steps,
                 exclude_submission_id=str(exclude_id) if exclude_id else None,
                 embedder=embedder,
+                use_rerank=use_dense,
             ),
         )
 

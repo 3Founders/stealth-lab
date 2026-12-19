@@ -694,11 +694,38 @@ class WarmSandboxPool:
 
 
 WARM_POOL = WarmSandboxPool()
+_FLY_RUN_SPRITES: dict[str, set[str]] = {}
+
+
+async def _teardown_fly_sprites(run_id: str) -> int:
+    """Slice 33 P0-4: Delete any FlySprites microVMs tracked for `run_id`."""
+    names = _FLY_RUN_SPRITES.pop(run_id, None)
+    if not names:
+        return 0
+    token = _env("FLY_SPRITES_TOKEN", "SPRITES_API_TOKEN")
+    if not token:
+        return 0
+    api = (_env("FLY_SPRITES_API_URL") or "https://api.sprites.dev").rstrip("/")
+    headers = {"Authorization": f"Bearer {token}"}
+    deleted = 0
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for name in names:
+                try:
+                    r = await client.delete(f"{api}/v1/sprites/{name}", headers=headers)
+                    if r.status_code < 400 or r.status_code == 404:
+                        deleted += 1
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+    return deleted
 
 
 async def teardown_run(run_id: str) -> dict[str, Any]:
-    """Delete all warm sandbox leases and persisted workspace snapshots owned by `run_id`."""
+    """Delete all warm sandbox leases, FlySprites, and persisted workspace snapshots owned by `run_id`."""
     res = await WARM_POOL.teardown_run(run_id)
+    res["fly_sprites_deleted"] = await _teardown_fly_sprites(run_id)
     res["workspace_snapshot_deleted"] = WORK_SNAPSHOTS.delete(run_id)
     return res
 
@@ -706,13 +733,13 @@ async def teardown_run(run_id: str) -> dict[str, Any]:
 async def reconcile_orphan_sandboxes(pool: Any = None) -> dict[str, Any]:
     """Reconcile Agent37 `kell-run-*` instances against active runs; reap orphans and sleeping/suspended VMs.
 
-    Designed to run every 5 minutes inside `kell-run-worker` so deploys, crashes, or `SUSPENDED`
+    Designed to run every 5 minutes inside `kell-mcp` so deploys, crashes, or `SUSPENDED`
     human-in-the-loop gates never leave leaked VMs behind.
     """
-    key = _env("AGENT37_API_KEY")
+    key = _env("AGENT37_API_KEY", "AGENT37_KEY")
     if not key:
         return {"skipped": "no_agent37_key", "deleted": 0, "kept": 0}
-    api = (_env("AGENT37_API_BASE") or "https://www.agent37.com/api").rstrip("/")
+    api = (_env("AGENT37_API_URL", "AGENT37_API_BASE") or "https://api.agent37.com").rstrip("/")
 
     # Non-blocking Postgres advisory lock so multi-replica kell-mcp never runs duplicate Agent37 reconciles.
     _lock_conn = None
@@ -1055,8 +1082,10 @@ class Agent37:
                                 artifacts = _parse_artifacts((ls.json() or {}).get("stdout") or "")
                         except Exception:  # noqa: BLE001 -- artifact collection is best-effort
                             pass
-                        # Persist a bounded run-scoped `/work` snapshot so recycled VMs / fallback providers keep `/work`.
-                        if warm and code == 0 and not branch_mode and not oom_evicted and step_coord not in ("checkout", "commit"):
+                        # Slice 33 P0-4: Skip unconditional 32 MB `_SNAPSHOT_PACK_PY` on healthy warm VMs
+                        # (the warm VM already preserves `/work` on disk in-place). Opt-in via KELL_SANDBOX_EAGER_SNAPSHOT=1.
+                        eager_snap = (_env("KELL_SANDBOX_EAGER_SNAPSHOT") or "0").lower() in ("1", "true", "yes", "on")
+                        if eager_snap and warm and code == 0 and not branch_mode and not oom_evicted and step_coord not in ("checkout", "commit"):
                             try:
                                 pk = await client.post(
                                     exec_url,
@@ -1471,7 +1500,9 @@ class FlySprites:
                     pass
                 return res
             finally:
-                if not run_id:
+                if run_id:
+                    _FLY_RUN_SPRITES.setdefault(run_id, set()).add(sprite_name)
+                else:
                     try:
                         await client.delete(f"{api}/v1/sprites/{sprite_name}", headers=headers)
                     except Exception:  # noqa: BLE001

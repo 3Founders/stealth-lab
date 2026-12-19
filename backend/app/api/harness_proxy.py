@@ -279,12 +279,53 @@ async def harness_mcp_endpoint(
                 "description": f"[{r['label']}] Verified proxied tool {r['tool_name']}",
                 "inputSchema": {"type": "object", "additionalProperties": True},
             })
+        # Slice 33 P0-2 (Anthropic Tool Search Tool pattern): when >10 MCP tools are attached, defer
+        # full schemas behind `kell__tool_search` + top 5 core tools to cut per-turn schema tokens ~85%.
+        if len(tools_out) > 10:
+            tools_out = [
+                {
+                    "name": "kell__tool_search",
+                    "description": (
+                        f"Search {len(tools_out)} available verified MCP tools by keyword/regex and return "
+                        "matching tool names and schemas on demand."
+                    ),
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+                        "required": ["query"],
+                    },
+                },
+                *tools_out[:5],
+            ]
         return {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": tools_out}}
 
     if method == "tools/call":
         params = rpc.get("params") or {}
         ns_requested = str(params.get("name") or "")
         args = params.get("arguments") or {}
+        if ns_requested == "kell__tool_search":
+            q = str(args.get("query") or "").strip().lower()
+            lim = max(1, min(int(args.get("limit") or 5), 10))
+            rows = await pool.fetch(
+                """SELECT r.id::text AS id, r.label, p.tool_name
+                     FROM tool_registrations r
+                     JOIN tool_manifest_pins p ON p.registration_id = r.id
+                    WHERE r.id::text = ANY($1::text[]) AND r.disabled_at IS NULL""",
+                allowed,
+            )
+            matches = []
+            for r in rows:
+                ns_name = endpoint_vetting.namespace_harness_tool(r["label"], r["tool_name"])
+                hay = f"{ns_name} {r['label']} {r['tool_name']}".lower()
+                if not q or any(tok in hay for tok in q.split()):
+                    matches.append({"name": ns_name, "label": r["label"], "tool": r["tool_name"]})
+                    if len(matches) >= lim:
+                        break
+            return {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"content": [{"type": "text", "text": json.dumps({"matches": matches})}]},
+            }
         if "__" not in ns_requested:
             return {
                 "jsonrpc": "2.0",
@@ -465,10 +506,15 @@ async def harness_chat_completions(
 
     last_status = 502
     last_body: Any = {"error": {"message": "upstream model gateway unavailable"}}
+    cache_key = f"kell:{claims.get('run_id') or 'anon'}:{resolved_model.lower()}"
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
         for idx, (prov_name, url, api_key, target_model) in enumerate(candidates):
             fwd = dict(payload)
             fwd["model"] = target_model
+            # Slice 33 P0-2: Radix KV-cache session affinity (DeepInfra / OpenAI / Z.AI).
+            fwd.setdefault("prompt_cache_key", cache_key)
+            if "deepinfra.com" in url:
+                fwd.setdefault("prompt_cache_options", {"ttl": "5m"})
             try:
                 resp = await client.post(
                     url,

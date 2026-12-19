@@ -397,9 +397,33 @@ def build_kell_loop_script(
                     return str(d.get("body") or json.dumps(d))[:16000]
             return f"unknown tool: {{name}}"
 
+        def _compact_stdin_tail(prompt_txt, raw_stdin):
+            if not raw_stdin:
+                return ""
+            try:
+                obj = json.loads(raw_stdin)
+                if isinstance(obj, dict):
+                    filtered = {{}}
+                    for k, v in obj.items():
+                        ks = str(k)
+                        if ks.startswith("__htn_") or ks == "messages":
+                            continue
+                        vs = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                        if f"{{ks}}:\\n" in prompt_txt or (len(vs) >= 80 and vs[:80] in prompt_txt):
+                            continue
+                        filtered[ks] = v
+                    if not filtered:
+                        return ""
+                    return "\\n\\nAdditional step inputs (JSON):\\n" + json.dumps(filtered, ensure_ascii=False)[:8000]
+            except Exception:
+                pass
+            if len(raw_stdin) >= 80 and raw_stdin[:80] in prompt_txt:
+                return ""
+            return "\\n\\nStep inputs (JSON):\\n" + raw_stdin[:8000]
+
         messages = [
             {{"role": "system", "content": "You are an autonomous agent running inside a Kell sandbox (/workspace) with full shell, git, web_search, and web_fetch tools. Be turn-efficient: batch file writes, Python scripts, and LaTeX/pdflatex compilations into as few bash commands as possible so all deliverables in /out/ are created and verified well before the turn limit. Always inspect any URLs or GitHub repos mentioned in the prompt before writing your final answer."}},
-            {{"role": "user", "content": CFG["prompt"] + ("\\n\\nStep inputs (JSON):\\n" + STDIN_DATA[:24000] if STDIN_DATA else "")}},
+            {{"role": "user", "content": CFG["prompt"] + _compact_stdin_tail(CFG["prompt"], STDIN_DATA)}},
         ]
 
         import time as _t, random as _r
@@ -463,13 +487,32 @@ def build_kell_loop_script(
             "writing ", "checking ", "compiling ", "running ", "fetching ",
             "inspecting ", "reading ", "cloning ", "executing ",
         )
+        def _mask_old_observations(msgs):
+            # Slice 33 P0-2 (NeurIPS Complexity Trap): mask tool outputs older than ~2 turns to a compact
+            # preview + /tmp spill pointer, cutting multi-turn token burn 50-70% at $0 summarizer cost.
+            cutoff = max(2, len(msgs) - 6)
+            for _i in range(2, cutoff):
+                _m = msgs[_i]
+                if _m.get("role") == "tool":
+                    _c = str(_m.get("content") or "")
+                    if len(_c) > 600 and "[masked " not in _c:
+                        _spill = f"/tmp/kell_obs_{{_i}}.log"
+                        try:
+                            open(_spill, "w", encoding="utf-8", errors="replace").write(_c)
+                        except Exception:
+                            pass
+                        _m["content"] = _c[:320] + f"\\n... [masked {{len(_c)}} chars; full output at {{_spill}}] ...\\n" + _c[-180:]
+
         for _turn in range(CFG["max_turns"]):
             if (_t.monotonic() - _START_TS) >= _SOFT_DEADLINE:
                 sys.stderr.write("approaching sandbox deadline; moving to final synthesis\\n")
                 break
+            _mask_old_observations(messages)
             data = _chat_post({{"model": CFG["model"], "messages": messages, "tools": TOOLS, "max_tokens": 8192}})
             msg = (data.get("choices") or [{{}}])[0].get("message") or {{}}
-            messages.append(msg)
+            # Strip chain-of-thought reasoning_content before appending to avoid re-billing thoughts every turn.
+            clean_msg = {{k: v for k, v in msg.items() if k != "reasoning_content"}}
+            messages.append(clean_msg)
             c_txt = str(msg.get("content") or "").strip()
             if not c_txt:
                 c_txt = str(msg.get("reasoning_content") or "").strip()
@@ -620,13 +663,37 @@ def build_pi_cli_preamble(
                 if _PI_CFG.get("mcp_cfg"):
                     with open(_pi_os.path.join(_pi_work_root, ".mcp.json"), "w", encoding="utf-8") as _mcf:
                         _pi_json.dump(_PI_CFG["mcp_cfg"], _mcf)
+                def _pi_compact_stdin(_ptxt, _raw):
+                    if not _raw:
+                        return ""
+                    try:
+                        _o = _pi_json.loads(_raw)
+                        if isinstance(_o, dict):
+                            _f = {{}}
+                            for _k, _v in _o.items():
+                                _ks = str(_k)
+                                if _ks.startswith("__htn_") or _ks == "messages":
+                                    continue
+                                _vs = _v if isinstance(_v, str) else _pi_json.dumps(_v, ensure_ascii=False)
+                                if f"{{_ks}}:\\n" in _ptxt or (len(_vs) >= 80 and _vs[:80] in _ptxt):
+                                    continue
+                                _f[_ks] = _v
+                            if not _f:
+                                return ""
+                            return "\\n\\nAdditional step inputs (JSON):\\n" + _pi_json.dumps(_f, ensure_ascii=False)[:8000]
+                    except Exception:
+                        pass
+                    return "" if (len(_raw) >= 80 and _raw[:80] in _ptxt) else ("\\n\\nStep inputs (JSON):\\n" + _raw[:8000])
+
                 _pi_prompt = (
                     f"You are running inside a Kell sandbox (persistent run workspace: /work -> {{_pi_work_root}}, also linked at /workspace) with full shell and file tools. "
                     "Be turn-efficient: reuse existing files in /work (such as /work/repo_full, /work/artifacts/, and /work/prev_out/) instead of re-cloning or rebuilding. "
                     "Write final deliverables into /out/ (or $KELL_OUTPUT_DIR) and return your complete final answer.\\n\\n"
                     + _PI_CFG["prompt"]
-                    + ("\\n\\nStep inputs (JSON):\\n" + _PRELOADED_STDIN[:24000] if _PRELOADED_STDIN else "")
+                    + _pi_compact_stdin(_PI_CFG["prompt"], _PRELOADED_STDIN)
                 )
+                import time as _pi_time
+                _pi_t0 = _pi_time.monotonic()
                 _pi_proc = _pi_sub.run(
                     [_pi_bin, "--provider", "kell", "--model", _PI_CFG["model"], "--no-session", "-p", _pi_prompt],
                     cwd=_pi_work_root,
@@ -634,6 +701,7 @@ def build_pi_cli_preamble(
                     text=True,
                     timeout=_PI_CFG["timeout_s"],
                 )
+                _pi_elapsed = _pi_time.monotonic() - _pi_t0
                 _pi_out = (_pi_proc.stdout or "").strip()
                 if _pi_proc.returncode == 0:
                     if len(_pi_out) < 600:
@@ -656,12 +724,17 @@ def build_pi_cli_preamble(
                             _comb = "\\n\\n---\\n\\n".join(_parts)
                             _pi_out = (_pi_out + "\\n\\n" + _comb).strip() if _pi_out else _comb
                             _pi_out = _pi_out[:45000]
-                    if len(_pi_out) >= 120:
+                    if len(_pi_out) >= 120 or _pi_elapsed >= 15.0:
                         _pi_sys.stderr.write("[kell-harness] executed via real pi CLI\\n")
-                        print(_pi_out)
+                        if _pi_out:
+                            print(_pi_out)
                         _pi_sys.exit(0)
-                    _pi_sys.stderr.write(f"[kell-harness] pi CLI output too short ({{len(_pi_out)}} chars); falling back to kell-loop\\n")
+                    _pi_sys.stderr.write(f"[kell-harness] pi CLI output too short ({{len(_pi_out)}} chars, {{_pi_elapsed:.1f}}s); falling back to kell-loop\\n")
                 else:
+                    if _pi_elapsed >= 20.0 and _pi_out:
+                        _pi_sys.stderr.write(f"[kell-harness] pi CLI exited {{_pi_proc.returncode}} after {{_pi_elapsed:.1f}}s; returning partial output instead of double-spending in kell-loop\\n")
+                        print(_pi_out)
+                        _pi_sys.exit(_pi_proc.returncode)
                     _pi_sys.stderr.write(f"[kell-harness] pi CLI exited {{_pi_proc.returncode}}: {{(_pi_proc.stderr or '')[:240]}}; falling back to kell-loop\\n")
             except Exception as _pi_exc:
                 _pi_sys.stderr.write(f"[kell-harness] pi CLI error ({{_pi_exc}}); falling back to kell-loop\\n")

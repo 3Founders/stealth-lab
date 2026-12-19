@@ -645,17 +645,8 @@ async def start(
     if row is None or not row["parent"]:
         raise RoomRunError("this Way has no procedure version to run", 409)
 
-    if _use_kernel():
-        summary = "\n".join(f"{v}" for k, v in sorted(dict(supplied).items())
-                            if isinstance(v, str) and v.strip())
-        return await _start_on_kernel(
-            pool, room_id=str(room_id), submission_id=str(submission_id), parent=str(row["parent"]),
-            supplied=supplied, owner_id=str(owner_id), summary=summary,
-            paid=bool(price and purchase == "paid"))
-
-    # The hard input cap, before anything spends (docs/blinkit/slice05spec.md 3.8): a Rs 50 run must
-    # never ingest a 500-page PDF, and silently truncating one would produce a plausible document from
-    # a fraction of the input. `enforce` measures files, words, items and media and fails closed.
+    # The hard input cap, before anything spends (docs/blinkit/slice05spec.md 3.8 / Slice 33 P0-1):
+    # a Rs 50 run must never ingest a 500-page PDF. `enforce` measures files, words, items and media and fails closed.
     from app.services import way_tiers
 
     summary = "\n".join(f"{v}" for k, v in sorted(dict(supplied).items()) if isinstance(v, str) and v.strip())
@@ -663,6 +654,12 @@ async def start(
         quote = await way_tiers.enforce(pool, row["parent"], task=summary, step_inputs=dict(supplied))
     except way_tiers.InputExceedsTier as exc:
         raise RoomRunError(str(exc), 422, detail=exc.as_json()) from exc
+
+    if _use_kernel():
+        return await _start_on_kernel(
+            pool, room_id=str(room_id), submission_id=str(submission_id), parent=str(row["parent"]),
+            supplied=supplied, owner_id=str(owner_id), summary=summary,
+            paid=bool(price and purchase == "paid"))
 
     # `way_runs.start` runs the licence gate and binds the purchase itself (one purchase, one run), so this path does
     # not repeat either — doing it twice would bind a purchase twice and fail the second time.
@@ -724,8 +721,37 @@ def _use_kernel() -> bool:
     return True
 
 
-def _render_pdf_pages_as_png(data: bytes, *, max_pages: int = 8, dpi: int = 150) -> list[bytes]:
-    """Rasterize pages of a scanned / image-only PDF to PNG bytes for multimodal vision models.
+def _select_pdf_vision_pages(data: bytes, *, max_pages: int = 8) -> list[int]:
+    """Slice 33 P0-1: Per-page selective PDF routing — only rasterize pages that actually need
+    vision (sparse text < 80 chars/page or embedded images/charts), skipping clean text-only pages."""
+    if not data or data[:5] != b"%PDF-":
+        return []
+    try:
+        import io
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        selected: list[int] = []
+        for idx, page in enumerate(reader.pages):
+            txt = (page.extract_text() or "").strip()
+            has_img = False
+            try:
+                has_img = len(getattr(page, "images", ()) or ()) > 0
+            except Exception:  # noqa: BLE001
+                has_img = False
+            if len(txt) < 80 or has_img:
+                selected.append(idx)
+                if len(selected) >= max_pages:
+                    break
+        return selected
+    except Exception:  # noqa: BLE001
+        return list(range(max(1, int(max_pages))))
+
+
+def _render_pdf_pages_as_png(
+    data: bytes, *, max_pages: int = 8, dpi: int = 120, page_indices: Optional[list[int]] = None,
+) -> list[bytes]:
+    """Rasterize selected pages of a PDF to PNG bytes for multimodal vision models (Slice 33 P0-1).
 
     Uses `pypdfium2` (installed transitively via `pdfplumber`) with a Pillow PNG encoder.
     Returns an empty list on any error so plain-text / non-PDF flows are never broken.
@@ -740,8 +766,12 @@ def _render_pdf_pages_as_png(data: bytes, *, max_pages: int = 8, dpi: int = 150)
         doc = pdfium.PdfDocument(data)
         try:
             scale = max(1.0, float(dpi) / 72.0)
-            count = min(len(doc), max(1, int(max_pages)))
-            for idx in range(count):
+            indices = (
+                [i for i in page_indices if 0 <= i < len(doc)][:max_pages]
+                if page_indices is not None
+                else list(range(min(len(doc), max(1, int(max_pages)))))
+            )
+            for idx in indices:
                 page = doc[idx]
                 try:
                     bitmap = page.render(scale=scale)
@@ -761,8 +791,13 @@ def _render_pdf_pages_as_png(data: bytes, *, max_pages: int = 8, dpi: int = 150)
         import pdfplumber  # type: ignore[import-untyped]
 
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            for page in pdf.pages[:max_pages]:
-                img = page.to_image(resolution=dpi).original
+            indices = (
+                [i for i in page_indices if 0 <= i < len(pdf.pages)][:max_pages]
+                if page_indices is not None
+                else list(range(min(len(pdf.pages), max(1, int(max_pages)))))
+            )
+            for idx in indices:
+                img = pdf.pages[idx].to_image(resolution=dpi).original
                 buf = io.BytesIO()
                 img.save(buf, format="PNG", optimize=True)
                 pages_png.append(buf.getvalue())
@@ -1236,23 +1271,56 @@ async def _kernel_document(pool: Any, *, submission_id: str, parent: str) -> str
                 step_lines.append(f"   - harness: {raw_harness}")
             if sweep_expr:
                 step_lines.append(f"   - sweep: {sweep_expr}")
+            instr = str(step.get("prompt") or step.get("description") or title).strip()
+            instr_low = instr.lower()
+            # Slice 33 P0-1: Eliminate O(K^2) context & 8-PNG vision snowballing across multi-step Ways.
+            # 1) Vision/blob keys (`{k}`, `{k}_mime`, `{k}_pages`) are attached ONLY to the first model step
+            #    or steps whose prompt explicitly mentions visual/file inspection.
+            is_first_model = len(visible_prior) == 0
+            wants_vision = is_first_model or any(
+                kw in instr_low for kw in ("image", "vision", "visual", "screenshot", "chart", "figure", "diagram", "page", "pdf", "scan", "photo")
+            )
             model_inputs: dict[str, str] = {}
             ctx_lines: list[str] = []
             for k, is_file, req in buyer_inputs:
                 var = f"{k}_text" if is_file else k
                 model_inputs[var] = _path(var, req)
                 ctx_lines.append(f"{k}:\n{{{{{var}}}}}")
-                if is_file:
-                    # Forward raw blob ref + mime + rendered scanned-PDF page blobs (all optional) so
-                    # `htn-runtime-native::attach_image_inputs` attaches photos and scanned PDF pages to vision models.
+                if is_file and (wants_vision or k.lower() in instr_low or f"{k}_pages".lower() in instr_low):
                     model_inputs[k] = f"$.{k}?"
                     model_inputs[f"{k}_mime"] = f"$.{k}_mime?"
                     model_inputs[f"{k}_pages"] = f"$.{k}_pages?"
-            for out_key, out_label in visible_prior:
-                model_inputs[out_key] = f"$.{out_key}"
-                header = f"{out_key} ({out_label})" if out_label else out_key
-                ctx_lines.append(f"{header}:\n{{{{{out_key}}}}}")
-            instr = str(step.get("prompt") or step.get("description") or title).strip()
+            # 2) Scope prior step outputs: if prompt explicitly references specific prior steps/outputs,
+            #    bind those + the immediately preceding stage; otherwise bound unreferenced history to the
+            #    most recent 4 outputs so 16-step Ways stay O(K) instead of O(K^2).
+            if visible_prior:
+                explicit_hits: list[tuple[str, str]] = []
+                for out_key, out_label in visible_prior:
+                    coord_part = out_key.removeprefix("step_")
+                    label_aliases = [p.strip().lower() for p in (out_label or "").split("/") if p.strip()]
+                    if (
+                        out_key.lower() in instr_low
+                        or re.search(rf"\bstep\s*{re.escape(coord_part)}\b", instr_low)
+                        or any(
+                            (len(a) >= 4 and (f"$.{a}" in instr_low or f"{{{{{a}}}}}" in instr_low or a in instr_low))
+                            for a in label_aliases[1:]
+                        )
+                    ):
+                        explicit_hits.append((out_key, out_label))
+                if explicit_hits:
+                    # Always include the immediately preceding step so linear handoffs never starve.
+                    last_prior = visible_prior[-1]
+                    selected_prior = list(explicit_hits)
+                    if last_prior not in selected_prior:
+                        selected_prior.append(last_prior)
+                elif len(visible_prior) > 4:
+                    selected_prior = visible_prior[-4:]
+                else:
+                    selected_prior = list(visible_prior)
+                for out_key, out_label in selected_prior:
+                    model_inputs[out_key] = f"$.{out_key}"
+                    header = f"{out_key} ({out_label})" if out_label else out_key
+                    ctx_lines.append(f"{header}:\n{{{{{out_key}}}}}")
             # Guard against undeclared `{{var}}` placeholders in author-written prompts: htn-core refuses
             # any `{{name}}` not present in this step's `- inputs:` block. Keep declared ones live (and
             # `{{item}}` when sweeping), and flatten undeclared ones to plain names.
@@ -1417,10 +1485,11 @@ async def _start_on_kernel(pool: Any, *, room_id: str, submission_id: str, paren
             mapped: Any = f"bb:sha256/{digest}"
             extracted = _extract_file_text(fname, data)
             if bare:
-                # Scanned / image-only PDF fallback: rasterize pages to PNGs so downstream multimodal
-                # `[model]` steps receive the actual page images via `attach_image_inputs`.
+                # Slice 33 P0-1: Per-page selective PDF vision routing — only rasterize pages that are
+                # scanned/sparse (<80 chars) or contain embedded images, skipping clean text-only pages.
                 if _needs_pdf_vision_fallback(fname, data, extracted):
-                    rendered_pages = _render_pdf_pages_as_png(data)
+                    vision_pages = _select_pdf_vision_pages(data, max_pages=8)
+                    rendered_pages = _render_pdf_pages_as_png(data, max_pages=8, dpi=120, page_indices=vision_pages)
                     if rendered_pages:
                         page_refs: list[str] = []
                         for p_idx, p_bytes in enumerate(rendered_pages, start=1):

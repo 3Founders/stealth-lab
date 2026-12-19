@@ -50,11 +50,12 @@ MODE_FIELD = "x-stealthlab-mode"
 CHAT_MAX_CHARS = 2_000_000
 MAX_MESSAGES = 5000
 MAX_TOOLS = 128
-DEFAULT_MAX_TOKENS = 16384
+DEFAULT_MAX_TOKENS = max(512, int(os.environ.get("KELL_CHAT_DEFAULT_MAX_TOKENS") or "4096"))
 ROLES = frozenset({"system", "developer", "user", "assistant", "tool"})
 # Sampling and format controls that are forwarded as given (type-checked below). Everything not listed is dropped.
 _NUMBERS = ("temperature", "top_p", "presence_penalty", "frequency_penalty")
-_PASSTHROUGH = ("tool_choice", "parallel_tool_calls", "response_format", "seed", "stop")
+_PASSTHROUGH = ("tool_choice", "parallel_tool_calls", "response_format", "seed", "stop",
+                "prompt_cache_key", "prompt_cache_options")
 _TRANSIENT_RETRY_STATUSES = frozenset({429, 502, 503, 504})
 _DEFAULT_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 3.0, 8.0)
 

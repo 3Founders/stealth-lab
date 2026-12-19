@@ -506,39 +506,7 @@ def _pick_primary_sample_index(items: list[dict[str, Any]]) -> int:
     return pool[-1]
 
 
-async def _sample_run_outcome(
-    pool: Any,
-    parent_procedure_id: Optional[str],
-    *,
-    creator_id: Optional[str] = None,
-) -> Optional[dict[str, Any]]:
-    """Latest completed sample (or creator-verified) run's inputs and deliverables for the Way page."""
-    if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
-        return None
-    try:
-        row = await pool.fetchrow(
-            """SELECT id::text AS id, room_id::text AS room_id, owner_id, room_key,
-                      input, step_inputs, outputs, outputs_json, finished_at
-                 FROM way_runs
-                WHERE procedure_row_id = $1::uuid
-                  AND status IN ('done', 'verified')
-                  AND (
-                      owner_id = 'kell-sample-runs'
-                      OR purpose = 'sample'
-                      OR ($2::text IS NOT NULL AND owner_id = $2)
-                  )
-                ORDER BY (owner_id = 'kell-sample-runs' OR purpose = 'sample') DESC,
-                         (step_inputs ? '_source' AND step_inputs->>'_source' = 'author_example') DESC,
-                         finished_at DESC NULLS LAST,
-                         started_at DESC
-                LIMIT 1""",
-            str(parent_procedure_id),
-            str(creator_id).strip() if creator_id else None,
-        )
-    except Exception:  # noqa: BLE001 -- older test fakes / schemas
-        return None
-    if not row:
-        return None
+async def _extract_sample_run_dict(pool: Any, row: Any) -> Optional[dict[str, Any]]:
     live = dict(row)
     saved_outputs_json = live.get("outputs_json")
     if live.get("room_key"):
@@ -712,6 +680,68 @@ async def _sample_run_outcome(
     }
 
 
+async def _sample_run_outcome(
+    pool: Any,
+    parent_procedure_id: Optional[str],
+    *,
+    creator_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Latest completed sample (or creator-verified) run's inputs and deliverables for the Way page."""
+    if not parent_procedure_id or pool is None or not hasattr(pool, "fetchrow"):
+        return None
+    creator_aliases: list[str] = []
+    cid = str(creator_id).strip() if creator_id else ""
+    if cid:
+        creator_aliases.append(cid)
+        try:
+            u = await pool.fetchrow(
+                "SELECT id::text AS uid, external_subject FROM users WHERE id::text = $1 OR external_subject = $1 LIMIT 1",
+                cid,
+            )
+            if u:
+                for alias in (u.get("uid"), u.get("external_subject")):
+                    if alias and str(alias).strip() and str(alias).strip() not in creator_aliases:
+                        creator_aliases.append(str(alias).strip())
+        except Exception:  # noqa: BLE001 -- test fakes without users table
+            pass
+    rows: list[Any] = []
+    try:
+        sql = """SELECT id::text AS id, room_id::text AS room_id, owner_id, room_key,
+                        input, step_inputs, outputs, outputs_json, finished_at
+                   FROM way_runs
+                  WHERE procedure_row_id = $1::uuid
+                    AND status IN ('done', 'verified')
+                    AND (
+                        owner_id = 'kell-sample-runs'
+                        OR purpose = 'sample'
+                        OR (cardinality($2::text[]) > 0 AND owner_id = ANY($2::text[]))
+                    )
+                  ORDER BY (owner_id = 'kell-sample-runs' OR purpose = 'sample') DESC,
+                           (step_inputs ? '_source' AND step_inputs->>'_source' = 'author_example') DESC,
+                           finished_at DESC NULLS LAST,
+                           started_at DESC
+                  LIMIT 5"""
+        if hasattr(pool, "fetch"):
+            rows = list(await pool.fetch(sql, str(parent_procedure_id), creator_aliases) or [])
+        else:
+            one = await pool.fetchrow(sql, str(parent_procedure_id), creator_aliases)
+            rows = [one] if one else []
+    except Exception:  # noqa: BLE001 -- older test fakes / schemas
+        return None
+    if not rows:
+        return None
+    fallback: Optional[dict[str, Any]] = None
+    for row in rows:
+        extracted = await _extract_sample_run_dict(pool, row)
+        if not extracted:
+            continue
+        if extracted.get("outputs"):
+            return extracted
+        if fallback is None:
+            fallback = extracted
+    return fallback
+
+
 async def _hidden(pool: Any, submission_id: str) -> dict:
     """{hidden, hidden_reason}: a Way taken off the catalogue while an objection is reviewed. Never takes the page down."""
     try:
@@ -730,10 +760,9 @@ async def _thumb_view(pool: Any, row: dict, *, owner: bool) -> dict:
     from app.services import way_thumbnails as thumbs
 
     try:
-        out = await thumbs.view(pool, row["id"], owner=owner)
-        if out.get("thumb_url") is None and row.get("status") in ("approved", "ai_approved"):
-            thumbs.ensure_soon(pool, [row["id"]])
-        return out
+        # Slice 33 P0-3: Never trigger LLM+image-gen thumbnail pipelines on read paths; thumbnails are
+        # generated once on approval (`review.py:983`) or explicit author regenerate.
+        return await thumbs.view(pool, row["id"], owner=owner)
     except Exception:  # noqa: BLE001 -- e.g. the table is not migrated yet: the page shows its text tile
         return {"thumb_url": None}
 

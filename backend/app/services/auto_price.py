@@ -402,8 +402,10 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
 
 
 def ensure_soon(pool: Any, procedure_row_id: str) -> None:
-    """Price a Way in the background after it is approved. Never blocks the caller; one per Way at a time."""
-    if not enabled() or not procedure_row_id:
+    """Price a Way in the background after it is approved. Never blocks the caller; one per Way at a time.
+    Slice 33 P0-3: Strictly gated by `KELL_AUTO_SAMPLE_RUNS=1` (`_auto_sample_runs_enabled()`) so approvals
+    and unpriced GETs never silently launch 2 full sample runs + VMs when `price_from_estimate()` already priced the Way."""
+    if not enabled() or not _auto_sample_runs_enabled() or not procedure_row_id:
         return
     key = str(procedure_row_id)
     if key in _IN_FLIGHT:

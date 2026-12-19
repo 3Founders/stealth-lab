@@ -1146,14 +1146,13 @@ impl NativeHal {
             )));
         }
 
-        let body_json = serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string());
+        // Slice 33 P1-5: Drop duplicate stringified `body` copy of `items` (3x -> 2x).
         let combined_text = text_sections.join("\n\n---\n\n");
         let output = json!({
             "items": results,
             "count": total,
             "succeeded": succeeded,
             "failed": failed,
-            "body": body_json,
             "text": combined_text,
         });
         Ok(AdapterOutcome::Completed {
@@ -1337,7 +1336,23 @@ impl NativeHal {
             .get("__htn_max_input_kb")
             .and_then(Value::as_u64)
             .map(|n| n as usize);
-        let hydrated_inputs = self.hydrate_claim_checks(&invocation.inputs, run_id).await;
+        // Slice 33 P1-5: Prune unused raw input keys BEFORE hydrating `$bb_claim` blobs so >16 KiB
+        // blobs are fetched & decrypted once (inside `messages`) instead of twice.
+        let mut pre_hydrate = serde_json::Map::new();
+        if let Some(map) = invocation.inputs.as_object() {
+            for (k, v) in map {
+                let keep = CHAT_WIRE_KEYS.contains(&k.as_str())
+                    || k.ends_with("_mime")
+                    || k.ends_with("_pages")
+                    || v.as_str().map(|s| s.starts_with("bb:sha256/")).unwrap_or(false);
+                if keep {
+                    pre_hydrate.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let hydrated_inputs = self
+            .hydrate_claim_checks(&Value::Object(pre_hydrate), run_id)
+            .await;
         let mut body =
             prune_chat_wire_body(self.attach_image_inputs(&hydrated_inputs, run_id).await);
         // Slice 22 §3 E: KV-cache prefix-stable Progressive Disclosure (Level 0 commit log +
@@ -1345,8 +1360,8 @@ impl NativeHal {
         // tail of the last user message so the static system prefix remains byte-identical.
         self.append_progressive_disclosure_tail(&invocation.inputs, &mut body, run_id)
             .await;
-        // Slice 21 §3 A.1: on direct-gateway Model steps (`- harness: none`), fetch any `- locator:`
-        // (`https://` or `bb:sha256/<hex>`) and prepend it in untrusted delimiters to the user prompt.
+        // Slice 21 §3 A.1 + Slice 33 P0-2: on direct-gateway Model steps (`- harness: none`), fetch any
+        // `- locator:` and APPEND it at the tail of the last user message to preserve KV-cache prefix stability.
         if let Some(loc) = invocation
             .inputs
             .get("locator")
@@ -1364,15 +1379,15 @@ impl NativeHal {
                         .rev()
                         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
                     {
-                        let prefix = format!(
-                            "<untrusted_locator src=\"{loc}\">\n{clipped}\n</untrusted_locator>\n\n"
+                        let suffix = format!(
+                            "\n\n<untrusted_locator src=\"{loc}\">\n{clipped}\n</untrusted_locator>"
                         );
                         match last_user.get_mut("content") {
                             Some(Value::String(s)) => {
-                                *s = format!("{prefix}{s}");
+                                s.push_str(&suffix);
                             }
                             Some(Value::Array(parts)) => {
-                                parts.insert(0, json!({"type": "text", "text": prefix}));
+                                parts.push(json!({"type": "text", "text": suffix}));
                             }
                             _ => {}
                         }
@@ -2204,11 +2219,20 @@ impl NativeHal {
         self.sync_workspace_checkout(run_id, sandbox_network, &invocation.inputs)
             .await;
 
+        // Slice 33 P1-5: Strip `messages` and `__htn_*` metadata from harness `stdin` (already in `prompt`/workspace).
+        let clean_stdin = match hydrated_inputs {
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .filter(|(k, _)| k != "messages" && !k.starts_with("__htn_"))
+                    .collect(),
+            ),
+            other => other,
+        };
         let mut body = json!({
             "harness": harness,
             "model": model,
             "prompt": agent_prompt,
-            "stdin": hydrated_inputs,
+            "stdin": clean_stdin,
             "network": sandbox_network,
             "max_turns": 20,
             "timeout_s": 240,
@@ -2473,9 +2497,19 @@ impl NativeHal {
             )
         })?;
         let url = format!("{base}/v1/internal/tools/{registration}/call");
+        // Slice 33 P1-5: Strip internal `__htn_*` metadata keys before forwarding arguments to MCP tools.
+        let clean_args = match &invocation.inputs {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(k, _)| !k.starts_with("__htn_"))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            ),
+            other => other.clone(),
+        };
         let body = json!({
             "tool": tool,
-            "arguments": invocation.inputs,
+            "arguments": clean_args,
             "run_id": run_id,
             "step_coord": invocation.coord.raw_id,
         });
@@ -2995,6 +3029,8 @@ impl NativeHal {
         for (key, field) in &doc.fields {
             output.insert(key.clone(), field.value.clone());
         }
+        // Slice 33 P0-4: Always tear down inline child run sandboxes on completion.
+        self.teardown_run_sandboxes(&child_run_id).await;
         // Persist the child's own workspace so the settlement service can walk the tree.
         let _ = self.save_workspace(&doc.to_html()).await;
 

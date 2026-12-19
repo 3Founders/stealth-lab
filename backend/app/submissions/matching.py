@@ -194,6 +194,16 @@ async def match_goal(pool: Any, name: str, description: str = "", *, judge: Any 
     if not cands:
         return {"goal": None, "decision": "no_candidates", "candidates": [], "relations": [],
                 "reason": "vectors" if vec else "full text only"}
+    # Slice 33 P0-3: Cascading threshold gate — prune low-similarity tail and cap JEV fan-out to top 3
+    # candidates instead of running 18 JEV LLM calls on every step goal.
+    scored_cands = [
+        c for c in cands
+        if getattr(c, "score", None) is None or float(getattr(c, "score", 1.0)) >= 0.25
+    ][:3]
+    if not scored_cands:
+        return {"goal": None, "decision": "below_threshold", "candidates": [c.name for c in cands],
+                "relations": [], "reason": "all candidates below similarity floor"}
+    cands = scored_cands
     names = [c.name for c in cands]
     judge = judge if judge is not None else jev_judge()
     gate = asyncio.Semaphore(CONCURRENCY)

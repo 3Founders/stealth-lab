@@ -274,7 +274,8 @@ async def list_public(
                 missing.append(row["id"])
             ids_for_counts.append(row["id"])
             out.append(row)
-        thumbs.ensure_soon(pool, missing)
+        # Slice 33 P0-3: Do not trigger LLM/image-gen thumbnail pipelines on public catalog reads.
+        _ = missing
 
         counts_map = await way_social.batch_counts(pool, ids_for_counts)
         for row in out:

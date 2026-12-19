@@ -829,13 +829,7 @@ export default function CreatorStudio() {
           forked_from_id: item.draft.forked_from_id?.trim() || undefined,
           raw_markdown: item.procedureMd?.trim() || undefined,
         });
-        for (let i = 0; i < usableSteps.length; i += 1) {
-          const inputs = cleanInputs(usableSteps[i].inputs);
-          if (!inputs?.length) continue;
-          try {
-            await api.saveInputs(out.id, i + 1, inputs);
-          } catch { /* inputs can still be adjusted on the Way page */ }
-        }
+        // Slice 33 P0-3: Step inputs are already persisted by `api.submit` via `intake.parse` -> `store.submit`.
         submittedCount += 1;
         setUploadQueue((prev) =>
           prev.map((q) => (q.id === item.id ? { ...q, status: "submitted", submissionId: out.id } : q)),

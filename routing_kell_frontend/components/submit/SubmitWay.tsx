@@ -280,15 +280,16 @@ function NewWay({
     try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ goal: localGoal, description: localDescription, steps: localSteps })); } catch { /* storage blocked */ }
   }, [controlled, localGoal, localDescription, localSteps]);
 
-  // The mode, from the server's own rule, a moment after the steps change. Nothing is stored.
+  // Slice 33 P0-3: Compute mode locally (0 RPCs instead of POST /submissions/preview every 500ms).
   const usable = steps.filter((s) => (s.kind === "human" ? s.description?.trim() : s.prompt?.trim() || String(s.locator || "").trim()));
   useEffect(() => {
     if (!goal.trim() || !usable.length) { setMode(""); return; }
-    const t = window.setTimeout(() => {
-      void api.preview({ goal, description, steps: usable }).then((p) => setMode(p.message)).catch(() => setMode(""));
-    }, 500);
-    return () => window.clearTimeout(t);
-  }, [api, goal, description, JSON.stringify(usable)]); // eslint-disable-line react-hooks/exhaustive-deps
+    const hasHuman = usable.some((s) => s.kind === "human");
+    const hasAuto = usable.some((s) => s.kind !== "human");
+    if (hasHuman && hasAuto) setMode("Human + AI Way — runs automated steps and pauses for human input.");
+    else if (hasHuman) setMode("Human-guided Way — steps are carried out by a person.");
+    else setMode("Fully automated Way — every step runs end-to-end without manual pauses.");
+  }, [goal, usable.length, JSON.stringify(usable.map((s) => s.kind))]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const put = (i: number, s: StepIn) => setSteps((all) => all.map((x, j) => (j === i ? { ...s, id: x.id } : x)));
 
@@ -345,7 +346,7 @@ function NewWay({
         .finally(() => {
           if (!cancelled) setMatchingLibrary(false);
         });
-    }, 600);
+    }, 1500);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

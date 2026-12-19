@@ -427,7 +427,11 @@ async def sync_for_submission(pool: Any, submission_id: str) -> int:
             str(submission_id),
         )
         count = int(str(res).split()[-1]) if isinstance(res, str) and res.split()[-1].isdigit() else 0
-        await refresh_output_previews(pool)
+        proc_id = await pool.fetchval(
+            "SELECT parent_procedure_id::text FROM goal_submissions WHERE id = $1::uuid",
+            str(submission_id),
+        )
+        await refresh_output_previews(pool, proc_id)
         _trigger_edge_revalidate("public-feed")
         return count
     except Exception as exc:  # noqa: BLE001
