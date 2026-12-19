@@ -376,7 +376,9 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   if (!state.text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
 
   if (kind === "html") return <HtmlViewer html={state.text} title={file.name} onViewSource={onViewSource} />;
-  if (kind === "openui") return <OpenUiArtifact text={state.text} name={file.name} />;
+  if (kind === "openui" || /^root\s*=\s*[A-Z][A-Za-z0-9_]*\(/m.test(state.text.trim())) {
+    return <OpenUiArtifact text={state.text} name={file.name} />;
+  }
   // A `.md` that holds a JSON reply is drawn as the document the step declared (lib/chat/run-files.ts::asDocument).
   // The server does the same before sending; this covers a deployment older than that change.
   const doc = asDocument(state.text, file.name);

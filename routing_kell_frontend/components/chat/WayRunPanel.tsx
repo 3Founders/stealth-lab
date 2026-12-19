@@ -281,6 +281,7 @@ function blobClaimToFileOut(key: string, claim: BlobClaim, roomId?: string, labe
   let ext = ""
   if (!/\.[a-z0-9]{2,5}$/i.test(base)) {
     if (mime.includes("html") || /^<!doctype html|<html\b/i.test(prev)) ext = ".html"
+    else if (mime.includes("openui") || /^root\s*=\s*[A-Z][A-Za-z0-9_]*\(/m.test(prev)) ext = ".openui"
     else if (mime.includes("latex") || mime.includes("tex") || /^\\documentclass\b/.test(prev)) ext = ".tex"
     else if (mime.includes("json") || prev.startsWith("{") || prev.startsWith("[")) ext = ".json"
     else if (mime.includes("markdown")) ext = ".md"
