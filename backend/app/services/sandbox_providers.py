@@ -713,6 +713,39 @@ async def reconcile_orphan_sandboxes(pool: Any = None) -> dict[str, Any]:
         return {"skipped": "no_agent37_key", "deleted": 0, "kept": 0}
     api = (_env("AGENT37_API_BASE") or "https://www.agent37.com/api").rstrip("/")
 
+    # Non-blocking Postgres advisory lock so multi-replica kell-mcp never runs duplicate Agent37 reconciles.
+    _lock_conn = None
+    _LOCK_ID = 714002
+    if pool is not None and hasattr(pool, "acquire"):
+        try:
+            _lock_conn = await pool.acquire()
+            got = await _lock_conn.fetchval("SELECT pg_try_advisory_lock($1)", _LOCK_ID)
+            if not got:
+                await pool.release(_lock_conn)
+                return {"skipped": "lock_held_by_peer", "deleted": 0, "kept": 0}
+        except Exception:  # noqa: BLE001
+            if _lock_conn is not None:
+                try:
+                    await pool.release(_lock_conn)
+                except Exception:  # noqa: BLE001
+                    pass
+                _lock_conn = None
+
+    try:
+        return await _reconcile_orphan_sandboxes_locked(pool, api, key)
+    finally:
+        if _lock_conn is not None:
+            try:
+                await _lock_conn.fetchval("SELECT pg_advisory_unlock($1)", _LOCK_ID)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await pool.release(_lock_conn)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def _reconcile_orphan_sandboxes_locked(pool: Any, api: str, key: str) -> dict[str, Any]:
     active_prefixes: set[str] = set()
     if pool is not None:
         try:

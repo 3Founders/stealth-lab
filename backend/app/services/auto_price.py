@@ -298,6 +298,13 @@ async def sample_and_price(
     }
 
 
+def _auto_sample_runs_enabled() -> bool:
+    """Boot-time / 30-min background `sample_runs` backfill is opt-in (`KELL_AUTO_SAMPLE_RUNS=1`).
+    By default `sweep_unpriced()` seeds instant `$0` `price_from_estimate()` prices without spawning
+    legacy `run_sandbox` VMs on every Railway deploy/restart."""
+    return (os.environ.get("KELL_AUTO_SAMPLE_RUNS") or "0").strip().lower() in ("1", "true", "yes", "on")
+
+
 async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any]:
     """Self-heal Ways left stuck in 'Measuring…' after a deploy/restart:
     1. Cancel orphaned `kell-sample-runs` rows stuck in `running` past `stale_minutes`.
@@ -348,12 +355,14 @@ async def sweep_unpriced(pool: Any, *, stale_minutes: int = 20) -> dict[str, Any
             p = await price_from_estimate(pool, pid)
             if p is not None:
                 seeded_ids.append(pid)
-            ensure_soon(pool, pid)
+            if _auto_sample_runs_enabled():
+                ensure_soon(pool, pid)
         except Exception:  # noqa: BLE001
             log.debug("auto-price sweep: skipped %s", pid[:8], exc_info=True)
-    # Also self-heal active approved Ways with 0 completed sample/creator runs (e.g. deploy-interrupted
-    # or pre-fix Ways, regardless of whether `priced_by` is NULL or `auto:estimate`), capped at 5 per boot.
+    # Opt-in only: backfilling 0-sample Ways on every boot spawned up to 5 legacy Agent37 VMs per replica.
     backfilled_ids: list[str] = []
+    if not _auto_sample_runs_enabled():
+        return {"cancelled_stale": cancelled, "seeded": seeded_ids, "backfilled": backfilled_ids}
     try:
         missing = await pool.fetch(
             """SELECT p.id::text AS id

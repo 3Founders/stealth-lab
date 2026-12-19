@@ -179,15 +179,30 @@ async def lifespan(server: MCPServer) -> AsyncIterator[dict]:
 
     _tool_poll_task = asyncio.create_task(_tool_bridge.poller_loop(pool))
 
-    # Self-heal deploy-interrupted and missing example/pricing runs on boot + every 30 minutes.
+    # Self-heal deploy-interrupted and unpriced Ways on boot + every 30 minutes (singleton across replicas via advisory lock).
     async def _auto_price_sweep_loop() -> None:
         from app.services import auto_price as _auto_price
         await asyncio.sleep(15)
+        _LOCK_ID = 714001
         while True:
             try:
-                res = await _auto_price.sweep_unpriced(pool)
-                if res.get("seeded") or res.get("backfilled") or res.get("cancelled_stale"):
-                    logger.info("auto-price sweep: %s", res)
+                if hasattr(pool, "acquire"):
+                    async with pool.acquire() as _conn:
+                        got = await _conn.fetchval("SELECT pg_try_advisory_lock($1)", _LOCK_ID)
+                        if got:
+                            try:
+                                res = await _auto_price.sweep_unpriced(pool)
+                                if res.get("seeded") or res.get("backfilled") or res.get("cancelled_stale"):
+                                    logger.info("auto-price sweep: %s", res)
+                            finally:
+                                try:
+                                    await _conn.fetchval("SELECT pg_advisory_unlock($1)", _LOCK_ID)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                else:
+                    res = await _auto_price.sweep_unpriced(pool)
+                    if res.get("seeded") or res.get("backfilled") or res.get("cancelled_stale"):
+                        logger.info("auto-price sweep: %s", res)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001

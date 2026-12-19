@@ -61,9 +61,10 @@ async def refresh_output_previews(pool: Any, procedure_row_id: Optional[str] = N
                          updated_at = now()
                    WHERE EXISTS (
                        SELECT 1 FROM way_runs wr
+                        LEFT JOIN goal_submissions gs ON gs.parent_procedure_id = c.parent_procedure_id
                         WHERE wr.procedure_row_id = c.parent_procedure_id
                           AND wr.status IN ('done', 'verified')
-                          AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample')
+                          AND (wr.owner_id = 'kell-sample-runs' OR wr.purpose = 'sample' OR wr.owner_id = gs.owner_id)
                    )
                    {where_proc}"""
         res = await (pool.execute(sql, str(procedure_row_id)) if procedure_row_id else pool.execute(sql))

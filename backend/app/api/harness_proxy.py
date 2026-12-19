@@ -323,6 +323,7 @@ async def harness_mcp_endpoint(
 _PROVIDER_CB: dict[str, dict[str, float]] = {}
 _CB_FAILURE_THRESHOLD = 3
 _CB_OPEN_SECONDS = 30.0
+_CB_BILLING_OPEN_SECONDS = 600.0
 
 
 def _cb_is_open(provider_key: str) -> bool:
@@ -345,6 +346,14 @@ def _cb_record_failure(provider_key: str) -> None:
     st["failures"] = st.get("failures", 0.0) + 1.0
     if st["failures"] >= _CB_FAILURE_THRESHOLD:
         st["open_until"] = time.monotonic() + _CB_OPEN_SECONDS
+
+
+def _cb_trip_billing(provider_key: str) -> None:
+    """HTTP 402 Payment Required is a hard billing outage, not a transient blip: open immediately."""
+    _PROVIDER_CB[provider_key] = {
+        "failures": float(_CB_FAILURE_THRESHOLD),
+        "open_until": time.monotonic() + _CB_BILLING_OPEN_SECONDS,
+    }
 
 
 @router.post("/v1/chat/completions")
@@ -388,6 +397,7 @@ async def harness_chat_completions(
         )
 
     candidates: list[tuple[str, str, str, str]] = []
+    seen_targets: set[tuple[str, str]] = set()
     hinoki_key = (os.environ.get("HINOKI_API_KEY") or "").strip()
     deepinfra_key = (os.environ.get("DEEPINFRA_KEY") or "").strip()
     deepinfra_map = {
@@ -398,12 +408,57 @@ async def harness_chat_completions(
 
     if resolved_model.lower() == "hinoki-offensive" and hinoki_key and not _cb_is_open("hinoki"):
         hbase = (os.environ.get("HINOKI_BASE_URL") or "https://inference.hinoki.security/v1").rstrip("/")
-        candidates.append(("hinoki", f"{hbase}/chat/completions", hinoki_key, "hinoki-offensive"))
-    if deepinfra_key:
+        url = f"{hbase}/chat/completions"
+        candidates.append(("hinoki", url, hinoki_key, "hinoki-offensive"))
+        seen_targets.add((url, "hinoki-offensive"))
+
+    # Unified governed provider registry (e.g. zai-glm, deepinfra, openrouter) — single source of truth
+    # shared with `app.providers.chat`, so a DeepInfra 402 automatically fails over to Z.AI (`glm-5.3-flash`).
+    try:
+        from app.providers import adapters as _adapters, service as _provider_service
+        from app.providers.secrets import resolve_secret as _resolve_secret
+        from app.services.access import AccessScope as _AccessScope
+
+        lookup_models = ["glm-5.3-flash"] if resolved_model.lower() in ("auto", "hinoki-offensive") else [
+            resolved_model,
+            "glm-5.3-flash",
+        ]
+        for model_name in dict.fromkeys(lookup_models):
+            offers = await _provider_service.offering_connections(_AccessScope.anonymous(), f"{model_name}|direct")
+            for conn, spec in offers:
+                if _cb_is_open(conn.connection_id):
+                    continue
+                if conn.kind != "openai_compatible":
+                    continue
+                secret = None
+                for ref in conn.keys:
+                    if not ref:
+                        continue
+                    try:
+                        secret = await _resolve_secret(ref)
+                        if secret:
+                            break
+                    except Exception:  # noqa: BLE001
+                        continue
+                if not secret:
+                    continue
+                url = _adapters._join(conn.base_url, spec, "chat/completions")
+                sent = spec.sent_model
+                if (url, sent) in seen_targets:
+                    continue
+                seen_targets.add((url, sent))
+                candidates.append((conn.connection_id, url, secret, sent))
+    except Exception:  # noqa: BLE001 -- keep env-var fallback operational in unit tests without registry
+        pass
+
+    if deepinfra_key and not _cb_is_open("deepinfra"):
         di_model = deepinfra_map.get(resolved_model.lower(), resolved_model)
         if resolved_model.lower() == "hinoki-offensive":
             di_model = "zai-org/GLM-5.3-Flash"
-        candidates.append(("deepinfra", "https://api.deepinfra.com/v1/openai/chat/completions", deepinfra_key, di_model))
+        url = "https://api.deepinfra.com/v1/openai/chat/completions"
+        if (url, di_model) not in seen_targets:
+            seen_targets.add((url, di_model))
+            candidates.append(("deepinfra", url, deepinfra_key, di_model))
 
     if not candidates:
         raise HTTPException(status_code=503, detail="no upstream model credentials configured on gateway")
@@ -428,7 +483,11 @@ async def harness_chat_completions(
                     last_body = resp.json()
                 except Exception:
                     last_body = {"error": {"message": resp.text[:400]}}
-                if resp.status_code in (402, 429, 500, 502, 503, 504):
+                if resp.status_code == 402:
+                    _cb_trip_billing(prov_name)
+                    if idx + 1 < len(candidates):
+                        continue
+                elif resp.status_code in (429, 500, 502, 503, 504):
                     _cb_record_failure(prov_name)
                     if idx + 1 < len(candidates):
                         continue

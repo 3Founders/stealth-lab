@@ -86,9 +86,9 @@ def _public_api() -> str:
 
 
 def enabled() -> bool:
-    """Whether a headless run executes in a sandbox. Every piece must be there; a half-configured server keeps the old
-    in-process behaviour rather than failing every run."""
-    if (os.environ.get("KELL_RUN_SANDBOX") or "on").strip().lower() in ("off", "0", "false", "no"):
+    """Whether a legacy headless `way_runs` run executes in a sandbox. Defaults to `off` now that
+    `htn-kernel` owns live execution; set `KELL_RUN_SANDBOX=on` only for explicit legacy runs."""
+    if (os.environ.get("KELL_RUN_SANDBOX") or "off").strip().lower() not in ("on", "1", "true", "yes"):
         return False
     return bool(_key()) and run_token.available() and _public_api().startswith(("https://", "http://127.0.0.1",
                                                                               "http://localhost"))
