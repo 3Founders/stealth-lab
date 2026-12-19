@@ -14,6 +14,7 @@ import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import HtmlViewer from "@/components/chat/HtmlViewer";
 import Latex from "@/components/chat/Latex";
+import OpenUiArtifact from "@/components/chat/OpenUiArtifact";
 import PdfViewer from "@/components/chat/PdfViewer";
 import { useSlideHighlight } from "@/components/chat/useSlideHighlight";
 import { artifactKind, asDocument, fetchArtifact, isBinaryKind, type ArtifactFile, type ArtifactKind } from "@/lib/chat/run-files";
@@ -375,6 +376,7 @@ export default function ArtifactView({ file, variant = "deck", onViewSource }: {
   if (!state.text) return <p className="dg-way-note" aria-busy="true">Reading {file.name}…</p>;
 
   if (kind === "html") return <HtmlViewer html={state.text} title={file.name} onViewSource={onViewSource} />;
+  if (kind === "openui") return <OpenUiArtifact text={state.text} name={file.name} />;
   // A `.md` that holds a JSON reply is drawn as the document the step declared (lib/chat/run-files.ts::asDocument).
   // The server does the same before sending; this covers a deployment older than that change.
   const doc = asDocument(state.text, file.name);

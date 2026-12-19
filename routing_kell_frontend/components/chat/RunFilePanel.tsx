@@ -21,7 +21,7 @@ import { diffLines, type DiffLine } from "@/lib/chat/intake";
 
 /** The tonal badge in the head. Deliberately the person's word for the format, not the MIME type. */
 const KIND: Record<ArtifactKind, string> = {
-  image: "Image", pdf: "PDF", html: "HTML", markdown: "Markdown", latex: "LaTeX",
+  image: "Image", pdf: "PDF", html: "HTML", openui: "OpenUI", markdown: "Markdown", latex: "LaTeX",
   csv: "CSV", json: "JSON", text: "Text", video: "Video", audio: "Audio", binary: "File",
 };
 

@@ -25,7 +25,7 @@ export type ArtifactFile = {
 }
 
 export type ArtifactKind =
-  | "image" | "pdf" | "html" | "markdown" | "latex" | "csv" | "json" | "text" | "video" | "audio" | "binary"
+  | "image" | "pdf" | "html" | "openui" | "markdown" | "latex" | "csv" | "json" | "text" | "video" | "audio" | "binary"
 
 /** Extensions that are text even when the server sends no media type (outputs are often `octet-stream`). */
 const TEXT_EXT = new Set([
@@ -48,6 +48,7 @@ export function artifactKind(file: Pick<ArtifactFile, "name" | "media_type" | "t
   if (type.startsWith("audio/")) return "audio"
   if (type === "application/pdf" || ext === "pdf") return "pdf"
   if (type === "text/html" || ext === "html" || ext === "htm") return "html"
+  if (type === "text/openui" || ext === "openui" || ext === "oui") return "openui"
   if (type === "text/markdown" || ext === "md" || ext === "markdown") return "markdown"
   if (type === "text/csv" || ext === "csv" || ext === "tsv") return "csv"
   if (type === "application/json" || ext === "json") return "json"
