@@ -683,7 +683,7 @@ async def search_catalog(
                               COALESCE(r.calls_7d, 0) DESC,
                               r.approved_at DESC
                      LIMIT $1 OFFSET $2""",
-                min(lim, 12), off,
+                lim, off,
             )
     except Exception:  # noqa: BLE001 -- pre-274 fallback
         pub_rows = await pool.fetch(

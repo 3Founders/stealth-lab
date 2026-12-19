@@ -103,6 +103,7 @@ _TEMPLATE_DIRECTIVE_ENVS: dict[str, str] = {
     "kell-latex": "AGENT37_LATEX_TEMPLATE",
     "kell-sec": "AGENT37_SEC_TEMPLATE",
     "kell-formal-data": "AGENT37_FORMAL_DATA_TEMPLATE",
+    "kell-rattle": "AGENT37_RATTLE_TEMPLATE",
     "kell-db": "AGENT37_DB_TEMPLATE",
     "kell-harness": "AGENT37_HARNESS_TEMPLATE",
 }
