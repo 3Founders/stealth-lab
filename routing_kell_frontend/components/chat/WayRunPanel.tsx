@@ -435,6 +435,8 @@ function WorkspaceInspector({
   const [showInternal, setShowInternal] = useState(false)
   const [showAllRevs, setShowAllRevs] = useState(false)
   const [wsRailOpen, setWsRailOpen] = useState(false)
+  const [replayingCoord, setReplayingCoord] = useState<string | null>(null)
+  const [replayNote, setReplayNote] = useState<string | null>(null)
   const wsRailScroll = useSmoothScroll()
   const wsPageScroll = useSmoothScroll()
   const wsRailSlide = useSlideHighlight()
@@ -779,8 +781,6 @@ function WorkspaceInspector({
     ...canvasDeliverables.filter((cd) => !deliverableFiles.some((df) => df.name === cd.name)),
   ]
 
-  const [replayingCoord, setReplayingCoord] = useState<string | null>(null)
-  const [replayNote, setReplayNote] = useState<string | null>(null)
   const activeMeta = activeCommit ? describeCommit(activeCommit, activeIdx) : null
   const activeStepCoord = activeMeta?.coord ?? null
   const isFinalOverview = !activeStepCoord
